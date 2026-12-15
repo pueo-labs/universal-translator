@@ -6,6 +6,8 @@
 
 ## The experience
 
+**First Contact (research goal):** when neither side shares a known language, learn from examples instead of guessing. Point to an object, record a sound or sign with permission, compare what it might mean, and try a follow-up that tests it. Build a shared vocabulary you can save and correct. See [First Contact](docs/first-contact.md). This is planned, not a claim to decode any language on demand.
+
 - **Files:** choose source (or detect it), target and optional glossary. Preview text that cannot be safely translated or may overflow. Save an editable translated copy beside the original, or choose an output folder.
 - **Text:** paste text for a quick translation. Keep named terms, numbers, links and units; allow a glossary and side-by-side review.
 - **Clips:** transcribe in the spoken language with timestamps, translate that transcript to the chosen target, and export text, SRT or WebVTT. Original and translated text remain separate. Spoken output with licensed or consented voices is a later, optional feature.
