@@ -10,7 +10,7 @@ Translate whole logical segments with protected placeholders for styles/links ra
 
 ## 1. Real local translation
 
-One installed local model and one language pair first, followed by a non-Latin pair. [Index-Translate](https://github.com/bilibili/Index-Translate) is one candidate with official local GGUF variants; test exact variant against an existing local baseline. Freeze bilingual fixtures and compare meaning, missing content, names, quantities, tags and glossary adherence separately from layout and latency. Use a local runtime with no cloud fallback. Inspect and plan without a model. Use explicit output and a separate atomic copy; collisions and cancel leave old files intact.
+Use the [Index-Translate evidence and trial plan](docs/index-translate-evaluation.md). Start with exact official 9B Q4_K_M versus Q6_K on one local route; 2B is the low-memory control and 35B-A3B is a conditional challenger, not a default. Begin with one language pair, then expand as evidence permits. Publisher FLORES results do not establish DeepL parity, quant-specific quality or RAM fit. Freeze bilingual fixtures and compare meaning, missing content, names, quantities, tags and glossary adherence separately from layout and latency. Use a local runtime with no cloud fallback. Inspect and plan without a model. Use explicit output and a separate atomic copy; collisions and cancel leave old files intact.
 
 ## 2. Native desktop and batch parity
 
