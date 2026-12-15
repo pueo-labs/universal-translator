@@ -2,6 +2,8 @@
 
 **Make language the only thing that has to change.** Get an editable document, readable transcript, or useful translation back without giving up the original, its structure, or your privacy. One local Rust engine for the native desktop app and the terminal.
 
+Our ambition is to build the best universal translator ever made: excellent for everyday work, and useful even when neither side starts with a shared language.
+
 **Status:** Private research project. This repository contains a product plan, not a working translator.
 
 ## The experience
