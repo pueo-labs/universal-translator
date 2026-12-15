@@ -1,6 +1,8 @@
 # Universal Translator: Vision
 
-**Make language the only thing that has to change.**
+**Build the best universal translator ever made.**
+
+For an everyday task, make language the only thing that has to change. At first contact, help two parties learn enough to understand each other. The standard is what people can actually read, use or communicate, not a language count, a particular model, or a benchmark trophy.
 
 Open a document, clip, image, or passage in a language you don't read. Get something you can use, edit, or share in a language you do, without surrendering the original or sending it to a service. Know what translated cleanly, and where your judgment still matters.
 
