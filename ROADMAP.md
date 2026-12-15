@@ -27,3 +27,5 @@ TXT/Markdown and subtitle files; then XLSX strings without changing formulas, an
 - [DeepL document translation](https://developers.deepl.com/api-reference/document/upload-and-translate-a-document), product reference only.
 - [Microsoft WordprocessingML structure](https://learn.microsoft.com/en-us/office/open-xml/word/structure-of-a-wordprocessingml-document) and [Open XML package parts](https://learn.microsoft.com/en-us/office/open-xml/general/how-to-copy-the-contents-of-an-open-xml-package-part-to-a-document-part-in-a-dif).
 - [Whisper.cpp CLI](https://github.com/ggml-org/whisper.cpp) is an ASR candidate, not a bundled dependency.
+
+See [the translation product landscape](docs/translation-product-landscape.md) for the documented market capabilities, intentional non-goals and proof criteria by feature.
