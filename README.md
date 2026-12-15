@@ -1,6 +1,6 @@
 # Universal Translator
 
-Translate an editable file into another language and get an editable copy back. Drop a Word document, PowerPoint deck or audio clip into a native desktop app, or pass its path to the same Rust engine from a terminal. The original stays untouched.
+**Make language the only thing that has to change.** Get an editable document, readable transcript, or useful translation back without giving up the original, its structure, or your privacy. One local Rust engine for the native desktop app and the terminal.
 
 **Status:** Private research project. This repository contains a product plan, not a working translator.
 
@@ -26,4 +26,4 @@ Plain output for people; stable JSON for harnesses. Missing model or unsupported
 
 Rust first. Share the document and job engine across CLI and desktop; no Python runtime or mandatory service. Use a small number of maintained libraries for archive/XML, media decoding and desktop UI. Model backends are replaceable, explicit and local by default. No account, telemetry, API spend, network requests for work, or remote processing by default. No silent overwrite, full-document recreation, or claim that a valid package guarantees a visually good translation.
 
-See [roadmap](ROADMAP.md). Existing tools can inform the design: Nemalo for source-bound reading, Scribe for local transcription workflows and Retonr for fidelity checks. None is a runtime dependency.
+See the [product vision](VISION.md), [roadmap](ROADMAP.md), and [translation product landscape](docs/translation-product-landscape.md). Existing tools can inform the design: Nemalo for source-bound reading, Scribe for local transcription workflows and Retonr for fidelity checks. None is a runtime dependency.
