@@ -28,3 +28,7 @@ Reviewed 2026-12-15. This is a capability map, not a provider benchmark, endorse
 3. Keep batches local and resumable. Label offline availability by language pair/model/OS and media mode. A missing pack never triggers an unattended download, provider call or pivot. Receipts say what changed, what was skipped and why.
 4. Audio test: independently measure transcript accuracy, translation quality, cue timing, and any optional speech lag. Test a noisy clip, language switches and a domain glossary. Capture/retain audio only when requested. Never let a good same-language transcript stand in for verified translation.
 5. Avoid accounts, closed cloud dependencies, enterprise admin and extra languages in the codebase unless a concrete outcome requires them. Package and test the native Rust CLI/desktop first, before pursuing service parity.
+
+## Beyond known-language products
+
+These comparisons establish the everyday translation baseline. [First Contact](first-contact.md) is a separate differentiator: build a shared lexicon from new grounded examples, with evidence and corrections that survive model changes. Measure successful novel exchanges and honest abstention, not coverage claimed for an unknown signal.
