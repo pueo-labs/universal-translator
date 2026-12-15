@@ -1,0 +1,29 @@
+# Roadmap
+
+## 0. Prove the package survives
+
+Start with small synthetic DOCX and PPTX fixtures. Inspect files locally and round-trip with a deterministic fake translator. Preserve unchanged package parts by content, original bytes on disk, relationships, styles, embedded images, numbering, and notes policy. Bound XML/ZIP reads; do not execute content, follow external relationships, or expand unsupported data. Explicitly warn or refuse on password protection, macros, digital signatures, tracked changes, equations or diagrams until supported. Do not let a translated payload inject markup.
+
+Translate whole logical segments with protected placeholders for styles/links rather than ask the model to translate each formatting run separately. Report unmatched placeholders rather than silently dropping them. Expose coverage and exact skipped locators. Test mixed bold/link runs, table text, placeholder/field controls, an English-to-German expansion in a tight slide box, and later RTL/CJK fonts. Do not silently shrink text. Rendering checks detect overflow and clipping separately from XML structure. Only claim editors actually tested, starting with one available editor and recording any Office/LibreOffice differences.
+
+## 1. Real local translation
+
+One installed local model and one language pair first, followed by a non-Latin pair. [Index-Translate](https://github.com/bilibili/Index-Translate) is one candidate with official local GGUF variants; test exact variant against an existing local baseline. Freeze bilingual fixtures and compare meaning, missing content, names, quantities, tags and glossary adherence separately from layout and latency. Use a local runtime with no cloud fallback. Inspect and plan without a model. Use explicit output and a separate atomic copy; collisions and cancel leave old files intact.
+
+## 2. Native desktop and batch parity
+
+macOS, Windows, Linux. Choose a Rust UI toolkit only after testing drag/drop, file chooser, keyboard and screen-reader flow. Share CLI job IDs, progress, output policies and receipt schema. Start with queue, cancel/retry, side-by-side preview, overflow indicators and “open output folder.” Qualify install → translate → recover with an actual package on each claimed platform. A portable skill can teach the installed CLI later; plugin/MCP only if a named host needs it.
+
+## 3. Audio clips and subtitles
+
+Reuse local transcription patterns from Scribe. Start with WAV, segment timings and editable source transcript; add codecs when needed. For arbitrary targets use transcription then text translation; do not assume an ASR engine's direct translation supports every target. Verify subtitle timing, speaker labels when available, numeric/name fidelity, and preservation of silence. Export source + translated transcript/SRT/WebVTT. Later optional stock-voice previews and consented dubbing with no hidden cloning, not live meetings by default.
+
+## 4. Earn wider format support
+
+TXT/Markdown and subtitle files; then XLSX strings without changing formulas, and PDF/OCR as a separate fidelity tier. Add glossary import/export, formality controls, local translation memory and explicit language coverage. Live speech and document features inspired by DeepL are independent milestones, not parity claims.
+
+## References
+
+- [DeepL document translation](https://developers.deepl.com/api-reference/document/upload-and-translate-a-document), product reference only.
+- [Microsoft WordprocessingML structure](https://learn.microsoft.com/en-us/office/open-xml/word/structure-of-a-wordprocessingml-document) and [Open XML package parts](https://learn.microsoft.com/en-us/office/open-xml/general/how-to-copy-the-contents-of-an-open-xml-package-part-to-a-document-part-in-a-dif).
+- [Whisper.cpp CLI](https://github.com/ggml-org/whisper.cpp) is an ASR candidate, not a bundled dependency.
