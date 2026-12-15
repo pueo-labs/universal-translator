@@ -28,6 +28,10 @@ TXT/Markdown and subtitle files; then XLSX strings without changing formulas, an
 
 Add source-linked segment review and selective retry before adding model-only scores. Test a revised deck where an approved passage moves, one term changes, and one box overflows; only the affected segments should reopen. Earn approved project memory and portable glossary export without silent cross-project reuse. Then evaluate opt-in screenshot/selection shortcuts, offline language packs, and a short, real two-way conversation. Live speech, dubbing and host integrations remain separate opt-in milestones.
 
+## Parallel research: First Contact
+
+Prove that two parties with no shared lexicon can build one useful exchange. Start with an offline synthetic symbol-and-tone game: grounded examples, a question that resolves ambiguity, a held-out combination and a correction that survives restart. Then qualify spoken and visual/sign/gesture modes independently. Keep the model replaceable and local session evidence portable. This is a core long-term capability, not a gate on the editable-document release. See [design and acceptance](docs/first-contact.md).
+
 ## Supporting research
 
 [Model evaluation](docs/index-translate-evaluation.md) ([#2](https://github.com/pueo-labs/universal-translator/issues/2)) is an implementation check. Run comparisons only when they help choose a backend for a user task; do not use model size or benchmark rank as product acceptance.
