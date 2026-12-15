@@ -1,6 +1,6 @@
 # Roadmap
 
-The [vision](VISION.md) is broader than the first release. Each wave earns its file, language, and platform claims separately.
+The [vision](VISION.md) is a local translator for real work: bring in text, an editable file or an audio clip and leave with a faithful, usable result. Preserve the original, keep structure and timing where they matter, and tell the user what needs attention. The model is interchangeable infrastructure, not a milestone in itself. Each wave earns its file, language, and platform claims separately.
 
 ## 0. Prove the package survives
 
@@ -8,9 +8,9 @@ Start with small synthetic DOCX and PPTX fixtures. Inspect files locally and rou
 
 Translate whole logical segments with protected placeholders for styles/links rather than ask the model to translate each formatting run separately. Report unmatched placeholders rather than silently dropping them. Expose coverage and exact skipped locators. Test mixed bold/link runs, table text, placeholder/field controls, an English-to-German expansion in a tight slide box, and later RTL/CJK fonts. Do not silently shrink text. Rendering checks detect overflow and clipping separately from XML structure. Only claim editors actually tested, starting with one available editor and recording any Office/LibreOffice differences.
 
-## 1. Real local translation
+## 1. Deliver the first editable translation
 
-Use the [Index-Translate evidence and trial plan](docs/index-translate-evaluation.md). Start with exact official 9B Q4_K_M versus Q6_K on one local route; 2B is the low-memory control and 35B-A3B is a conditional challenger, not a default. Begin with one language pair, then expand as evidence permits. Publisher FLORES results do not establish DeepL parity, quant-specific quality or RAM fit. Freeze bilingual fixtures and compare meaning, missing content, names, quantities, tags and glossary adherence separately from layout and latency. Use a local runtime with no cloud fallback. Inspect and plan without a model. Use explicit output and a separate atomic copy; collisions and cancel leave old files intact.
+Open a real Word document or PowerPoint deck, choose a language, and get back an editable copy that preserves the original's meaning and useful structure. Show an actionable list of skipped text, overflow, and unresolved terms, with links back to the affected locations. Prove the result in a named editor: the copy opens, can still be edited, and the source remains unchanged. Use an explicit local route and a separate atomic copy; collisions and cancellation leave existing files intact. Bring the same contract to the desktop and then to audio: editable transcript, translated subtitles, intact timestamps.
 
 ## 2. Native desktop and batch parity
 
@@ -27,6 +27,10 @@ TXT/Markdown and subtitle files; then XLSX strings without changing formulas, an
 ## 5. Earn the review and everyday workflow
 
 Add source-linked segment review and selective retry before adding model-only scores. Test a revised deck where an approved passage moves, one term changes, and one box overflows; only the affected segments should reopen. Earn approved project memory and portable glossary export without silent cross-project reuse. Then evaluate opt-in screenshot/selection shortcuts, offline language packs, and a short, real two-way conversation. Live speech, dubbing and host integrations remain separate opt-in milestones.
+
+## Supporting research
+
+[Model evaluation](docs/index-translate-evaluation.md) ([#2](https://github.com/pueo-labs/universal-translator/issues/2)) is an implementation check. Run comparisons only when they help choose a backend for a user task; do not use model size or benchmark rank as product acceptance.
 
 ## References
 
