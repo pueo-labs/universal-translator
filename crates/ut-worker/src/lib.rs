@@ -1,0 +1,976 @@
+use std::io::{self, BufRead, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use ut_core::{PromptBuilder, PromptConfig, TranslationRequest, UtError, UtResult, sha256_file};
+use ut_model_ipc::{WorkerRequest, WorkerResponse};
+
+/// In-worker backend trait. Zero HTTP/TLS crates exist anywhere in `ut-worker`.
+pub trait WorkerBackend {
+    fn backend_id(&self) -> &str;
+    fn model_id(&self) -> &str;
+    fn execution_mode(&self) -> &str;
+    fn translate(
+        &mut self,
+        req: &TranslationRequest,
+        prompt_cfg: &PromptConfig,
+    ) -> UtResult<(String, String)>;
+    fn flush_state(&mut self) -> UtResult<()> {
+        Ok(())
+    }
+}
+
+/// Deterministic offline fake translator for Wave 0/CI tests, crash-recovery tests, and offline dry-runs.
+pub struct FakeBackend {
+    mode: String,
+    model_id: String,
+    call_count: usize,
+    crash_after: Option<usize>,
+    slow_delay_ms: Option<u64>,
+    session_memory: Vec<String>,
+}
+
+impl FakeBackend {
+    pub fn new(mode: impl Into<String>) -> Self {
+        let mode = mode.into();
+        let crash_after = mode
+            .strip_prefix("crash-after:")
+            .and_then(|n| n.parse::<usize>().ok());
+        let slow_delay_ms = mode
+            .strip_prefix("slow:")
+            .and_then(|n| n.parse::<u64>().ok());
+        let model_id = format!("fake:{mode}");
+        Self {
+            mode,
+            model_id,
+            call_count: 0,
+            crash_after,
+            slow_delay_ms,
+            session_memory: Vec::new(),
+        }
+    }
+}
+
+impl WorkerBackend for FakeBackend {
+    fn backend_id(&self) -> &str {
+        "fake"
+    }
+
+    fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    fn execution_mode(&self) -> &str {
+        "deterministic_fake"
+    }
+
+    fn flush_state(&mut self) -> UtResult<()> {
+        self.session_memory.clear();
+        Ok(())
+    }
+
+    fn translate(
+        &mut self,
+        req: &TranslationRequest,
+        prompt_cfg: &PromptConfig,
+    ) -> UtResult<(String, String)> {
+        self.call_count += 1;
+        if let Some(limit) = self.crash_after {
+            if self.call_count > limit {
+                // Deliberately simulate an abrupt OOM/SIGKILL worker death mid-document!
+                std::process::exit(137);
+            }
+        }
+        if let Some(delay_ms) = self.slow_delay_ms {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        }
+        let (prompt, env, hash) = PromptBuilder::build(req, prompt_cfg);
+        let out = match self.mode.as_str() {
+            "expand" => format!(
+                "Ausführliche deutschsprachige Erweiterung: {} (komplette Übersicht)",
+                req.source_wire
+            ),
+            "glossary" => {
+                let mut text = req.source_wire.clone();
+                for m in &req.matched_terms {
+                    if let Some(pref) = m.preferred_targets.first() {
+                        text = text.replace(&m.source_term, pref);
+                    }
+                }
+                format!("[{}] {text}", req.target_lang)
+            }
+            "stateful-canary" => {
+                let leaked = self
+                    .session_memory
+                    .iter()
+                    .find(|s| s.contains("CANARY_9F3A"))
+                    .cloned();
+                self.session_memory.push(req.source_wire.clone());
+                if let Some(leak) = leaked {
+                    format!("[LEAK:{leak}] [{}] {}", req.target_lang, req.source_wire)
+                } else {
+                    format!("[{}] {}", req.target_lang, req.source_wire)
+                }
+            }
+            "polish-good" => format!("Polished: {}", req.source_wire),
+            "polish-drift" => {
+                // Intentionally mutates numbers to prove InvariantManifest blocks silent drift!
+                let mutated = req.source_wire.replace('1', "9").replace('2', "8");
+                format!("{mutated} 999999")
+            }
+            "echo" => req.source_wire.clone(),
+            _ => {
+                debug_assert!(prompt.contains(&env.src_open()));
+                format!("[{}] {}", req.target_lang, req.source_wire)
+            }
+        };
+        Ok((out, hash.0))
+    }
+}
+
+/// Managed `llama-cli` local GGUF backend:
+/// - Verifies SHA-256 of weights before every invocation
+/// - Ignores embedded GGUF `tokenizer.chat_template` (renders prompt in versioned Rust adapter)
+/// - Uses FATH randomized nonce delimiters to prevent document prompt-injection escape
+pub struct LlamaCliBackend {
+    llama_cli_bin: PathBuf,
+    model_path: PathBuf,
+    model_id: String,
+    expected_sha256: Option<String>,
+}
+
+impl LlamaCliBackend {
+    pub fn new(model_path: PathBuf, expected_sha256: Option<String>) -> UtResult<Self> {
+        if !model_path.exists() {
+            return Err(UtError::ModelNotInstalled(format!(
+                "GGUF model file not found at '{}'. Install or import the model explicitly first.",
+                model_path.display()
+            )));
+        }
+        if let Some(expected) = &expected_sha256 {
+            let actual = sha256_file(&model_path)?;
+            if !actual.as_str().eq_ignore_ascii_case(expected) {
+                return Err(UtError::SecurityRefusal {
+                    code: "MODEL_DIGEST_MISMATCH".into(),
+                    message: format!(
+                        "SHA-256 mismatch for '{}': expected {expected}, got {}",
+                        model_path.display(),
+                        actual.as_str()
+                    ),
+                });
+            }
+        }
+        let llama_cli_bin = std::env::var_os("UT_LLAMA_CLI")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("llama-cli"));
+        let model_id = model_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("local.gguf")
+            .to_string();
+        Ok(Self {
+            llama_cli_bin,
+            model_path,
+            model_id,
+            expected_sha256,
+        })
+    }
+}
+
+impl WorkerBackend for LlamaCliBackend {
+    fn backend_id(&self) -> &str {
+        "llama-cli"
+    }
+
+    fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    fn execution_mode(&self) -> &str {
+        "local_isolated_worker"
+    }
+
+    fn translate(
+        &mut self,
+        req: &TranslationRequest,
+        prompt_cfg: &PromptConfig,
+    ) -> UtResult<(String, String)> {
+        if let Some(expected) = &self.expected_sha256 {
+            let actual = sha256_file(&self.model_path)?;
+            if !actual.as_str().eq_ignore_ascii_case(expected) {
+                return Err(UtError::SecurityRefusal {
+                    code: "MODEL_DIGEST_MISMATCH".into(),
+                    message: "Model digest changed on disk before inference".into(),
+                });
+            }
+        }
+
+        let (prompt, env, hash) = PromptBuilder::build(req, prompt_cfg);
+        let ctx_size = std::env::var("UT_LLAMA_CTX_SIZE").unwrap_or_else(|_| "4096".into());
+        let cache_ram = std::env::var("UT_LLAMA_CACHE_RAM").unwrap_or_else(|_| "512".into());
+        let output = Command::new(&self.llama_cli_bin)
+            .arg("-m")
+            .arg(&self.model_path)
+            .arg("--no-display-prompt")
+            .arg("--simple-io")
+            .arg("--temp")
+            .arg("0")
+            .arg("--ctx-size")
+            .arg(&ctx_size)
+            .arg("--cache-ram")
+            .arg(&cache_ram)
+            .arg("-n")
+            .arg("1024")
+            .arg("-p")
+            .arg(&prompt)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| {
+                UtError::ModelNotInstalled(format!(
+                    "Failed to run '{}' ({e}). Install llama.cpp or set UT_LLAMA_CLI.",
+                    self.llama_cli_bin.display()
+                ))
+            })?;
+
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr);
+            return Err(UtError::Worker(format!(
+                "llama-cli exited with {}: {}",
+                output.status,
+                err.trim()
+            )));
+        }
+
+        let raw = strip_ansi_and_thinking(&String::from_utf8_lossy(&output.stdout));
+        let extracted = env
+            .extract_output(&raw)
+            .unwrap_or_else(|| raw.trim().to_string());
+        Ok((extracted, hash.0))
+    }
+}
+
+/// Explicit opt-in local CLI bridge to an already-installed `ollama` model (zero HTTP crates in `ut-worker`).
+/// Never pulls models automatically: verifies the model is already listed locally before running.
+pub struct LocalOllamaCliBackend {
+    model_name: String,
+}
+
+impl LocalOllamaCliBackend {
+    pub fn new(model_name: impl Into<String>) -> UtResult<Self> {
+        let model_name = model_name.into();
+        let (mut status, mut stdout, mut stderr) =
+            run_ollama_capture(&["list"], None).map_err(|e| {
+                UtError::ModelNotInstalled(format!(
+                    "Local `ollama` binary not available ({e}); no automatic download permitted"
+                ))
+            })?;
+        if !status.success() {
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            if let Ok(retry) = run_ollama_capture(&["list"], None) {
+                (status, stdout, stderr) = retry;
+            }
+        }
+        if !status.success() {
+            return Err(UtError::ModelNotInstalled(format!(
+                "Local `ollama list` failed ({status}): {}",
+                stderr.trim()
+            )));
+        }
+        let present = stdout.lines().skip(1).any(|line| {
+            line.split_whitespace()
+                .next()
+                .is_some_and(|name| name == model_name || name.strip_suffix(":latest") == Some(&model_name))
+        });
+        if !present {
+            return Err(UtError::ModelNotInstalled(format!(
+                "Local Ollama model '{model_name}' is not installed. Pull it explicitly first; unattended downloads are disabled."
+            )));
+        }
+        Ok(Self { model_name })
+    }
+}
+
+impl WorkerBackend for LocalOllamaCliBackend {
+    fn backend_id(&self) -> &str {
+        "ollama-local"
+    }
+
+    fn model_id(&self) -> &str {
+        &self.model_name
+    }
+
+    fn execution_mode(&self) -> &str {
+        "local_isolated_worker"
+    }
+
+    fn translate(
+        &mut self,
+        req: &TranslationRequest,
+        prompt_cfg: &PromptConfig,
+    ) -> UtResult<(String, String)> {
+        let (prompt, env, hash) = PromptBuilder::build(req, prompt_cfg);
+        let (status, stdout, stderr) =
+            run_ollama_capture(&["run", "--hidethinking", &self.model_name], Some(&prompt))?;
+        if !status.success() {
+            return Err(UtError::Worker(format!(
+                "local ollama runner failed ({status}): {}",
+                stderr.trim()
+            )));
+        }
+        let raw = strip_ansi_and_thinking(&stdout);
+        let extracted = env
+            .extract_output(&raw)
+            .unwrap_or_else(|| raw.trim().to_string());
+        Ok((extracted, hash.0))
+    }
+}
+
+/// Run `ollama` redirecting stdout/stderr to temporary files rather than pipes so an auto-started
+/// Windows background `ollama serve` daemon can NEVER hold inherited pipe handles open after exit!
+fn run_ollama_capture(
+    args: &[&str],
+    stdin_payload: Option<&str>,
+) -> UtResult<(std::process::ExitStatus, String, String)> {
+    let tag = ut_core::JobId::new();
+    let out_path = std::env::temp_dir().join(format!("ut-ollama-out-{tag}.tmp"));
+    let err_path = std::env::temp_dir().join(format!("ut-ollama-err-{tag}.tmp"));
+    let out_file = std::fs::File::create(&out_path)?;
+    let err_file = std::fs::File::create(&err_path)?;
+
+    let mut cmd = Command::new("ollama");
+    cmd.args(args)
+        .stdin(if stdin_payload.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::from(out_file))
+        .stderr(Stdio::from(err_file));
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| UtError::Worker(format!("failed to spawn local ollama: {e}")))?;
+    if let Some(payload) = stdin_payload {
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(payload.as_bytes())?;
+        }
+    }
+    let status = child.wait()?;
+    let stdout = std::fs::read_to_string(&out_path).unwrap_or_default();
+    let stderr = std::fs::read_to_string(&err_path).unwrap_or_default();
+    let _ = std::fs::remove_file(&out_path);
+    let _ = std::fs::remove_file(&err_path);
+    Ok((status, stdout, stderr))
+}
+
+/// Strip ANSI CSI/OSC terminal escape codes (e.g. Ollama ConPTY spinners) and stray `<think>...</think>` blocks.
+pub fn strip_ansi_and_thinking(input: &str) -> String {
+    let mut no_ansi = String::with_capacity(input.len());
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b {
+            i += 1;
+            if i < bytes.len() && bytes[i] == b'[' {
+                i += 1;
+                while i < bytes.len() && !(0x40..=0x7E).contains(&bytes[i]) {
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+                continue;
+            } else if i < bytes.len() && bytes[i] == b']' {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == 0x07 {
+                        i += 1;
+                        break;
+                    }
+                    if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            continue;
+        }
+        let ch = input[i..].chars().next().unwrap_or('\0');
+        no_ansi.push(ch);
+        i += ch.len_utf8();
+    }
+
+    let mut cleaned = no_ansi;
+    while let Some(s) = cleaned.find("<think>") {
+        if let Some(e_rel) = cleaned[s..].find("</think>") {
+            cleaned.replace_range(s..s + e_rel + "</think>".len(), "");
+        } else {
+            break;
+        }
+    }
+    cleaned
+}
+
+/// Strictly hardcoded IPv4 loopback (`127.0.0.1`) HTTP/1.1 helper with ZERO external crates,
+/// ZERO DNS resolution, and ZERO possibility of off-device network egress.
+fn loopback_http_json(
+    port: u16,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> UtResult<(u16, String)> {
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|e| {
+        UtError::Worker(format!(
+            "Local loopback inference service on 127.0.0.1:{port} not reachable ({e})"
+        ))
+    })?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(180)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+
+    let payload = body.unwrap_or("");
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n"
+    );
+    if body.is_some() {
+        req.push_str("Content-Type: application/json\r\n");
+        req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes())?;
+    if !payload.is_empty() {
+        stream.write_all(payload.as_bytes())?;
+    }
+    stream.flush()?;
+
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw)?;
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| UtError::Worker("Malformed HTTP response from local loopback server".into()))?;
+    let headers_str = String::from_utf8_lossy(&raw[..split]);
+    let status_code = headers_str
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(500);
+    let is_chunked = headers_str
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked");
+    let body_bytes = &raw[split + 4..];
+    let decoded = if is_chunked {
+        decode_http_chunked(body_bytes)
+    } else {
+        String::from_utf8_lossy(body_bytes).into_owned()
+    };
+    Ok((status_code, decoded))
+}
+
+fn decode_http_chunked(mut data: &[u8]) -> String {
+    let mut out = Vec::new();
+    while !data.is_empty() {
+        let Some(crlf) = data.windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let size_str = String::from_utf8_lossy(&data[..crlf]);
+        let hex = size_str.split(';').next().unwrap_or("").trim();
+        let Ok(len) = usize::from_str_radix(hex, 16) else {
+            break;
+        };
+        if len == 0 {
+            break;
+        }
+        data = &data[crlf + 2..];
+        let take = len.min(data.len());
+        out.extend_from_slice(&data[..take]);
+        data = &data[take..];
+        if data.starts_with(b"\r\n") {
+            data = &data[2..];
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// High-speed persistent loopback (`127.0.0.1`) Ollama backend with zero external HTTP crates:
+/// - Verifies model is already installed via local `GET /api/tags` (NEVER pulls!)
+/// - Explicitly enforces `num_ctx: 4096` (prevents 256K KV cache VRAM spills like `ministral-3:8b`!),
+///   `temperature: 0.0`, and `think: false` (eliminating per-segment CLI spawn overhead!)
+pub struct LocalOllamaLoopbackBackend {
+    port: u16,
+    model_name: String,
+    num_ctx: u32,
+}
+
+impl LocalOllamaLoopbackBackend {
+    pub fn try_connect(model_name: impl Into<String>) -> UtResult<Self> {
+        let model_name = model_name.into();
+        let port = std::env::var("UT_OLLAMA_PORT")
+            .ok()
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(11434);
+        let num_ctx = std::env::var("UT_OLLAMA_CTX")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(4096);
+
+        let (code, body) = loopback_http_json(port, "GET", "/api/tags", None)?;
+        if code != 200 {
+            return Err(UtError::ModelNotInstalled(format!(
+                "Local Ollama tags endpoint returned HTTP {code}"
+            )));
+        }
+        let parsed: serde_json::Value = serde_json::from_str(&body)?;
+        let present = parsed
+            .get("models")
+            .and_then(|m| m.as_array())
+            .is_some_and(|arr| {
+                arr.iter().any(|item| {
+                    item.get("name").and_then(|n| n.as_str()).is_some_and(|n| {
+                        n == model_name || n.strip_suffix(":latest") == Some(model_name.as_str())
+                    })
+                })
+            });
+        if !present {
+            return Err(UtError::ModelNotInstalled(format!(
+                "Local Ollama model '{model_name}' is not installed locally. Pull it explicitly first; unattended downloads are disabled."
+            )));
+        }
+        Ok(Self {
+            port,
+            model_name,
+            num_ctx,
+        })
+    }
+}
+
+impl WorkerBackend for LocalOllamaLoopbackBackend {
+    fn backend_id(&self) -> &str {
+        "ollama-loopback"
+    }
+
+    fn model_id(&self) -> &str {
+        &self.model_name
+    }
+
+    fn execution_mode(&self) -> &str {
+        "local_isolated_worker"
+    }
+
+    fn translate(
+        &mut self,
+        req: &TranslationRequest,
+        prompt_cfg: &PromptConfig,
+    ) -> UtResult<(String, String)> {
+        let (prompt, env, hash) = PromptBuilder::build(req, prompt_cfg);
+        let payload = serde_json::json!({
+            "model": self.model_name,
+            "prompt": prompt,
+            "stream": false,
+            "think": false,
+            "options": {
+                "temperature": 0.0,
+                "num_ctx": self.num_ctx,
+                "num_predict": 1024
+            }
+        })
+        .to_string();
+        let (mut code, mut body) =
+            loopback_http_json(self.port, "POST", "/api/generate", Some(&payload))?;
+
+        // Some non-thinking models/versions return HTTP 400 if `think: false` is supplied; retry cleanly without `think`.
+        if code == 400 && body.to_ascii_lowercase().contains("think") {
+            let fallback = serde_json::json!({
+                "model": self.model_name,
+                "prompt": prompt,
+                "stream": false,
+                "options": {
+                    "temperature": 0.0,
+                    "num_ctx": self.num_ctx,
+                    "num_predict": 1024
+                }
+            })
+            .to_string();
+            (code, body) = loopback_http_json(self.port, "POST", "/api/generate", Some(&fallback))?;
+        }
+        if code != 200 {
+            return Err(UtError::Worker(format!(
+                "Local Ollama loopback returned HTTP {code}: {}",
+                body.trim()
+            )));
+        }
+        let parsed: serde_json::Value = serde_json::from_str(&body)?;
+        let raw = strip_ansi_and_thinking(
+            parsed
+                .get("response")
+                .and_then(|r| r.as_str())
+                .unwrap_or(""),
+        );
+        let extracted = env
+            .extract_output(&raw)
+            .unwrap_or_else(|| raw.trim().to_string());
+        Ok((extracted, hash.0))
+    }
+}
+
+/// Managed local `llama-server` (`127.0.0.1:<port>`) loopback backend (zero external HTTP crates).
+pub struct LlamaServerLoopbackBackend {
+    port: u16,
+    model_id: String,
+}
+
+impl LlamaServerLoopbackBackend {
+    pub fn new(port: u16) -> UtResult<Self> {
+        let (code, body) = loopback_http_json(port, "GET", "/health", None)?;
+        if code != 200 {
+            return Err(UtError::ModelNotInstalled(format!(
+                "Local llama-server on 127.0.0.1:{port} unhealthy (HTTP {code}): {}",
+                body.trim()
+            )));
+        }
+        Ok(Self {
+            port,
+            model_id: format!("llama-server:127.0.0.1:{port}"),
+        })
+    }
+}
+
+impl WorkerBackend for LlamaServerLoopbackBackend {
+    fn backend_id(&self) -> &str {
+        "llama-server-loopback"
+    }
+
+    fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    fn execution_mode(&self) -> &str {
+        "local_isolated_worker"
+    }
+
+    fn translate(
+        &mut self,
+        req: &TranslationRequest,
+        prompt_cfg: &PromptConfig,
+    ) -> UtResult<(String, String)> {
+        let (prompt, env, hash) = PromptBuilder::build(req, prompt_cfg);
+        let payload = serde_json::json!({
+            "prompt": prompt,
+            "temperature": 0.0,
+            "n_predict": 1024,
+            "cache_prompt": false
+        })
+        .to_string();
+        let (code, body) = loopback_http_json(self.port, "POST", "/completion", Some(&payload))?;
+        if code != 200 {
+            return Err(UtError::Worker(format!(
+                "Local llama-server returned HTTP {code}: {}",
+                body.trim()
+            )));
+        }
+        let parsed: serde_json::Value = serde_json::from_str(&body)?;
+        let raw = strip_ansi_and_thinking(
+            parsed
+                .get("content")
+                .and_then(|r| r.as_str())
+                .unwrap_or(""),
+        );
+        let extracted = env
+            .extract_output(&raw)
+            .unwrap_or_else(|| raw.trim().to_string());
+        Ok((extracted, hash.0))
+    }
+}
+
+/// Auto-managed persistent local `llama-server` sidecar launched directly from a SHA-256 verified GGUF file:
+/// binds strictly to an ephemeral `127.0.0.1:<port>`, loads weights ONCE for 1,000+ segments with zero
+/// per-segment reload cost, disables prompt cache (`cache_prompt: false`), and terminates cleanly on Drop.
+pub struct ManagedLlamaServerGgufBackend {
+    child: Child,
+    inner: LlamaServerLoopbackBackend,
+    model_id: String,
+}
+
+impl ManagedLlamaServerGgufBackend {
+    pub fn spawn(model_path: PathBuf, expected_sha256: Option<String>) -> UtResult<Self> {
+        if !model_path.exists() {
+            return Err(UtError::ModelNotInstalled(format!(
+                "GGUF model file not found at '{}'. Import or install the model explicitly first.",
+                model_path.display()
+            )));
+        }
+        if let Some(expected) = &expected_sha256 {
+            let actual = sha256_file(&model_path)?;
+            if !actual.as_str().eq_ignore_ascii_case(expected) {
+                return Err(UtError::SecurityRefusal {
+                    code: "MODEL_DIGEST_MISMATCH".into(),
+                    message: format!(
+                        "SHA-256 mismatch for '{}': expected {expected}, got {}",
+                        model_path.display(),
+                        actual.as_str()
+                    ),
+                });
+            }
+        }
+        // Reserve a free ephemeral loopback port on 127.0.0.1
+        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
+        let port = listener.local_addr()?.port();
+        drop(listener);
+
+        let bin = std::env::var_os("UT_LLAMA_SERVER")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("llama-server"));
+        let ctx_size = std::env::var("UT_LLAMA_CTX_SIZE").unwrap_or_else(|_| "4096".into());
+
+        let mut child = Command::new(&bin)
+            .arg("-m")
+            .arg(&model_path)
+            .arg("--host")
+            .arg("127.0.0.1")
+            .arg("--port")
+            .arg(port.to_string())
+            .arg("--ctx-size")
+            .arg(&ctx_size)
+            .arg("--no-webui")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| {
+                UtError::ModelNotInstalled(format!(
+                    "Failed to launch '{}' ({e}). Install llama.cpp or set UT_LLAMA_SERVER.",
+                    bin.display()
+                ))
+            })?;
+
+        // Poll strictly local 127.0.0.1:<port>/health up to 30s while verifying child hasn't crashed
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(UtError::Worker(format!(
+                    "Managed llama-server exited early ({status}) while loading '{}'",
+                    model_path.display()
+                )));
+            }
+            if let Ok((200, _)) = loopback_http_json(port, "GET", "/health", None) {
+                let model_id = model_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("local.gguf")
+                    .to_string();
+                return Ok(Self {
+                    child,
+                    inner: LlamaServerLoopbackBackend {
+                        port,
+                        model_id: model_id.clone(),
+                    },
+                    model_id,
+                });
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+
+        let _ = child.kill();
+        let _ = child.wait();
+        Err(UtError::Worker(format!(
+            "Timed out waiting for managed llama-server on 127.0.0.1:{port} to become healthy"
+        )))
+    }
+}
+
+impl WorkerBackend for ManagedLlamaServerGgufBackend {
+    fn backend_id(&self) -> &str {
+        "llama-server-managed"
+    }
+
+    fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    fn execution_mode(&self) -> &str {
+        "local_isolated_worker"
+    }
+
+    fn translate(
+        &mut self,
+        req: &TranslationRequest,
+        prompt_cfg: &PromptConfig,
+    ) -> UtResult<(String, String)> {
+        self.inner.translate(req, prompt_cfg)
+    }
+}
+
+impl Drop for ManagedLlamaServerGgufBackend {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub fn build_backend(
+    spec: &str,
+    expected_sha256: Option<String>,
+) -> UtResult<Box<dyn WorkerBackend>> {
+    if spec == "fake" {
+        return Ok(Box::new(FakeBackend::new("default")));
+    }
+    if let Some(mode) = spec.strip_prefix("fake:") {
+        return Ok(Box::new(FakeBackend::new(mode)));
+    }
+    if let Some(path) = spec.strip_prefix("llama-cli:") {
+        return Ok(Box::new(LlamaCliBackend::new(
+            Path::new(path).to_path_buf(),
+            expected_sha256,
+        )?));
+    }
+    if let Some(path) = spec.strip_prefix("llama-server-gguf:") {
+        return Ok(Box::new(ManagedLlamaServerGgufBackend::spawn(
+            Path::new(path).to_path_buf(),
+            expected_sha256,
+        )?));
+    }
+    if let Some(port_str) = spec.strip_prefix("llama-server:") {
+        let port = port_str.parse::<u16>().map_err(|_| {
+            UtError::Usage(format!(
+                "llama-server backend requires strictly a local port number (e.g. llama-server:8080), got '{port_str}'"
+            ))
+        })?;
+        return Ok(Box::new(LlamaServerLoopbackBackend::new(port)?));
+    }
+    if let Some(model) = spec.strip_prefix("ollama-cli:") {
+        return Ok(Box::new(LocalOllamaCliBackend::new(model)?));
+    }
+    if let Some(model) = spec.strip_prefix("ollama:") {
+        // Prefer zero-spawn persistent 127.0.0.1 loopback (enforces num_ctx=4096 & think=false);
+        // fall back cleanly to CLI adapter only if loopback daemon wasn't reachable.
+        match LocalOllamaLoopbackBackend::try_connect(model) {
+            Ok(b) => return Ok(Box::new(b)),
+            Err(UtError::ModelNotInstalled(m)) => return Err(UtError::ModelNotInstalled(m)),
+            Err(_) => return Ok(Box::new(LocalOllamaCliBackend::new(model)?)),
+        }
+    }
+    Err(UtError::ModelNotInstalled(format!(
+        "Unknown backend spec '{spec}'. Use 'fake', 'fake:expand', 'fake:glossary', 'llama-cli:<path.gguf>', 'llama-server:<port>', or 'ollama:<installed-model>'."
+    )))
+}
+
+/// Main stdio NDJSON loop for the isolated `translator __worker` process.
+/// Exits cleanly on `Shutdown` OR immediately when parent closes stdin pipe (EOF orphan guard).
+pub fn run_worker_stdio_loop(backend_spec: &str, expected_sha256: Option<String>) -> i32 {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+
+    let mut backend = match build_backend(backend_spec, expected_sha256) {
+        Ok(b) => b,
+        Err(e) => {
+            let code = match &e {
+                UtError::ModelNotInstalled(_) => "MODEL_NOT_INSTALLED",
+                UtError::SecurityRefusal { code, .. } => code.as_str(),
+                _ => "WORKER_INIT_ERROR",
+            };
+            let _ = write_resp(
+                &mut out,
+                &WorkerResponse::Error {
+                    code: code.into(),
+                    message: e.to_string(),
+                },
+            );
+            return e.exit_code();
+        }
+    };
+
+    for line_res in stdin.lock().lines() {
+        let Ok(line) = line_res else {
+            break;
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let req: WorkerRequest = match serde_json::from_str(&line) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = write_resp(
+                    &mut out,
+                    &WorkerResponse::Error {
+                        code: "BAD_REQUEST".into(),
+                        message: e.to_string(),
+                    },
+                );
+                continue;
+            }
+        };
+
+        match req {
+            WorkerRequest::Ping => {
+                let _ = write_resp(
+                    &mut out,
+                    &WorkerResponse::Pong {
+                        backend_id: backend.backend_id().to_string(),
+                        model_id: backend.model_id().to_string(),
+                        execution_mode: backend.execution_mode().to_string(),
+                    },
+                );
+            }
+            WorkerRequest::FlushState => {
+                let resp = match backend.flush_state() {
+                    Ok(()) => WorkerResponse::Flushed,
+                    Err(e) => WorkerResponse::Error {
+                        code: "FLUSH_ERROR".into(),
+                        message: e.to_string(),
+                    },
+                };
+                let _ = write_resp(&mut out, &resp);
+            }
+            WorkerRequest::Translate {
+                request,
+                prompt_config,
+            } => {
+                let started = Instant::now();
+                let resp = match backend.translate(&request, &prompt_config) {
+                    Ok((output_wire, prompt_hash)) => WorkerResponse::Translated {
+                        output_wire,
+                        prompt_hash,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    },
+                    Err(e) => WorkerResponse::Error {
+                        code: "TRANSLATE_ERROR".into(),
+                        message: e.to_string(),
+                    },
+                };
+                let _ = write_resp(&mut out, &resp);
+            }
+            WorkerRequest::Shutdown => break,
+        }
+    }
+
+    0
+}
+
+fn write_resp(out: &mut impl Write, resp: &WorkerResponse) -> io::Result<()> {
+    let json = serde_json::to_string(resp).unwrap_or_else(|_| {
+        "{\"status\":\"error\",\"code\":\"SERIALIZE\",\"message\":\"failed to serialize\"}".into()
+    });
+    out.write_all(json.as_bytes())?;
+    out.write_all(b"\n")?;
+    out.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_ansi_spinners_and_stray_think_blocks() {
+        let dirty = "\x1b[?25l\x1b[1G⠋\x1b[2K<think>internal reasoning</think><tgt_abc>Hallo Welt</tgt_abc>\x1b[?25h";
+        let clean = strip_ansi_and_thinking(dirty);
+        assert_eq!(clean, "⠋<tgt_abc>Hallo Welt</tgt_abc>");
+    }
+}

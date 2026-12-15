@@ -1,0 +1,703 @@
+import { Button, CheckBox, ComboBox, LineEdit, TextEdit, ListView, TabWidget, VerticalBox, HorizontalBox, AboutSlint } from "std-widgets.slint";
+
+export struct WarningRow {
+    code: string,
+    severity: string,
+    locator: string,
+    message: string,
+}
+
+export struct JobRow {
+    job_id: string,
+    state: string,
+    source: string,
+    langs: string,
+    model: string,
+}
+
+export struct ReviewSegmentRow {
+    seg_id: string,
+    locator: string,
+    badge: string,
+    source_wire: string,
+    target_wire: string,
+}
+
+export struct ModelPackRow {
+    pack_id: string,
+    version: string,
+    backend: string,
+    license: string,
+    sha_short: string,
+}
+
+export component MainWindow inherits Window {
+    title: "Universal Translator — Local Native Workspace";
+    preferred-width: 1140px;
+    preferred-height: 760px;
+    min-width: 860px;
+    min-height: 600px;
+
+    in-out property <int> active-tab: 0;
+    in-out property <string> selected-file: "";
+    in-out property <string> glossary-file: "";
+    in-out property <string> project-id: "desktop";
+    in-out property <string> revise-from-rev: "";
+    in-out property <string> source-lang: "auto";
+    in-out property <string> target-lang: "de";
+    in-out property <string> backend-spec: "fake";
+    in-out property <bool> mirror-vml-fallback: false;
+    in-out property <string> status-line: "Offline · Local-only (zero network egress)";
+    in-out property <string> inspect-summary: "Choose a DOCX, PPTX, XLSX, Markdown, HTML, Fluent, subtitle, or audio file to inspect locally.";
+    in-out property <string> last-output-path: "";
+    in-out property <bool> is-busy: false;
+
+    in-out property <[WarningRow]> warnings: [];
+    in-out property <[JobRow]> jobs: [];
+
+    // Review tab state
+    in-out property <string> review-doc-rev-id: "";
+    in-out property <string> review-filter-query: "";
+    in-out property <string> review-filter-badge: "All";
+    in-out property <string> review-status: "Load any translated document revision from the shared SQLite WAL database.";
+    in-out property <[ReviewSegmentRow]> review-rows: [];
+    in-out property <string> selected-seg-id: "";
+    in-out property <string> selected-seg-source: "";
+    in-out property <string> selected-seg-target: "";
+    in-out property <string> selected-seg-badge: "";
+
+    // Audio Transcript tab state
+    in-out property <string> audio-file: "";
+    in-out property <bool> audio-allow-ffmpeg: false;
+    in-out property <bool> audio-bilingual: false;
+    in-out property <string> audio-transcript-text: "";
+    in-out property <string> audio-status: "Select WAV/FLAC/MP3/M4A (pure-Rust Symphonia) or OGG/video with explicit FFmpeg opt-in.";
+
+    // Models & Privacy tab state
+    in-out property <string> import-pack-id: "local-gguf";
+    in-out property <string> models-status: "Zero HTTP/TLS crates in core · network=denied · Explicit local SHA-256 CAS import only.";
+    in-out property <[ModelPackRow]> model-packs: [];
+
+    // Quick Text tab state
+    in-out property <string> quick-source: "Review the important budget ($1,250.50) locally.";
+    in-out property <string> quick-target: "";
+    in-out property <string> quick-status: "";
+
+    // First Contact tab state
+    in-out property <string> fc-signal: "KA LU";
+    in-out property <string> fc-action: "give";
+    in-out property <string> fc-object: "water";
+    in-out property <string> fc-output: "Interactive First Contact Workbench or offline 40-seed BOED/EIG proof (zero guessing; formal EquivalenceClass abstention).";
+
+    // Callbacks: Files & Quick Text
+    callback choose-file();
+    callback choose-glossary();
+    callback inspect-clicked();
+    callback translate-file-clicked();
+    callback cancel-clicked();
+    callback open-output-folder();
+    callback translate-text-clicked();
+
+    // Callbacks: Jobs
+    callback refresh-jobs();
+    callback resume-job-clicked(string);
+    callback retry-save-clicked(string);
+    callback open-job-review(string);
+
+    // Callbacks: Review
+    callback load-latest-revision();
+    callback load-review-revision(string);
+    callback apply-review-filter();
+    callback load-stress-5000();
+    callback select-review-segment(string, string, string, string);
+    callback detect-quick-lang();
+    callback approve-segment-clicked();
+    callback retry-segment-clicked();
+    callback polish-segment-clicked();
+    callback reject-polish-clicked();
+    callback export-xliff-clicked();
+    callback export-clean-copy-clicked();
+
+    // Callbacks: Audio Transcript
+    callback choose-audio-file();
+    callback transcribe-audio-clicked();
+    callback translate-audio-subtitles-clicked();
+
+    // Callbacks: Models & Privacy
+    callback refresh-models();
+    callback import-local-model-clicked();
+    callback verify-models-clicked();
+    callback remove-model-pack(string);
+
+    // Callbacks: First Contact
+    callback fc-new-session();
+    callback fc-propose-next();
+    callback fc-observe-event();
+    callback fc-interpret-signal();
+    callback fc-export-cldf();
+    callback fc-export-elan();
+    callback run-first-contact-proof();
+
+    VerticalBox {
+        padding: 12px;
+        spacing: 8px;
+
+        HorizontalBox {
+            spacing: 12px;
+            Text {
+                text: "Universal Translator";
+                font-size: 20px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.status-line;
+                font-size: 13px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+
+        TabWidget {
+            vertical-stretch: 1;
+            current-index <=> root.active-tab;
+
+            Tab {
+                title: "Files";
+                VerticalBox {
+                    spacing: 8px;
+                    padding: 8px;
+
+                    HorizontalBox {
+                        spacing: 8px;
+                        Button {
+                            text: "Choose File…";
+                            accessible-label: "Choose document or audio file to translate";
+                            clicked => { root.choose-file(); }
+                        }
+                        LineEdit {
+                            text <=> root.selected-file;
+                            placeholder-text: "Path to .docx, .pptx, .xlsx, .md, .html, .ftl, .srt, .vtt, .po, .wav…";
+                            horizontal-stretch: 1;
+                        }
+                        Button {
+                            text: "Inspect";
+                            enabled: !root.is-busy && root.selected-file != "";
+                            clicked => { root.inspect-clicked(); }
+                        }
+                    }
+
+                    HorizontalBox {
+                        spacing: 8px;
+                        Text { text: "From:"; vertical-alignment: center; }
+                        ComboBox {
+                            model: ["auto", "en", "de", "fr", "es", "ja", "zh", "ko", "ar", "pl", "pt", "ru", "uk", "hi", "th"];
+                            current-value <=> root.source-lang;
+                            width: 78px;
+                        }
+                        Text { text: "To:"; vertical-alignment: center; }
+                        ComboBox {
+                            model: ["de", "fr", "es", "ja", "zh", "ko", "ar", "pl", "pt", "en"];
+                            current-value <=> root.target-lang;
+                            width: 80px;
+                        }
+                        Text { text: "Project:"; vertical-alignment: center; }
+                        LineEdit { text <=> root.project-id; width: 96px; }
+                        Text { text: "Revise From:"; vertical-alignment: center; }
+                        LineEdit {
+                            text <=> root.revise-from-rev;
+                            placeholder-text: "optional rev:<v1_job>";
+                            width: 175px;
+                        }
+                        Text { text: "Backend:"; vertical-alignment: center; }
+                        LineEdit {
+                            text <=> root.backend-spec;
+                            placeholder-text: "fake | fake:glossary | pack:<id> | ollama:<model> | llama-server-gguf:<gguf>";
+                            horizontal-stretch: 1;
+                        }
+                        Button {
+                            text: "Glossary…";
+                            clicked => { root.choose-glossary(); }
+                        }
+                    }
+
+                    HorizontalBox {
+                        spacing: 8px;
+                        Button {
+                            text: root.is-busy ? "Translating…" : "Translate Copy";
+                            primary: true;
+                            enabled: !root.is-busy && root.selected-file != "";
+                            clicked => { root.translate-file-clicked(); }
+                        }
+                        Button {
+                            text: "Cancel";
+                            enabled: root.is-busy;
+                            clicked => { root.cancel-clicked(); }
+                        }
+                        Button {
+                            text: "Open Output Folder";
+                            enabled: root.last-output-path != "";
+                            clicked => { root.open-output-folder(); }
+                        }
+                        CheckBox {
+                            text: "Mirror VML Fallback";
+                            checked <=> root.mirror-vml-fallback;
+                        }
+                        Text {
+                            text: root.glossary-file == "" ? "Glossary: none" : "Glossary: " + root.glossary-file;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                    }
+
+                    Text {
+                        text: root.inspect-summary;
+                        wrap: word-wrap;
+                    }
+
+                    Text {
+                        text: "Warnings & Coverage Locators (" + root.warnings.length + "):";
+                        font-weight: 600;
+                    }
+
+                    ListView {
+                        vertical-stretch: 1;
+                        for w in root.warnings: HorizontalBox {
+                            spacing: 8px;
+                            padding: 4px;
+                            Text { text: "[" + w.severity + "] " + w.code; font-weight: 600; width: 220px; }
+                            Text { text: w.locator; width: 220px; }
+                            Text { text: w.message; wrap: word-wrap; horizontal-stretch: 1; }
+                        }
+                    }
+                }
+            }
+
+            Tab {
+                title: "Review";
+                VerticalBox {
+                    spacing: 8px;
+                    padding: 8px;
+
+                    HorizontalBox {
+                        spacing: 8px;
+                        Text { text: "Revision:"; vertical-alignment: center; }
+                        LineEdit {
+                            text <=> root.review-doc-rev-id;
+                            placeholder-text: "rev:<job_id>";
+                            horizontal-stretch: 1;
+                        }
+                        Button {
+                            text: "Latest";
+                            clicked => { root.load-latest-revision(); }
+                        }
+                        Button {
+                            text: "Load";
+                            enabled: root.review-doc-rev-id != "";
+                            clicked => { root.load-review-revision(root.review-doc-rev-id); }
+                        }
+                        Button {
+                            text: "Export XLIFF 2.2…";
+                            enabled: root.review-doc-rev-id != "";
+                            clicked => { root.export-xliff-clicked(); }
+                        }
+                        Button {
+                            text: "Export Clean Copy…";
+                            primary: true;
+                            enabled: root.review-doc-rev-id != "";
+                            clicked => { root.export-clean-copy-clicked(); }
+                        }
+                    }
+
+                    HorizontalBox {
+                        spacing: 8px;
+                        Text { text: "Filter:"; vertical-alignment: center; }
+                        LineEdit {
+                            text <=> root.review-filter-query;
+                            placeholder-text: "Search source, target, or locator…";
+                            horizontal-stretch: 1;
+                        }
+                        ComboBox {
+                            model: ["All", "[APPROVED TM]", "[LOCKED · ICE]", "[FRESH MT]", "[POLISH DIFF]"];
+                            current-value <=> root.review-filter-badge;
+                            width: 145px;
+                        }
+                        Button {
+                            text: "Apply";
+                            clicked => { root.apply-review-filter(); }
+                        }
+                        Button {
+                            text: "5,000-Row BiDi/CJK Stress";
+                            clicked => { root.load-stress-5000(); }
+                        }
+                    }
+
+                    Text {
+                        text: root.review-status;
+                        wrap: word-wrap;
+                    }
+
+                    ListView {
+                        vertical-stretch: 1;
+                        for r in root.review-rows: HorizontalBox {
+                            spacing: 8px;
+                            padding: 4px;
+                            Button {
+                                text: "Edit";
+                                width: 64px;
+                                height: 30px;
+                                clicked => {
+                                    root.select-review-segment(r.seg_id, r.source_wire, r.target_wire, r.badge);
+                                }
+                            }
+                            Text { text: r.badge; font-weight: 700; width: 130px; vertical-alignment: center; horizontal-alignment: left; }
+                            Text { text: r.locator; width: 165px; vertical-alignment: center; horizontal-alignment: left; }
+                            Text { text: r.source_wire; horizontal-stretch: 1; vertical-alignment: center; horizontal-alignment: left; wrap: word-wrap; }
+                            Text { text: r.target_wire; horizontal-stretch: 1; vertical-alignment: center; horizontal-alignment: left; wrap: word-wrap; }
+                        }
+                    }
+
+                    VerticalBox {
+                        vertical-stretch: 0;
+                        padding: 0px;
+                        spacing: 6px;
+                        HorizontalBox {
+                            vertical-stretch: 0;
+                            padding: 0px;
+                            spacing: 8px;
+                            Text {
+                                text: root.selected-seg-id == "" ? "Select a segment above to approve, edit, retry, or polish." : "Segment: " + root.selected-seg-id + "  " + root.selected-seg-badge;
+                                font-weight: 600;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+                            Button {
+                                text: "Approve -> Project TM";
+                                primary: true;
+                                height: 32px;
+                                enabled: !root.is-busy && root.selected-seg-id != "";
+                                clicked => { root.approve-segment-clicked(); }
+                            }
+                            Button {
+                                text: "Retry 1 Segment";
+                                height: 32px;
+                                enabled: !root.is-busy && root.selected-seg-id != "";
+                                clicked => { root.retry-segment-clicked(); }
+                            }
+                            Button {
+                                text: "Invariant Polish";
+                                height: 32px;
+                                enabled: !root.is-busy && root.selected-seg-id != "";
+                                clicked => { root.polish-segment-clicked(); }
+                            }
+                            Button {
+                                text: "Reject Polish";
+                                height: 32px;
+                                enabled: !root.is-busy && root.selected-seg-id != "";
+                                clicked => { root.reject-polish-clicked(); }
+                            }
+                        }
+                        HorizontalBox {
+                            vertical-stretch: 0;
+                            padding: 0px;
+                            spacing: 8px;
+                            TextEdit {
+                                text: root.selected-seg-source;
+                                read-only: true;
+                                height: 82px;
+                                horizontal-stretch: 1;
+                            }
+                            TextEdit {
+                                text <=> root.selected-seg-target;
+                                height: 82px;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
+                }
+            }
+
+            Tab {
+                title: "Audio & Subtitles";
+                VerticalBox {
+                    spacing: 8px;
+                    padding: 8px;
+
+                    HorizontalBox {
+                        spacing: 8px;
+                        Button {
+                            text: "Choose Audio…";
+                            clicked => { root.choose-audio-file(); }
+                        }
+                        LineEdit {
+                            text <=> root.audio-file;
+                            placeholder-text: "WAV, FLAC, MP3, M4A (pure-Rust) or OGG/MP4/MKV (with FFmpeg opt-in)";
+                            horizontal-stretch: 1;
+                        }
+                        CheckBox {
+                            text: "Allow External FFmpeg";
+                            checked <=> root.audio-allow-ffmpeg;
+                        }
+                        CheckBox {
+                            text: "Bilingual";
+                            checked <=> root.audio-bilingual;
+                        }
+                    }
+
+                    HorizontalBox {
+                        spacing: 8px;
+                        Button {
+                            text: "Transcribe Locally";
+                            primary: true;
+                            enabled: !root.is-busy && root.audio-file != "";
+                            clicked => { root.transcribe-audio-clicked(); }
+                        }
+                        Button {
+                            text: "Translate & Export VTT/SRT…";
+                            enabled: !root.is-busy && root.audio-transcript-text != "";
+                            clicked => { root.translate-audio-subtitles-clicked(); }
+                        }
+                        Text {
+                            text: root.audio-status;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                    }
+
+                    Text {
+                        text: "Editable Timestamped Transcript (fix proper nouns once before translating; [inaudible] tags stay protected):";
+                        font-weight: 600;
+                    }
+
+                    TextEdit {
+                        text <=> root.audio-transcript-text;
+                        vertical-stretch: 1;
+                    }
+                }
+            }
+
+            Tab {
+                title: "Quick Text";
+                VerticalBox {
+                    spacing: 8px;
+                    padding: 8px;
+
+                    HorizontalBox {
+                        spacing: 8px;
+                        vertical-stretch: 1;
+                        VerticalBox {
+                            horizontal-stretch: 1;
+                            Text { text: "Source (" + root.source-lang + "):"; font-weight: 600; }
+                            TextEdit {
+                                text <=> root.quick-source;
+                                vertical-stretch: 1;
+                            }
+                        }
+                        VerticalBox {
+                            horizontal-stretch: 1;
+                            Text { text: "Translation (" + root.target-lang + "):"; font-weight: 600; }
+                            TextEdit {
+                                text <=> root.quick-target;
+                                vertical-stretch: 1;
+                            }
+                        }
+                    }
+
+                    HorizontalBox {
+                        spacing: 8px;
+                        Button {
+                            text: "Translate Text Locally";
+                            primary: true;
+                            enabled: !root.is-busy;
+                            clicked => { root.translate-text-clicked(); }
+                        }
+                        Button {
+                            text: "Detect Language";
+                            enabled: !root.is-busy;
+                            clicked => { root.detect-quick-lang(); }
+                        }
+                        Text {
+                            text: root.quick-status;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+            }
+
+            Tab {
+                title: "Jobs & Receipts";
+                VerticalBox {
+                    spacing: 8px;
+                    padding: 8px;
+                    HorizontalBox {
+                        Button {
+                            text: "Refresh Shared SQLite Queue";
+                            clicked => { root.refresh-jobs(); }
+                        }
+                        Text {
+                            text: "Shared SQLite WAL database with `translator` CLI (resume interrupted jobs or retry locked saves)";
+                            vertical-alignment: center;
+                        }
+                    }
+                    ListView {
+                        vertical-stretch: 1;
+                        for j in root.jobs: HorizontalBox {
+                            spacing: 8px;
+                            padding: 4px;
+                            Text { text: j.state; font-weight: 600; width: 150px; vertical-alignment: center; }
+                            Text { text: j.langs; width: 64px; vertical-alignment: center; }
+                            Text { text: j.model; width: 130px; vertical-alignment: center; }
+                            Text { text: j.source; horizontal-stretch: 1; vertical-alignment: center; }
+                            Button {
+                                text: "Review";
+                                clicked => { root.open-job-review(j.job_id); }
+                            }
+                            Button {
+                                text: "Resume";
+                                enabled: !root.is-busy;
+                                clicked => { root.resume-job-clicked(j.job_id); }
+                            }
+                            Button {
+                                text: "Retry Save";
+                                enabled: !root.is-busy;
+                                clicked => { root.retry-save-clicked(j.job_id); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Tab {
+                title: "Models & Privacy";
+                VerticalBox {
+                    spacing: 8px;
+                    padding: 8px;
+
+                    Text {
+                        text: "Offline Privacy Firewall: ZERO HTTP/TLS/network crates in core workspace · Out-of-process Job Object worker · Never downloads models silently.";
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalBox {
+                        spacing: 8px;
+                        Text { text: "Pack ID:"; vertical-alignment: center; }
+                        LineEdit { text <=> root.import-pack-id; width: 180px; }
+                        Button {
+                            text: "Import Local GGUF…";
+                            primary: true;
+                            enabled: !root.is-busy;
+                            clicked => { root.import-local-model-clicked(); }
+                        }
+                        Button {
+                            text: "Verify All SHA-256";
+                            enabled: !root.is-busy;
+                            clicked => { root.verify-models-clicked(); }
+                        }
+                        Button {
+                            text: "Refresh";
+                            clicked => { root.refresh-models(); }
+                        }
+                    }
+
+                    Text {
+                        text: root.models-status;
+                        wrap: word-wrap;
+                    }
+
+                    ListView {
+                        vertical-stretch: 1;
+                        for m in root.model-packs: HorizontalBox {
+                            spacing: 8px;
+                            padding: 4px;
+                            Text { text: m.pack_id; font-weight: 700; width: 180px; vertical-alignment: center; }
+                            Text { text: "v" + m.version; width: 70px; vertical-alignment: center; }
+                            Text { text: m.backend; width: 110px; vertical-alignment: center; }
+                            Text { text: m.license; width: 120px; vertical-alignment: center; }
+                            Text { text: "sha256:" + m.sha_short; horizontal-stretch: 1; vertical-alignment: center; }
+                            Button {
+                                text: "Remove";
+                                clicked => { root.remove-model-pack(m.pack_id); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Tab {
+                title: "First Contact";
+                VerticalBox {
+                    spacing: 8px;
+                    padding: 8px;
+                    HorizontalBox {
+                        spacing: 8px;
+                        Button {
+                            text: "New Session";
+                            clicked => { root.fc-new-session(); }
+                        }
+                        Button {
+                            text: "Propose Next (EIG)";
+                            primary: true;
+                            clicked => { root.fc-propose-next(); }
+                        }
+                        Button {
+                            text: "Export CLDF…";
+                            clicked => { root.fc-export-cldf(); }
+                        }
+                        Button {
+                            text: "Export ELAN (.eaf)…";
+                            clicked => { root.fc-export-elan(); }
+                        }
+                        Button {
+                            text: "Run 40-Seed BOED Proof";
+                            enabled: !root.is-busy;
+                            clicked => { root.run-first-contact-proof(); }
+                        }
+                    }
+                    HorizontalBox {
+                        spacing: 8px;
+                        Text { text: "Signal:"; vertical-alignment: center; }
+                        LineEdit { text <=> root.fc-signal; width: 150px; }
+                        Text { text: "Action:"; vertical-alignment: center; }
+                        LineEdit { text <=> root.fc-action; width: 100px; }
+                        Text { text: "Object:"; vertical-alignment: center; }
+                        LineEdit { text <=> root.fc-object; width: 100px; }
+                        Button {
+                            text: "Observe Grounded";
+                            clicked => { root.fc-observe-event(); }
+                        }
+                        Button {
+                            text: "Interpret Signal";
+                            clicked => { root.fc-interpret-signal(); }
+                        }
+                    }
+                    TextEdit {
+                        text: root.fc-output;
+                        read-only: true;
+                        vertical-stretch: 1;
+                    }
+                }
+            }
+
+            Tab {
+                title: "About";
+                VerticalBox {
+                    spacing: 8px;
+                    padding: 12px;
+                    Text {
+                        text: "Universal Translator — Local-First Native Desktop Workspace (Zero WebView, Zero Telemetry)";
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: "Shares the exact Rust core, SQLite WAL job store, SHA-256 CAS model registry, and out-of-process sandboxed inference worker with the `translator` CLI.";
+                        wrap: word-wrap;
+                    }
+                    AboutSlint {
+                        preferred-height: 96px;
+                    }
+                }
+            }
+        }
+    }
+}

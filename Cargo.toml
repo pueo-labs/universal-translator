@@ -1,0 +1,55 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ut-core",
+    "crates/ut-ooxml",
+    "crates/ut-store",
+    "crates/ut-model-ipc",
+    "crates/ut-worker",
+    "crates/ut-registry",
+    "crates/ut-audio",
+    "crates/ut-formats",
+    "crates/ut-review",
+    "crates/ut-first-contact",
+    "crates/ut-eval",
+    "crates/ut-engine",
+    "crates/ut-ffi",
+    "crates/ut-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"
+unicode-width = "0.2"
+unicode-segmentation = "1.12"
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
+roxmltree = "0.21"
+quick-xml = "0.42"
+rusqlite = { version = "0.32", features = ["bundled"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+symphonia = { version = "0.5", default-features = false, features = ["pcm", "wav", "flac", "mp3", "vorbis", "aac", "alac", "ogg", "isomp4", "mkv"] }
+hound = "3.5"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_Storage_FileSystem",
+] }
+libc = "0.2"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+collapsible_if = "allow"
+unwrap_used = "warn"

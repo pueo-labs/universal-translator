@@ -1,0 +1,32 @@
+[workspace]
+
+[package]
+name = "ut-desktop"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+ut-core = { path = "../../crates/ut-core" }
+ut-engine = { path = "../../crates/ut-engine" }
+ut-ooxml = { path = "../../crates/ut-ooxml" }
+ut-audio = { path = "../../crates/ut-audio" }
+ut-registry = { path = "../../crates/ut-registry" }
+ut-store = { path = "../../crates/ut-store" }
+ut-worker = { path = "../../crates/ut-worker" }
+ut-first-contact = { path = "../../crates/ut-first-contact" }
+serde_json = "1.0"
+png = "0.18"
+rfd = "0.15"
+slint = { version = "1.19", default-features = false, features = [
+    "compat-1-2",
+    "std",
+    "backend-winit",
+    "renderer-femtovg",
+    "renderer-software",
+    "accessibility",
+] }
+
+[build-dependencies]
+slint-build = "1.19"

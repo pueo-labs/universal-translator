@@ -1,0 +1,17 @@
+[package]
+name = "ut-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ut-core = { path = "../ut-core" }
+symphonia.workspace = true
+hound.workspace = true
+serde.workspace = true
+unicode-width.workspace = true
+unicode-segmentation.workspace = true
+
+[lints]
+workspace = true

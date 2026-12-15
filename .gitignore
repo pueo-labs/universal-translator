@@ -1,0 +1,7 @@
+target/
+**/*.ut-tmp.*
+*.utdb
+*.utdb-wal
+*.utdb-shm
+.DS_Store
+Thumbs.db

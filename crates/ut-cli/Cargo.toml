@@ -1,0 +1,30 @@
+[package]
+name = "ut-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "translator"
+path = "src/main.rs"
+
+[dependencies]
+ut-core = { path = "../ut-core" }
+ut-engine = { path = "../ut-engine" }
+ut-ooxml = { path = "../ut-ooxml" }
+ut-audio = { path = "../ut-audio" }
+ut-store = { path = "../ut-store" }
+ut-review = { path = "../ut-review" }
+ut-registry = { path = "../ut-registry" }
+ut-worker = { path = "../ut-worker" }
+ut-first-contact = { path = "../ut-first-contact" }
+ut-eval = { path = "../ut-eval" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+ut-model-ipc = { path = "../ut-model-ipc" }
+
+[lints]
+workspace = true

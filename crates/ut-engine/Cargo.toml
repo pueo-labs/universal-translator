@@ -1,0 +1,22 @@
+[package]
+name = "ut-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ut-core = { path = "../ut-core" }
+ut-ooxml = { path = "../ut-ooxml" }
+ut-audio = { path = "../ut-audio" }
+ut-formats = { path = "../ut-formats" }
+ut-store = { path = "../ut-store" }
+ut-review = { path = "../ut-review" }
+ut-model-ipc = { path = "../ut-model-ipc" }
+ut-registry = { path = "../ut-registry" }
+ut-first-contact = { path = "../ut-first-contact" }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

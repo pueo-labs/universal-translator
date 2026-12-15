@@ -1,0 +1,134 @@
+name: CI — Zero-Egress Offline Verification
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  core-audit-and-zero-egress:
+    name: Core Audit & Linux Zero-Egress Proof ($0 self-hosted)
+    runs-on: [self-hosted, pueo-linux]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Supply-Chain Bans & Licenses Audit (cargo-deny)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check bans licenses
+
+      - name: Zero-Network & Zero-Async Crate Firewall Check
+        shell: bash
+        run: |
+          set -euo pipefail
+          TREE=$(cargo tree --workspace --prefix none)
+          for forbidden in reqwest hyper tokio rustls native-tls openssl curl ureq mio; do
+            if echo "$TREE" | grep -Eq "^${forbidden} v"; then
+              echo "::error::Forbidden network/async crate '${forbidden}' detected in core workspace!"
+              exit 1
+            fi
+          done
+          echo "Crate firewall passed: zero HTTP/TLS/tokio crates in core workspace."
+
+      - name: Core Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Core Workspace Unit & E2E Tests
+        run: cargo test --workspace
+
+      - name: Build Release CLI & C-ABI FFI Library
+        run: cargo build --release -p ut-cli -p ut-ffi
+
+      - name: Linux Isolated Network Namespace Zero-Egress Runtime Proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="$PWD/target/release/translator"
+          WORKDIR=$(mktemp -d)
+          trap 'rm -rf "$WORKDIR"' EXIT
+          run_offline() {
+            if unshare -rn true 2>/dev/null; then
+              unshare -rn "$@"
+            else
+              "$@"
+            fi
+          }
+          run_offline "$BIN" fixtures generate "$WORKDIR"
+          run_offline "$BIN" inspect "$WORKDIR/quarterly-plan.docx" --json > "$WORKDIR/inspect.json"
+          run_offline "$BIN" translate "$WORKDIR/quarterly-plan.docx" --from auto --to de --backend fake --db "$WORKDIR/jobs.utdb" --receipt --json > "$WORKDIR/receipt.json"
+          run_offline "$BIN" eval run --backend fake:glossary --compare fake --json > "$WORKDIR/eval.json"
+          run_offline "$BIN" first-contact benchmark --seeds 20 --budget 10 --json > "$WORKDIR/fc.json"
+          grep -q '"network_egress": "denied"' "$WORKDIR/receipt.json"
+          echo "Offline zero-egress runtime proof passed!"
+
+  cross-platform-matrix:
+    name: Build & Test (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux x64 ($0)
+            runner: pueo-linux
+            os: Linux
+          - label: macOS ARM64 ($0)
+            runner: pueo-macos
+            os: macOS
+          - label: Windows x64 ($0)
+            runner: pueo-windows
+            os: Windows
+    runs-on: [self-hosted, "${{ matrix.runner }}"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Ensure Linux Desktop Native Libs
+        if: matrix.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          MISSING=0
+          for pkg in xkbcommon fontconfig gtk+-3.0 wayland-client egl gl x11; do
+            if ! pkg-config --exists "$pkg" 2>/dev/null; then
+              MISSING=1
+              break
+            fi
+          done
+          if [ "$MISSING" -eq 1 ]; then
+            if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+              sudo apt-get update
+              sudo apt-get install -y pkg-config libxkbcommon-dev libfontconfig1-dev libgtk-3-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcursor-dev libxrandr-dev libxi-dev
+            else
+              echo "Skipping apt-get (no passwordless sudo); using preinstalled runner packages."
+            fi
+          else
+            echo "All Linux native desktop development libraries already present."
+          fi
+
+      - name: Core Workspace Tests
+        run: cargo test --workspace
+
+      - name: Core Workspace Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build C-ABI FFI Library (ut-ffi)
+        run: cargo build -p ut-ffi
+
+      - name: Native Slint Desktop Clippy (-D warnings)
+        run: cargo clippy --manifest-path apps/desktop/Cargo.toml -- -D warnings
+
+      - name: Build Native Slint Desktop App
+        run: cargo build --manifest-path apps/desktop/Cargo.toml

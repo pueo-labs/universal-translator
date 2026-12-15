@@ -1,0 +1,1281 @@
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use ut_core::{
+    ContentHash, Glossary, JobId, Segment, SegmentIr, StyleProfile, TranslationReceipt, UtError,
+    UtResult, Warning, sha256_str,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SegmentProvenance {
+    Untranslated,
+    FreshMt,
+    FuzzyRepaired,
+    ImportedExternal,
+    PolishedDraft,
+    HumanEdited,
+    HumanApproved,
+    LockedIce,
+}
+
+impl SegmentProvenance {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Untranslated => "Untranslated",
+            Self::FreshMt => "FreshMt",
+            Self::FuzzyRepaired => "FuzzyRepaired",
+            Self::ImportedExternal => "ImportedExternal",
+            Self::PolishedDraft => "PolishedDraft",
+            Self::HumanEdited => "HumanEdited",
+            Self::HumanApproved => "HumanApproved",
+            Self::LockedIce => "LockedIce",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "FreshMt" => Self::FreshMt,
+            "FuzzyRepaired" => Self::FuzzyRepaired,
+            "ImportedExternal" => Self::ImportedExternal,
+            "PolishedDraft" => Self::PolishedDraft,
+            "HumanEdited" => Self::HumanEdited,
+            "HumanApproved" => Self::HumanApproved,
+            "LockedIce" => Self::LockedIce,
+            _ => Self::Untranslated,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobRecord {
+    pub job_id: JobId,
+    pub project_id: String,
+    pub kind: String,
+    pub source_path: String,
+    pub source_sha256: String,
+    pub output_path: Option<String>,
+    pub staged_path: Option<String>,
+    pub source_lang: String,
+    pub target_lang: String,
+    pub model_id: String,
+    pub state: String,
+    pub receipt_json: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredSegment {
+    pub seg_id: String,
+    pub doc_rev_id: String,
+    pub seq_index: i64,
+    pub segment: Segment,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredSegmentRevision {
+    pub seg_rev_id: String,
+    pub seg_id: String,
+    pub target_ir: SegmentIr,
+    pub target_plain: String,
+    pub provenance: SegmentProvenance,
+    pub base_rev_id: Option<String>,
+    pub style_profile_hash: String,
+    pub stale_reasons: Vec<String>,
+    pub is_active: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectRecord {
+    pub project_id: String,
+    pub name: String,
+    pub source_locale: String,
+    pub target_locale: String,
+    pub style_profile: StyleProfile,
+    pub style_profile_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocRevisionRecord {
+    pub doc_rev_id: String,
+    pub project_id: String,
+    pub source_path: String,
+    pub source_sha256: String,
+    pub parent_doc_rev_id: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TmEntry {
+    pub tm_entry_id: String,
+    pub tm_id: String,
+    pub source_ir: SegmentIr,
+    pub source_plain: String,
+    pub target_ir: SegmentIr,
+    pub target_plain: String,
+    pub source_norm_hash: String,
+    pub prev_seg_hash: Option<String>,
+    pub next_seg_hash: Option<String>,
+    pub container_role: String,
+    pub style_profile_hash: String,
+    pub approval_provenance: String, // strictly 'HumanApproved' | 'ImportedExternal'
+    pub origin_project_id: Option<String>,
+    pub approved_at: i64,
+}
+
+/// Shared SQLite WAL workspace store powering CLI + Desktop parity, resumable jobs,
+/// provenance-gated Translation Memory, and O(affected) glossary invalidation.
+pub struct UtStore {
+    conn: Connection,
+}
+
+impl UtStore {
+    pub fn open(path: &Path) -> UtResult<Self> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path).map_err(|e| UtError::Storage(e.to_string()))?;
+        Self::configure_and_migrate(conn)
+    }
+
+    pub fn open_in_memory() -> UtResult<Self> {
+        let conn = Connection::open_in_memory().map_err(|e| UtError::Storage(e.to_string()))?;
+        Self::configure_and_migrate(conn)
+    }
+
+    fn configure_and_migrate(conn: Connection) -> UtResult<Self> {
+        conn.busy_timeout(Duration::from_millis(5000))
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA foreign_keys = ON;
+
+            CREATE TABLE IF NOT EXISTS projects (
+                project_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                source_locale TEXT NOT NULL,
+                target_locale TEXT NOT NULL,
+                style_profile_json TEXT NOT NULL,
+                style_profile_hash TEXT NOT NULL,
+                segmenter_rules_hash TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS jobs (
+                job_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                source_path TEXT NOT NULL,
+                source_sha256 TEXT NOT NULL,
+                output_path TEXT,
+                staged_path TEXT,
+                source_lang TEXT NOT NULL,
+                target_lang TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                state TEXT NOT NULL,
+                receipt_json TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS job_events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+                ts INTEGER NOT NULL,
+                event_type TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS doc_revisions (
+                doc_rev_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                source_path TEXT NOT NULL,
+                source_sha256 TEXT NOT NULL,
+                parent_doc_rev_id TEXT,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS segments (
+                seg_id TEXT PRIMARY KEY,
+                doc_rev_id TEXT NOT NULL REFERENCES doc_revisions(doc_rev_id) ON DELETE CASCADE,
+                seq_index INTEGER NOT NULL,
+                segment_json TEXT NOT NULL,
+                source_plain TEXT NOT NULL,
+                source_norm_hash TEXT NOT NULL,
+                native_anchor TEXT,
+                ice_double_hash TEXT NOT NULL,
+                layout_box_hash TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_segments_rev ON segments(doc_rev_id, seq_index);
+            CREATE INDEX IF NOT EXISTS idx_segments_ice ON segments(doc_rev_id, ice_double_hash);
+            CREATE INDEX IF NOT EXISTS idx_segments_norm ON segments(doc_rev_id, source_norm_hash);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS segments_fts USING fts5(
+                seg_id UNINDEXED,
+                source_plain,
+                tokenize='unicode61'
+            );
+
+            CREATE TABLE IF NOT EXISTS segment_revisions (
+                seg_rev_id TEXT PRIMARY KEY,
+                seg_id TEXT NOT NULL REFERENCES segments(seg_id) ON DELETE CASCADE,
+                target_ir_json TEXT NOT NULL,
+                target_plain TEXT NOT NULL,
+                provenance_kind TEXT NOT NULL,
+                base_rev_id TEXT,
+                style_profile_hash TEXT NOT NULL,
+                stale_reasons_json TEXT NOT NULL DEFAULT '[]',
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_seg_rev_active ON segment_revisions(seg_id, is_active);
+
+            CREATE TABLE IF NOT EXISTS segment_glossary_deps (
+                seg_id TEXT NOT NULL REFERENCES segments(seg_id) ON DELETE CASCADE,
+                concept_id TEXT NOT NULL,
+                concept_rev_hash TEXT NOT NULL,
+                PRIMARY KEY (seg_id, concept_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_seg_glossary_concept ON segment_glossary_deps(concept_id, concept_rev_hash);
+
+            CREATE TABLE IF NOT EXISTS glossaries (
+                glossary_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                glossary_json TEXT NOT NULL,
+                glossary_hash TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS tm_stores (
+                tm_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                owner_project_id TEXT,
+                source_locale TEXT NOT NULL,
+                target_locale TEXT NOT NULL,
+                is_read_only INTEGER NOT NULL DEFAULT 0
+            );
+
+            -- Strictly write-gated durable TM: FreshMt / FuzzyRepaired / PolishedDraft CANNOT enter!
+            CREATE TABLE IF NOT EXISTS tm_entries (
+                tm_entry_id TEXT PRIMARY KEY,
+                tm_id TEXT NOT NULL REFERENCES tm_stores(tm_id) ON DELETE CASCADE,
+                source_ir_json TEXT NOT NULL,
+                source_plain TEXT NOT NULL,
+                target_ir_json TEXT NOT NULL,
+                target_plain TEXT NOT NULL,
+                source_norm_hash TEXT NOT NULL,
+                prev_seg_hash TEXT,
+                next_seg_hash TEXT,
+                container_role TEXT NOT NULL,
+                style_profile_hash TEXT NOT NULL,
+                approval_provenance TEXT NOT NULL CHECK (approval_provenance IN ('HumanApproved', 'ImportedExternal')),
+                origin_project_id TEXT,
+                approved_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_tm_exact ON tm_entries(tm_id, source_norm_hash);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS tm_fts USING fts5(
+                tm_entry_id UNINDEXED,
+                source_plain,
+                tokenize='unicode61'
+            );
+
+            CREATE TABLE IF NOT EXISTS qa_suppressions (
+                project_id TEXT NOT NULL,
+                suppression_key TEXT NOT NULL,
+                reason TEXT,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (project_id, suppression_key)
+            );
+            ",
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+
+        Ok(Self { conn })
+    }
+
+    pub fn ensure_project(
+        &mut self,
+        project_id: &str,
+        name: &str,
+        source_locale: &str,
+        target_locale: &str,
+        style: &StyleProfile,
+    ) -> UtResult<()> {
+        let now = unix_now();
+        let style_json = serde_json::to_string(style)?;
+        let style_hash = style.hash().0;
+        let seg_hash = sha256_str("srx-default-v1").0;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO projects (project_id, name, source_locale, target_locale, style_profile_json, style_profile_hash, segmenter_rules_hash, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(project_id) DO UPDATE SET
+               style_profile_json = excluded.style_profile_json,
+               style_profile_hash = excluded.style_profile_hash",
+            params![project_id, name, source_locale, target_locale, style_json, style_hash, seg_hash, now],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+
+        // Ensure project-scoped working TM (never shared across projects silently!)
+        let tm_id = format!("tm:{project_id}");
+        tx.execute(
+            "INSERT OR IGNORE INTO tm_stores (tm_id, name, owner_project_id, source_locale, target_locale, is_read_only)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+            params![tm_id, format!("{name} Working TM"), project_id, source_locale, target_locale],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+
+        tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_job(
+        &mut self,
+        job_id: &JobId,
+        project_id: &str,
+        kind: &str,
+        source_path: &str,
+        source_sha256: &ContentHash,
+        output_path: Option<&str>,
+        source_lang: &str,
+        target_lang: &str,
+        model_id: &str,
+    ) -> UtResult<()> {
+        let now = unix_now();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO jobs (job_id, project_id, kind, source_path, source_sha256, output_path, staged_path, source_lang, target_lang, model_id, state, receipt_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, 'running', NULL, ?10, ?10)",
+            params![job_id.as_str(), project_id, kind, source_path, source_sha256.as_str(), output_path, source_lang, target_lang, model_id, now],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn update_job_state(
+        &mut self,
+        job_id: &JobId,
+        state: &str,
+        output_path: Option<&str>,
+        staged_path: Option<&str>,
+        receipt: Option<&TranslationReceipt>,
+    ) -> UtResult<()> {
+        let now = unix_now();
+        let receipt_json = match receipt {
+            Some(r) => Some(serde_json::to_string(r)?),
+            None => None,
+        };
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "UPDATE jobs SET state = ?1, output_path = COALESCE(?2, output_path), staged_path = ?3, receipt_json = COALESCE(?4, receipt_json), updated_at = ?5 WHERE job_id = ?6",
+            params![state, output_path, staged_path, receipt_json, now, job_id.as_str()],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn append_job_event(
+        &mut self,
+        job_id: &JobId,
+        event_type: &str,
+        payload: &serde_json::Value,
+    ) -> UtResult<()> {
+        let now = unix_now();
+        let payload_json = serde_json::to_string(payload)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO job_events (job_id, ts, event_type, payload_json) VALUES (?1, ?2, ?3, ?4)",
+            params![job_id.as_str(), now, event_type, payload_json],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn list_jobs(&self, limit: usize) -> UtResult<Vec<JobRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT job_id, project_id, kind, source_path, source_sha256, output_path, staged_path, source_lang, target_lang, model_id, state, receipt_json, created_at, updated_at
+                 FROM jobs ORDER BY created_at DESC LIMIT ?1",
+            )
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![limit as i64], |r| {
+                Ok(JobRecord {
+                    job_id: JobId(r.get(0)?),
+                    project_id: r.get(1)?,
+                    kind: r.get(2)?,
+                    source_path: r.get(3)?,
+                    source_sha256: r.get(4)?,
+                    output_path: r.get(5)?,
+                    staged_path: r.get(6)?,
+                    source_lang: r.get(7)?,
+                    target_lang: r.get(8)?,
+                    model_id: r.get(9)?,
+                    state: r.get(10)?,
+                    receipt_json: r.get(11)?,
+                    created_at: r.get(12)?,
+                    updated_at: r.get(13)?,
+                })
+            })
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| UtError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_job(&self, job_id: &str) -> UtResult<Option<JobRecord>> {
+        self.conn
+            .query_row(
+                "SELECT job_id, project_id, kind, source_path, source_sha256, output_path, staged_path, source_lang, target_lang, model_id, state, receipt_json, created_at, updated_at
+                 FROM jobs WHERE job_id = ?1",
+                params![job_id],
+                |r| {
+                    Ok(JobRecord {
+                        job_id: JobId(r.get(0)?),
+                        project_id: r.get(1)?,
+                        kind: r.get(2)?,
+                        source_path: r.get(3)?,
+                        source_sha256: r.get(4)?,
+                        output_path: r.get(5)?,
+                        staged_path: r.get(6)?,
+                        source_lang: r.get(7)?,
+                        target_lang: r.get(8)?,
+                        model_id: r.get(9)?,
+                        state: r.get(10)?,
+                        receipt_json: r.get(11)?,
+                        created_at: r.get(12)?,
+                        updated_at: r.get(13)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| UtError::Storage(e.to_string()))
+    }
+
+    pub fn save_doc_revision(
+        &mut self,
+        doc_rev_id: &str,
+        project_id: &str,
+        source_path: &str,
+        source_sha256: &ContentHash,
+        parent_doc_rev_id: Option<&str>,
+        segments: &[Segment],
+    ) -> UtResult<()> {
+        let now = unix_now();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO doc_revisions (doc_rev_id, project_id, source_path, source_sha256, parent_doc_rev_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![doc_rev_id, project_id, source_path, source_sha256.as_str(), parent_doc_rev_id, now],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+
+        for (idx, seg) in segments.iter().enumerate() {
+            let db_seg_id = format!("{doc_rev_id}::{}", seg.id);
+            let seg_json = serde_json::to_string(seg)?;
+            let box_hash = seg.layout_box.as_ref().map(|b| b.digest().0);
+            tx.execute(
+                "INSERT INTO segments (seg_id, doc_rev_id, seq_index, segment_json, source_plain, source_norm_hash, native_anchor, ice_double_hash, layout_box_hash)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    db_seg_id,
+                    doc_rev_id,
+                    idx as i64,
+                    seg_json,
+                    seg.source_plain,
+                    seg.source_norm_hash.as_str(),
+                    seg.locator.native_anchor,
+                    seg.ice_double_hash.as_str(),
+                    box_hash
+                ],
+            )
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+            tx.execute(
+                "INSERT INTO segments_fts (seg_id, source_plain) VALUES (?1, ?2)",
+                params![db_seg_id, seg.source_plain],
+            )
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        }
+        tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn load_doc_segments(&self, doc_rev_id: &str) -> UtResult<Vec<StoredSegment>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT seg_id, doc_rev_id, seq_index, segment_json FROM segments WHERE doc_rev_id = ?1 ORDER BY seq_index ASC",
+            )
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![doc_rev_id], |r| {
+                let seg_json: String = r.get(3)?;
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    seg_json,
+                ))
+            })
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (seg_id, rev, seq_index, seg_json) =
+                row.map_err(|e| UtError::Storage(e.to_string()))?;
+            let segment: Segment = serde_json::from_str(&seg_json)?;
+            out.push(StoredSegment {
+                seg_id,
+                doc_rev_id: rev,
+                seq_index,
+                segment,
+            });
+        }
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_segment_revision(
+        &mut self,
+        seg_rev_id: &str,
+        seg_id: &str,
+        target_ir: &SegmentIr,
+        provenance: SegmentProvenance,
+        base_rev_id: Option<&str>,
+        style_profile_hash: &str,
+        stale_reasons: &[String],
+        glossary_deps: &[(String, String)],
+    ) -> UtResult<()> {
+        let now = unix_now();
+        let target_ir_json = serde_json::to_string(target_ir)?;
+        let target_plain = target_ir.plain_text();
+        let stale_json = serde_json::to_string(stale_reasons)?;
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "UPDATE segment_revisions SET is_active = 0 WHERE seg_id = ?1 AND is_active = 1",
+            params![seg_id],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO segment_revisions (seg_rev_id, seg_id, target_ir_json, target_plain, provenance_kind, base_rev_id, style_profile_hash, stale_reasons_json, is_active, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9)",
+            params![
+                seg_rev_id,
+                seg_id,
+                target_ir_json,
+                target_plain,
+                provenance.as_str(),
+                base_rev_id,
+                style_profile_hash,
+                stale_json,
+                now
+            ],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "DELETE FROM segment_glossary_deps WHERE seg_id = ?1",
+            params![seg_id],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+        for (concept_id, rev_hash) in glossary_deps {
+            tx.execute(
+                "INSERT INTO segment_glossary_deps (seg_id, concept_id, concept_rev_hash) VALUES (?1, ?2, ?3)",
+                params![seg_id, concept_id, rev_hash],
+            )
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        }
+
+        tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn load_active_revision(&self, seg_id: &str) -> UtResult<Option<StoredSegmentRevision>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT seg_rev_id, seg_id, target_ir_json, target_plain, provenance_kind, base_rev_id, style_profile_hash, stale_reasons_json, is_active, created_at
+                 FROM segment_revisions WHERE seg_id = ?1 AND is_active = 1",
+                params![seg_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, i64>(8)?,
+                        r.get::<_, i64>(9)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+
+        let Some((
+            seg_rev_id,
+            seg_id,
+            target_ir_json,
+            target_plain,
+            prov,
+            base_rev_id,
+            style_hash,
+            stale_json,
+            is_active,
+            created_at,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        Ok(Some(StoredSegmentRevision {
+            seg_rev_id,
+            seg_id,
+            target_ir: serde_json::from_str(&target_ir_json)?,
+            target_plain,
+            provenance: SegmentProvenance::from_db(&prov),
+            base_rev_id,
+            style_profile_hash: style_hash,
+            stale_reasons: serde_json::from_str(&stale_json)?,
+            is_active: is_active != 0,
+            created_at,
+        }))
+    }
+
+    /// Strictly write-gated TM insertion: rejects unapproved MT/fuzzy/polish entries at Rust AND SQL layers!
+    pub fn commit_tm_entry(
+        &mut self,
+        project_id: &str,
+        segment: &Segment,
+        target_ir: &SegmentIr,
+        style_profile_hash: &str,
+        provenance: SegmentProvenance,
+    ) -> UtResult<String> {
+        let approval_str = match provenance {
+            SegmentProvenance::HumanApproved => "HumanApproved",
+            SegmentProvenance::ImportedExternal => "ImportedExternal",
+            other => {
+                return Err(UtError::Storage(format!(
+                    "TM write-gate refused provenance '{:?}': only HumanApproved or ImportedExternal segments may enter durable TM",
+                    other
+                )));
+            }
+        };
+
+        let tm_id = format!("tm:{project_id}");
+        let entry_id = format!("tme:{}", JobId::new());
+        let src_json = serde_json::to_string(&segment.ir)?;
+        let tgt_json = serde_json::to_string(target_ir)?;
+        let tgt_plain = target_ir.plain_text();
+        let role = format!("{:?}", segment.container_role);
+        let now = unix_now();
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO tm_entries (tm_entry_id, tm_id, source_ir_json, source_plain, target_ir_json, target_plain, source_norm_hash, prev_seg_hash, next_seg_hash, container_role, style_profile_hash, approval_provenance, origin_project_id, approved_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                entry_id,
+                tm_id,
+                src_json,
+                segment.source_plain,
+                tgt_json,
+                tgt_plain,
+                segment.source_norm_hash.as_str(),
+                segment.prev_seg_hash.as_ref().map(|h| h.as_str()),
+                segment.next_seg_hash.as_ref().map(|h| h.as_str()),
+                role,
+                style_profile_hash,
+                approval_str,
+                project_id,
+                now
+            ],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO tm_fts (tm_entry_id, source_plain) VALUES (?1, ?2)",
+            params![entry_id, segment.source_plain],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
+        Ok(entry_id)
+    }
+
+    /// Query project-scoped TM only (zero cross-project silent reuse!).
+    pub fn list_project_tm(&self, project_id: &str) -> UtResult<Vec<TmEntry>> {
+        let tm_id = format!("tm:{project_id}");
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT tm_entry_id, tm_id, source_ir_json, source_plain, target_ir_json, target_plain, source_norm_hash, prev_seg_hash, next_seg_hash, container_role, style_profile_hash, approval_provenance, origin_project_id, approved_at
+                 FROM tm_entries WHERE tm_id = ?1 ORDER BY approved_at DESC",
+            )
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![tm_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, Option<String>>(8)?,
+                    r.get::<_, String>(9)?,
+                    r.get::<_, String>(10)?,
+                    r.get::<_, String>(11)?,
+                    r.get::<_, Option<String>>(12)?,
+                    r.get::<_, i64>(13)?,
+                ))
+            })
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                tm_entry_id,
+                tm_id,
+                src_json,
+                source_plain,
+                tgt_json,
+                target_plain,
+                source_norm_hash,
+                prev_seg_hash,
+                next_seg_hash,
+                container_role,
+                style_profile_hash,
+                approval_provenance,
+                origin_project_id,
+                approved_at,
+            ) = row.map_err(|e| UtError::Storage(e.to_string()))?;
+            out.push(TmEntry {
+                tm_entry_id,
+                tm_id,
+                source_ir: serde_json::from_str(&src_json)?,
+                source_plain,
+                target_ir: serde_json::from_str(&tgt_json)?,
+                target_plain,
+                source_norm_hash,
+                prev_seg_hash,
+                next_seg_hash,
+                container_role,
+                style_profile_hash,
+                approval_provenance,
+                origin_project_id,
+                approved_at,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn save_glossary(&mut self, project_id: &str, glossary: &Glossary) -> UtResult<()> {
+        let now = unix_now();
+        let json = serde_json::to_string(glossary)?;
+        let hash = glossary.digest().0;
+        let gid = format!("gloss:{project_id}:{}", glossary.name);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "INSERT INTO glossaries (glossary_id, project_id, name, glossary_json, glossary_hash, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(glossary_id) DO UPDATE SET glossary_json = excluded.glossary_json, glossary_hash = excluded.glossary_hash, updated_at = excluded.updated_at",
+            params![gid, project_id, glossary.name, json, hash, now],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn load_project_glossary(&self, project_id: &str) -> UtResult<Option<Glossary>> {
+        let json: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT glossary_json FROM glossaries WHERE project_id = ?1 ORDER BY updated_at DESC LIMIT 1",
+                params![project_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        match json {
+            Some(j) => Ok(Some(serde_json::from_str(&j)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Delete every trace of a project (jobs, revisions, segments, FTS rows, TM, glossaries, suppressions).
+    pub fn purge_project(&mut self, project_id: &str) -> UtResult<()> {
+        let tm_id = format!("tm:{project_id}");
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+
+        tx.execute(
+            "DELETE FROM segments_fts WHERE seg_id IN (SELECT s.seg_id FROM segments s JOIN doc_revisions d ON s.doc_rev_id = d.doc_rev_id WHERE d.project_id = ?1)",
+            params![project_id],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "DELETE FROM tm_fts WHERE tm_entry_id IN (SELECT tm_entry_id FROM tm_entries WHERE tm_id = ?1)",
+            params![tm_id],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute("DELETE FROM jobs WHERE project_id = ?1", params![project_id])
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute("DELETE FROM doc_revisions WHERE project_id = ?1", params![project_id])
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute("DELETE FROM glossaries WHERE project_id = ?1", params![project_id])
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute("DELETE FROM tm_stores WHERE tm_id = ?1", params![tm_id])
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute("DELETE FROM qa_suppressions WHERE project_id = ?1", params![project_id])
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute("DELETE FROM projects WHERE project_id = ?1", params![project_id])
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Export project TM as standard TMX 1.4b XML (preserving context & provenance properties).
+    pub fn export_tmx_14b(&self, project_id: &str, src_lang: &str, tgt_lang: &str) -> UtResult<String> {
+        let entries = self.list_project_tm(project_id)?;
+        let mut out = String::new();
+        out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+        out.push_str("<tmx version=\"1.4\">\n");
+        out.push_str(&format!(
+            "  <header creationtool=\"UniversalTranslator\" creationtoolversion=\"0.1.0\" datatype=\"PlainText\" segtype=\"sentence\" adminlang=\"en\" srclang=\"{src_lang}\" o-tmf=\"ut-ir\"/>\n"
+        ));
+        out.push_str("  <body>\n");
+        for e in entries {
+            out.push_str("    <tu>\n");
+            out.push_str(&format!(
+                "      <prop type=\"x-ut-provenance\">{}</prop>\n",
+                e.approval_provenance
+            ));
+            out.push_str(&format!(
+                "      <prop type=\"x-ut-container-role\">{}</prop>\n",
+                e.container_role
+            ));
+            if let Some(p) = &e.prev_seg_hash {
+                out.push_str(&format!("      <prop type=\"x-ut-context-pre\">{p}</prop>\n"));
+            }
+            if let Some(n) = &e.next_seg_hash {
+                out.push_str(&format!("      <prop type=\"x-ut-context-post\">{n}</prop>\n"));
+            }
+            out.push_str(&format!(
+                "      <tuv xml:lang=\"{src_lang}\"><seg>{}</seg></tuv>\n",
+                xml_esc(&e.source_plain)
+            ));
+            out.push_str(&format!(
+                "      <tuv xml:lang=\"{tgt_lang}\"><seg>{}</seg></tuv>\n",
+                xml_esc(&e.target_plain)
+            ));
+            out.push_str("    </tu>\n");
+        }
+        out.push_str("  </body>\n</tmx>\n");
+        Ok(out)
+    }
+
+    /// Import standard TMX 1.4b XML into the project's isolated TM.
+    /// Every imported unit is tagged strictly as `ImportedExternal` (never masquerading as `HumanApproved` ICE!).
+    pub fn import_tmx_14b(
+        &mut self,
+        project_id: &str,
+        tmx_xml: &str,
+        src_lang: &str,
+        tgt_lang: &str,
+        style_profile_hash: &str,
+    ) -> UtResult<usize> {
+        let src_prefix = ut_core::glossary::primary_lang(src_lang).to_ascii_lowercase();
+        let tgt_prefix = ut_core::glossary::primary_lang(tgt_lang).to_ascii_lowercase();
+        let mut imported = 0usize;
+        let mut cursor = 0usize;
+
+        while let Some(rel) = tmx_xml[cursor..].find("<tu") {
+            let start = cursor + rel;
+            let Some(end_rel) = tmx_xml[start..].find("</tu>") else {
+                break;
+            };
+            let tu_block = &tmx_xml[start..start + end_rel + 5];
+            cursor = start + end_rel + 5;
+
+            let mut src_text: Option<String> = None;
+            let mut tgt_text: Option<String> = None;
+            let mut tcur = 0usize;
+            while let Some(trel) = tu_block[tcur..].find("<tuv") {
+                let ts = tcur + trel;
+                let Some(te_rel) = tu_block[ts..].find("</tuv>") else {
+                    break;
+                };
+                let tuv = &tu_block[ts..ts + te_rel + 6];
+                tcur = ts + te_rel + 6;
+
+                let lang = extract_tmx_lang(tuv).unwrap_or_default().to_ascii_lowercase();
+                let seg_text = extract_tmx_seg_plain(tuv).unwrap_or_default();
+                if seg_text.is_empty() {
+                    continue;
+                }
+                if lang == src_prefix || lang.starts_with(&format!("{src_prefix}-")) {
+                    src_text = Some(seg_text);
+                } else if lang == tgt_prefix || lang.starts_with(&format!("{tgt_prefix}-")) {
+                    tgt_text = Some(seg_text);
+                }
+            }
+
+            if let (Some(s), Some(t)) = (src_text, tgt_text) {
+                let src_ir = SegmentIr::plain(s.clone());
+                let tgt_ir = SegmentIr::plain(t);
+                let h = src_ir.normalized_hash();
+                let seg = Segment {
+                    id: format!("tmx:{imported}"),
+                    locator: ut_core::Locator {
+                        part_path: "imported.tmx".into(),
+                        display: format!("tmx#{imported}"),
+                        ..Default::default()
+                    },
+                    container_role: ut_core::ContainerRole::DocumentBody,
+                    source_plain: s,
+                    source_norm_hash: h.clone(),
+                    prev_seg_hash: None,
+                    next_seg_hash: None,
+                    ice_double_hash: h,
+                    ir: src_ir,
+                    layout_box: None,
+                };
+                self.commit_tm_entry(
+                    project_id,
+                    &seg,
+                    &tgt_ir,
+                    style_profile_hash,
+                    SegmentProvenance::ImportedExternal,
+                )?;
+                imported += 1;
+            }
+        }
+        Ok(imported)
+    }
+
+    pub fn get_project(&self, project_id: &str) -> UtResult<Option<ProjectRecord>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT project_id, name, source_locale, target_locale, style_profile_json, style_profile_hash
+                 FROM projects WHERE project_id = ?1",
+                params![project_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        let Some((project_id, name, source_locale, target_locale, style_json, style_profile_hash)) =
+            row
+        else {
+            return Ok(None);
+        };
+        Ok(Some(ProjectRecord {
+            project_id,
+            name,
+            source_locale,
+            target_locale,
+            style_profile: serde_json::from_str(&style_json)?,
+            style_profile_hash,
+        }))
+    }
+
+    pub fn get_doc_revision(&self, doc_rev_id: &str) -> UtResult<Option<DocRevisionRecord>> {
+        self.conn
+            .query_row(
+                "SELECT doc_rev_id, project_id, source_path, source_sha256, parent_doc_rev_id, created_at
+                 FROM doc_revisions WHERE doc_rev_id = ?1",
+                params![doc_rev_id],
+                |r| {
+                    Ok(DocRevisionRecord {
+                        doc_rev_id: r.get(0)?,
+                        project_id: r.get(1)?,
+                        source_path: r.get(2)?,
+                        source_sha256: r.get(3)?,
+                        parent_doc_rev_id: r.get(4)?,
+                        created_at: r.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| UtError::Storage(e.to_string()))
+    }
+
+    pub fn doc_rev_exists(&self, doc_rev_id: &str) -> UtResult<bool> {
+        Ok(self.get_doc_revision(doc_rev_id)?.is_some())
+    }
+
+    pub fn revert_to_revision(&mut self, seg_id: &str, target_seg_rev_id: &str) -> UtResult<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "UPDATE segment_revisions SET is_active = 0 WHERE seg_id = ?1",
+            params![seg_id],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+        let changed = tx
+            .execute(
+                "UPDATE segment_revisions SET is_active = 1 WHERE seg_id = ?1 AND seg_rev_id = ?2",
+                params![seg_id, target_seg_rev_id],
+            )
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        if changed == 0 {
+            return Err(UtError::Storage(format!(
+                "Segment revision '{target_seg_rev_id}' not found for '{seg_id}'"
+            )));
+        }
+        tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn tm_stats(&self, project_id: &str) -> UtResult<(usize, usize, usize)> {
+        let entries = self.list_project_tm(project_id)?;
+        let human = entries
+            .iter()
+            .filter(|e| e.approval_provenance == "HumanApproved")
+            .count();
+        let imported = entries
+            .iter()
+            .filter(|e| e.approval_provenance == "ImportedExternal")
+            .count();
+        Ok((entries.len(), human, imported))
+    }
+
+    pub fn latest_doc_revision_for_source(
+        &self,
+        project_id: &str,
+        source_path: &str,
+    ) -> UtResult<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT doc_rev_id FROM doc_revisions WHERE project_id = ?1 AND source_path = ?2 ORDER BY created_at DESC LIMIT 1",
+                params![project_id, source_path],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| UtError::Storage(e.to_string()))
+    }
+
+    pub fn list_doc_revisions(&self, limit: usize) -> UtResult<Vec<(String, String, String, i64)>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT doc_rev_id, project_id, source_path, created_at FROM doc_revisions ORDER BY created_at DESC LIMIT ?1",
+            )
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![limit as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| UtError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn suppress_qa_warning(&mut self, project_id: &str, warning: &Warning, reason: &str) -> UtResult<()> {
+        let key = sha256_str(&format!("{:?}|{}", warning.code, warning.message)).0;
+        let now = unix_now();
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO qa_suppressions (project_id, suppression_key, reason, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![project_id, key, reason, now],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
+        Ok(())
+    }
+}
+
+fn xml_esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn extract_tmx_lang(tuv: &str) -> Option<String> {
+    let open_end = tuv.find('>')?;
+    let open = &tuv[..open_end];
+    for attr in ["xml:lang=\"", "lang=\""] {
+        if let Some(pos) = open.find(attr) {
+            let start = pos + attr.len();
+            if let Some(end) = open[start..].find('"') {
+                return Some(open[start..start + end].to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_tmx_seg_plain(tuv: &str) -> Option<String> {
+    let s = tuv.find("<seg>")? + 5;
+    let e = tuv[s..].find("</seg>")? + s;
+    let raw = &tuv[s..e];
+    // Strip vendor inline tag soup (<bpt>/<ept>/<ph>/<it>) to clean plain text
+    let mut plain = String::with_capacity(raw.len());
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => plain.push(ch),
+            _ => {}
+        }
+    }
+    Some(
+        plain
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+            .trim()
+            .to_string(),
+    )
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ut_core::{ContainerRole, Locator};
+
+    fn sample_seg(text: &str) -> Segment {
+        let ir = SegmentIr::plain(text);
+        let h = ir.normalized_hash();
+        Segment {
+            id: "s1".into(),
+            locator: Locator {
+                part_path: "word/document.xml".into(),
+                display: "p0".into(),
+                ..Default::default()
+            },
+            container_role: ContainerRole::DocumentBody,
+            source_plain: text.into(),
+            source_norm_hash: h.clone(),
+            prev_seg_hash: None,
+            next_seg_hash: None,
+            ice_double_hash: h,
+            ir,
+            layout_box: None,
+        }
+    }
+
+    #[test]
+    fn tm_write_gate_rejects_unapproved_mt_and_isolates_projects() {
+        let mut store = UtStore::open_in_memory().expect("db");
+        let style = StyleProfile::default_for("de");
+        store.ensure_project("proj-a", "Alpha", "en", "de", &style).expect("pA");
+        store.ensure_project("proj-b", "Beta", "en", "de", &style).expect("pB");
+
+        let seg = sample_seg("Secret CANARY_9F3A clause.");
+        let tgt = SegmentIr::plain("Geheime CANARY_9F3A Klausel.");
+
+        // Unapproved MT MUST be refused by TM write gate
+        let err = store.commit_tm_entry("proj-a", &seg, &tgt, &style.hash().0, SegmentProvenance::FreshMt);
+        assert!(err.is_err());
+
+        // HumanApproved succeeds in proj-a and NEVER leaks to proj-b
+        store
+            .commit_tm_entry("proj-a", &seg, &tgt, &style.hash().0, SegmentProvenance::HumanApproved)
+            .expect("commit");
+        assert_eq!(store.list_project_tm("proj-a").expect("listA").len(), 1);
+        assert_eq!(store.list_project_tm("proj-b").expect("listB").len(), 0);
+
+        // Purge completely removes proj-a data
+        store.purge_project("proj-a").expect("purge");
+        assert_eq!(store.list_project_tm("proj-a").expect("listA after").len(), 0);
+    }
+
+    #[test]
+    fn tmx_14b_export_and_import_tags_external_provenance() {
+        let mut store = UtStore::open_in_memory().expect("db");
+        let style = StyleProfile::default_for("de");
+        store.ensure_project("src-proj", "Src", "en", "de", &style).expect("p1");
+        store.ensure_project("dst-proj", "Dst", "en", "de", &style).expect("p2");
+
+        let seg = sample_seg("Private offline workspace ready.");
+        let tgt = SegmentIr::plain("Privater Offline-Arbeitsbereich bereit.");
+        store
+            .commit_tm_entry("src-proj", &seg, &tgt, &style.hash().0, SegmentProvenance::HumanApproved)
+            .expect("commit");
+
+        let tmx = store.export_tmx_14b("src-proj", "en", "de").expect("export");
+        assert!(tmx.contains("<tmx version=\"1.4\">"));
+        let n = store
+            .import_tmx_14b("dst-proj", &tmx, "en", "de", &style.hash().0)
+            .expect("import");
+        assert_eq!(n, 1);
+
+        let dst_entries = store.list_project_tm("dst-proj").expect("list");
+        assert_eq!(dst_entries.len(), 1);
+        assert_eq!(dst_entries[0].approval_provenance, "ImportedExternal");
+        assert_eq!(dst_entries[0].target_plain, "Privater Offline-Arbeitsbereich bereit.");
+    }
+}

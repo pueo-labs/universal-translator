@@ -1,0 +1,172 @@
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use serde_json::Value;
+use ut_core::JobId;
+
+fn translator_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_translator"))
+}
+
+fn run_cli_json(args: &[&str]) -> Value {
+    let out = Command::new(translator_bin())
+        .args(args)
+        .output()
+        .expect("run translator cli");
+    assert!(
+        out.status.success(),
+        "cli {:?} failed:\nstdout={}\nstderr={}",
+        args,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).expect("parse cli json")
+}
+
+#[test]
+fn first_contact_stateful_cli_session_survives_restart_abstain_recover_and_exports_cldf_elan() {
+    let dir = std::env::temp_dir().join(format!("ut-fc-cli-{}", JobId::new()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let sess = dir.join("session.json");
+    let sess_str = sess.to_string_lossy().to_string();
+
+    // 1. Init portable local session bundle (2 actions x 2 objects for crisp minimal-turn proof)
+    run_cli_json(&[
+        "first-contact",
+        "init",
+        &sess_str,
+        "--actions",
+        "give,take",
+        "--objects",
+        "water,stone",
+        "--partner",
+        "field-partner",
+        "--json",
+    ]);
+
+    // 2. Before sufficient contrast, interpret MUST abstain honestly (zero false confidence!)
+    let pre = run_cli_json(&[
+        "first-contact",
+        "interpret",
+        &sess_str,
+        "--signal",
+        "KA LU",
+        "--json",
+    ]);
+    assert_eq!(pre["outcome"], "abstain");
+
+    // 3. Propose next highest-EIG experiment
+    let prop = run_cli_json(&["first-contact", "propose", &sess_str, "--json"]);
+    assert!(prop["expected_information_gain"].as_f64().unwrap_or(0.0) > 0.0);
+
+    // 4. Observe grounded examples (true grammar: Action-Object: give=KA, take=MO, water=LU, stone=RI)
+    //    Event 1: KA LU -> give:water (with audio range so ELAN export has real TIME_SLOTs!)
+    run_cli_json(&[
+        "first-contact",
+        "observe",
+        &sess_str,
+        "--signal",
+        "KA LU",
+        "--action",
+        "give",
+        "--object",
+        "water",
+        "--audio-range",
+        "1000:1800",
+        "--json",
+    ]);
+    //    Event 2: KA RI -> give:stone (disambiguates give=KA, water=LU, stone=RI, and order=Action-Object!)
+    run_cli_json(&[
+        "first-contact",
+        "observe",
+        &sess_str,
+        "--signal",
+        "KA RI",
+        "--action",
+        "give",
+        "--object",
+        "stone",
+        "--audio-range",
+        "2400:3200",
+        "--json",
+    ]);
+    //    Event 3: MO LU -> take:water (completes vocabulary: take=MO!)
+    run_cli_json(&[
+        "first-contact",
+        "observe",
+        &sess_str,
+        "--signal",
+        "MO LU",
+        "--action",
+        "take",
+        "--object",
+        "water",
+        "--audio-range",
+        "4000:4800",
+        "--json",
+    ]);
+
+    // 5. Held-out unseen compositional transfer (MO RI was NEVER observed!) across process restart!
+    let held_in = run_cli_json(&[
+        "first-contact",
+        "interpret",
+        &sess_str,
+        "--signal",
+        "MO RI",
+        "--json",
+    ]);
+    assert_eq!(held_in["outcome"], "confident");
+    assert_eq!(held_in["prediction"], "take:stone");
+
+    let held_out = run_cli_json(&[
+        "first-contact",
+        "compose",
+        &sess_str,
+        "--action",
+        "take",
+        "--object",
+        "stone",
+        "--json",
+    ]);
+    assert_eq!(held_out["outcome"], "confident");
+    assert_eq!(held_out["prediction"], "MO RI");
+
+    // 6. Export CLDF package and ELAN 3.0 XML (.eaf)
+    let cldf_dir = dir.join("cldf");
+    let elan_file = dir.join("session.eaf");
+    let st1 = Command::new(translator_bin())
+        .args([
+            "first-contact",
+            "export",
+            &sess_str,
+            "--format",
+            "cldf",
+            "--out",
+            &cldf_dir.to_string_lossy(),
+        ])
+        .status()
+        .expect("cldf");
+    assert!(st1.success());
+    assert!(cldf_dir.join("examples.csv").exists());
+    assert!(cldf_dir.join("cldf-metadata.json").exists());
+
+    let st2 = Command::new(translator_bin())
+        .args([
+            "first-contact",
+            "export",
+            &sess_str,
+            "--format",
+            "elan",
+            "--out",
+            &elan_file.to_string_lossy(),
+        ])
+        .status()
+        .expect("elan");
+    assert!(st2.success());
+    let eaf = fs::read_to_string(&elan_file).expect("read eaf");
+    assert!(eaf.contains("TIME_SLOT_ID=\"ts1\" TIME_VALUE=\"1000\""));
+    assert!(eaf.contains("KA LU"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

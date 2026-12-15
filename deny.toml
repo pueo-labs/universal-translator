@@ -1,0 +1,47 @@
+[graph]
+all-features = false
+
+[advisories]
+version = 2
+yanked = "warn"
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "CC0-1.0",
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+
+# Compile-time offline & minimal-dependency firewall:
+# No HTTP/TLS clients, no async runtime bloat, no OpenSSL/WebView wrappers in the core workspace.
+deny = [
+    { name = "reqwest", reason = "Offline-by-construction: core workspace must not depend on HTTP clients" },
+    { name = "hyper", reason = "Offline-by-construction: no HTTP stack in core workspace" },
+    { name = "ureq", reason = "Offline-by-construction: network fetch belongs only in opt-in fetch feature" },
+    { name = "curl", reason = "No libcurl C dependency in core workspace" },
+    { name = "openssl", reason = "No OpenSSL C dependency in core workspace" },
+    { name = "openssl-sys", reason = "No OpenSSL C dependency in core workspace" },
+    { name = "native-tls", reason = "No TLS stack in core translation workspace" },
+    { name = "rustls", reason = "No TLS stack in core translation workspace" },
+    { name = "tokio", reason = "Minimal-dependency core stays synchronous with std::thread + channels" },
+    { name = "tauri", reason = "No web wrappers" },
+    { name = "wry", reason = "No WebView wrappers" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

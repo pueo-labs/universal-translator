@@ -1,0 +1,2094 @@
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+use ut_audio::{
+    AsrBackend, EnergySpectralVad, FakeAsrBackend, SubtitleFormat, WhisperCppCliBackend,
+    decode_audio_file, emit_bilingual_subtitles, emit_srt, emit_webvtt, merge_cues_to_turns,
+    parse_srt, parse_webvtt, resegment_utterances_to_cues, transcribe_pcm_with_guardrails,
+};
+pub use ut_audio::SubtitleMode;
+use ut_core::prompt::ContextPair;
+use ut_core::{
+    CancelToken, CollisionPolicy, Coverage, DetectedLanguage, Glossary, InspectReport, JobId,
+    ModelExecutionInfo, PromptConfig, PromptMode, QaConfig, SCHEMA_VERSION, Segment, SegmentIr,
+    Severity, StyleProfile, TermMatchOutcome, TranslationReceipt, TranslationRequest, UtError,
+    UtResult, Warning, WarningCode, detect_language, sha256_bytes, sha256_file,
+};
+use ut_formats::{
+    export_xliff_22, import_xliff_22, translate_android_strings_xml, translate_fluent_ftl,
+    translate_html_surgical, translate_markdown_surgical, translate_po, translate_xcstrings,
+};
+use ut_model_ipc::{WorkerConfig, WorkerSupervisor};
+use ut_ooxml::{OoxmlPolicy, SegmentTranslator, extract_segments_stream, inspect_stream, translate_stream};
+use ut_registry::ModelRegistry;
+use ut_store::{
+    SegmentProvenance, StagedOutput, StoredSegment, StoredSegmentRevision, TmEntry, UtStore,
+    commit_staged_file, derive_output_path,
+};
+
+#[derive(Debug, Clone)]
+pub struct TranslateJobOptions {
+    pub input_path: PathBuf,
+    pub output_path: Option<PathBuf>,
+    pub source_lang: String,
+    pub target_lang: String,
+    pub backend_spec: String,
+    pub asr_spec: String,
+    pub worker_exe: PathBuf,
+    pub project_id: String,
+    pub db_path: Option<PathBuf>,
+    pub glossary: Option<Glossary>,
+    pub style: StyleProfile,
+    pub collision: CollisionPolicy,
+    pub allow_ffmpeg: bool,
+    pub bilingual_subtitles: bool,
+    pub subtitle_mode: SubtitleMode,
+    pub write_receipt_file: bool,
+    pub ooxml_policy: OoxmlPolicy,
+    /// Optional prior SQLite `doc_rev_id` to run live 4-tier incremental alignment against (`--revise-from`).
+    pub revise_from_doc_rev_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BatchJobOptions {
+    pub input_dir: PathBuf,
+    pub output_dir: PathBuf,
+    pub recursive: bool,
+    pub extensions: Vec<String>,
+    pub source_lang: String,
+    pub target_lang: String,
+    pub backend_spec: String,
+    pub asr_spec: String,
+    pub worker_exe: PathBuf,
+    pub project_id: String,
+    pub db_path: Option<PathBuf>,
+    pub glossary: Option<Glossary>,
+    pub style: StyleProfile,
+    pub collision: CollisionPolicy,
+    pub allow_ffmpeg: bool,
+    pub write_receipt_files: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchFileOutcome {
+    pub source_path: String,
+    pub status: String,
+    pub output_path: Option<String>,
+    pub job_id: Option<String>,
+    pub warnings_count: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchReport {
+    pub schema_version: u32,
+    pub input_dir: String,
+    pub output_dir: String,
+    pub total_files: usize,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub elapsed_ms: u64,
+    pub files: Vec<BatchFileOutcome>,
+}
+
+impl TranslateJobOptions {
+    pub fn default_worker_exe() -> PathBuf {
+        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("translator"))
+    }
+}
+
+/// Review row shared by CLI (`translator review list`) and native Desktop Review tab.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewRow {
+    pub db_seg_id: String,
+    pub seg_id: String,
+    pub seq_index: i64,
+    pub locator_display: String,
+    pub source_plain: String,
+    pub source_wire: String,
+    pub target_plain: String,
+    pub target_wire: String,
+    pub provenance: SegmentProvenance,
+    pub active_rev_id: Option<String>,
+    pub base_rev_id: Option<String>,
+    pub stale_reasons: Vec<String>,
+}
+
+/// Detect dominant source language of a file locally with zero network or model calls.
+pub fn detect_file_language(path: &Path) -> UtResult<DetectedLanguage> {
+    if !path.exists() {
+        return Err(UtError::UnsupportedInput {
+            code: "FILE_NOT_FOUND".into(),
+            message: format!("Input file does not exist: {}", path.display()),
+        });
+    }
+    let ext = ext_lower(path);
+    let sample = match ext.as_str() {
+        "docx" | "pptx" | "xlsx" => {
+            let (_, segs, _) = extract_segments_stream(File::open(path)?, &OoxmlPolicy::default())?;
+            let mut s = String::new();
+            for seg in segs {
+                s.push_str(&seg.source_plain);
+                s.push('\n');
+                if s.len() >= 4096 {
+                    break;
+                }
+            }
+            s
+        }
+        "json" if path.to_string_lossy().ends_with(".ut-transcript.json") => {
+            let raw = fs::read_to_string(path)?;
+            let tr: ut_audio::Transcript = serde_json::from_str(&raw)?;
+            tr.units
+                .into_iter()
+                .map(|u| u.text)
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+        _ => {
+            let raw = fs::read_to_string(path).unwrap_or_default();
+            raw.chars().take(4096).collect()
+        }
+    };
+    Ok(detect_language(&sample))
+}
+
+pub fn default_db_path() -> PathBuf {
+    if let Ok(p) = std::env::var("UT_DB_PATH") {
+        return PathBuf::from(p);
+    }
+    if let Some(base) = std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("XDG_DATA_HOME"))
+        .map(PathBuf::from)
+    {
+        return base.join("UniversalTranslator").join("jobs.utdb");
+    }
+    PathBuf::from(".ut-jobs.utdb")
+}
+
+/// Inspect any supported file without starting a model worker or touching the network.
+pub fn inspect_file(path: &Path, policy: &OoxmlPolicy) -> UtResult<InspectReport> {
+    if !path.exists() {
+        return Err(UtError::UnsupportedInput {
+            code: "FILE_NOT_FOUND".into(),
+            message: format!("Input file does not exist: {}", path.display()),
+        });
+    }
+    let ext = ext_lower(path);
+    match ext.as_str() {
+        "docx" | "pptx" | "xlsx" | "doc" | "ppt" | "xls" => {
+            let f = File::open(path)?;
+            let (_, rep) = inspect_stream(f, &path.display().to_string(), policy)?;
+            Ok(rep)
+        }
+        "md" | "markdown" | "html" | "htm" | "txt" | "srt" | "vtt" | "po" | "xcstrings" | "xml"
+        | "ftl" => {
+            let bytes = fs::read(path)?;
+            let sha = sha256_bytes(&bytes);
+            let text = String::from_utf8_lossy(&bytes);
+            let segments = text.lines().filter(|l| !l.trim().is_empty()).count();
+            Ok(InspectReport {
+                schema_version: SCHEMA_VERSION,
+                source_path: path.display().to_string(),
+                source_sha256: sha,
+                format: ext,
+                supported: true,
+                translatable_segments: segments,
+                parts_inspected: 1,
+                skipped_parts: vec![],
+                blockers: vec![],
+                warnings: vec![],
+            })
+        }
+        "json" if path.to_string_lossy().ends_with(".ut-transcript.json") => {
+            let bytes = fs::read(path)?;
+            let sha = sha256_bytes(&bytes);
+            let tr: ut_audio::Transcript = serde_json::from_slice(&bytes)?;
+            let speech = tr
+                .units
+                .iter()
+                .filter(|u| u.kind == ut_audio::asr::TranscriptUnitKind::Speech)
+                .count();
+            Ok(InspectReport {
+                schema_version: SCHEMA_VERSION,
+                source_path: path.display().to_string(),
+                source_sha256: sha,
+                format: "ut-transcript".into(),
+                supported: true,
+                translatable_segments: speech,
+                parts_inspected: 1,
+                skipped_parts: vec![],
+                blockers: vec![],
+                warnings: tr.warnings,
+            })
+        }
+        "wav" | "flac" | "mp3" | "ogg" | "m4a" | "mp4" | "mkv" | "webm" => {
+            let sha = sha256_file(path)?;
+            Ok(InspectReport {
+                schema_version: SCHEMA_VERSION,
+                source_path: path.display().to_string(),
+                source_sha256: sha,
+                format: ext,
+                supported: true,
+                translatable_segments: 0,
+                parts_inspected: 1,
+                skipped_parts: vec![],
+                blockers: vec![],
+                warnings: vec![],
+            })
+        }
+        "pdf" => {
+            let sha = sha256_file(path)?;
+            Ok(InspectReport {
+                schema_version: SCHEMA_VERSION,
+                source_path: path.display().to_string(),
+                source_sha256: sha,
+                format: "pdf".into(),
+                supported: false,
+                translatable_segments: 0,
+                parts_inspected: 0,
+                skipped_parts: vec![path.display().to_string()],
+                blockers: vec![Warning {
+                    code: WarningCode::PdfFidelityTier,
+                    severity: Severity::Blocking,
+                    locator: None,
+                    message: "PDF is a separate reading/OCR fidelity tier (not an editable OOXML round-trip format)".into(),
+                    detail: None,
+                }],
+                warnings: vec![],
+            })
+        }
+        other => Err(UtError::UnsupportedInput {
+            code: "UNSUPPORTED_FORMAT".into(),
+            message: format!("Unsupported file extension '.{other}'"),
+        }),
+    }
+}
+
+/// Bridge from `WorkerSupervisor` (isolated out-of-process worker) + SQLite checkpointing
+/// + live project TM / ICE auto-reuse & Fuzzy Match Repair to `ut_ooxml::SegmentTranslator`.
+struct WorkerSegmentBridge<'a> {
+    supervisor: &'a mut WorkerSupervisor,
+    store: Option<&'a mut UtStore>,
+    doc_rev_id: Option<String>,
+    canonical_segments: HashMap<String, Segment>,
+    revision_plans: HashMap<String, (ut_review::AlignedSegmentPlan, Option<String>)>,
+    project_tm: Vec<TmEntry>,
+    style_hash: String,
+    job_id: JobId,
+    glossary: Option<&'a Glossary>,
+    style: StyleProfile,
+    prompt_cfg: PromptConfig,
+    cancel: CancelToken,
+    past_context: Vec<ContextPair>,
+    reused_ice: usize,
+    reused_tm: usize,
+    reused_checkpoint: usize,
+    worker_calls: usize,
+}
+
+impl<'a> WorkerSegmentBridge<'a> {
+    fn push_past_context(&mut self, source: String, target: String) {
+        // Keep Past-K (K=3) sliding document context window (Hu et al., EMNLP 2025)
+        self.past_context.push(ContextPair { source, target });
+        if self.past_context.len() > 3 {
+            self.past_context.remove(0);
+        }
+    }
+
+    fn glossary_forbids_target(
+        &self,
+        source_plain: &str,
+        target_plain: &str,
+        source_lang: &str,
+        target_lang: &str,
+    ) -> bool {
+        let Some(gloss) = self.glossary else {
+            return false;
+        };
+        let hits = gloss.match_source(source_plain, source_lang, target_lang);
+        for h in hits {
+            if matches!(
+                gloss.verify_target_concept(&h.concept_id, target_plain, target_lang),
+                TermMatchOutcome::ForbiddenTermHit(_)
+            ) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn lookup_tm_auto_reuse(
+        &self,
+        canon: &Segment,
+        source_lang: &str,
+        target_lang: &str,
+    ) -> Option<(String, bool)> {
+        let role_str = format!("{:?}", canon.container_role);
+        let word_count = canon.source_plain.split_whitespace().count();
+
+        // Pass 1: Strict Double-Context ICE from HumanApproved project TM only!
+        for entry in &self.project_tm {
+            if entry.approval_provenance != "HumanApproved"
+                || entry.style_profile_hash != self.style_hash
+                || entry.source_norm_hash != canon.source_norm_hash.0
+            {
+                continue;
+            }
+            let prev_match = entry.prev_seg_hash.as_deref()
+                == canon.prev_seg_hash.as_ref().map(|h| h.as_str());
+            let next_match = entry.next_seg_hash.as_deref()
+                == canon.next_seg_hash.as_ref().map(|h| h.as_str());
+            if prev_match && next_match {
+                let wire = entry.target_ir.to_wire_string();
+                if canon.ir.parse_wire_output(&wire).is_ok()
+                    && !self.glossary_forbids_target(
+                        &canon.source_plain,
+                        &entry.target_plain,
+                        source_lang,
+                        target_lang,
+                    )
+                {
+                    return Some((wire, true));
+                }
+            }
+        }
+
+        // Pass 2: 100% Exact TM match (HumanApproved + same container role + >= 3 words)
+        if word_count >= 3 {
+            for entry in &self.project_tm {
+                if entry.approval_provenance != "HumanApproved"
+                    || entry.style_profile_hash != self.style_hash
+                    || entry.source_norm_hash != canon.source_norm_hash.0
+                    || entry.container_role != role_str
+                {
+                    continue;
+                }
+                let wire = entry.target_ir.to_wire_string();
+                if canon.ir.parse_wire_output(&wire).is_ok()
+                    && !self.glossary_forbids_target(
+                        &canon.source_plain,
+                        &entry.target_plain,
+                        source_lang,
+                        target_lang,
+                    )
+                {
+                    return Some((wire, false));
+                }
+            }
+        }
+        None
+    }
+
+    fn lookup_tm_fuzzy_examples(&self, source_plain: &str) -> (Vec<ContextPair>, bool) {
+        if self.project_tm.is_empty() {
+            return (Vec::new(), false);
+        }
+        let mut scored: Vec<(u16, &TmEntry)> = self
+            .project_tm
+            .iter()
+            .filter_map(|e| {
+                let s = ut_review::fuzzy_score_with_penalties(&e.source_plain, source_plain);
+                if s >= 4500 {
+                    Some((s, e))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+        let top_is_repair = scored.first().is_some_and(|(s, _)| *s >= 7000);
+        let examples = scored
+            .into_iter()
+            .take(2)
+            .map(|(_, e)| ContextPair {
+                source: e.source_plain.clone(),
+                target: e.target_ir.to_wire_string(),
+            })
+            .collect();
+        (examples, top_is_repair)
+    }
+
+    fn checkpoint_segment(
+        &mut self,
+        segment: &Segment,
+        target_wire: &str,
+        provenance: SegmentProvenance,
+        glossary_deps: &[(String, String)],
+    ) {
+        let (Some(store), Some(rev_id)) = (self.store.as_deref_mut(), self.doc_rev_id.as_deref())
+        else {
+            return;
+        };
+        let db_seg_id = format!("{rev_id}::{}", segment.id);
+        let target_ir = segment
+            .ir
+            .parse_wire_output(target_wire)
+            .unwrap_or_else(|_| SegmentIr::plain(target_wire));
+        let seg_rev_id = format!("sr:{}", JobId::new());
+        let _ = store.save_segment_revision(
+            &seg_rev_id,
+            &db_seg_id,
+            &target_ir,
+            provenance,
+            None,
+            &self.style_hash,
+            &[],
+            glossary_deps,
+        );
+    }
+
+    fn translate_plain_str(
+        &mut self,
+        seg_id: &str,
+        text: &str,
+        source_lang: &str,
+        target_lang: &str,
+    ) -> UtResult<String> {
+        let matched = self
+            .glossary
+            .map(|g| g.match_source(text, source_lang, target_lang))
+            .unwrap_or_default();
+        let (fuzzy_examples, is_repair) = self.lookup_tm_fuzzy_examples(text);
+        let mut cfg = self.prompt_cfg.clone();
+        if is_repair {
+            cfg.mode = PromptMode::FuzzyMatchRepair;
+        }
+        let req = TranslationRequest {
+            job_id: self.job_id.clone(),
+            segment_id: seg_id.to_string(),
+            source_lang: source_lang.to_string(),
+            target_lang: target_lang.to_string(),
+            source_wire: text.to_string(),
+            matched_terms: matched,
+            style: self.style.clone(),
+            past_context: self.past_context.clone(),
+            fuzzy_examples,
+            retry_feedback: None,
+        };
+        self.worker_calls += 1;
+        let (out, _, _) = self.supervisor.translate(req, cfg, &self.cancel)?;
+        self.push_past_context(text.to_string(), out.clone());
+        Ok(out)
+    }
+}
+
+impl SegmentTranslator for WorkerSegmentBridge<'_> {
+    fn translate_segment(
+        &mut self,
+        segment: &Segment,
+        source_lang: &str,
+        target_lang: &str,
+        retry_feedback: Option<&str>,
+    ) -> UtResult<String> {
+        let canon = self
+            .canonical_segments
+            .get(&segment.id)
+            .cloned()
+            .unwrap_or_else(|| segment.clone());
+
+        // 1. SQLite segment-level checkpoint recovery (on resumed jobs)
+        if retry_feedback.is_none() {
+            if let (Some(store), Some(rev_id)) =
+                (self.store.as_deref(), self.doc_rev_id.as_deref())
+            {
+                let db_seg_id = format!("{rev_id}::{}", segment.id);
+                if let Ok(Some(existing)) = store.load_active_revision(&db_seg_id) {
+                    let wire = existing.target_ir.to_wire_string();
+                    self.reused_checkpoint += 1;
+                    self.push_past_context(segment.source_plain.clone(), existing.target_plain);
+                    return Ok(wire);
+                }
+            }
+        }
+
+        let matched = self
+            .glossary
+            .map(|g| g.match_source(&segment.source_plain, source_lang, target_lang))
+            .unwrap_or_default();
+        let glossary_deps: Vec<(String, String)> = match self.glossary {
+            Some(g) => matched
+                .iter()
+                .filter_map(|m| {
+                    g.concepts
+                        .iter()
+                        .find(|c| c.concept_id == m.concept_id)
+                        .map(|c| (c.concept_id.clone(), c.revision_hash().0))
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+
+        // 2. Live 4-Tier Revision Alignment (`--revise-from <doc_rev_id>`)
+        let mut aligned_fuzzy_override: Option<Vec<ContextPair>> = None;
+        if retry_feedback.is_none() {
+            if let Some((plan, old_src_opt)) = self.revision_plans.get(&segment.id).cloned() {
+                if !plan.reopened {
+                    if let Some(carried) = &plan.carried_target {
+                        let wire = carried.to_wire_string();
+                        if segment.ir.parse_wire_output(&wire).is_ok() {
+                            self.reused_ice += 1;
+                            self.checkpoint_segment(
+                                segment,
+                                &wire,
+                                SegmentProvenance::LockedIce,
+                                &glossary_deps,
+                            );
+                            self.push_past_context(segment.source_plain.clone(), wire.clone());
+                            return Ok(wire);
+                        }
+                    }
+                } else if let (Some(carried), Some(old_src)) = (&plan.carried_target, old_src_opt) {
+                    if matches!(
+                        plan.tier,
+                        ut_review::AlignmentTier::AnchoredEdit
+                            | ut_review::AlignmentTier::FuzzyRepairCandidate
+                    ) {
+                        aligned_fuzzy_override = Some(vec![ContextPair {
+                            source: old_src,
+                            target: carried.to_wire_string(),
+                        }]);
+                    }
+                }
+            }
+        }
+
+        // 3. Live Project TM / Double-Context ICE auto-reuse (zero worker cost!)
+        if retry_feedback.is_none() && aligned_fuzzy_override.is_none() {
+            if let Some((reused_wire, is_ice)) =
+                self.lookup_tm_auto_reuse(&canon, source_lang, target_lang)
+            {
+                if is_ice {
+                    self.reused_ice += 1;
+                } else {
+                    self.reused_tm += 1;
+                }
+                self.checkpoint_segment(
+                    segment,
+                    &reused_wire,
+                    SegmentProvenance::LockedIce,
+                    &glossary_deps,
+                );
+                self.push_past_context(segment.source_plain.clone(), reused_wire.clone());
+                return Ok(reused_wire);
+            }
+        }
+
+        // 4. Fuzzy Match Repair (70-99%) or Few-Shot RAT (45-69%) from revision alignment or Project TM
+        let (fuzzy_examples, is_repair) = match aligned_fuzzy_override {
+            Some(ex) => (ex, true),
+            None => self.lookup_tm_fuzzy_examples(&segment.source_plain),
+        };
+        let mut effective_cfg = self.prompt_cfg.clone();
+        let provenance = if is_repair {
+            effective_cfg.mode = PromptMode::FuzzyMatchRepair;
+            SegmentProvenance::FuzzyRepaired
+        } else {
+            SegmentProvenance::FreshMt
+        };
+
+        let req = TranslationRequest {
+            job_id: self.job_id.clone(),
+            segment_id: segment.id.clone(),
+            source_lang: source_lang.to_string(),
+            target_lang: target_lang.to_string(),
+            source_wire: segment.ir.to_wire_string(),
+            matched_terms: matched,
+            style: self.style.clone(),
+            past_context: self.past_context.clone(),
+            fuzzy_examples,
+            retry_feedback: retry_feedback.map(ToString::to_string),
+        };
+        self.worker_calls += 1;
+        let (out, _, _) = self
+            .supervisor
+            .translate(req, effective_cfg, &self.cancel)?;
+
+        // 4. Immediately checkpoint completed segment to SQLite WAL
+        self.checkpoint_segment(segment, &out, provenance, &glossary_deps);
+
+        if retry_feedback.is_none() {
+            self.push_past_context(segment.source_plain.clone(), out.clone());
+        }
+        Ok(out)
+    }
+}
+
+/// Zero-LLM segment translator backed strictly by stored SQLite revisions (for clean reviewed re-export).
+struct StoredRevisionTranslator {
+    targets: HashMap<String, String>,
+}
+
+impl SegmentTranslator for StoredRevisionTranslator {
+    fn translate_segment(
+        &mut self,
+        segment: &Segment,
+        _source_lang: &str,
+        _target_lang: &str,
+        _retry_feedback: Option<&str>,
+    ) -> UtResult<String> {
+        Ok(self
+            .targets
+            .get(&segment.id)
+            .cloned()
+            .unwrap_or_else(|| segment.ir.to_wire_string()))
+    }
+}
+
+/// Resolve pack:<id> via SHA-256 verified CAS registry or pass explicit backend spec directly.
+fn resolve_worker_config(worker_exe: &Path, backend_spec: &str) -> UtResult<WorkerConfig> {
+    if let Some(pack_id) = backend_spec.strip_prefix("pack:") {
+        let reg = ModelRegistry::open(ModelRegistry::default_root())?;
+        let (weights_path, sha) = reg.resolve_verified_weights(pack_id)?;
+        return Ok(WorkerConfig {
+            worker_exe: worker_exe.to_path_buf(),
+            backend_spec: format!("llama-cli:{}", weights_path.display()),
+            extra_args: vec![],
+            expected_model_sha256: Some(sha.0),
+        });
+    }
+    Ok(WorkerConfig {
+        worker_exe: worker_exe.to_path_buf(),
+        backend_spec: backend_spec.to_string(),
+        extra_args: vec![],
+        expected_model_sha256: None,
+    })
+}
+
+/// Quick text translation through the exact same isolated worker + deterministic QA pipeline.
+#[allow(clippy::too_many_arguments)]
+pub fn translate_text(
+    text: &str,
+    source_lang: &str,
+    target_lang: &str,
+    backend_spec: &str,
+    worker_exe: &Path,
+    glossary: Option<&Glossary>,
+    style: &StyleProfile,
+    cancel: &CancelToken,
+) -> UtResult<(String, Vec<Warning>, ModelExecutionInfo)> {
+    let job_id = JobId::new();
+    let cfg = resolve_worker_config(worker_exe, backend_spec)?;
+    let mut sup = WorkerSupervisor::spawn(&cfg)?;
+    let model_info = sup.model_info.clone();
+
+    let mut extra_warnings = Vec::new();
+    let effective_src_owned;
+    let effective_src = if source_lang.eq_ignore_ascii_case("auto") {
+        let det = detect_language(text);
+        if det.low_confidence {
+            extra_warnings.push(Warning {
+                code: WarningCode::LowConfidenceLanguageDetection,
+                severity: Severity::Warning,
+                locator: None,
+                message: format!(
+                    "Auto-detected source language '{}' ({}, confidence {:.0}%) with low confidence; pass --from explicitly if incorrect",
+                    det.lang,
+                    det.script,
+                    det.confidence * 100.0
+                ),
+                detail: None,
+            });
+        }
+        effective_src_owned = det.lang;
+        effective_src_owned.as_str()
+    } else {
+        source_lang
+    };
+
+    let matched = glossary
+        .map(|g| g.match_source(text, effective_src, target_lang))
+        .unwrap_or_default();
+    let req = TranslationRequest {
+        job_id,
+        segment_id: "text:0".into(),
+        source_lang: effective_src.to_string(),
+        target_lang: target_lang.to_string(),
+        source_wire: text.to_string(),
+        matched_terms: matched,
+        style: style.clone(),
+        past_context: vec![],
+        fuzzy_examples: vec![],
+        retry_feedback: None,
+    };
+    let (out, _, _) = sup.translate(req, PromptConfig::default(), cancel)?;
+    let _ = sup.flush_state();
+    sup.shutdown();
+
+    let src_ir = SegmentIr::plain(text);
+    let tgt_ir = SegmentIr::plain(out.clone());
+    let mut qa = ut_core::check_segment_qa(
+        &src_ir,
+        &tgt_ir,
+        glossary,
+        None,
+        &QaConfig::new(effective_src, target_lang),
+    );
+    extra_warnings.append(&mut qa.warnings);
+    Ok((out, extra_warnings, model_info))
+}
+
+/// Unified end-to-end file translation engine shared by CLI, Desktop, and FFI.
+pub fn translate_file(
+    opts: &TranslateJobOptions,
+    cancel: &CancelToken,
+) -> UtResult<TranslationReceipt> {
+    translate_file_internal(opts, None, cancel)
+}
+
+/// Resume an interrupted/failed job from its SQLite segment checkpoints without re-translating finished segments!
+pub fn resume_job(
+    job_id_str: &str,
+    db_path: &Path,
+    worker_exe: &Path,
+    backend_override: Option<&str>,
+    glossary: Option<Glossary>,
+    collision: CollisionPolicy,
+    cancel: &CancelToken,
+) -> UtResult<TranslationReceipt> {
+    let store = UtStore::open(db_path)?;
+    let job = store
+        .get_job(job_id_str)?
+        .ok_or_else(|| UtError::Usage(format!("Job '{job_id_str}' not found")))?;
+    let project = store.get_project(&job.project_id)?;
+    let style = project
+        .map(|p| p.style_profile)
+        .unwrap_or_else(|| StyleProfile::default_for(&job.target_lang));
+    let effective_glossary = glossary.or_else(|| store.load_project_glossary(&job.project_id).ok().flatten());
+
+    let opts = TranslateJobOptions {
+        input_path: PathBuf::from(&job.source_path),
+        output_path: job.output_path.map(PathBuf::from),
+        source_lang: job.source_lang,
+        target_lang: job.target_lang,
+        backend_spec: backend_override
+            .map(ToString::to_string)
+            .unwrap_or(job.model_id),
+        asr_spec: "fake".into(),
+        worker_exe: worker_exe.to_path_buf(),
+        project_id: job.project_id,
+        db_path: Some(db_path.to_path_buf()),
+        glossary: effective_glossary,
+        style,
+        collision,
+        allow_ffmpeg: false,
+        bilingual_subtitles: false,
+        subtitle_mode: SubtitleMode::PreserveCues,
+        write_receipt_file: false,
+        ooxml_policy: OoxmlPolicy::default(),
+        revise_from_doc_rev_id: None,
+    };
+    drop(store);
+    translate_file_internal(&opts, Some(job.job_id), cancel)
+}
+
+/// Batch-translate a directory of supported files locally, isolating worker state per file
+/// and writing a deterministic `batch-summary.json` manifest without aborting on one unsupported file.
+pub fn translate_batch_directory(
+    opts: &BatchJobOptions,
+    cancel: &CancelToken,
+) -> UtResult<BatchReport> {
+    let started = Instant::now();
+    if !opts.input_dir.is_dir() {
+        return Err(UtError::UnsupportedInput {
+            code: "NOT_A_DIRECTORY".into(),
+            message: format!("Batch input is not a directory: {}", opts.input_dir.display()),
+        });
+    }
+    fs::create_dir_all(&opts.output_dir)?;
+
+    let allowed_exts: HashSet<String> = if opts.extensions.is_empty() {
+        [
+            "docx", "pptx", "xlsx", "md", "markdown", "html", "htm", "txt", "ftl", "srt", "vtt",
+            "po", "xcstrings", "xml", "wav", "flac", "mp3", "m4a",
+        ]
+        .into_iter()
+        .map(ToString::to_string)
+        .collect()
+    } else {
+        opts.extensions
+            .iter()
+            .map(|e| e.trim_start_matches('.').to_ascii_lowercase())
+            .collect()
+    };
+
+    let mut discovered = Vec::new();
+    collect_batch_files(&opts.input_dir, opts.recursive, &allowed_exts, &mut discovered)?;
+    discovered.sort();
+
+    let mut files = Vec::with_capacity(discovered.len());
+    let mut succeeded = 0usize;
+    let mut failed = 0usize;
+
+    for src in discovered {
+        if cancel.is_cancelled() {
+            return Err(UtError::Cancelled);
+        }
+        let rel = src.strip_prefix(&opts.input_dir).unwrap_or(&src);
+        let rel_out = derive_output_path(rel, &opts.target_lang);
+        let dest = opts.output_dir.join(rel_out);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        let job_opts = TranslateJobOptions {
+            input_path: src.clone(),
+            output_path: Some(dest),
+            source_lang: opts.source_lang.clone(),
+            target_lang: opts.target_lang.clone(),
+            backend_spec: opts.backend_spec.clone(),
+            asr_spec: opts.asr_spec.clone(),
+            worker_exe: opts.worker_exe.clone(),
+            project_id: opts.project_id.clone(),
+            db_path: opts.db_path.clone(),
+            glossary: opts.glossary.clone(),
+            style: opts.style.clone(),
+            collision: opts.collision,
+            allow_ffmpeg: opts.allow_ffmpeg,
+            bilingual_subtitles: false,
+            subtitle_mode: SubtitleMode::PreserveCues,
+            write_receipt_file: opts.write_receipt_files,
+            ooxml_policy: OoxmlPolicy::default(),
+            revise_from_doc_rev_id: None,
+        };
+        match translate_file(&job_opts, cancel) {
+            Ok(rec) => {
+                succeeded += 1;
+                files.push(BatchFileOutcome {
+                    source_path: src.display().to_string(),
+                    status: rec.status,
+                    output_path: rec.output_path,
+                    job_id: Some(rec.job_id.0),
+                    warnings_count: rec.warnings.len(),
+                    error: None,
+                });
+            }
+            Err(UtError::Cancelled) => return Err(UtError::Cancelled),
+            Err(e) => {
+                failed += 1;
+                files.push(BatchFileOutcome {
+                    source_path: src.display().to_string(),
+                    status: "failed".into(),
+                    output_path: None,
+                    job_id: None,
+                    warnings_count: 0,
+                    error: Some(e.to_string()),
+                });
+            }
+        }
+    }
+
+    let report = BatchReport {
+        schema_version: SCHEMA_VERSION,
+        input_dir: opts.input_dir.display().to_string(),
+        output_dir: opts.output_dir.display().to_string(),
+        total_files: files.len(),
+        succeeded,
+        failed,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        files,
+    };
+    let manifest_path = opts.output_dir.join("batch-summary.json");
+    fs::write(&manifest_path, serde_json::to_string_pretty(&report)?)?;
+    Ok(report)
+}
+
+fn collect_batch_files(
+    dir: &Path,
+    recursive: bool,
+    allowed_exts: &HashSet<String>,
+    out: &mut Vec<PathBuf>,
+) -> UtResult<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            if recursive {
+                collect_batch_files(&path, true, allowed_exts, out)?;
+            }
+        } else if path.is_file() {
+            let ext = ext_lower(&path);
+            if allowed_exts.contains(&ext) {
+                out.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn translate_file_internal(
+    opts: &TranslateJobOptions,
+    resume_job_id: Option<JobId>,
+    cancel: &CancelToken,
+) -> UtResult<TranslationReceipt> {
+    let started = Instant::now();
+    if !opts.input_path.exists() {
+        return Err(UtError::UnsupportedInput {
+            code: "FILE_NOT_FOUND".into(),
+            message: format!("Input file does not exist: {}", opts.input_path.display()),
+        });
+    }
+
+    // Resolve `--from auto` locally via Unicode script + Latin trigram detection before starting worker
+    let mut pre_warnings: Vec<Warning> = Vec::new();
+    let mut effective_opts = opts.clone();
+    if effective_opts.source_lang.eq_ignore_ascii_case("auto") {
+        let det = detect_file_language(&effective_opts.input_path)?;
+        if det.low_confidence {
+            pre_warnings.push(Warning {
+                code: WarningCode::LowConfidenceLanguageDetection,
+                severity: Severity::Warning,
+                locator: None,
+                message: format!(
+                    "Auto-detected source language '{}' ({}, confidence {:.0}%) with low confidence; pass --from explicitly if incorrect",
+                    det.lang,
+                    det.script,
+                    det.confidence * 100.0
+                ),
+                detail: None,
+            });
+        }
+        effective_opts.source_lang = det.lang;
+    }
+    let opts = &effective_opts;
+
+    let is_resume = resume_job_id.is_some();
+    let job_id = resume_job_id.unwrap_or_default();
+    let doc_rev_id = format!("rev:{}", job_id.as_str());
+    let source_sha256 = sha256_file(&opts.input_path)?;
+    let ext = ext_lower(&opts.input_path);
+    let target_output = opts
+        .output_path
+        .clone()
+        .unwrap_or_else(|| derive_output_path(&opts.input_path, &opts.target_lang));
+
+    let db_path = opts.db_path.clone().unwrap_or_else(default_db_path);
+    let mut store = UtStore::open(&db_path)?;
+    // Capture prior glossary BEFORE saving new glossary so `--revise-from` can diff glossary deltas!
+    let previous_project_glossary = store.load_project_glossary(&opts.project_id)?;
+    store.ensure_project(
+        &opts.project_id,
+        &opts.project_id,
+        &opts.source_lang,
+        &opts.target_lang,
+        &opts.style,
+    )?;
+    if let Some(g) = &opts.glossary {
+        store.save_glossary(&opts.project_id, g)?;
+    }
+
+    if is_resume {
+        store.update_job_state(&job_id, "running", None, None, None)?;
+    } else {
+        store.create_job(
+            &job_id,
+            &opts.project_id,
+            "file_translate",
+            &opts.input_path.display().to_string(),
+            &source_sha256,
+            Some(&target_output.display().to_string()),
+            &opts.source_lang,
+            &opts.target_lang,
+            &opts.backend_spec,
+        )?;
+    }
+
+    let project_tm = store.list_project_tm(&opts.project_id)?;
+    let style_hash = opts.style.hash().0;
+
+    let worker_cfg = resolve_worker_config(&opts.worker_exe, &opts.backend_spec)?;
+    let mut supervisor = WorkerSupervisor::spawn(&worker_cfg)?;
+    let model_info = supervisor.model_info.clone();
+
+    let prompt_cfg = PromptConfig {
+        template_version: "ut-prompt-v1".into(),
+        mode: PromptMode::IndexTranslateInst,
+        disable_thinking: true,
+    };
+
+    let (staged_bytes, coverage, mut warnings, format_label): (Vec<u8>, Coverage, Vec<Warning>, String) =
+        match ext.as_str() {
+            "docx" | "pptx" | "xlsx" => {
+                // Persist or reload canonical document revision in SQLite for crash-resume & review
+                let canonical_list = if store.doc_rev_exists(&doc_rev_id)? {
+                    store
+                        .load_doc_segments(&doc_rev_id)?
+                        .into_iter()
+                        .map(|s| s.segment)
+                        .collect::<Vec<_>>()
+                } else {
+                    let (_, extracted, _) =
+                        extract_segments_stream(File::open(&opts.input_path)?, &opts.ooxml_policy)?;
+                    let parent = opts.revise_from_doc_rev_id.clone().or_else(|| {
+                        store
+                            .latest_doc_revision_for_source(
+                                &opts.project_id,
+                                &opts.input_path.display().to_string(),
+                            )
+                            .ok()
+                            .flatten()
+                    });
+                    store.save_doc_revision(
+                        &doc_rev_id,
+                        &opts.project_id,
+                        &opts.input_path.display().to_string(),
+                        &source_sha256,
+                        parent.as_deref(),
+                        &extracted,
+                    )?;
+                    extracted
+                };
+
+                // Compute live 4-tier incremental revision alignment if `--revise-from <doc_rev_id>` was requested!
+                let mut revision_plans = HashMap::new();
+                if let Some(prev_rev_id) = &opts.revise_from_doc_rev_id {
+                    let old_segs = store.load_doc_segments(prev_rev_id)?;
+                    let mut old_pairs = Vec::with_capacity(old_segs.len());
+                    let mut old_src_by_db_id = HashMap::with_capacity(old_segs.len());
+                    for s in old_segs {
+                        let rev = store.load_active_revision(&s.seg_id)?;
+                        old_src_by_db_id.insert(s.seg_id.clone(), s.segment.source_plain.clone());
+                        old_pairs.push((s, rev));
+                    }
+                    let summary = ut_review::align_document_revision(
+                        &old_pairs,
+                        &canonical_list,
+                        previous_project_glossary.as_ref(),
+                        opts.glossary.as_ref(),
+                        &opts.source_lang,
+                        &opts.target_lang,
+                        &opts.style,
+                        &HashSet::new(),
+                    );
+                    for plan in summary.plans {
+                        let old_src = plan
+                            .matched_old_seg_id
+                            .as_ref()
+                            .and_then(|id| old_src_by_db_id.get(id).cloned());
+                        revision_plans.insert(plan.new_seg_id.clone(), (plan, old_src));
+                    }
+                }
+
+                let canonical_segments: HashMap<String, Segment> = canonical_list
+                    .into_iter()
+                    .map(|s| (s.id.clone(), s))
+                    .collect();
+
+                let mut bridge = WorkerSegmentBridge {
+                    supervisor: &mut supervisor,
+                    store: Some(&mut store),
+                    doc_rev_id: Some(doc_rev_id.clone()),
+                    canonical_segments,
+                    revision_plans,
+                    project_tm,
+                    style_hash,
+                    job_id: job_id.clone(),
+                    glossary: opts.glossary.as_ref(),
+                    style: opts.style.clone(),
+                    prompt_cfg,
+                    cancel: cancel.clone(),
+                    past_context: Vec::new(),
+                    reused_ice: 0,
+                    reused_tm: 0,
+                    reused_checkpoint: 0,
+                    worker_calls: 0,
+                };
+                let src_file = File::open(&opts.input_path)?;
+                let mut out_cursor = Cursor::new(Vec::new());
+                let res = translate_stream(
+                    src_file,
+                    &mut out_cursor,
+                    &opts.source_lang,
+                    &opts.target_lang,
+                    &opts.ooxml_policy,
+                    opts.glossary.as_ref(),
+                    &mut bridge,
+                );
+                let (reused_ice, reused_tm) = (bridge.reused_ice, bridge.reused_tm);
+                drop(bridge);
+
+                let (kind, outcome) = match res {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let _ = store.update_job_state(&job_id, "interrupted", None, None, None);
+                        supervisor.shutdown();
+                        return Err(e);
+                    }
+                };
+                let cov = Coverage {
+                    total_segments: outcome.total_segments,
+                    translated: outcome.translated,
+                    reused_ice,
+                    reused_tm,
+                    unchanged: outcome.unchanged,
+                    skipped: outcome.skipped,
+                    suspicious: outcome.suspicious,
+                    inaccessible: outcome.inaccessible,
+                };
+                (
+                    out_cursor.into_inner(),
+                    cov,
+                    outcome.warnings,
+                    kind.as_str().to_string(),
+                )
+            }
+            "md" | "markdown" => {
+                let src = fs::read_to_string(&opts.input_path)?;
+                let mut bridge = make_plain_bridge(
+                    &mut supervisor,
+                    project_tm,
+                    style_hash,
+                    &job_id,
+                    opts,
+                    prompt_cfg,
+                    cancel,
+                );
+                let mut idx = 0usize;
+                let (out, count) = translate_markdown_surgical(&src, |s| {
+                    idx += 1;
+                    bridge.translate_plain_str(
+                        &format!("md:{idx}"),
+                        s,
+                        &opts.source_lang,
+                        &opts.target_lang,
+                    )
+                })?;
+                let cov = Coverage {
+                    total_segments: count,
+                    translated: count,
+                    ..Default::default()
+                };
+                (out.into_bytes(), cov, vec![], "markdown".into())
+            }
+            "html" | "htm" => {
+                let src = fs::read_to_string(&opts.input_path)?;
+                let mut bridge = make_plain_bridge(
+                    &mut supervisor,
+                    project_tm,
+                    style_hash,
+                    &job_id,
+                    opts,
+                    prompt_cfg,
+                    cancel,
+                );
+                let mut idx = 0usize;
+                let (out, count) = translate_html_surgical(&src, &opts.target_lang, |s| {
+                    idx += 1;
+                    bridge.translate_plain_str(
+                        &format!("html:{idx}"),
+                        s,
+                        &opts.source_lang,
+                        &opts.target_lang,
+                    )
+                })?;
+                let cov = Coverage {
+                    total_segments: count,
+                    translated: count,
+                    ..Default::default()
+                };
+                (out.into_bytes(), cov, vec![], "html".into())
+            }
+            "po" => {
+                let src = fs::read_to_string(&opts.input_path)?;
+                let mut bridge = make_plain_bridge(
+                    &mut supervisor,
+                    project_tm,
+                    style_hash,
+                    &job_id,
+                    opts,
+                    prompt_cfg,
+                    cancel,
+                );
+                let mut idx = 0usize;
+                let (out, count) = translate_po(&src, &opts.target_lang, |s| {
+                    idx += 1;
+                    bridge.translate_plain_str(
+                        &format!("po:{idx}"),
+                        s,
+                        &opts.source_lang,
+                        &opts.target_lang,
+                    )
+                })?;
+                let cov = Coverage {
+                    total_segments: count,
+                    translated: count,
+                    ..Default::default()
+                };
+                (out.into_bytes(), cov, vec![], "po".into())
+            }
+            "xcstrings" => {
+                let src = fs::read_to_string(&opts.input_path)?;
+                let mut bridge = make_plain_bridge(
+                    &mut supervisor,
+                    project_tm,
+                    style_hash,
+                    &job_id,
+                    opts,
+                    prompt_cfg,
+                    cancel,
+                );
+                let mut idx = 0usize;
+                let (out, count) = translate_xcstrings(&src, &opts.target_lang, |s| {
+                    idx += 1;
+                    bridge.translate_plain_str(
+                        &format!("xc:{idx}"),
+                        s,
+                        &opts.source_lang,
+                        &opts.target_lang,
+                    )
+                })?;
+                let cov = Coverage {
+                    total_segments: count,
+                    translated: count,
+                    ..Default::default()
+                };
+                (out.into_bytes(), cov, vec![], "xcstrings".into())
+            }
+            "xml" => {
+                let src = fs::read_to_string(&opts.input_path)?;
+                let mut bridge = make_plain_bridge(
+                    &mut supervisor,
+                    project_tm,
+                    style_hash,
+                    &job_id,
+                    opts,
+                    prompt_cfg,
+                    cancel,
+                );
+                let mut idx = 0usize;
+                let (out, count) = translate_android_strings_xml(&src, |s| {
+                    idx += 1;
+                    bridge.translate_plain_str(
+                        &format!("xml:{idx}"),
+                        s,
+                        &opts.source_lang,
+                        &opts.target_lang,
+                    )
+                })?;
+                let cov = Coverage {
+                    total_segments: count,
+                    translated: count,
+                    ..Default::default()
+                };
+                (out.into_bytes(), cov, vec![], "android_xml".into())
+            }
+            "ftl" => {
+                let src = fs::read_to_string(&opts.input_path)?;
+                let mut bridge = make_plain_bridge(
+                    &mut supervisor,
+                    project_tm,
+                    style_hash,
+                    &job_id,
+                    opts,
+                    prompt_cfg,
+                    cancel,
+                );
+                let mut idx = 0usize;
+                let (out, count) = translate_fluent_ftl(&src, |s| {
+                    idx += 1;
+                    bridge.translate_plain_str(
+                        &format!("ftl:{idx}"),
+                        s,
+                        &opts.source_lang,
+                        &opts.target_lang,
+                    )
+                })?;
+                let cov = Coverage {
+                    total_segments: count,
+                    translated: count,
+                    ..Default::default()
+                };
+                (out.into_bytes(), cov, vec![], "fluent_ftl".into())
+            }
+            "srt" | "vtt" => {
+                let src = fs::read_to_string(&opts.input_path)?;
+                let is_vtt = ext == "vtt";
+                let cues = if is_vtt { parse_webvtt(&src) } else { parse_srt(&src) };
+                let mut bridge = make_plain_bridge(
+                    &mut supervisor,
+                    project_tm,
+                    style_hash,
+                    &job_id,
+                    opts,
+                    prompt_cfg,
+                    cancel,
+                );
+                let (src_for_bilingual, tgt_cues, warns) = match opts.subtitle_mode {
+                    SubtitleMode::PreserveCues => {
+                        let mut tgt_cues = Vec::with_capacity(cues.len());
+                        for (i, c) in cues.iter().enumerate() {
+                            let tx = bridge.translate_plain_str(
+                                &format!("cue:{i}"),
+                                &c.lines.join(" "),
+                                &opts.source_lang,
+                                &opts.target_lang,
+                            )?;
+                            tgt_cues.push(ut_audio::SubtitleCue {
+                                index: i + 1,
+                                start_ms: c.start_ms,
+                                end_ms: c.end_ms,
+                                speaker: c.speaker.clone(),
+                                lines: vec![tx],
+                            });
+                        }
+                        let warns = ut_audio::validate_subtitle_cues(&tgt_cues, &opts.target_lang);
+                        (cues, tgt_cues, warns)
+                    }
+                    SubtitleMode::ResegmentTurns => {
+                        let turns = merge_cues_to_turns(&cues);
+                        let mut src_texts = Vec::with_capacity(turns.len());
+                        let mut translated_turns = Vec::with_capacity(turns.len());
+                        for turn in &turns {
+                            src_texts.push(turn.text.clone());
+                            let tx = bridge.translate_plain_str(
+                                &turn.id,
+                                &turn.text,
+                                &opts.source_lang,
+                                &opts.target_lang,
+                            )?;
+                            translated_turns.push(tx);
+                        }
+                        let (tgt_cues, warns) =
+                            resegment_utterances_to_cues(&turns, &translated_turns, &opts.target_lang);
+                        let (src_reseg, _) =
+                            resegment_utterances_to_cues(&turns, &src_texts, &opts.source_lang);
+                        (src_reseg, tgt_cues, warns)
+                    }
+                };
+                let rendered = if opts.bilingual_subtitles {
+                    let fmt = if is_vtt {
+                        SubtitleFormat::WebVtt
+                    } else {
+                        SubtitleFormat::Srt
+                    };
+                    emit_bilingual_subtitles(&src_for_bilingual, &tgt_cues, fmt).0
+                } else if is_vtt {
+                    emit_webvtt(&tgt_cues, true)
+                } else {
+                    emit_srt(&tgt_cues, false)
+                };
+                let cov = Coverage {
+                    total_segments: tgt_cues.len(),
+                    translated: tgt_cues.len(),
+                    ..Default::default()
+                };
+                (rendered.into_bytes(), cov, warns, ext.clone())
+            }
+            "txt" => {
+                let src = fs::read_to_string(&opts.input_path)?;
+                let mut bridge = make_plain_bridge(
+                    &mut supervisor,
+                    project_tm,
+                    style_hash,
+                    &job_id,
+                    opts,
+                    prompt_cfg,
+                    cancel,
+                );
+                let mut out_lines = Vec::new();
+                let mut count = 0usize;
+                for (i, line) in src.lines().enumerate() {
+                    if line.trim().is_empty() {
+                        out_lines.push(String::new());
+                    } else {
+                        count += 1;
+                        out_lines.push(bridge.translate_plain_str(
+                            &format!("txt:{i}"),
+                            line,
+                            &opts.source_lang,
+                            &opts.target_lang,
+                        )?);
+                    }
+                }
+                let cov = Coverage {
+                    total_segments: count,
+                    translated: count,
+                    ..Default::default()
+                };
+                (out_lines.join("\n").into_bytes(), cov, vec![], "txt".into())
+            }
+            "json" if opts.input_path.to_string_lossy().ends_with(".ut-transcript.json") => {
+                let raw = fs::read_to_string(&opts.input_path)?;
+                let transcript: ut_audio::Transcript = serde_json::from_str(&raw)?;
+                let mut bridge = make_plain_bridge(
+                    &mut supervisor,
+                    project_tm,
+                    style_hash,
+                    &job_id,
+                    opts,
+                    prompt_cfg,
+                    cancel,
+                );
+                let (rendered, cov, warns, out_ext) = translate_transcript_to_subtitles(
+                    &transcript,
+                    &target_output,
+                    opts,
+                    &mut bridge,
+                )?;
+                (
+                    rendered.into_bytes(),
+                    cov,
+                    warns,
+                    format!("ut-transcript->{out_ext}"),
+                )
+            }
+            "wav" | "flac" | "mp3" | "ogg" | "m4a" | "mp4" | "mkv" | "webm" => {
+                let decoded = decode_audio_file(&opts.input_path, opts.allow_ffmpeg)?;
+                let vad = EnergySpectralVad::default();
+                let mut asr = build_asr_backend(&opts.asr_spec)?;
+                let transcript = transcribe_pcm_with_guardrails(
+                    &decoded.samples_mono_f32,
+                    &opts.source_lang,
+                    &vad,
+                    asr.as_mut(),
+                )?;
+                let mut bridge = make_plain_bridge(
+                    &mut supervisor,
+                    project_tm,
+                    style_hash,
+                    &job_id,
+                    opts,
+                    prompt_cfg,
+                    cancel,
+                );
+                let (rendered, cov, warns, out_ext) = translate_transcript_to_subtitles(
+                    &transcript,
+                    &target_output,
+                    opts,
+                    &mut bridge,
+                )?;
+                (rendered.into_bytes(), cov, warns, format!("audio->{out_ext}"))
+            }
+            other => {
+                return Err(UtError::UnsupportedInput {
+                    code: "UNSUPPORTED_FORMAT".into(),
+                    message: format!("Unsupported file extension '.{other}'"),
+                });
+            }
+        };
+
+    // Always flush worker recurrent/KV state between documents so zero cross-document leakage occurs!
+    let _ = supervisor.flush_state();
+    supervisor.shutdown();
+
+    // Atomic same-directory staging + collision policy + Windows lock preservation
+    let staged = StagedOutput::write_bytes(&target_output, &job_id, &staged_bytes)?;
+    let final_path = match commit_staged_file(&staged.staged_path, &target_output, opts.collision) {
+        Ok(p) => p,
+        Err(UtError::OutputFileLocked { path, staged_path }) => {
+            store.update_job_state(
+                &job_id,
+                "awaiting_output_commit",
+                Some(&path),
+                Some(&staged_path),
+                None,
+            )?;
+            return Err(UtError::OutputFileLocked { path, staged_path });
+        }
+        Err(e) => {
+            store.update_job_state(&job_id, "failed", None, None, None)?;
+            return Err(e);
+        }
+    };
+
+    if !pre_warnings.is_empty() {
+        pre_warnings.append(&mut warnings);
+        warnings = pre_warnings;
+    }
+
+    let output_sha256 = sha256_bytes(&staged_bytes);
+    let status = if warnings.iter().any(|w| w.severity == Severity::Blocking) {
+        "partial"
+    } else if !warnings.is_empty() {
+        "completed_with_warnings"
+    } else {
+        "completed"
+    };
+
+    let receipt = TranslationReceipt {
+        schema_version: SCHEMA_VERSION,
+        job_id: job_id.clone(),
+        status: status.into(),
+        source_path: opts.input_path.display().to_string(),
+        source_sha256,
+        output_path: Some(final_path.display().to_string()),
+        output_sha256: Some(output_sha256),
+        source_lang: opts.source_lang.clone(),
+        target_lang: opts.target_lang.clone(),
+        format: format_label,
+        model: model_info,
+        coverage,
+        warnings,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    };
+
+    store.update_job_state(
+        &job_id,
+        status,
+        Some(&final_path.display().to_string()),
+        None,
+        Some(&receipt),
+    )?;
+    store.append_job_event(&job_id, "completed", &serde_json::to_value(&receipt)?)?;
+
+    if opts.write_receipt_file {
+        let receipt_path = PathBuf::from(format!("{}.ut-receipt.json", final_path.display()));
+        fs::write(&receipt_path, serde_json::to_string_pretty(&receipt)?)?;
+    }
+
+    Ok(receipt)
+}
+
+fn make_plain_bridge<'a>(
+    supervisor: &'a mut WorkerSupervisor,
+    project_tm: Vec<TmEntry>,
+    style_hash: String,
+    job_id: &JobId,
+    opts: &'a TranslateJobOptions,
+    prompt_cfg: PromptConfig,
+    cancel: &CancelToken,
+) -> WorkerSegmentBridge<'a> {
+    WorkerSegmentBridge {
+        supervisor,
+        store: None,
+        doc_rev_id: None,
+        canonical_segments: HashMap::new(),
+        revision_plans: HashMap::new(),
+        project_tm,
+        style_hash,
+        job_id: job_id.clone(),
+        glossary: opts.glossary.as_ref(),
+        style: opts.style.clone(),
+        prompt_cfg,
+        cancel: cancel.clone(),
+        past_context: Vec::new(),
+        reused_ice: 0,
+        reused_tm: 0,
+        reused_checkpoint: 0,
+        worker_calls: 0,
+    }
+}
+
+fn translate_transcript_to_subtitles(
+    transcript: &ut_audio::Transcript,
+    target_output: &Path,
+    opts: &TranslateJobOptions,
+    bridge: &mut WorkerSegmentBridge<'_>,
+) -> UtResult<(String, Coverage, Vec<Warning>, String)> {
+    let mut translated_texts = Vec::with_capacity(transcript.units.len());
+    let mut tx_count = 0usize;
+    for (i, u) in transcript.units.iter().enumerate() {
+        match u.kind {
+            ut_audio::asr::TranscriptUnitKind::Silence => {
+                translated_texts.push(String::new());
+            }
+            ut_audio::asr::TranscriptUnitKind::Inaudible => {
+                translated_texts.push("[inaudible]".into());
+            }
+            ut_audio::asr::TranscriptUnitKind::Speech => {
+                tx_count += 1;
+                let tx = bridge.translate_plain_str(
+                    &format!("utt:{i}"),
+                    &u.text,
+                    &opts.source_lang,
+                    &opts.target_lang,
+                )?;
+                translated_texts.push(tx);
+            }
+        }
+    }
+    let src_texts: Vec<String> = transcript.units.iter().map(|u| u.text.clone()).collect();
+    let (src_cues, _) =
+        resegment_utterances_to_cues(&transcript.units, &src_texts, &opts.source_lang);
+    let (tgt_cues, mut sub_warns) =
+        resegment_utterances_to_cues(&transcript.units, &translated_texts, &opts.target_lang);
+    sub_warns.extend(transcript.warnings.clone());
+
+    let out_ext = ext_lower(target_output);
+    let rendered = if opts.bilingual_subtitles {
+        let fmt = if out_ext == "srt" {
+            SubtitleFormat::Srt
+        } else {
+            SubtitleFormat::WebVtt
+        };
+        emit_bilingual_subtitles(&src_cues, &tgt_cues, fmt).0
+    } else if out_ext == "srt" {
+        emit_srt(&tgt_cues, true)
+    } else {
+        emit_webvtt(&tgt_cues, true)
+    };
+    let cov = Coverage {
+        total_segments: tx_count,
+        translated: tx_count,
+        ..Default::default()
+    };
+    Ok((rendered, cov, sub_warns, out_ext))
+}
+
+/// Retry committing a preserved `.ut-tmp` staged copy after a Windows Word/PowerPoint lock clears!
+pub fn retry_save_job(job_id: &str, db_path: &Path, policy: CollisionPolicy) -> UtResult<PathBuf> {
+    let mut store = UtStore::open(db_path)?;
+    let job = store
+        .get_job(job_id)?
+        .ok_or_else(|| UtError::Usage(format!("Job '{job_id}' not found")))?;
+    let staged_str = job
+        .staged_path
+        .ok_or_else(|| UtError::Usage(format!("Job '{job_id}' has no pending staged file")))?;
+    let dest_str = job
+        .output_path
+        .ok_or_else(|| UtError::Usage(format!("Job '{job_id}' has no target output path")))?;
+
+    let committed = commit_staged_file(Path::new(&staged_str), Path::new(&dest_str), policy)?;
+    store.update_job_state(
+        &job.job_id,
+        "completed",
+        Some(&committed.display().to_string()),
+        None,
+        None,
+    )?;
+    Ok(committed)
+}
+
+/// Load all reviewable segments and their active target revisions for a document revision in SQLite.
+pub fn load_review_rows(db_path: &Path, doc_rev_id: &str) -> UtResult<Vec<ReviewRow>> {
+    let store = UtStore::open(db_path)?;
+    let segs = store.load_doc_segments(doc_rev_id)?;
+    let mut out = Vec::with_capacity(segs.len());
+    for s in segs {
+        let active = store.load_active_revision(&s.seg_id)?;
+        let (target_plain, target_wire, provenance, active_rev_id, base_rev_id, stale_reasons) =
+            match active {
+                Some(r) => (
+                    r.target_plain,
+                    r.target_ir.to_wire_string(),
+                    r.provenance,
+                    Some(r.seg_rev_id),
+                    r.base_rev_id,
+                    r.stale_reasons,
+                ),
+                None => (
+                    String::new(),
+                    String::new(),
+                    SegmentProvenance::Untranslated,
+                    None,
+                    None,
+                    Vec::new(),
+                ),
+            };
+        out.push(ReviewRow {
+            db_seg_id: s.seg_id,
+            seg_id: s.segment.id,
+            seq_index: s.seq_index,
+            locator_display: s.segment.locator.display,
+            source_plain: s.segment.source_plain,
+            source_wire: s.segment.ir.to_wire_string(),
+            target_plain,
+            target_wire,
+            provenance,
+            active_rev_id,
+            base_rev_id,
+            stale_reasons,
+        });
+    }
+    Ok(out)
+}
+
+fn find_stored_segment(
+    store: &UtStore,
+    doc_rev_id: &str,
+    seg_id_or_db_id: &str,
+) -> UtResult<StoredSegment> {
+    let segs = store.load_doc_segments(doc_rev_id)?;
+    segs.into_iter()
+        .find(|s| s.seg_id == seg_id_or_db_id || s.segment.id == seg_id_or_db_id)
+        .ok_or_else(|| {
+            UtError::Usage(format!(
+                "Segment '{seg_id_or_db_id}' not found in revision '{doc_rev_id}'"
+            ))
+        })
+}
+
+/// Approve (and optionally edit) a segment revision; strictly write-gated TM commit happens ONLY here!
+pub fn approve_review_segment(
+    db_path: &Path,
+    doc_rev_id: &str,
+    seg_id: &str,
+    edited_target_wire: Option<&str>,
+    commit_to_tm: bool,
+) -> UtResult<(String, Option<String>)> {
+    let mut store = UtStore::open(db_path)?;
+    let doc_rev = store
+        .get_doc_revision(doc_rev_id)?
+        .ok_or_else(|| UtError::Usage(format!("Document revision '{doc_rev_id}' not found")))?;
+    let project = store
+        .get_project(&doc_rev.project_id)?
+        .ok_or_else(|| UtError::Usage(format!("Project '{}' not found", doc_rev.project_id)))?;
+    let stored = find_stored_segment(&store, doc_rev_id, seg_id)?;
+    let active = store.load_active_revision(&stored.seg_id)?;
+
+    let target_ir = match edited_target_wire {
+        Some(wire) => stored.segment.ir.parse_wire_output(wire).map_err(|errs| {
+            let msg = errs
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ");
+            UtError::Usage(format!("Edited segment broke inline tags: {msg}"))
+        })?,
+        None => active
+            .as_ref()
+            .map(|r| r.target_ir.clone())
+            .ok_or_else(|| UtError::Usage("Segment has no active target to approve".into()))?,
+    };
+
+    let new_rev_id = format!("app:{}", JobId::new());
+    store.save_segment_revision(
+        &new_rev_id,
+        &stored.seg_id,
+        &target_ir,
+        SegmentProvenance::HumanApproved,
+        active.as_ref().map(|r| r.seg_rev_id.as_str()),
+        &project.style_profile_hash,
+        &[],
+        &[],
+    )?;
+
+    let tm_id = if commit_to_tm {
+        Some(store.commit_tm_entry(
+            &doc_rev.project_id,
+            &stored.segment,
+            &target_ir,
+            &project.style_profile_hash,
+            SegmentProvenance::HumanApproved,
+        )?)
+    } else {
+        None
+    };
+
+    Ok((new_rev_id, tm_id))
+}
+
+/// Retry translating ONLY ONE selected segment without touching any other segment in the document!
+#[allow(clippy::too_many_arguments)]
+pub fn retry_review_segment(
+    db_path: &Path,
+    doc_rev_id: &str,
+    seg_id: &str,
+    backend_spec: &str,
+    worker_exe: &Path,
+    glossary: Option<&Glossary>,
+    feedback: Option<&str>,
+    cancel: &CancelToken,
+) -> UtResult<(String, Vec<Warning>)> {
+    let mut store = UtStore::open(db_path)?;
+    let doc_rev = store
+        .get_doc_revision(doc_rev_id)?
+        .ok_or_else(|| UtError::Usage(format!("Document revision '{doc_rev_id}' not found")))?;
+    let project = store
+        .get_project(&doc_rev.project_id)?
+        .ok_or_else(|| UtError::Usage(format!("Project '{}' not found", doc_rev.project_id)))?;
+    let stored = find_stored_segment(&store, doc_rev_id, seg_id)?;
+    let prev = store.load_active_revision(&stored.seg_id)?;
+
+    let cfg = resolve_worker_config(worker_exe, backend_spec)?;
+    let mut sup = WorkerSupervisor::spawn(&cfg)?;
+    let matched = glossary
+        .map(|g| {
+            g.match_source(
+                &stored.segment.source_plain,
+                &project.source_locale,
+                &project.target_locale,
+            )
+        })
+        .unwrap_or_default();
+    let req = TranslationRequest {
+        job_id: JobId::new(),
+        segment_id: stored.segment.id.clone(),
+        source_lang: project.source_locale.clone(),
+        target_lang: project.target_locale.clone(),
+        source_wire: stored.segment.ir.to_wire_string(),
+        matched_terms: matched,
+        style: project.style_profile.clone(),
+        past_context: vec![],
+        fuzzy_examples: vec![],
+        retry_feedback: feedback.map(ToString::to_string),
+    };
+    let (raw_out, _, _) = sup.translate(
+        req,
+        PromptConfig {
+            template_version: "ut-prompt-v1".into(),
+            mode: PromptMode::IndexTranslateInst,
+            disable_thinking: true,
+        },
+        cancel,
+    )?;
+    let _ = sup.flush_state();
+    sup.shutdown();
+
+    let target_ir = stored.segment.ir.parse_wire_output(&raw_out).map_err(|errs| {
+        UtError::Usage(format!(
+            "Retry output corrupted tags: {}",
+            errs.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
+        ))
+    })?;
+    let qa = ut_core::check_segment_qa(
+        &stored.segment.ir,
+        &target_ir,
+        glossary,
+        Some(&stored.segment.locator),
+        &QaConfig::new(&project.source_locale, &project.target_locale),
+    );
+    let new_rev_id = format!("rty:{}", JobId::new());
+    store.save_segment_revision(
+        &new_rev_id,
+        &stored.seg_id,
+        &target_ir,
+        SegmentProvenance::FreshMt,
+        prev.as_ref().map(|r| r.seg_rev_id.as_str()),
+        &project.style_profile_hash,
+        &[],
+        &[],
+    )?;
+    Ok((target_ir.to_wire_string(), qa.warnings))
+}
+
+/// Optional separate-layer Invariant-Locked Polish on ONE segment (never silently overwrites base!).
+#[allow(clippy::too_many_arguments)]
+pub fn polish_review_segment(
+    db_path: &Path,
+    doc_rev_id: &str,
+    seg_id: &str,
+    backend_spec: &str,
+    worker_exe: &Path,
+    glossary: Option<&Glossary>,
+    cancel: &CancelToken,
+) -> UtResult<(Option<String>, Vec<Warning>)> {
+    let mut store = UtStore::open(db_path)?;
+    let doc_rev = store
+        .get_doc_revision(doc_rev_id)?
+        .ok_or_else(|| UtError::Usage(format!("Document revision '{doc_rev_id}' not found")))?;
+    let project = store
+        .get_project(&doc_rev.project_id)?
+        .ok_or_else(|| UtError::Usage(format!("Project '{}' not found", doc_rev.project_id)))?;
+    let stored = find_stored_segment(&store, doc_rev_id, seg_id)?;
+    let base_rev: StoredSegmentRevision = store
+        .load_active_revision(&stored.seg_id)?
+        .ok_or_else(|| UtError::Usage("Segment has no translated base revision to polish".into()))?;
+
+    let cfg = resolve_worker_config(worker_exe, backend_spec)?;
+    let mut sup = WorkerSupervisor::spawn(&cfg)?;
+    let style = project.style_profile.clone();
+    let target_locale = project.target_locale.clone();
+    let source_locale = project.source_locale.clone();
+    let seg_id_clone = stored.segment.id.clone();
+
+    let result = ut_review::apply_invariant_locked_polish(
+        &mut store,
+        &stored.seg_id,
+        &base_rev,
+        &target_locale,
+        glossary,
+        Some((&stored.segment.source_plain, &source_locale)),
+        |wire| {
+            let req = TranslationRequest {
+                job_id: JobId::new(),
+                segment_id: seg_id_clone.clone(),
+                source_lang: target_locale.clone(),
+                target_lang: target_locale.clone(),
+                source_wire: wire.to_string(),
+                matched_terms: vec![],
+                style: style.clone(),
+                past_context: vec![],
+                fuzzy_examples: vec![],
+                retry_feedback: None,
+            };
+            let (out, _, _) = sup.translate(
+                req,
+                PromptConfig {
+                    template_version: "ut-polish-v1".into(),
+                    mode: PromptMode::Polish,
+                    disable_thinking: true,
+                },
+                cancel,
+            )?;
+            Ok(out)
+        },
+    );
+    let _ = sup.flush_state();
+    sup.shutdown();
+    result
+}
+
+/// Reject an active `PolishedDraft` and cleanly restore its `base_rev_id`.
+pub fn reject_polish_segment(db_path: &Path, doc_rev_id: &str, seg_id: &str) -> UtResult<()> {
+    let mut store = UtStore::open(db_path)?;
+    let stored = find_stored_segment(&store, doc_rev_id, seg_id)?;
+    let active = store
+        .load_active_revision(&stored.seg_id)?
+        .ok_or_else(|| UtError::Usage("No active revision to revert".into()))?;
+    let base_id = active
+        .base_rev_id
+        .ok_or_else(|| UtError::Usage("Active revision has no prior base revision".into()))?;
+    store.revert_to_revision(&stored.seg_id, &base_id)
+}
+
+/// Export an entire stored document revision as OASIS XLIFF 2.2.
+pub fn export_review_xliff(db_path: &Path, doc_rev_id: &str) -> UtResult<String> {
+    let store = UtStore::open(db_path)?;
+    let doc_rev = store
+        .get_doc_revision(doc_rev_id)?
+        .ok_or_else(|| UtError::Usage(format!("Document revision '{doc_rev_id}' not found")))?;
+    let project = store
+        .get_project(&doc_rev.project_id)?
+        .ok_or_else(|| UtError::Usage(format!("Project '{}' not found", doc_rev.project_id)))?;
+    let segs = store.load_doc_segments(doc_rev_id)?;
+    let mut revs: Vec<(Segment, Option<SegmentIr>, &'static str)> = Vec::with_capacity(segs.len());
+    for s in segs {
+        let active = store.load_active_revision(&s.seg_id)?;
+        let (tgt, state) = match active {
+            Some(r) => {
+                let st = match r.provenance {
+                    SegmentProvenance::HumanApproved | SegmentProvenance::LockedIce => "final",
+                    SegmentProvenance::HumanEdited => "reviewed",
+                    _ => "translated",
+                };
+                (Some(r.target_ir), st)
+            }
+            None => (None, "initial"),
+        };
+        revs.push((s.segment, tgt, state));
+    }
+    let refs: Vec<(&Segment, Option<&SegmentIr>, &str)> = revs
+        .iter()
+        .map(|(s, t, st)| (s, t.as_ref(), *st))
+        .collect();
+    Ok(export_xliff_22(
+        &doc_rev.source_path,
+        &project.source_locale,
+        &project.target_locale,
+        &refs,
+    ))
+}
+
+/// Import reviewed targets from an OASIS XLIFF 2.2 file back into an existing document revision.
+pub fn import_review_xliff(
+    db_path: &Path,
+    doc_rev_id: &str,
+    xliff_xml: &str,
+    approve_final: bool,
+) -> UtResult<usize> {
+    let units = import_xliff_22(xliff_xml);
+    let mut updated = 0usize;
+    for u in units {
+        let Some(wire) = u.target_as_wire() else {
+            continue;
+        };
+        let commit_tm = approve_final && u.state == "final";
+        if approve_review_segment(db_path, doc_rev_id, &u.unit_id, Some(&wire), commit_tm).is_ok() {
+            updated += 1;
+        }
+    }
+    Ok(updated)
+}
+
+/// Re-emit a clean translated OOXML copy directly from stored SQLite review revisions (ZERO LLM calls!).
+pub fn export_reviewed_document(
+    db_path: &Path,
+    doc_rev_id: &str,
+    output_path: &Path,
+    collision: CollisionPolicy,
+) -> UtResult<PathBuf> {
+    let store = UtStore::open(db_path)?;
+    let doc_rev = store
+        .get_doc_revision(doc_rev_id)?
+        .ok_or_else(|| UtError::Usage(format!("Document revision '{doc_rev_id}' not found")))?;
+    let project = store
+        .get_project(&doc_rev.project_id)?
+        .ok_or_else(|| UtError::Usage(format!("Project '{}' not found", doc_rev.project_id)))?;
+    let segs = store.load_doc_segments(doc_rev_id)?;
+    let mut targets = HashMap::with_capacity(segs.len());
+    for s in segs {
+        if let Some(rev) = store.load_active_revision(&s.seg_id)? {
+            targets.insert(s.segment.id, rev.target_ir.to_wire_string());
+        }
+    }
+    let glossary = store.load_project_glossary(&doc_rev.project_id)?;
+
+    let mut translator = StoredRevisionTranslator { targets };
+    let src_file = File::open(&doc_rev.source_path)?;
+    let mut out_cursor = Cursor::new(Vec::new());
+    let _ = translate_stream(
+        src_file,
+        &mut out_cursor,
+        &project.source_locale,
+        &project.target_locale,
+        &OoxmlPolicy::default(),
+        glossary.as_ref(),
+        &mut translator,
+    )?;
+
+    let job_id = JobId::new();
+    let staged = StagedOutput::write_bytes(output_path, &job_id, &out_cursor.into_inner())?;
+    commit_staged_file(&staged.staged_path, output_path, collision)
+}
+
+/// Transcribe an audio clip directly into source `.ut-transcript.json`, SRT, or WebVTT (without translating).
+pub fn transcribe_audio_file(
+    input_path: &Path,
+    output_path: &Path,
+    source_lang: &str,
+    asr_spec: &str,
+    allow_ffmpeg: bool,
+) -> UtResult<(ut_audio::Transcript, PathBuf)> {
+    let decoded = decode_audio_file(input_path, allow_ffmpeg)?;
+    let vad = EnergySpectralVad::default();
+    let mut asr = build_asr_backend(asr_spec)?;
+    let transcript = transcribe_pcm_with_guardrails(
+        &decoded.samples_mono_f32,
+        source_lang,
+        &vad,
+        asr.as_mut(),
+    )?;
+    let out_name = output_path.to_string_lossy().to_ascii_lowercase();
+    let rendered = if out_name.ends_with(".ut-transcript.json") || out_name.ends_with(".json") {
+        serde_json::to_string_pretty(&transcript)?
+    } else {
+        let texts: Vec<String> = transcript.units.iter().map(|u| u.text.clone()).collect();
+        let (cues, _) = resegment_utterances_to_cues(&transcript.units, &texts, source_lang);
+        if ext_lower(output_path) == "srt" {
+            emit_srt(&cues, true)
+        } else {
+            emit_webvtt(&cues, true)
+        }
+    };
+    let job_id = JobId::new();
+    let staged = StagedOutput::write_bytes(output_path, &job_id, rendered.as_bytes())?;
+    let final_path = commit_staged_file(&staged.staged_path, output_path, CollisionPolicy::Fail)?;
+    Ok((transcript, final_path))
+}
+
+fn build_asr_backend(spec: &str) -> UtResult<Box<dyn AsrBackend>> {
+    if spec == "fake" {
+        return Ok(Box::new(FakeAsrBackend::new(vec![
+            "Welcome to Universal Translator local audio transcription.".into(),
+            "All timestamps and silences remain completely intact.".into(),
+        ])));
+    }
+    if let Some(model_path) = spec.strip_prefix("whisper-cli:") {
+        return Ok(Box::new(WhisperCppCliBackend::new(PathBuf::from(model_path))?));
+    }
+    Err(UtError::ModelNotInstalled(format!(
+        "Unknown ASR backend '{spec}'. Use 'fake' or 'whisper-cli:<model.bin>'."
+    )))
+}
+
+fn ext_lower(path: &Path) -> String {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}

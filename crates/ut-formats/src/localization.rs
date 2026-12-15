@@ -1,0 +1,847 @@
+use serde_json::Value;
+use ut_core::glossary::primary_lang;
+use ut_core::{InlineToken, Segment, SegmentIr, UtError, UtResult};
+
+/// Exact CLDR plural category list for target localization formats (PO, Android, ICU MF2, `.xcstrings`).
+pub fn cldr_plural_categories(locale: &str) -> &'static [&'static str] {
+    match primary_lang(locale).to_ascii_lowercase().as_str() {
+        "ja" | "zh" | "ko" | "vi" | "th" | "id" | "tr" => &["other"],
+        "ar" => &["zero", "one", "two", "few", "many", "other"],
+        "pl" | "ru" | "uk" | "sr" | "hr" | "bs" => &["one", "few", "many"],
+        "cs" | "sk" => &["one", "few", "other"],
+        "cy" => &["zero", "one", "two", "few", "many", "other"],
+        _ => &["one", "other"],
+    }
+}
+
+/// Export bilingual segments to valid OASIS XLIFF 2.2 (`urn:oasis:names:tc:xliff:document:2.2`).
+pub fn export_xliff_22(
+    file_id: &str,
+    src_lang: &str,
+    tgt_lang: &str,
+    pairs: &[(&Segment, Option<&SegmentIr>, &str)],
+) -> String {
+    let mut out = String::new();
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    out.push_str(&format!(
+        "<xliff xmlns=\"urn:oasis:names:tc:xliff:document:2.2\" version=\"2.2\" srcLang=\"{}\" trgLang=\"{}\">\n",
+        esc_attr(src_lang),
+        esc_attr(tgt_lang)
+    ));
+    out.push_str(&format!("  <file id=\"{}\">\n", esc_attr(file_id)));
+
+    for (seg, maybe_tgt, state) in pairs {
+        out.push_str(&format!("    <unit id=\"{}\">\n", esc_attr(&seg.id)));
+        if !seg.ir.original_data.is_empty() {
+            out.push_str("      <originalData>\n");
+            for (k, v) in &seg.ir.original_data {
+                out.push_str(&format!(
+                    "        <data id=\"{}\">{}</data>\n",
+                    esc_attr(k),
+                    esc_text(v)
+                ));
+            }
+            out.push_str("      </originalData>\n");
+        }
+        out.push_str(&format!("      <segment state=\"{}\">\n", esc_attr(state)));
+        out.push_str("        <source>");
+        out.push_str(&render_xliff_inline(&seg.ir));
+        out.push_str("</source>\n");
+        if let Some(tgt) = maybe_tgt {
+            out.push_str("        <target>");
+            out.push_str(&render_xliff_inline(tgt));
+            out.push_str("</target>\n");
+        }
+        out.push_str("      </segment>\n");
+        out.push_str("    </unit>\n");
+    }
+
+    out.push_str("  </file>\n</xliff>\n");
+    out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XliffUnitRecord {
+    pub unit_id: String,
+    pub state: String,
+    pub source: String,
+    pub target: Option<String>,
+}
+
+impl XliffUnitRecord {
+    /// Convert XLIFF `<pc id="N">...</pc>` and `<ph id="N"/>` inline tags back to `<gN>...</gN>` / `<xN/>`.
+    pub fn target_as_wire(&self) -> Option<String> {
+        let raw = self.target.as_ref()?;
+        Some(xliff_inline_to_wire(raw))
+    }
+}
+
+fn xliff_inline_to_wire(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut stack: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < s.len() {
+        let rest = &s[i..];
+        if rest.starts_with("<pc ") {
+            if let Some(gt) = rest.find('>') {
+                let open = &rest[..gt + 1];
+                let id = attr_val(open, "id").unwrap_or_else(|| "1".into());
+                out.push_str(&format!("<g{id}>"));
+                stack.push(id);
+                i += gt + 1;
+                continue;
+            }
+        } else if rest.starts_with("</pc>") {
+            let id = stack.pop().unwrap_or_else(|| "1".into());
+            out.push_str(&format!("</g{id}>"));
+            i += 5;
+            continue;
+        } else if rest.starts_with("<ph ") {
+            if let Some(gt) = rest.find("/>") {
+                let open = &rest[..gt + 2];
+                let id = attr_val(open, "id").unwrap_or_else(|| "1".into());
+                out.push_str(&format!("<x{id}/>"));
+                i += gt + 2;
+                continue;
+            }
+        }
+        let ch = rest.chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Parse OASIS XLIFF 2.x `<unit>` / `<segment>` bilingual records back for external review import.
+pub fn import_xliff_22(xml: &str) -> Vec<XliffUnitRecord> {
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(rel) = xml[cursor..].find("<unit ") {
+        let start = cursor + rel;
+        let Some(end_rel) = xml[start..].find("</unit>") else {
+            break;
+        };
+        let block = &xml[start..start + end_rel + 7];
+        cursor = start + end_rel + 7;
+
+        let unit_id = attr_val(block, "id").unwrap_or_default();
+        let state = block
+            .find("<segment")
+            .and_then(|pos| attr_val(&block[pos..], "state"))
+            .unwrap_or_else(|| "initial".into());
+        let source = inner_xml_text(block, "source").unwrap_or_default();
+        let target = inner_xml_text(block, "target");
+        if !unit_id.is_empty() {
+            out.push(XliffUnitRecord {
+                unit_id,
+                state,
+                source,
+                target,
+            });
+        }
+    }
+    out
+}
+
+fn attr_val(s: &str, name: &str) -> Option<String> {
+    let open_end = s.find('>')?;
+    let open = &s[..open_end];
+    let needle = format!("{name}=\"");
+    let pos = open.find(&needle)? + needle.len();
+    let end = open[pos..].find('"')?;
+    Some(open[pos..pos + end].to_string())
+}
+
+fn inner_xml_text(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let s = xml.find(&open)? + open.len();
+    let e = xml[s..].find(&close)? + s;
+    Some(
+        xml[s..e]
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+            .replace("&quot;", "\""),
+    )
+}
+
+fn render_xliff_inline(ir: &SegmentIr) -> String {
+    let mut out = String::new();
+    for tok in &ir.tokens {
+        match tok {
+            InlineToken::Text(t) => out.push_str(&esc_text(t)),
+            InlineToken::Open(id) => out.push_str(&format!("<pc id=\"{id}\">")),
+            InlineToken::Close(_) => out.push_str("</pc>"),
+            InlineToken::Placeholder(id) => out.push_str(&format!("<ph id=\"{id}\"/>")),
+        }
+    }
+    out
+}
+
+/// Translate GNU gettext `.po` preserving headers, comments, `msgctxt`, and expanding target CLDR plural slots.
+pub fn translate_po<F>(src: &str, target_lang: &str, mut translate_fn: F) -> UtResult<(String, usize)>
+where
+    F: FnMut(&str) -> UtResult<String>,
+{
+    let plural_count = cldr_plural_categories(target_lang).len();
+    let mut out = String::with_capacity(src.len() + 256);
+    let mut translated = 0usize;
+    let blocks: Vec<&str> = src.split("\n\n").collect();
+
+    for (bi, block) in blocks.iter().enumerate() {
+        let mut msgid = None;
+        let mut msgid_plural = None;
+        let mut lines_out = Vec::new();
+        let mut skip_old_plurals = false;
+
+        for line in block.lines() {
+            if let Some(val) = parse_po_quoted(line, "msgid ") {
+                msgid = Some(val);
+                lines_out.push(line.to_string());
+            } else if let Some(val) = parse_po_quoted(line, "msgid_plural ") {
+                msgid_plural = Some(val);
+                lines_out.push(line.to_string());
+            } else if line.starts_with("msgstr ") {
+                if let Some(ref src_id) = msgid {
+                    if !src_id.is_empty() {
+                        let tx = translate_fn(src_id)?;
+                        lines_out.push(format!("msgstr \"{}\"", escape_po(&tx)));
+                        translated += 1;
+                        continue;
+                    }
+                }
+                lines_out.push(line.to_string());
+            } else if line.starts_with("msgstr[") {
+                if !skip_old_plurals {
+                    skip_old_plurals = true;
+                    let singular = msgid.as_deref().unwrap_or("");
+                    let plural = msgid_plural.as_deref().unwrap_or(singular);
+                    for slot in 0..plural_count {
+                        let source_for_slot = if slot == 0 && plural_count > 1 {
+                            singular
+                        } else {
+                            plural
+                        };
+                        let tx = translate_fn(source_for_slot)?;
+                        lines_out.push(format!("msgstr[{slot}] \"{}\"", escape_po(&tx)));
+                    }
+                    translated += 1;
+                }
+            } else {
+                lines_out.push(line.to_string());
+            }
+        }
+
+        out.push_str(&lines_out.join("\n"));
+        if bi + 1 < blocks.len() {
+            out.push_str("\n\n");
+        }
+    }
+
+    Ok((out, translated))
+}
+
+fn parse_po_quoted(line: &str, prefix: &str) -> Option<String> {
+    let rest = line.strip_prefix(prefix)?.trim();
+    let inner = rest.strip_prefix('"')?.strip_suffix('"')?;
+    Some(inner.replace("\\\"", "\"").replace("\\n", "\n"))
+}
+
+fn escape_po(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
+/// Translate Apple Xcode `.xcstrings` JSON respecting `shouldTranslate: false` and preserving substitutions/placeholders.
+pub fn translate_xcstrings<F>(
+    src: &str,
+    target_lang: &str,
+    mut translate_fn: F,
+) -> UtResult<(String, usize)>
+where
+    F: FnMut(&str) -> UtResult<String>,
+{
+    let mut root: Value = serde_json::from_str(src)?;
+    let mut translated = 0usize;
+
+    let Some(strings) = root.get_mut("strings").and_then(|v| v.as_object_mut()) else {
+        return Err(UtError::UnsupportedInput {
+            code: "INVALID_XCSTRINGS".into(),
+            message: ".xcstrings JSON missing top-level 'strings' object".into(),
+        });
+    };
+
+    for (key, entry) in strings.iter_mut() {
+        let should_tx = entry
+            .get("shouldTranslate")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        if !should_tx {
+            continue;
+        }
+        let tx = translate_fn(key)?;
+        let locs = entry
+            .as_object_mut()
+            .ok_or_else(|| UtError::Internal("xcstrings entry not object".into()))?
+            .entry("localizations")
+            .or_insert_with(|| Value::Object(serde_json::Map::new()));
+        if let Some(loc_map) = locs.as_object_mut() {
+            loc_map.insert(
+                target_lang.to_string(),
+                serde_json::json!({
+                    "stringUnit": {
+                        "state": "translated",
+                        "value": tx
+                    }
+                }),
+            );
+            translated += 1;
+        }
+    }
+
+    Ok((serde_json::to_string_pretty(&root)?, translated))
+}
+
+/// Translate Android `strings.xml` respecting `translatable="false"` and Android apostrophe/quote escaping.
+pub fn translate_android_strings_xml<F>(src: &str, mut translate_fn: F) -> UtResult<(String, usize)>
+where
+    F: FnMut(&str) -> UtResult<String>,
+{
+    let mut out = String::with_capacity(src.len() + 128);
+    let mut i = 0usize;
+    let mut translated = 0usize;
+
+    while let Some(rel_start) = src[i..].find("<string ") {
+        let tag_start = i + rel_start;
+        out.push_str(&src[i..tag_start]);
+        let Some(open_end_rel) = src[tag_start..].find('>') else {
+            out.push_str(&src[tag_start..]);
+            return Ok((out, translated));
+        };
+        let open_end = tag_start + open_end_rel + 1;
+        let open_tag = &src[tag_start..open_end];
+        let Some(close_rel) = src[open_end..].find("</string>") else {
+            out.push_str(&src[tag_start..]);
+            return Ok((out, translated));
+        };
+        let close_start = open_end + close_rel;
+        let body = &src[open_end..close_start];
+
+        out.push_str(open_tag);
+        if open_tag.contains("translatable=\"false\"") || body.trim().is_empty() {
+            out.push_str(body);
+        } else {
+            let unescaped = body.replace("\\'", "'").replace("\\\"", "\"");
+            let tx = translate_fn(&unescaped)?;
+            let android_safe = esc_text(&tx).replace('\'', "\\'").replace('"', "\\\"");
+            out.push_str(&android_safe);
+            translated += 1;
+        }
+        out.push_str("</string>");
+        i = close_start + "</string>".len();
+    }
+    out.push_str(&src[i..]);
+    Ok((out, translated))
+}
+
+fn esc_text(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn esc_attr(s: &str) -> String {
+    esc_text(s).replace('"', "&quot;")
+}
+
+/// Mask opaque placeholders with `<xN/>` tokens, translate, and strictly restore originals.
+fn translate_with_masks<F>(
+    text: &str,
+    masks: &[(std::ops::Range<usize>, String)],
+    translate_fn: &mut F,
+) -> UtResult<String>
+where
+    F: FnMut(&str) -> UtResult<String>,
+{
+    if text.trim().is_empty() {
+        return Ok(text.to_string());
+    }
+    let mut wire = String::with_capacity(text.len());
+    let mut last = 0usize;
+    for (idx, (range, _)) in masks.iter().enumerate() {
+        wire.push_str(&text[last..range.start]);
+        wire.push_str(&format!("<x{}/>", idx + 1));
+        last = range.end;
+    }
+    wire.push_str(&text[last..]);
+
+    let mut translated = translate_fn(&wire)?;
+    for (idx, (_, orig)) in masks.iter().enumerate() {
+        let token = format!("<x{}/>", idx + 1);
+        translated = translated.replace(&token, orig);
+    }
+    Ok(translated)
+}
+
+/// AST-safe translator for both ICU MessageFormat 1.0 (`{count, plural, ...}`) and
+/// ICU MessageFormat 2.0 (`.input`/`.match`/`{{...}}`), expanding CLDR plural categories
+/// while protecting every syntax keyword, selector key, variable name, and `#` token.
+pub fn translate_icu_message<F>(
+    src: &str,
+    target_lang: &str,
+    mut translate_fn: F,
+) -> UtResult<(String, usize)>
+where
+    F: FnMut(&str) -> UtResult<String>,
+{
+    let trimmed = src.trim_start();
+    if trimmed.starts_with(".input")
+        || trimmed.starts_with(".local")
+        || trimmed.starts_with(".match")
+        || src.contains("{{")
+    {
+        return translate_icu_mf2(src, &mut translate_fn);
+    }
+    translate_icu_mf1(src, target_lang, &mut translate_fn)
+}
+
+fn translate_icu_mf2<F>(src: &str, translate_fn: &mut F) -> UtResult<(String, usize)>
+where
+    F: FnMut(&str) -> UtResult<String>,
+{
+    let mut out = String::with_capacity(src.len() + 64);
+    let mut i = 0usize;
+    let mut count = 0usize;
+    while let Some(rel) = src[i..].find("{{") {
+        let start = i + rel;
+        out.push_str(&src[i..start + 2]);
+        let body_start = start + 2;
+        let Some(end_rel) = src[body_start..].find("}}") else {
+            out.push_str(&src[body_start..]);
+            return Ok((out, count));
+        };
+        let body_end = body_start + end_rel;
+        let body = &src[body_start..body_end];
+        let masks = find_brace_placeholders(body, false);
+        let tx = translate_with_masks(body, &masks, translate_fn)?;
+        count += 1;
+        out.push_str(&tx);
+        out.push_str("}}");
+        i = body_end + 2;
+    }
+    out.push_str(&src[i..]);
+    Ok((out, count))
+}
+
+fn translate_icu_mf1<F>(
+    src: &str,
+    target_lang: &str,
+    translate_fn: &mut F,
+) -> UtResult<(String, usize)>
+where
+    F: FnMut(&str) -> UtResult<String>,
+{
+    let mut out = String::with_capacity(src.len() + 64);
+    let mut i = 0usize;
+    let mut count = 0usize;
+    let bytes = src.as_bytes();
+    let mut has_complex = false;
+
+    // Detect if this message contains any nested plural/select/selectordinal blocks
+    let mut scan = 0usize;
+    while scan < bytes.len() {
+        if bytes[scan] == b'{' {
+            if let Some(close) = find_matching_brace(src, scan) {
+                let inner = &src[scan + 1..close];
+                if is_icu_complex_arg(inner) {
+                    has_complex = true;
+                    break;
+                }
+                scan = close + 1;
+                continue;
+            }
+        }
+        scan += 1;
+    }
+
+    if !has_complex {
+        let masks = find_brace_placeholders(src, true);
+        let tx = translate_with_masks(src, &masks, translate_fn)?;
+        return Ok((tx, usize::from(!src.trim().is_empty())));
+    }
+
+    while i < bytes.len() {
+        if bytes[i] == b'{' {
+            if let Some(close) = find_matching_brace(src, i) {
+                let inner = &src[i + 1..close];
+                if let Some((var, kind, branches_str)) = split_icu_complex_arg(inner) {
+                    let is_plural = kind == "plural" || kind == "selectordinal";
+                    let branches = parse_icu_branches(branches_str);
+                    let mut rendered_branches: Vec<(String, String)> = Vec::new();
+                    let mut other_src: Option<String> = None;
+                    let mut seen_keys: Vec<String> = Vec::new();
+
+                    for (key, body) in &branches {
+                        if key == "other" {
+                            other_src = Some(body.clone());
+                        }
+                        seen_keys.push(key.clone());
+                        let (tx_body, n) = translate_icu_mf1(body, target_lang, translate_fn)?;
+                        count += n;
+                        rendered_branches.push((key.clone(), tx_body));
+                    }
+
+                    // Expand missing CLDR plural slots for target language (e.g. Polish few/many, Arabic zero/two/few/many)
+                    if is_plural {
+                        if let Some(fallback_body) = other_src {
+                            for &cat in cldr_plural_categories(target_lang) {
+                                if !seen_keys.iter().any(|k| k == cat) {
+                                    let (tx_body, n) =
+                                        translate_icu_mf1(&fallback_body, target_lang, translate_fn)?;
+                                    count += n;
+                                    // Insert newly expanded categories right before `other`
+                                    let insert_pos = rendered_branches
+                                        .iter()
+                                        .position(|(k, _)| k == "other")
+                                        .unwrap_or(rendered_branches.len());
+                                    rendered_branches.insert(insert_pos, (cat.to_string(), tx_body));
+                                }
+                            }
+                        }
+                    }
+
+                    out.push('{');
+                    out.push_str(var.trim());
+                    out.push_str(", ");
+                    out.push_str(kind.trim());
+                    out.push_str(", ");
+                    for (idx, (k, b)) in rendered_branches.iter().enumerate() {
+                        if idx > 0 {
+                            out.push(' ');
+                        }
+                        out.push_str(k);
+                        out.push_str(" {");
+                        out.push_str(b);
+                        out.push('}');
+                    }
+                    out.push('}');
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = src[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    Ok((out, count))
+}
+
+fn find_matching_brace(s: &str, open_idx: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut depth = 0usize;
+    let mut i = open_idx;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn split_icu_complex_arg(inner: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = inner.splitn(3, ',');
+    let var = parts.next()?.trim();
+    let kind = parts.next()?.trim();
+    let rest = parts.next()?.trim();
+    if matches!(kind, "plural" | "select" | "selectordinal") {
+        Some((var, kind, rest))
+    } else {
+        None
+    }
+}
+
+fn is_icu_complex_arg(inner: &str) -> bool {
+    split_icu_complex_arg(inner).is_some()
+}
+
+fn parse_icu_branches(s: &str) -> Vec<(String, String)> {
+    let mut branches = Vec::new();
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let key_start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'{' {
+            i += 1;
+        }
+        let key = s[key_start..i].trim().to_string();
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'{' {
+            if let Some(close) = find_matching_brace(s, i) {
+                let body = s[i + 1..close].to_string();
+                if !key.is_empty() {
+                    branches.push((key, body));
+                }
+                i = close + 1;
+                continue;
+            }
+        }
+        break;
+    }
+    branches
+}
+
+fn find_brace_placeholders(s: &str, mask_hash: bool) -> Vec<(std::ops::Range<usize>, String)> {
+    let mut masks = Vec::new();
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'{' {
+            if let Some(close) = find_matching_brace(s, i) {
+                masks.push((i..close + 1, s[i..=close].to_string()));
+                i = close + 1;
+                continue;
+            }
+        } else if mask_hash && bytes[i] == b'#' {
+            masks.push((i..i + 1, "#".into()));
+        }
+        i += 1;
+    }
+    masks
+}
+
+/// AST-safe Project Fluent (`.ftl`) translator protecting message IDs, `-term` identifiers,
+/// attributes, comments, `{ $var }` / `{ -term }` placeables, and selector syntax (`{ $x -> ... }`).
+pub fn translate_fluent_ftl<F>(src: &str, mut translate_fn: F) -> UtResult<(String, usize)>
+where
+    F: FnMut(&str) -> UtResult<String>,
+{
+    let mut out_lines = Vec::new();
+    let mut translated = 0usize;
+    let mut in_selector = false;
+
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            out_lines.push(line.to_string());
+            continue;
+        }
+
+        // End of a multiline selector block (`}`)
+        if in_selector && trimmed == "}" {
+            in_selector = false;
+            out_lines.push(line.to_string());
+            continue;
+        }
+
+        // Selector variant line inside `{ $count -> ... }` e.g. `   *[other] { $count } files`
+        if in_selector && (trimmed.starts_with('[') || trimmed.starts_with("*[")) {
+            if let Some(rb) = line.find(']') {
+                let prefix = &line[..=rb];
+                let after = &line[rb + 1..];
+                let leading_ws_len = after.len() - after.trim_start().len();
+                let ws = &after[..leading_ws_len];
+                let val = &after[leading_ws_len..];
+                if val.trim().is_empty() {
+                    out_lines.push(line.to_string());
+                } else {
+                    let masks = find_brace_placeholders(val, false);
+                    let tx = translate_with_masks(val, &masks, &mut translate_fn)?;
+                    translated += 1;
+                    out_lines.push(format!("{prefix}{ws}{tx}"));
+                }
+                continue;
+            }
+        }
+
+        // Message / term / attribute definition (`id = value`, `-brand = ...`, `.label = value`)
+        if let Some(eq_idx) = line.find('=') {
+            let lhs = &line[..eq_idx];
+            let lhs_trim = lhs.trim();
+            let valid_id = !lhs_trim.is_empty()
+                && lhs_trim
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+            if valid_id {
+                let rhs = &line[eq_idx + 1..];
+                let rhs_trim = rhs.trim();
+                // Keep `-term` brand definitions untouched unless explicitly requested; start selector blocks verbatim
+                if rhs_trim.is_empty() || rhs_trim.ends_with("->") {
+                    if rhs_trim.ends_with("->") {
+                        in_selector = true;
+                    }
+                    out_lines.push(line.to_string());
+                    continue;
+                }
+                if lhs_trim.starts_with('-') {
+                    // Protect Fluent Terms (`-brand-name = Universal Translator`) by default
+                    out_lines.push(line.to_string());
+                    continue;
+                }
+                let leading_ws_len = rhs.len() - rhs.trim_start().len();
+                let ws = &rhs[..leading_ws_len];
+                let val = &rhs[leading_ws_len..];
+                let masks = find_brace_placeholders(val, false);
+                let tx = translate_with_masks(val, &masks, &mut translate_fn)?;
+                translated += 1;
+                out_lines.push(format!("{lhs}={ws}{tx}"));
+                continue;
+            }
+        }
+
+        // Multiline indented continuation or selector header line (`    { $count ->`)
+        if trimmed.ends_with("->") {
+            in_selector = true;
+            out_lines.push(line.to_string());
+            continue;
+        }
+
+        if line.starts_with(' ') || line.starts_with('\t') {
+            let leading_ws_len = line.len() - line.trim_start().len();
+            let ws = &line[..leading_ws_len];
+            let val = &line[leading_ws_len..];
+            let masks = find_brace_placeholders(val, false);
+            let tx = translate_with_masks(val, &masks, &mut translate_fn)?;
+            translated += 1;
+            out_lines.push(format!("{ws}{tx}"));
+        } else {
+            out_lines.push(line.to_string());
+        }
+    }
+
+    let mut joined = out_lines.join("\n");
+    if src.ends_with('\n') {
+        joined.push('\n');
+    }
+    Ok((joined, translated))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn po_expands_polish_and_arabic_cldr_plural_slots() {
+        let po = "msgid \"1 file\"\nmsgid_plural \"%d files\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n";
+        let (pl_out, _) = translate_po(po, "pl", |s| Ok(format!("[pl] {s}"))).expect("po pl");
+        assert!(pl_out.contains("msgstr[2]"));
+        let (ar_out, _) = translate_po(po, "ar", |s| Ok(format!("[ar] {s}"))).expect("po ar");
+        assert!(ar_out.contains("msgstr[5]"));
+    }
+
+    #[test]
+    fn xcstrings_and_android_respect_non_translatable_flags() {
+        let xc = r#"{"sourceLanguage":"en","strings":{"Hello %@":{},"AppName":{"shouldTranslate":false}}}"#;
+        let (out, n) = translate_xcstrings(xc, "de", |s| Ok(format!("[de] {s}"))).expect("xc");
+        assert_eq!(n, 1);
+        assert!(out.contains("[de] Hello %@"));
+        assert!(!out.contains("[de] AppName"));
+
+        let android = "<resources><string name=\"app\" translatable=\"false\">UT</string><string name=\"hi\">Hello %1$s</string></resources>";
+        let (a_out, an) = translate_android_strings_xml(android, |s| Ok(format!("It's {s}"))).expect("android");
+        assert_eq!(an, 1);
+        assert!(a_out.contains(">UT</string>"));
+        assert!(a_out.contains("It\\'s Hello %1$s"));
+    }
+
+    #[test]
+    fn xliff_22_export_and_import_roundtrips_inline_tags() {
+        let mut ir = SegmentIr::default();
+        ir.tokens.push(InlineToken::Text("Click ".into()));
+        ir.tokens.push(InlineToken::Open(1));
+        ir.tokens.push(InlineToken::Text("here".into()));
+        ir.tokens.push(InlineToken::Close(1));
+        ir.tokens.push(InlineToken::Placeholder(2));
+        let h = ir.normalized_hash();
+        let seg = Segment {
+            id: "doc:p0".into(),
+            locator: ut_core::Locator::default(),
+            container_role: ut_core::ContainerRole::DocumentBody,
+            source_plain: ir.plain_text(),
+            source_norm_hash: h.clone(),
+            prev_seg_hash: None,
+            next_seg_hash: None,
+            ice_double_hash: h,
+            ir: ir.clone(),
+            layout_box: None,
+        };
+        let mut tgt = SegmentIr::default();
+        tgt.tokens.push(InlineToken::Text("Klicken Sie ".into()));
+        tgt.tokens.push(InlineToken::Open(1));
+        tgt.tokens.push(InlineToken::Text("hier".into()));
+        tgt.tokens.push(InlineToken::Close(1));
+        tgt.tokens.push(InlineToken::Placeholder(2));
+
+        let xml = export_xliff_22("plan.docx", "en", "de", &[(&seg, Some(&tgt), "final")]);
+        let units = import_xliff_22(&xml);
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].unit_id, "doc:p0");
+        assert_eq!(units[0].state, "final");
+        assert_eq!(
+            units[0].target_as_wire().as_deref(),
+            Some("Klicken Sie <g1>hier</g1><x2/>")
+        );
+    }
+
+    #[test]
+    fn icu_mf1_and_mf2_protect_syntax_and_expand_cldr_plurals() {
+        // ICU MF1 -> Polish must expand `few` and `many` while preserving `{count, plural, ...}` & `#`!
+        let mf1 = "{count, plural, =0 {No files} one {# file for {user}} other {# files for {user}}}";
+        let (pl, n) = translate_icu_message(mf1, "pl", |s| Ok(format!("[pl] {s}"))).expect("mf1");
+        assert!(n >= 5);
+        assert!(pl.contains("{count, plural,"));
+        assert!(pl.contains("=0 {[pl] No files}"));
+        assert!(pl.contains("few {[pl] # files for {user}}"));
+        assert!(pl.contains("many {[pl] # files for {user}}"));
+        assert!(pl.contains("{user}"));
+
+        // ICU MF2 -> preserves `.input`, `.match`, `$count`, and `{$count}`!
+        let mf2 = ".input {$count :number}\n.match $count\none {{You have {$count} file.}}\n* {{You have {$count} files.}}\n";
+        let (de, n2) = translate_icu_message(mf2, "de", |s| Ok(format!("[de] {s}"))).expect("mf2");
+        assert_eq!(n2, 2);
+        assert!(de.contains(".input {$count :number}"));
+        assert!(de.contains(".match $count"));
+        assert!(de.contains("one {{[de] You have {$count} file.}}"));
+        assert!(de.contains("* {{[de] You have {$count} files.}}"));
+    }
+
+    #[test]
+    fn fluent_ftl_protects_ids_terms_placeables_and_selectors() {
+        let ftl = "\
+# Product greeting
+-brand-name = Universal Translator
+welcome = Welcome to { -brand-name }, { $userName }!
+    .tooltip = Open local settings
+files-count =
+    { $count ->
+        [one] You translated { $count } file.
+       *[other] You translated { $count } files.
+    }
+";
+        let (out, n) = translate_fluent_ftl(ftl, |s| Ok(format!("[de] {s}"))).expect("ftl");
+        assert_eq!(n, 4);
+        assert!(out.contains("-brand-name = Universal Translator"));
+        assert!(out.contains("welcome = [de] Welcome to { -brand-name }, { $userName }!"));
+        assert!(out.contains("    .tooltip = [de] Open local settings"));
+        assert!(out.contains("[one] [de] You translated { $count } file."));
+        assert!(out.contains("*[other] [de] You translated { $count } files."));
+    }
+}

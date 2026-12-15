@@ -1,0 +1,15 @@
+[package]
+name = "ut-first-contact"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ut-core = { path = "../ut-core" }
+hound.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,503 @@
+//! Thin, panic-safe C-ABI facade over `ut-engine` (ready for SwiftUI macOS/iOS,
+//! WinUI 3 NativeAOT Windows, GTK4 Linux, and Jetpack Compose Android).
+//!
+//! Every string-returning function returns a heap-allocated UTF-8 JSON C string
+//! freed via `ut_free_string`, guaranteeing zero panic unwinding across the FFI boundary.
+
+use std::ffi::{CStr, CString, c_char};
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use ut_core::{CancelToken, CollisionPolicy, Glossary, StyleProfile};
+use ut_engine::{SubtitleMode, TranslateJobOptions};
+use ut_ooxml::OoxmlPolicy;
+use ut_store::UtStore;
+
+/// Opaque cancellation token handle for native UI Cancel buttons across threads.
+pub struct UtCancelHandle {
+    token: CancelToken,
+}
+
+/// Return version & ABI metadata JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn ut_version_json() -> *mut c_char {
+    into_c_string(
+        serde_json::json!({
+            "schema_version": ut_core::SCHEMA_VERSION,
+            "crate_version": env!("CARGO_PKG_VERSION"),
+            "network_egress": "denied"
+        })
+        .to_string(),
+    )
+}
+
+/// Allocate a thread-safe cancellation token handle (free with `ut_cancel_token_free`).
+#[unsafe(no_mangle)]
+pub extern "C" fn ut_cancel_token_new() -> *mut UtCancelHandle {
+    Box::into_raw(Box::new(UtCancelHandle {
+        token: CancelToken::new(),
+    }))
+}
+
+/// Signal cancellation on an active handle (safe to call from UI thread while worker translates).
+///
+/// # Safety
+/// `handle` must be null or a valid pointer from `ut_cancel_token_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ut_cancel_token_cancel(handle: *const UtCancelHandle) {
+    if !handle.is_null() {
+        // SAFETY: `handle` is a valid non-null pointer owned by the caller until `ut_cancel_token_free`.
+        unsafe {
+            (*handle).token.cancel();
+        }
+    }
+}
+
+/// Free a cancellation token handle returned by `ut_cancel_token_new`.
+///
+/// # Safety
+/// `handle` must be null or a valid pointer from `ut_cancel_token_new` not previously freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ut_cancel_token_free(handle: *mut UtCancelHandle) {
+    if !handle.is_null() {
+        // SAFETY: pointer originated from `Box::into_raw` in `ut_cancel_token_new`.
+        unsafe {
+            let _ = Box::from_raw(handle);
+        }
+    }
+}
+
+/// Detect dominant language of a UTF-8 text string locally (zero network/model).
+///
+/// # Safety
+/// `text_utf8` must be a valid null-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ut_detect_language_json(text_utf8: *const c_char) -> *mut c_char {
+    let result = std::panic::catch_unwind(|| {
+        let Some(text) = read_c_str(text_utf8) else {
+            return error_json("USAGE", "null or invalid UTF-8 text");
+        };
+        let det = ut_core::detect_language(&text);
+        serde_json::to_string(&det).unwrap_or_else(|e| error_json("SERIALIZE", &e.to_string()))
+    });
+    into_c_string(
+        result.unwrap_or_else(|_| error_json("PANIC", "internal panic caught at FFI boundary")),
+    )
+}
+
+/// Inspect a document/audio file and return JSON `InspectReport` or `{"error": ...}`.
+///
+/// # Safety
+/// `path_utf8` must be a valid null-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ut_inspect_file_json(path_utf8: *const c_char) -> *mut c_char {
+    let result = std::panic::catch_unwind(|| {
+        let Some(path) = read_c_str(path_utf8) else {
+            return error_json("USAGE", "null or invalid UTF-8 path");
+        };
+        match ut_engine::inspect_file(Path::new(&path), &OoxmlPolicy::default()) {
+            Ok(report) => serde_json::to_string(&report)
+                .unwrap_or_else(|e| error_json("SERIALIZE", &e.to_string())),
+            Err(e) => error_json(&format!("EXIT_{}", e.exit_code()), &e.to_string()),
+        }
+    });
+    into_c_string(
+        result.unwrap_or_else(|_| error_json("PANIC", "internal panic caught at FFI boundary")),
+    )
+}
+
+/// Translate plain text locally and return JSON `{"translation": ..., "warnings": ..., "model": ...}`.
+///
+/// # Safety
+/// All pointer arguments must be valid null-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ut_translate_text_json(
+    text_utf8: *const c_char,
+    source_lang_utf8: *const c_char,
+    target_lang_utf8: *const c_char,
+    backend_spec_utf8: *const c_char,
+) -> *mut c_char {
+    let result = std::panic::catch_unwind(|| {
+        let (Some(text), Some(src), Some(tgt), Some(backend)) = (
+            read_c_str(text_utf8),
+            read_c_str(source_lang_utf8),
+            read_c_str(target_lang_utf8),
+            read_c_str(backend_spec_utf8),
+        ) else {
+            return error_json("USAGE", "null or invalid UTF-8 argument");
+        };
+        let worker = TranslateJobOptions::default_worker_exe();
+        let style = StyleProfile::default_for(&tgt);
+        match ut_engine::translate_text(
+            &text,
+            &src,
+            &tgt,
+            &backend,
+            &worker,
+            None,
+            &style,
+            &CancelToken::new(),
+        ) {
+            Ok((translation, warnings, model)) => serde_json::json!({
+                "schema_version": ut_core::SCHEMA_VERSION,
+                "translation": translation,
+                "warnings": warnings,
+                "model": model
+            })
+            .to_string(),
+            Err(e) => error_json(&format!("EXIT_{}", e.exit_code()), &e.to_string()),
+        }
+    });
+    into_c_string(
+        result.unwrap_or_else(|_| error_json("PANIC", "internal panic caught at FFI boundary")),
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct FfiTranslateFileRequest {
+    input_path: String,
+    output_path: Option<String>,
+    #[serde(default = "default_auto")]
+    source_lang: String,
+    target_lang: String,
+    #[serde(default = "default_fake")]
+    backend_spec: String,
+    #[serde(default = "default_fake")]
+    asr_spec: String,
+    worker_exe: Option<String>,
+    #[serde(default = "default_project")]
+    project_id: String,
+    db_path: Option<String>,
+    glossary_path: Option<String>,
+    #[serde(default)]
+    collision: Option<String>,
+    #[serde(default)]
+    allow_ffmpeg: bool,
+    #[serde(default)]
+    bilingual_subtitles: bool,
+    #[serde(default)]
+    subtitle_mode: Option<String>,
+    #[serde(default)]
+    write_receipt_file: bool,
+    #[serde(default)]
+    mirror_vml_fallback: bool,
+    revise_from_doc_rev_id: Option<String>,
+}
+
+fn default_auto() -> String {
+    "auto".into()
+}
+fn default_fake() -> String {
+    "fake".into()
+}
+fn default_project() -> String {
+    "ffi".into()
+}
+
+/// Translate a local file using a UTF-8 JSON request payload and optional cancellation handle.
+///
+/// # Safety
+/// `request_json_utf8` must be a valid null-terminated UTF-8 C string; `cancel_handle` may be null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ut_translate_file_json(
+    request_json_utf8: *const c_char,
+    cancel_handle: *const UtCancelHandle,
+) -> *mut c_char {
+    let result = std::panic::catch_unwind(|| {
+        let Some(raw_req) = read_c_str(request_json_utf8) else {
+            return error_json("USAGE", "null or invalid UTF-8 request JSON");
+        };
+        let req: FfiTranslateFileRequest = match serde_json::from_str(&raw_req) {
+            Ok(r) => r,
+            Err(e) => return error_json("USAGE", &format!("invalid request JSON: {e}")),
+        };
+        let collision = match req.collision.as_deref() {
+            Some("next-available") => CollisionPolicy::NextAvailable,
+            Some("overwrite") => CollisionPolicy::Overwrite,
+            _ => CollisionPolicy::Fail,
+        };
+        let glossary = req.glossary_path.as_deref().and_then(|gp| {
+            let raw = std::fs::read_to_string(gp).ok()?;
+            if raw.contains("<tbx") {
+                Some(Glossary::from_tbx(gp, &raw))
+            } else {
+                Some(Glossary::from_delimited(
+                    gp,
+                    &raw,
+                    &req.source_lang,
+                    &req.target_lang,
+                ))
+            }
+        });
+        let cancel = if cancel_handle.is_null() {
+            CancelToken::new()
+        } else {
+            // SAFETY: caller guarantees `cancel_handle` stays alive for the duration of this call.
+            unsafe { (*cancel_handle).token.clone() }
+        };
+        let opts = TranslateJobOptions {
+            input_path: PathBuf::from(req.input_path),
+            output_path: req.output_path.map(PathBuf::from),
+            source_lang: req.source_lang,
+            target_lang: req.target_lang.clone(),
+            backend_spec: req.backend_spec,
+            asr_spec: req.asr_spec,
+            worker_exe: req
+                .worker_exe
+                .map(PathBuf::from)
+                .unwrap_or_else(TranslateJobOptions::default_worker_exe),
+            project_id: req.project_id,
+            db_path: req.db_path.map(PathBuf::from),
+            glossary,
+            style: StyleProfile::default_for(&req.target_lang),
+            collision,
+            allow_ffmpeg: req.allow_ffmpeg,
+            bilingual_subtitles: req.bilingual_subtitles,
+            subtitle_mode: match req.subtitle_mode.as_deref() {
+                Some("resegment-turns") => SubtitleMode::ResegmentTurns,
+                _ => SubtitleMode::PreserveCues,
+            },
+            write_receipt_file: req.write_receipt_file,
+            ooxml_policy: OoxmlPolicy {
+                mirror_vml_fallback: req.mirror_vml_fallback,
+                ..Default::default()
+            },
+            revise_from_doc_rev_id: req.revise_from_doc_rev_id,
+        };
+        match ut_engine::translate_file(&opts, &cancel) {
+            Ok(receipt) => serde_json::to_string(&receipt)
+                .unwrap_or_else(|e| error_json("SERIALIZE", &e.to_string())),
+            Err(e) => error_json(&format!("EXIT_{}", e.exit_code()), &e.to_string()),
+        }
+    });
+    into_c_string(
+        result.unwrap_or_else(|_| error_json("PANIC", "internal panic caught at FFI boundary")),
+    )
+}
+
+/// List recent jobs from the shared SQLite WAL database (`db_path_utf8` may be null for default path).
+///
+/// # Safety
+/// `db_path_utf8` must be null or a valid null-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ut_list_jobs_json(
+    db_path_utf8: *const c_char,
+    limit: u32,
+) -> *mut c_char {
+    let result = std::panic::catch_unwind(|| {
+        let db = read_c_str(db_path_utf8)
+            .map(PathBuf::from)
+            .unwrap_or_else(ut_engine::default_db_path);
+        match UtStore::open(&db).and_then(|s| s.list_jobs(limit.max(1) as usize)) {
+            Ok(jobs) => serde_json::to_string(&jobs)
+                .unwrap_or_else(|e| error_json("SERIALIZE", &e.to_string())),
+            Err(e) => error_json(&format!("EXIT_{}", e.exit_code()), &e.to_string()),
+        }
+    });
+    into_c_string(
+        result.unwrap_or_else(|_| error_json("PANIC", "internal panic caught at FFI boundary")),
+    )
+}
+
+/// Load reviewable segments and provenance badges for a stored `doc_rev_id`.
+///
+/// # Safety
+/// `db_path_utf8` may be null; `doc_rev_id_utf8` must be a valid null-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ut_load_review_rows_json(
+    db_path_utf8: *const c_char,
+    doc_rev_id_utf8: *const c_char,
+) -> *mut c_char {
+    let result = std::panic::catch_unwind(|| {
+        let Some(rev_id) = read_c_str(doc_rev_id_utf8) else {
+            return error_json("USAGE", "null or invalid doc_rev_id");
+        };
+        let db = read_c_str(db_path_utf8)
+            .map(PathBuf::from)
+            .unwrap_or_else(ut_engine::default_db_path);
+        match ut_engine::load_review_rows(&db, &rev_id) {
+            Ok(rows) => serde_json::to_string(&rows)
+                .unwrap_or_else(|e| error_json("SERIALIZE", &e.to_string())),
+            Err(e) => error_json(&format!("EXIT_{}", e.exit_code()), &e.to_string()),
+        }
+    });
+    into_c_string(
+        result.unwrap_or_else(|_| error_json("PANIC", "internal panic caught at FFI boundary")),
+    )
+}
+
+/// Approve (and optionally edit) a segment revision; commits to Project TM only when `commit_to_tm != 0`.
+///
+/// # Safety
+/// `db_path_utf8` and `edited_wire_utf8` may be null; `doc_rev_id_utf8` and `seg_id_utf8` must be valid UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ut_approve_segment_json(
+    db_path_utf8: *const c_char,
+    doc_rev_id_utf8: *const c_char,
+    seg_id_utf8: *const c_char,
+    edited_wire_utf8: *const c_char,
+    commit_to_tm: i32,
+) -> *mut c_char {
+    let result = std::panic::catch_unwind(|| {
+        let (Some(rev_id), Some(seg_id)) = (read_c_str(doc_rev_id_utf8), read_c_str(seg_id_utf8))
+        else {
+            return error_json("USAGE", "null or invalid doc_rev_id/seg_id");
+        };
+        let db = read_c_str(db_path_utf8)
+            .map(PathBuf::from)
+            .unwrap_or_else(ut_engine::default_db_path);
+        let edited = read_c_str(edited_wire_utf8);
+        match ut_engine::approve_review_segment(
+            &db,
+            &rev_id,
+            &seg_id,
+            edited.as_deref(),
+            commit_to_tm != 0,
+        ) {
+            Ok((seg_rev_id, tm_entry_id)) => serde_json::json!({
+                "ok": true,
+                "seg_rev_id": seg_rev_id,
+                "tm_entry_id": tm_entry_id
+            })
+            .to_string(),
+            Err(e) => error_json(&format!("EXIT_{}", e.exit_code()), &e.to_string()),
+        }
+    });
+    into_c_string(
+        result.unwrap_or_else(|_| error_json("PANIC", "internal panic caught at FFI boundary")),
+    )
+}
+
+/// Re-emit a clean translated OOXML document strictly from reviewed SQLite revisions (zero LLM calls).
+///
+/// # Safety
+/// `db_path_utf8` may be null; `doc_rev_id_utf8` and `out_path_utf8` must be valid UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ut_export_reviewed_doc_json(
+    db_path_utf8: *const c_char,
+    doc_rev_id_utf8: *const c_char,
+    out_path_utf8: *const c_char,
+) -> *mut c_char {
+    let result = std::panic::catch_unwind(|| {
+        let (Some(rev_id), Some(out_path)) =
+            (read_c_str(doc_rev_id_utf8), read_c_str(out_path_utf8))
+        else {
+            return error_json("USAGE", "null or invalid doc_rev_id/out_path");
+        };
+        let db = read_c_str(db_path_utf8)
+            .map(PathBuf::from)
+            .unwrap_or_else(ut_engine::default_db_path);
+        match ut_engine::export_reviewed_document(
+            &db,
+            &rev_id,
+            Path::new(&out_path),
+            CollisionPolicy::NextAvailable,
+        ) {
+            Ok(written) => serde_json::json!({
+                "ok": true,
+                "output_path": written.display().to_string()
+            })
+            .to_string(),
+            Err(e) => error_json(&format!("EXIT_{}", e.exit_code()), &e.to_string()),
+        }
+    });
+    into_c_string(
+        result.unwrap_or_else(|_| error_json("PANIC", "internal panic caught at FFI boundary")),
+    )
+}
+
+/// Run the offline pure-Rust First Contact BOED/EIG synthetic benchmark and return JSON scorecard.
+#[unsafe(no_mangle)]
+pub extern "C" fn ut_first_contact_benchmark_json(seeds: u32, budget: u32) -> *mut c_char {
+    let result = std::panic::catch_unwind(|| {
+        let card =
+            ut_first_contact::run_synthetic_benchmark(seeds.max(1) as usize, budget.max(1) as usize);
+        serde_json::to_string(&card).unwrap_or_else(|e| error_json("SERIALIZE", &e.to_string()))
+    });
+    into_c_string(
+        result.unwrap_or_else(|_| error_json("PANIC", "internal panic caught at FFI boundary")),
+    )
+}
+
+/// Free a string previously returned by any `ut_*` FFI function.
+///
+/// # Safety
+/// `ptr` must be null or a pointer returned by a `ut_*` FFI function and not previously freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ut_free_string(ptr: *mut c_char) {
+    if !ptr.is_null() {
+        // SAFETY: `ptr` was allocated by `CString::into_raw` inside this library.
+        unsafe {
+            let _ = CString::from_raw(ptr);
+        }
+    }
+}
+
+fn read_c_str(ptr: *const c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: caller guarantees null-terminated C string.
+    let cstr = unsafe { CStr::from_ptr(ptr) };
+    cstr.to_str().ok().map(ToString::to_string)
+}
+
+fn into_c_string(s: String) -> *mut c_char {
+    CString::new(s)
+        .unwrap_or_else(|_| CString::new("{\"error\":\"NUL\"}").expect("valid fallback"))
+        .into_raw()
+}
+
+fn error_json(code: &str, message: &str) -> String {
+    serde_json::json!({
+        "error": {
+            "code": code,
+            "message": message
+        }
+    })
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ffi_inspect_detect_version_and_cancel_handle_work_cleanly() {
+        let dir = std::env::temp_dir().join(format!("ut_ffi_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("sample.docx");
+        std::fs::write(&path, ut_ooxml::fixtures::synthetic_rich_docx()).expect("write");
+
+        let c_path = CString::new(path.to_string_lossy().as_ref()).expect("cstr");
+        let c_de = CString::new("Prüfen Sie die wichtigen Zahlen lokal.").expect("cstr de");
+
+        // SAFETY: valid C strings and handles freed symmetrically via `ut_free_string` / `ut_cancel_token_free`.
+        unsafe {
+            let v_ptr = ut_version_json();
+            let v_str = CStr::from_ptr(v_ptr).to_str().expect("utf8").to_string();
+            ut_free_string(v_ptr);
+            assert!(v_str.contains("\"network_egress\":\"denied\""));
+
+            let ptr = ut_inspect_file_json(c_path.as_ptr());
+            assert!(!ptr.is_null());
+            let json = CStr::from_ptr(ptr).to_str().expect("utf8").to_string();
+            ut_free_string(ptr);
+            let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid json");
+            assert_eq!(parsed["format"], "docx");
+            assert_eq!(parsed["supported"], true);
+
+            let det_ptr = ut_detect_language_json(c_de.as_ptr());
+            let det_json = CStr::from_ptr(det_ptr).to_str().expect("utf8").to_string();
+            ut_free_string(det_ptr);
+            let det: serde_json::Value = serde_json::from_str(&det_json).expect("det json");
+            assert_eq!(det["lang"], "de");
+
+            let h = ut_cancel_token_new();
+            assert!(!h.is_null());
+            ut_cancel_token_cancel(h);
+            ut_cancel_token_free(h);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

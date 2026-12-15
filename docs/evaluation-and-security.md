@@ -1,0 +1,104 @@
+# Evaluation Methodology, "DeepL-Class Quality" Proof & Local-First Threat Model
+
+Reviewed 2026-12-15. Defines how Universal Translator proves quality claims rigorously without fooling itself — and how it enforces and verifies local-first security and zero network egress mechanically.
+
+---
+
+## 1. Modern MT Evaluation (WMT24 → WMT26) & Metric Blind Spots
+
+### Protocol Shift: Direct Assessment → ESA → Contrastive ESA (cESA)
+
+Three consecutive WMT cycles reshaped evaluation for high-quality LLM and commercial MT:
+- **WMT24 ([Kocmi et al., 2024](https://aclanthology.org/2024.wmt-1.1/), [Freitag et al., 2024](https://aclanthology.org/2024.wmt-1.2/)):** Replaced Direct Assessment with **ESA (Error Span Annotation)** ([`arXiv:2406.11580`](https://arxiv.org/abs/2406.11580)) — marking major/minor error spans plus a 0–100 score, achieving MQM-class reliability without MQM certification overhead.
+- **WMT25 (*"Time to Stop Evaluating on Easy Test Sets"*, [Kocmi et al., 2025](https://aclanthology.org/2025.wmt-1.22/), [Lavie et al., 2025](https://aclanthology.org/2025.wmt-1.24/)):** Moved to difficulty-sampled full multi-paragraph documents; easy news/Wikipedia sentence sets (and FLORES alone) no longer separate top systems.
+- **WMT26 ([Kocmi et al., 2026](https://aclanthology.org/2026.wmt-main.48/), [cESA](https://aclanthology.org/2026.wmt-main.47/), [Lavie et al., 2026](https://aclanthology.org/2026.wmt-main.49/)):** Introduced **cESA (Contrastive ESA)** — bilingual annotators judge anonymized candidate documents **side by side** (eliminating post-hoc z-score calibration drift) — and found compact open-weight reference-free LLM judges (e.g., Gemma 4 class) became competitive with proprietary frontier judges across scoring, span detection, and error-free detection.
+
+**Protocol decision for Universal Translator:** Use **blind side-by-side cESA** on full documents/decks/transcripts whenever comparing our pinned local model against a strong local baseline or a legitimately available DeepL reference.
+
+### Why Neural Metrics Disagree — And Seven Known Blind Spots
+
+On top-tier LLM translations, COMET-22, xCOMET, MetricX-24, COMETKiwi, and GEMBA-MQM frequently rank systems differently due to reference "translationese" bias, fluent-hallucination over-scoring, LLM-judge self-preference, holistic vs. error-span granularity, and top-end score compression. Per **Kocmi et al. (ACL 2024, *"Navigating the Metrics Maze"*, [`2024.acl-long.110`](https://aclanthology.org/2024.acl-long.110/))**, tiny scalar differences (such as IndexTeam's `0.8789` vs. `0.8794` FLORES COMET-22 gap) carry near-zero probability of reflecting a human-detectable difference.
+
+Diagnostic challenge sets ([ACES](https://aclanthology.org/2022.wmt-1.44/), [DEMETR](https://aclanthology.org/2022.emnlp-main.649/)) and decoding studies ([Amrhein & Sennrich, 2022](https://aclanthology.org/2022.aacl-main.83/); [Yan et al., 2023](https://arxiv.org/abs/2307.03131)) document seven chronic blind spots:
+
+| Blind Spot | Why Neural Metrics Miss It | Universal Translator Countermeasure |
+|---|---|---|
+| **Negation / polarity flips** | High cosine similarity between a sentence and its negation in XLM-R/mT5 | Contrastive polarity stress suite + two-tier polarity check |
+| **Numbers, dates, units, entities** | Single-token numeric drift (`$1.4M` → `$14M`) barely moves pooled embeddings | Deterministic Rust canonicalizer & hard verifier |
+| **Fluent hallucinations & omissions** | Target fluency inflates regression scores | Calibrated length-ratio diagnostic + xCOMET/cESA spans + silence-hallucination gate |
+| **Terminology mismatches** | Near-synonyms score identically to mandated glossary terms | Deterministic morphological glossary checker + WMT25 causal controls (no-term/proper/random) |
+| **Inline markup & placeholders** | Stripped/tokenized poorly; broken XML barely affects semantic scores | Deterministic tag/AST invariant checker + real editor round-trip render test |
+| **Document coherence / pronouns** | Sentence-level metrics cannot see cross-sentence gender/term drift | Document-level cESA + cross-segment consistency check + ContraPro / MT-GenEval |
+| **Metric gaming (Goodhart's Law)** | Reranking/MBR against COMET/MetricX inflates proxy scores while human quality peaks and drops | **Strict Judge/Optimizer Separation:** any metric used at runtime is banned as an evaluation judge |
+
+---
+
+## 2. Proving "DeepL-Class Quality" Rigorously
+
+### Statistical & Comparison Rules
+
+1. **Document-cluster paired bootstrap resampling (not i.i.d. sentence resampling):** Segments inside a document/deck/clip are correlated; sentence-level bootstrap ([Koehn, 2004](https://aclanthology.org/W04-3250/)) produces anti-conservative $p$-values. Resample **whole documents/clips as clusters** ($B \ge 10{,}000$), reporting paired difference $\Delta$, 95% BCa CI, two-sided permutation $p$-value ([Deutsch et al., 2021](https://aclanthology.org/2021.tacl-1.67/)), Holm–Bonferroni correction, and Kocmi minimum meaningful $\Delta$ calibration.
+2. **Equal-compute & equal-budget retry discipline:** Compare single-pass greedy (`N=1`, thinking off) cleanly against baselines; whenever evaluating retries or multi-candidate passes, compare against an equal-latency baseline on identical hardware using **held-out** judges from a different model family.
+3. **Dev vs. held-out firewall:** Tune prompts, retry rules, and QA thresholds **only** on a small frozen `dev_frozen/` slice; run `heldout_public/` only on frozen release candidates. Never send private user documents to DeepL or any external comparator.
+4. **Seven-Axis Non-Composite Scorecard** (never collapse into one blended number):
+   - **Axis 1 — Deterministic Hard Invariants (0 silent corruptions):** XML/OOXML validity, tag/placeholder/URL/formula integrity, exact numeric/date/unit fidelity, zero prompt-injection escape, zero cross-project leak.
+   - **Axis 2 — Automated Meaning Panel:** Reference-based (`MetricX-24-Hybrid` / `xCOMET-XL`), Reference-free (`MetricX-24-QE` + compact open-weight LLM judge from a *non-translator* model family), plus non-neural `chrF++`.
+   - **Axis 3 — Blind Human Quality (cESA):** Major/minor errors per 100 words, 0–100 cESA score, pairwise win/tie/loss vs. baseline & DeepL with document-cluster 95% CI, inter-annotator agreement on ≥20% overlap.
+   - **Axis 4 — Terminology & Register:** Glossary adherence + WMT25 causal delta + register compliance.
+   - **Axis 5 — Layout, Timing & Package Fidelity:** Named editor open/edit pass rate, rendered overflow/clipping count, subtitle **SubER** & timestamp drift (ms).
+   - **Axis 6 — Abstention & Warning Calibration:** Recall on planted hard errors / unreadable media vs. false-alarm rate on benign mixed-language & code controls.
+   - **Axis 7 — On-Device Efficiency:** TTFS (time to first usable segment, p50/p95), end-to-end latency, peak RSS, peak VRAM / unified-memory pressure, CPU spill, hardware + exact quant build.
+
+### Benchmark Portfolio & Versioned Synthetic Stress Suite
+
+- **Public benchmarks:** [**FLORES+**](https://huggingface.co/datasets/openlanguagedata/flores_plus) (low-resource & off-target regression), [**WMT24++**](https://huggingface.co/datasets/google/wmt24pp) (55 languages, 4 domains) + **WMT25/26 DocMT** (hard multi-paragraph documents), **WMT25 Terminology** (causal no-term/proper/random controls), **ContraPro / MT-GenEval** (discourse pronouns & gender), **ACES / DEMETR** (critical-error probes), and **FLEURS / MuST-C / EuroParl-ST** scored with **SubER**.
+- **Version-controlled synthetic fixtures (zero licensing issues):**
+  1. EN→DE (+30–40%) tight PPTX box overflow (pinned open fonts), CJK, Arabic RTL + LTR islands.
+  2. Nested/reordered inline tags (`<g1>..<g2>..`), ICU MF2 / `printf` placeholders, Markdown code blocks.
+  3. Double negations, modal flips (`must not` vs `need not`), decimal/thousand traps, slash dates, unit/currency preservation.
+  4. Benign false-positive controls (legitimate mixed-language tech prose, code snippets, legal repetition).
+  5. Revised deck delta (moved approved passage + 1 glossary change + 1 box overflow).
+  6. Adversarial security & hallucination fixtures (ZIP bomb, XXE, quadratic XML attrs, `TargetMode="External"`, `w:vanish`/white-text/comment prompt injections, silent/noise-only WAV clips).
+
+---
+
+## 3. Local-First Threat Model (Untrusted Files + Local C/C++ Inference)
+
+Running locally eliminates cloud exposure — and introduces **six endpoint attack surfaces** that must be engineered and tested explicitly:
+
+| ID | Threat Vector | Mechanism | Architectural Mitigation | CI Verification |
+|---|---|---|---|---|
+| **T1** | **Archive / XML Parser DoS** | ZIP bombs, zip-slip, XXE/Billion Laughs, `quick-xml` algorithmic DoS ([RUSTSEC-2026-0194](https://rustsec.org/advisories/RUSTSEC-2026-0194.html), [RUSTSEC-2026-0195](https://rustsec.org/advisories/RUSTSEC-2026-0195.html)), `TargetMode="External"` templates | Memory-safe Rust parsing, `.take()` byte quotas, `allow_dtd: false`, XML depth/attr/namespace caps, `cargo audit` CI gate, reject/warn external templates | Adversarial OOXML fixture suite asserts bounded RSS, fast refusal, zero network |
+| **T2** | **C/C++ Inference Engine RCE** | Memory corruption in `llama.cpp` (`CVE-2026-27940`, `CVE-2026-33298`, `CVE-2026-21869`, `CVE-2026-18581`, `CVE-2026-131834` mmproj RCE) or `whisper.cpp` (`CVE-2026-150756`, `CVE-2026-110810`) | **Never link C/C++ ML engines in-process.** Run in an out-of-process OS-sandboxed worker (`zero network`, read-only model FD, no user-home access, strict memory/process caps) | Crash/fuzz test verifies worker dies cleanly without touching host FS or killing CLI/UI |
+| **T3** | **Indirect Prompt Injection via Documents** | Adversarial instructions in body text, DOCX `w:vanish`, white/1pt runs, XML comments, or slide notes ([Sun & Miceli-Barone, WMT24](https://arxiv.org/abs/2410.05047)) | CaMeL-style isolation ([`arXiv:2503.18813`](https://arxiv.org/abs/2503.18813)): zero tool/FS/network authority in translator model; quarantine/surface hidden runs & comments; FATH per-job random nonce delimiters ([`arXiv:2410.21492`](https://arxiv.org/abs/2410.21492)); strict Rust XML escaping; post-translation numeric/URL/placeholder invariants | Adversarial MT prompt-injection fixtures assert 0% markup/URL/tool escape and flag tampered numbers |
+| **T4** | **Silent Network Egress / Telemetry** | Transitive HTTP crate, HF auto-download, DNS lookup, external XML schema, update checker | Workspace crate firewall (`cargo deny` / `cargo tree` banning HTTP/TLS in `ut-core`/`ut-ooxml`/`ut-worker`) + OS zero-egress sandbox (§4) | Network-denied CI sandbox + outbound canary socket test |
+| **T5** | **Model Supply-Chain Tampering** | Trojanized community GGUF, malicious `tokenizer.chat_template` (Minja `CVE-2026-18581` / prompt backdoor), unclear license | Verify SHA-256 against pinned manifest in Rust *before* spawning worker; **completely ignore GGUF `tokenizer.chat_template`** (render prompts in Rust); refuse unverified files unless explicit `--allow-unverified-model` | Digest-mismatch refusal test + crafted `chat_template` fixture ignored cleanly |
+| **T6** | **Cross-Project Leakage & Residual Data** | Hybrid recurrent/KV cache bleeding across documents, silent global TM reuse, world-readable `/tmp` artifacts, text in default logs/crash dumps | Flush worker recurrent/KV state between documents; project-scoped DB/TM; zero source/target text in default logs; same-dir staging; explicit `translator purge <project>` (documenting SSD/FDE caveats) | **Canary leak test:** translate Doc A containing `CANARY_9F3A`, immediately translate Doc B on same worker → assert 0 occurrences in output, state, logs, or temp dirs |
+
+### Model Format Security Posture
+
+- **SafeTensors:** Minimal JSON header + raw tensors parsed in Rust (`safetensors`); safest format, though lacking standard consumer K/IQ-quant GGUF ecosystem today.
+- **GGUF:** De facto local desktop format, but rich binary metadata + embedded `tokenizer.chat_template` parsed in C/C++ with recurrent CVE history. Use strictly with pre-load SHA-256 verification, sandboxed out-of-process worker, Rust-rendered prompts (ignoring GGUF templates), and continuous `llama.cpp` patching well past `b8146`.
+- **ONNX:** Useful for small auxiliary models (Silero VAD, Parakeet ASR, OCR); disable custom ops and relative external-weight paths, verify SHA-256, and sandbox worker identically.
+
+---
+
+## 4. Verifiable Cross-Platform Zero-Egress Enforcement
+
+Zero network egress for translation work is enforced at **compile time** and **OS runtime** and tested in CI:
+
+| Layer / OS | Production Runtime Enforcement | CI Verification | Critical Gotchas |
+|---|---|---|---|
+| **All OSes (Compile-Time)** | `ut-core`, `ut-ooxml`, `ut-audio`, `ut-worker` link **zero** HTTP/TLS/socket crates. Only explicit `ut-registry` (`fetch` feature) links `ureq` + `rustls`. | `cargo deny check bans` + `cargo tree` assertion | Stops accidental transitive telemetry before runtime |
+| **Linux** | Spawn worker inside **`seccomp-bpf`** blocking `socket()` for `AF_INET`/`AF_INET6`/`AF_PACKET` (allowing pipes/`AF_UNIX` only) + **Landlock** read-only scoping to the verified model file; optionally `bwrap --unshare-net` | Run inspect→translate→export in `bwrap --unshare-net` + canary `connect(1.1.1.1:443)` expecting `EPERM`/`ENETUNREACH` | **Critical Landlock caveat:** Landlock ABI v4+ restricts **TCP only — NOT UDP** (DNS exfiltration bypass!). Never rely on Landlock alone; always pair with `seccomp-bpf` or `CLONE_NEWNET`. `seccomp-bpf` needs zero privileges on Ubuntu 24.04+ AppArmor runners. |
+| **macOS** | **App Sandbox** (`com.apple.security.app-sandbox = true`) on worker/app with **`com.apple.security.network.client` and `network.server` omitted** | `codesign -d --entitlements -` static gate + runtime canary test | `sandbox-exec` is deprecated by Apple; rely on signed App Sandbox entitlements (pipes/XPC still work cleanly while sockets return `EPERM`). |
+| **Windows** | Spawn `ut-worker.exe` inside a **Windows AppContainer** (`CreateAppContainerProfile`, **zero network capabilities** — no `internetClient` / `privateNetworkClientServer`) attached to a **Job Object** (`KILL_ON_JOB_CLOSE`, memory cap, `ACTIVE_PROCESS_LIMIT=1`) | Run worker integration suite under AppContainer on standard GitHub Windows runners (works without admin!) | Pass only inherited pipe handles + read-only handle to the verified model file. |
+
+---
+
+## References
+
+- WMT24–26 & Evaluation: WMT24 ([2024.wmt-1.1](https://aclanthology.org/2024.wmt-1.1/), [2024.wmt-1.2](https://aclanthology.org/2024.wmt-1.2/)), ESA ([arXiv:2406.11580](https://arxiv.org/abs/2406.11580)), Navigating the Metrics Maze ([2024.acl-long.110](https://aclanthology.org/2024.acl-long.110/)), WMT25 ([2025.wmt-1.22](https://aclanthology.org/2025.wmt-1.22/), [2025.wmt-1.24](https://aclanthology.org/2025.wmt-1.24/), [2025.wmt-1.30](https://aclanthology.org/2025.wmt-1.30/)), WMT26 & cESA ([2026.wmt-main.47](https://aclanthology.org/2026.wmt-main.47/), [2026.wmt-main.48](https://aclanthology.org/2026.wmt-main.48/), [2026.wmt-main.49](https://aclanthology.org/2026.wmt-main.49/))
+- Metrics, Diagnostics & Stats: MetricX-24 ([2024.wmt-1.35](https://aclanthology.org/2024.wmt-1.35/)), xCOMET ([arXiv:2310.10482](https://arxiv.org/abs/2310.10482)), ACES ([2022.wmt-1.44](https://aclanthology.org/2022.wmt-1.44/)), DEMETR ([2022.emnlp-main.649](https://aclanthology.org/2022.emnlp-main.649/)), Koehn (2004, [W04-3250](https://aclanthology.org/W04-3250/)), Deutsch et al. (2021, [2021.tacl-1.67](https://aclanthology.org/2021.tacl-1.67/))
+- Prompt Injection & Security: Sun & Miceli-Barone (WMT24, [arXiv:2410.05047](https://arxiv.org/abs/2410.05047)), Spotlighting ([arXiv:2403.14720](https://arxiv.org/abs/2403.14720)), CaMeL ([arXiv:2503.18813](https://arxiv.org/abs/2503.18813)), FATH ([arXiv:2410.21492](https://arxiv.org/abs/2410.21492))
+- Advisories: `llama.cpp` ([github.com/ggml-org/llama.cpp/security/advisories](https://github.com/ggml-org/llama.cpp/security/advisories)), `quick-xml` ([RUSTSEC-2026-0194](https://rustsec.org/advisories/RUSTSEC-2026-0194.html), [RUSTSEC-2026-0195](https://rustsec.org/advisories/RUSTSEC-2026-0195.html))

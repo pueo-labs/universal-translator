@@ -1,0 +1,18 @@
+[package]
+name = "ut-eval"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ut-core = { path = "../ut-core" }
+ut-ooxml = { path = "../ut-ooxml" }
+ut-audio = { path = "../ut-audio" }
+ut-model-ipc = { path = "../ut-model-ipc" }
+serde.workspace = true
+serde_json.workspace = true
+unicode-segmentation.workspace = true
+
+[lints]
+workspace = true

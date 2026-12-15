@@ -1,0 +1,382 @@
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use ut_core::{CancelToken, ModelExecutionInfo, PromptConfig, TranslationRequest, UtError, UtResult};
+
+use crate::protocol::{WorkerRequest, WorkerResponse};
+
+#[derive(Debug, Clone)]
+pub struct WorkerConfig {
+    pub worker_exe: PathBuf,
+    pub backend_spec: String,
+    pub extra_args: Vec<String>,
+    pub expected_model_sha256: Option<String>,
+}
+
+/// Manages an out-of-process, crash-isolated inference worker over anonymous stdin/stdout pipes.
+/// Uses a Windows Job Object (`KILL_ON_JOB_CLOSE`) on Windows and `PR_SET_PDEATHSIG` on Linux
+/// so parent crashes or mid-generation cancels terminate the entire worker tree immediately.
+pub struct WorkerSupervisor {
+    child: Child,
+    child_pid: u32,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    pub model_info: ModelExecutionInfo,
+    #[cfg(windows)]
+    job_guard: Option<Arc<WinJobGuard>>,
+}
+
+impl WorkerSupervisor {
+    pub fn spawn(cfg: &WorkerConfig) -> UtResult<Self> {
+        let mut cmd = Command::new(&cfg.worker_exe);
+        cmd.arg("__worker")
+            .arg("--backend")
+            .arg(&cfg.backend_spec)
+            .args(&cfg.extra_args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+
+        if let Some(sha) = &cfg.expected_model_sha256 {
+            cmd.arg("--expected-sha256").arg(sha);
+        }
+
+        // Deny proxy/cloud env variables inside the worker
+        cmd.env_remove("HTTP_PROXY")
+            .env_remove("HTTPS_PROXY")
+            .env_remove("ALL_PROXY")
+            .env("UT_NETWORK_EGRESS", "denied");
+
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: `getpid` is always safe to call on Linux.
+            let parent_pid = unsafe { libc::getpid() };
+            // SAFETY: async-signal-safe `prctl`, `getppid`, and `_exit` before exec.
+            unsafe {
+                cmd.pre_exec(move || {
+                    unsafe {
+                        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                        if libc::getppid() != parent_pid {
+                            libc::_exit(1);
+                        }
+                    }
+                    Ok(())
+                });
+            }
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| UtError::Worker(format!("failed to spawn isolated worker: {e}")))?;
+        let child_pid = child.id();
+
+        #[cfg(windows)]
+        let job_guard = attach_windows_kill_on_close_job(&child).map(Arc::new);
+
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| UtError::Worker("worker stdin pipe missing".into()))?;
+        let stdout = BufReader::new(
+            child
+                .stdout
+                .take()
+                .ok_or_else(|| UtError::Worker("worker stdout pipe missing".into()))?,
+        );
+
+        let mut sup = Self {
+            child,
+            child_pid,
+            stdin,
+            stdout,
+            model_info: ModelExecutionInfo {
+                backend_id: cfg.backend_spec.clone(),
+                model_id: cfg.backend_spec.clone(),
+                model_sha256: cfg.expected_model_sha256.clone().map(ut_core::ContentHash),
+                execution_mode: "local_isolated_worker".into(),
+                network_egress: "denied".into(),
+            },
+            #[cfg(windows)]
+            job_guard,
+        };
+
+        // Handshake
+        match sup.roundtrip(&WorkerRequest::Ping)? {
+            WorkerResponse::Pong {
+                backend_id,
+                model_id,
+                execution_mode,
+            } => {
+                sup.model_info.backend_id = backend_id;
+                sup.model_info.model_id = model_id;
+                sup.model_info.execution_mode = execution_mode;
+                Ok(sup)
+            }
+            WorkerResponse::Error { code, message } => {
+                if code == "MODEL_NOT_INSTALLED" {
+                    Err(UtError::ModelNotInstalled(message))
+                } else {
+                    Err(UtError::Worker(format!("{code}: {message}")))
+                }
+            }
+            other => Err(UtError::Worker(format!("unexpected handshake response: {other:?}"))),
+        }
+    }
+
+    pub fn translate(
+        &mut self,
+        request: TranslationRequest,
+        prompt_config: PromptConfig,
+        cancel: &CancelToken,
+    ) -> UtResult<(String, String, u64)> {
+        if cancel.is_cancelled() {
+            self.kill_now();
+            return Err(UtError::Cancelled);
+        }
+        match self.roundtrip_cancellable(
+            &WorkerRequest::Translate {
+                request: Box::new(request),
+                prompt_config,
+            },
+            cancel,
+        )? {
+            WorkerResponse::Translated {
+                output_wire,
+                prompt_hash,
+                elapsed_ms,
+            } => {
+                if cancel.is_cancelled() {
+                    self.kill_now();
+                    return Err(UtError::Cancelled);
+                }
+                Ok((output_wire, prompt_hash, elapsed_ms))
+            }
+            WorkerResponse::Error { code, message } => {
+                if code == "MODEL_NOT_INSTALLED" {
+                    Err(UtError::ModelNotInstalled(message))
+                } else {
+                    Err(UtError::Worker(format!("{code}: {message}")))
+                }
+            }
+            other => Err(UtError::Worker(format!("unexpected translate response: {other:?}"))),
+        }
+    }
+
+    pub fn flush_state(&mut self) -> UtResult<()> {
+        match self.roundtrip(&WorkerRequest::FlushState)? {
+            WorkerResponse::Flushed => Ok(()),
+            WorkerResponse::Error { code, message } => {
+                Err(UtError::Worker(format!("flush failed ({code}): {message}")))
+            }
+            other => Err(UtError::Worker(format!("unexpected flush response: {other:?}"))),
+        }
+    }
+
+    pub fn shutdown(mut self) {
+        let _ = self.send_raw(&WorkerRequest::Shutdown);
+        let _ = self.child.wait();
+    }
+
+    pub fn kill_now(&mut self) {
+        #[cfg(windows)]
+        if let Some(job) = &self.job_guard {
+            job.terminate_tree();
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    fn send_raw(&mut self, req: &WorkerRequest) -> UtResult<()> {
+        let mut line = serde_json::to_string(req)?;
+        line.push('\n');
+        self.stdin
+            .write_all(line.as_bytes())
+            .map_err(|e| UtError::Worker(format!("worker pipe write failed (worker crashed?): {e}")))?;
+        self.stdin
+            .flush()
+            .map_err(|e| UtError::Worker(format!("worker pipe flush failed: {e}")))?;
+        Ok(())
+    }
+
+    fn roundtrip(&mut self, req: &WorkerRequest) -> UtResult<WorkerResponse> {
+        self.send_raw(req)?;
+        let mut line = String::new();
+        let n = self
+            .stdout
+            .read_line(&mut line)
+            .map_err(|e| UtError::Worker(format!("worker pipe read failed: {e}")))?;
+        if n == 0 {
+            let status = self.child.try_wait().ok().flatten();
+            return Err(UtError::Worker(format!(
+                "isolated worker exited unexpectedly (status: {status:?}) — completed segments remain safely persisted"
+            )));
+        }
+        serde_json::from_str(&line)
+            .map_err(|e| UtError::Worker(format!("malformed worker response JSON: {e}")))
+    }
+
+    /// Blocking IPC round-trip armed with an immediate mid-generation cancellation watcher:
+    /// if `cancel` fires while a model is decoding, the entire worker process tree is terminated
+    /// within ~15 ms so stdout closes immediately and RAM/VRAM are freed at once.
+    fn roundtrip_cancellable(
+        &mut self,
+        req: &WorkerRequest,
+        cancel: &CancelToken,
+    ) -> UtResult<WorkerResponse> {
+        self.send_raw(req)?;
+
+        let done = Arc::new(AtomicBool::new(false));
+        let done_watch = Arc::clone(&done);
+        let cancel_watch = cancel.clone();
+        let pid = self.child_pid;
+        #[cfg(windows)]
+        let job_watch = self.job_guard.clone();
+
+        let watcher = thread::spawn(move || {
+            while !done_watch.load(Ordering::Acquire) {
+                if cancel_watch.is_cancelled() {
+                    #[cfg(windows)]
+                    {
+                        if let Some(job) = &job_watch {
+                            job.terminate_tree();
+                        } else {
+                            terminate_windows_pid(pid);
+                        }
+                    }
+                    #[cfg(unix)]
+                    {
+                        // SAFETY: terminating our own spawned worker child PID on explicit cancellation.
+                        unsafe {
+                            libc::kill(pid as libc::pid_t, libc::SIGKILL);
+                        }
+                    }
+                    break;
+                }
+                thread::sleep(Duration::from_millis(15));
+            }
+        });
+
+        let mut line = String::new();
+        let read_res = self.stdout.read_line(&mut line);
+        done.store(true, Ordering::Release);
+        let _ = watcher.join();
+
+        if cancel.is_cancelled() {
+            let _ = self.child.wait();
+            return Err(UtError::Cancelled);
+        }
+
+        let n = read_res.map_err(|e| UtError::Worker(format!("worker pipe read failed: {e}")))?;
+        if n == 0 {
+            let status = self.child.try_wait().ok().flatten();
+            return Err(UtError::Worker(format!(
+                "isolated worker exited unexpectedly (status: {status:?}) — completed segments remain safely persisted"
+            )));
+        }
+        serde_json::from_str(&line)
+            .map_err(|e| UtError::Worker(format!("malformed worker response JSON: {e}")))
+    }
+}
+
+impl Drop for WorkerSupervisor {
+    fn drop(&mut self) {
+        let _ = self.send_raw(&WorkerRequest::Shutdown);
+        if self.child.try_wait().ok().flatten().is_none() {
+            #[cfg(windows)]
+            if let Some(job) = &self.job_guard {
+                job.terminate_tree();
+            }
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+#[cfg(windows)]
+struct WinJobGuard {
+    handle: usize,
+}
+
+#[cfg(windows)]
+impl WinJobGuard {
+    fn terminate_tree(&self) {
+        // SAFETY: valid Win32 Job Object handle owned by this supervisor.
+        unsafe {
+            windows_sys::Win32::System::JobObjects::TerminateJobObject(
+                self.handle as windows_sys::Win32::Foundation::HANDLE,
+                130,
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WinJobGuard {
+    fn drop(&mut self) {
+        // SAFETY: valid Job Object handle owned solely by this guard.
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(
+                self.handle as windows_sys::Win32::Foundation::HANDLE,
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+fn terminate_windows_pid(pid: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+    // SAFETY: terminating our own spawned worker child PID if Job Object wasn't available.
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if !h.is_null() {
+            TerminateProcess(h, 130);
+            CloseHandle(h);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn attach_windows_kill_on_close_job(child: &Child) -> Option<WinJobGuard> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+
+    // SAFETY: standard Win32 Job Object creation & assignment on our spawned child process.
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return None;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok_set = SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const _,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        );
+        if ok_set == 0 {
+            CloseHandle(job);
+            return None;
+        }
+        let proc_handle = child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+        if AssignProcessToJobObject(job, proc_handle) == 0 {
+            CloseHandle(job);
+            return None;
+        }
+        Some(WinJobGuard {
+            handle: job as usize,
+        })
+    }
+}

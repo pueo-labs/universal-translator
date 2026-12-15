@@ -1,0 +1,17 @@
+[package]
+name = "ut-ooxml"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ut-core = { path = "../ut-core" }
+zip.workspace = true
+roxmltree.workspace = true
+quick-xml.workspace = true
+serde.workspace = true
+unicode-width.workspace = true
+
+[lints]
+workspace = true

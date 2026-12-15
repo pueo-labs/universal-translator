@@ -1,0 +1,5 @@
+module CUniversalTranslator {
+    header "../../crates/ut-ffi/include/universal_translator.h"
+    link "ut_ffi"
+    export *
+}
