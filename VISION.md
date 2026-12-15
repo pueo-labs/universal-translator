@@ -12,6 +12,12 @@ Drop an editable deck into the app. Pick a language and a project glossary. Get 
 
 Drop in a recorded clip. Read an editable, timestamped transcript beside the translation and click a segment to hear its source. Correct a name once, update the affected subtitles, and export either language or both. If the speaker was inaudible, the app marks it rather than writing something that sounds plausible. A spoken version is optional and labeled as synthesized.
 
+## The tool you’d want on first contact
+
+Like Grace and Rocky in *Project Hail Mary*, two parties should be able to start with no shared language and build one useful exchange at a time. Capture or import an unfamiliar word, glyph, tone, sign or gesture alongside what happened. Offer more than one possible meaning, propose an example that distinguishes them, and let each party correct the record. Grow from agreed signals to new combinations, without requiring a vendor to add the language or the app to train a new foundation model.
+
+What makes this useful is not a confident answer to an unknowable recording. It’s knowing what has actually been established, staying honest about uncertainty, and making the next exchange easier. Keep the evidence, vocabulary and corrections in a portable local session that survives swapping models. [First Contact](docs/first-contact.md) specifies the first proof.
+
 ## The bar: DeepL-class quality, without sending the work away
 
 “Better” must mean something the project can test. For each supported language pair and task, compare a pinned local model against a strong local baseline and a legitimately available DeepL reference on the same public or synthetic inputs. No private files go to a comparison service, no paid run without explicit approval, and no “beats DeepL” claim when a comparable reference is unavailable. Report the language, register, format, model, hardware and evaluation date. Score meaning and errors blind where feasible, and keep layout, terminology, privacy, time to a usable result and recovery separate. A local workflow may be better to use without being the more fluent translator for every language.
