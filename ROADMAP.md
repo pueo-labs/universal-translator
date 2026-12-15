@@ -1,5 +1,7 @@
 # Roadmap
 
+The [vision](VISION.md) is broader than the first release. Each wave earns its file, language, and platform claims separately.
+
 ## 0. Prove the package survives
 
 Start with small synthetic DOCX and PPTX fixtures. Inspect files locally and round-trip with a deterministic fake translator. Preserve unchanged package parts by content, original bytes on disk, relationships, styles, embedded images, numbering, and notes policy. Bound XML/ZIP reads; do not execute content, follow external relationships, or expand unsupported data. Explicitly warn or refuse on password protection, macros, digital signatures, tracked changes, equations or diagrams until supported. Do not let a translated payload inject markup.
@@ -21,6 +23,10 @@ Reuse local transcription patterns from Scribe. Start with WAV, segment timings 
 ## 4. Earn wider format support
 
 TXT/Markdown and subtitle files; then XLSX strings without changing formulas, and PDF/OCR as a separate fidelity tier. Add glossary import/export, formality controls, local translation memory and explicit language coverage. Live speech and document features inspired by DeepL are independent milestones, not parity claims.
+
+## 5. Earn the review and everyday workflow
+
+Add source-linked segment review and selective retry before adding model-only scores. Test a revised deck where an approved passage moves, one term changes, and one box overflows; only the affected segments should reopen. Earn approved project memory and portable glossary export without silent cross-project reuse. Then evaluate opt-in screenshot/selection shortcuts, offline language packs, and a short, real two-way conversation. Live speech, dubbing and host integrations remain separate opt-in milestones.
 
 ## References
 
