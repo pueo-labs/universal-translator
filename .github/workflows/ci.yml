@@ -152,7 +152,10 @@ jobs:
           bash scripts/test-offline.sh "$PWD/target/release/translator"
 
       - name: Native Slint Desktop Clippy (-D warnings)
-        run: cargo clippy --locked --manifest-path apps/desktop/Cargo.toml -- -D warnings
+        run: cargo clippy --locked --manifest-path apps/desktop/Cargo.toml --all-targets -- -D warnings
+
+      - name: Check desktop language choices and theme preferences
+        run: cargo test --locked --manifest-path apps/desktop/Cargo.toml
 
       - name: Build Native Slint Desktop App
         run: cargo build --locked --manifest-path apps/desktop/Cargo.toml

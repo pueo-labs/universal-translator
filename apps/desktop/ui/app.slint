@@ -1,4 +1,4 @@
-import { Button, CheckBox, ComboBox, LineEdit, TextEdit, ListView, VerticalBox, HorizontalBox, AboutSlint } from "std-widgets.slint";
+import { Palette, Button, CheckBox, ComboBox, LineEdit, TextEdit, ListView, VerticalBox, HorizontalBox, AboutSlint } from "std-widgets.slint";
 
 export struct TrackRow { idx:int, label:string, original:string, input:string, result:string, left:float, top:float,bw:float,bh:float, }
 export struct SpanRow { script: string, content: string, }
@@ -35,30 +35,162 @@ export struct ModelPackRow {
     sha_short: string,
 }
 
+global Ink {
+    // Follow the effective widget palette, including live changes in System mode.
+    out property <color> surface: Palette.background;
+    out property <bool> dark: surface.red < 128;
+    out property <color> page: dark ? #19191a : #fafaf9;
+    out property <color> panel: dark ? #232325 : #ffffff;
+    out property <color> text: dark ? #f5f5f4 : #212122;
+    out property <color> muted: dark ? #b6b6bc : #616166;
+    out property <color> rule: dark ? #3b3b3f : #e4e4e4;
+    out property <color> hover: dark ? #333337 : #f0f0ef;
+    out property <color> active: dark ? #39393c : #eaeae9;
+    out property <color> accent: dark ? #70ddc0 : #08755d;
+    out property <color> warning: dark ? #ffc383 : #925000;
+}
+
+export global Languages {
+    pure callback lookup(string, bool) -> int;
+    in-out property <[string]> source-names;
+    in-out property <[string]> source-codes;
+    in-out property <[string]> target-names;
+    in-out property <[string]> target-codes;
+}
+
+component LanguagePicker inherits HorizontalLayout {
+    in property <bool> source;
+    in property <bool> enabled: true;
+    in-out property <string> code;
+    in property <string> label;
+    property <[string]> codes: source ? Languages.source-codes : Languages.target-codes;
+    property <bool> custom: false;
+    property <int> index: Languages.lookup(code,source);
+    function sync() {
+        if root.codes.length > 0 {
+            root.custom = root.index < 0;
+            menu.current-index = root.index < 0 ? root.codes.length : root.index;
+        }
+    }
+    init => { root.sync(); }
+    changed codes => { root.sync(); }
+    changed code => { if !root.custom { root.sync(); } }
+    spacing: 4px;
+    width: 156px;
+    menu := ComboBox {
+        accessible-label: root.label;
+        visible: !root.custom;
+        enabled: root.enabled;
+        model: root.source ? Languages.source-names : Languages.target-names;
+        width: root.custom ? 0px : 156px;
+        selected(value) => {
+            if self.current-index == root.codes.length {
+                root.custom = true;
+            } else if self.current-index >= 0 {
+                root.code = root.codes[self.current-index];
+            }
+        }
+    }
+    if root.custom: LineEdit {
+        accessible-label: root.label + " code";
+        enabled: root.enabled;
+        text: root.code;
+        width: 85px;
+        placeholder-text: "Locale";
+        edited(value) => { root.code = value; }
+    }
+    if root.custom: Button {
+        text: "List";
+        enabled: root.enabled;
+        clicked => { root.custom = false; menu.current-index = root.index < 0 ? root.codes.length : root.index; }
+    }
+}
+
+component Action inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> primary;
+    in property <bool> framed;
+    in property <bool> enabled: true;
+    in property <length> size: 34px;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    height: size;
+    min-width: caption.preferred-width + (root.icon == "" ? 0px : 25px) + (root.primary ? 40px : 24px);
+    horizontal-stretch: 0;
+    opacity: enabled ? 1 : 0.45;
+    background: primary ? (pointer.has-hover ? Ink.accent : Ink.text) : pointer.has-hover ? Ink.hover : framed ? Ink.panel : transparent;
+    border-width: keyboard.has-focus ? 2px : framed ? 1px : 0px;
+    border-color: keyboard.has-focus ? Ink.accent : Ink.rule;
+    border-radius: size / 2;
+    property <color> fg: primary ? Ink.page : pointer.has-hover ? Ink.text : Ink.muted;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        if root.icon != "": Rectangle {
+            width: 17px;
+            Path {
+                x: 0;
+                y: (parent.height - self.height)/2;
+                width: 17px;
+                height: 17px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.icon;
+                stroke: root.fg;
+                stroke-width: 1.8px;
+            }
+        }
+        caption := Text {
+            text: root.label;
+            color: root.fg;
+            font-size: root.primary ? 15px : 14px;
+            font-weight: root.primary ? 600 : 500;
+            vertical-alignment: center;
+        }
+    }
+    pointer := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+    keyboard := FocusScope {
+        enabled: root.enabled;
+        focus-on-tab-navigation: true;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+}
+
 component Destination inherits Rectangle {
     in property <string> label;
     in property <bool> current;
     callback activate();
     height: 36px;
-    min-width: caption.preferred-width + 24px;
-    horizontal-stretch: 1;
-    background: current ? #134e58 : mouse.has-hover ? #e2efed : transparent;
-    border-radius: 7px;
+    min-width: caption.preferred-width + 21px;
+    horizontal-stretch: 0;
+    background: current ? Ink.active : mouse.has-hover ? Ink.hover : transparent;
+    border-radius: 18px;
     border-width: focus.has-focus ? 2px : 0px;
-    border-color: #409991;
+    border-color: Ink.accent;
     accessible-role: button;
     accessible-label: label;
     accessible-action-default => { root.activate(); }
     caption := Text {
         text: root.label;
-        font-weight: root.current ? 700 : 500;
+        font-weight: root.current ? 600 : 500;
         font-size: 14px;
-        color: root.current ? white : #23414b;
+        color: root.current ? Ink.text : Ink.muted;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
     mouse := TouchArea {
-        mouse-cursor: pointer;
+        mouse-cursor: MouseCursor.pointer;
         clicked => { focus.focus(); root.activate(); }
     }
     focus := FocusScope {
@@ -72,6 +204,20 @@ component Destination inherits Rectangle {
 
 export component MainWindow inherits Window {
     title: "Universal Translator";
+    background: Ink.page;
+    in-out property <string> appearance: "System";
+    out property <bool> dark: Ink.dark;
+    callback save-theme(string);
+    public function apply-theme(mode: string) {
+        root.appearance = mode;
+        Palette.color-scheme = mode == "Dark" ? ColorScheme.dark : mode == "Light" ? ColorScheme.light : ColorScheme.unknown;
+    }
+    in-out property <string> quick-details;
+    in-out property <string> tone-label: "Default";
+    changed formality => { root.tone-label = root.formality == "informal" ? "Informal" : root.formality == "formal" ? "Formal" : root.formality == "polite" ? "Polite" : "Default"; }
+    changed tone-label => { root.formality = root.tone-label == "Informal" ? "informal" : root.tone-label == "Formal" ? "formal" : root.tone-label == "Polite" ? "polite" : "default"; }
+    pure callback friendly-model(string) -> string;
+    pure callback character-count(string) -> string;
     preferred-width: 1140px;
     preferred-height: 760px;
     min-width: 860px;
@@ -92,8 +238,8 @@ export component MainWindow inherits Window {
     in-out property <string> preset-name: "";
     in-out property <string> backend-spec: "fake";
     in-out property <bool> mirror-vml-fallback: false;
-    in-out property <string> status-line: "Local processing · No automatic downloads";
-    in-out property <string> inspect-summary: "Choose a DOCX, PPTX, XLSX, Markdown, HTML, Fluent, ICU MF2, ARB, subtitle, audio, or PDF file to inspect locally.";
+    in-out property <string> status-line: "";
+    in-out property <string> inspect-summary: "Open a document to check its contents before translating.";
     in-out property <string> last-output-path: "";
     in-out property <bool> is-busy: false;
 
@@ -271,38 +417,61 @@ export component MainWindow inherits Window {
         }
 
     VerticalLayout {
-        spacing: 4px;
+        x: 0; y: 0; width: 100%; height: 100%;
+        spacing: 0px;
         Rectangle {
-            height: 62px;
-            background: #102f3d;
+            height: 68px;
+            background: Ink.page;
             HorizontalLayout {
-                padding-left: 24px;
-                padding-right: 24px;
-                spacing: 14px;
-                Text { text: "Universal Translator"; color: white; font-size: 21px; font-weight: 700; vertical-alignment: center; }
-                Text { text: root.status-line; color: #ccdee3; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
-                if root.is-busy: Button { text: "Cancel"; clicked => { root.cancel-clicked(); } }
-                Text { text: root.demo ? "Demo only" : "Local model"; color: root.demo ? #ffd588 : #88ead2; font-weight: 700; vertical-alignment: center; }
-            }
-        }
-        Rectangle {
-            background: #eef4f4;
-            height: 50px;
-            HorizontalLayout {
-                padding-left: 18px;
-                padding-right: 18px;
-                alignment: center;
+                x: 0; y: 0; width: 100%; height: 100%;
+                padding-left: 26px;
+                padding-right: 26px;
+                padding-top: 16px;
+                padding-bottom: 16px;
                 spacing: 4px;
+                Rectangle {
+                    width: 36px;
+                    Rectangle {
+                        width: 30px;
+                        height: 30px;
+                        border-radius: 10px;
+                        background: Ink.accent;
+                        Path {
+                            x: 5px; y: 5px; width: 20px; height: 20px;
+                            viewbox-width: 24; viewbox-height: 24;
+                            stroke: Ink.page; stroke-width: 2px;
+                            commands: "M3 8 H20 L15 3 M21 16 H4 L9 21";
+                        }
+                    }
+                }
+                if root.width >= 1050px: Text { text: "Universal Translator"; color: Ink.text; font-size: 17px; font-weight: 650; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 3; }
                 Destination { label: "Translate"; current: root.active-tab == 3; activate => { root.active-tab = 3; } }
                 Destination { label: "Files"; current: root.active-tab == 0; activate => { root.active-tab = 0; } }
                 Destination { label: "Media"; current: root.active-tab == 2; activate => { root.active-tab = 2; } }
                 Destination { label: "Discover"; current: root.active-tab == 6; activate => { root.active-tab = 6; } }
-                Rectangle { horizontal-stretch: 5; min-width: 18px; }
                 Destination { label: "Review"; current: root.active-tab == 1; activate => { root.active-tab = 1; } }
                 Destination { label: "Jobs"; current: root.active-tab == 4; activate => { root.active-tab = 4; } }
                 Destination { label: "Models"; current: root.active-tab == 5; activate => { root.active-tab = 5; } }
                 Destination { label: "Help"; current: root.active-tab == 7; activate => { root.active-tab = 7; } }
+                Rectangle { horizontal-stretch: 3; }
+                if root.width >= 960px: Text { text: "Theme"; color: Ink.muted; font-size: 13px; vertical-alignment: center; }
+                ComboBox {
+                    width: 104px;
+                    accessible-label: "Theme";
+                    model: ["System", "Light", "Dark"];
+                    current-value <=> root.appearance;
+                    selected(value) => { root.apply-theme(value); root.save-theme(value); }
+                }
             }
+        }
+        Rectangle { height: 1px; background: Ink.rule; }
+        if root.status-line != "" || root.is-busy: HorizontalBox {
+            padding-left: 28px;
+            padding-right: 28px;
+            Text { text: root.status-line; color: Ink.muted; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+            if root.is-busy: Button { text: "Cancel"; clicked => { root.cancel-clicked(); } }
+            if !root.is-busy: Button { text: "Dismiss"; clicked => { root.status-line = ""; } }
         }
         VerticalBox {
             vertical-stretch: 1;
@@ -314,7 +483,7 @@ export component MainWindow inherits Window {
                     HorizontalBox {
                         spacing: 8px;
                         Button {
-                            text: "Choose File…";
+                            text: "Open file…";
                             accessible-label: "Choose document or audio file to translate";
                             clicked => { root.choose-file(); }
                         }
@@ -329,44 +498,39 @@ export component MainWindow inherits Window {
                             clicked => { root.inspect-clicked(); }
                         }
                         Button {
-                            text: "Load Preset…";
+                            text: "Load preset…";
                             clicked => { root.load-preset-clicked(); }
                         }
                         Button {
-                            text: "Save Preset…";
+                            text: "Save preset…";
                             clicked => { root.save-preset-clicked(); }
                         }
                     }
 
                     HorizontalBox {
                         spacing: 8px;
-                        Text { text: "From:"; vertical-alignment: center; }
+                        Text { text: "From"; vertical-alignment: center; horizontal-stretch: 0; }
+                        LanguagePicker { source: true; label: "Source language"; code <=> root.source-lang; enabled: !root.is-busy; }
+                        Text { text: "To"; vertical-alignment: center; horizontal-stretch: 0; }
+                        LanguagePicker { label: "Target language"; code <=> root.target-lang; enabled: !root.is-busy; }
+                        Text { text: "Tone"; vertical-alignment: center; horizontal-stretch: 0; }
                         ComboBox {
-                            model: ["auto", "en", "de", "fr", "es", "ja", "zh", "ko", "ar", "pl", "pt", "ru", "uk", "hi", "th", "it", "el", "he", "nl"];
-                            current-value <=> root.source-lang;
-                            width: 74px;
+                            model: ["Default", "Formal", "Informal", "Polite"];
+                            current-value <=> root.tone-label;
+                            width: 100px;
                         }
-                        Text { text: "To:"; vertical-alignment: center; }
-                        ComboBox {
-                            model: ["de", "fr", "es", "ja", "zh", "ko", "ar", "pl", "pt", "en", "ru", "uk", "hi", "th", "it", "el", "he", "nl"];
-                            current-value <=> root.target-lang;
-                            width: 74px;
-                        }
-                        Text { text: "Formality:"; vertical-alignment: center; }
-                        ComboBox {
-                            model: ["default", "formal", "informal", "polite"];
-                            current-value <=> root.formality;
-                            width: 92px;
-                        }
-                        Text { text: "Project:"; vertical-alignment: center; }
-                        LineEdit { text <=> root.project-id; width: 84px; }
-                        Text { text: "Revise:"; vertical-alignment: center; }
+                        Text { text: "Project"; vertical-alignment: center; horizontal-stretch: 0; }
+                        LineEdit { text <=> root.project-id; horizontal-stretch: 1; }
+                    }
+                    HorizontalBox {
+                        spacing: 8px;
+                        Text { text: "Revision"; vertical-alignment: center; }
                         LineEdit {
                             text <=> root.revise-from-rev;
                             placeholder-text: "optional rev:<v1_job>";
                             width: 145px;
                         }
-                        Text { text: "Backend:"; vertical-alignment: center; }
+                        Text { text: "Model"; vertical-alignment: center; }
                         LineEdit {
                             text <=> root.backend-spec;
                             placeholder-text: "fake | pack:<id> | ollama:<model> | llama-server-gguf:<gguf>";
@@ -381,7 +545,7 @@ export component MainWindow inherits Window {
                     HorizontalBox {
                         spacing: 8px;
                         Button {
-                            text: root.is-busy ? "Translating…" : "Translate Copy";
+                            text: root.is-busy ? "Translating…" : root.demo ? "Make demo copy" : "Translate copy";
                             primary: true;
                             enabled: !root.is-busy && root.selected-file != "";
                             clicked => { root.translate-file-clicked(); }
@@ -392,12 +556,12 @@ export component MainWindow inherits Window {
                             clicked => { root.cancel-clicked(); }
                         }
                         Button {
-                            text: "Open Output Folder";
+                            text: "Show in folder";
                             enabled: root.last-output-path != "";
                             clicked => { root.open-output-folder(); }
                         }
                         CheckBox {
-                            text: "Mirror VML Fallback";
+                            text: "Update legacy text boxes";
                             checked <=> root.mirror-vml-fallback;
                         }
                         Text {
@@ -410,9 +574,9 @@ export component MainWindow inherits Window {
 
                     Rectangle {
                         border-radius: 6px;
-                        background: #80808014;
+                        background: Ink.hover;
                         border-width: 1px;
-                        border-color: #80808026;
+                        border-color: Ink.rule;
                         HorizontalBox {
                             padding: 8px;
                             Text {
@@ -424,22 +588,22 @@ export component MainWindow inherits Window {
                     }
 
                     Text {
-                        text: "Warnings & Coverage Locators (" + root.warnings.length + "):";
+                        text: "Review warnings (" + root.warnings.length + ")";
                         font-weight: 600;
                     }
 
                     Rectangle {
                         height: 26px;
                         border-radius: 4px;
-                        background: #8080801a;
+                        background: Ink.hover;
                         HorizontalBox {
                             padding-left: 8px;
                             padding-right: 8px;
                             padding-top: 2px;
                             padding-bottom: 2px;
                             spacing: 8px;
-                            Text { text: "Severity / Code"; font-size: 12px; font-weight: 700; width: 215px; vertical-alignment: center; }
-                            Text { text: "Locator"; font-size: 12px; font-weight: 700; width: 210px; vertical-alignment: center; }
+                            Text { text: "Warning"; font-size: 12px; font-weight: 700; width: 215px; vertical-alignment: center; }
+                            Text { text: "Location"; font-size: 12px; font-weight: 700; width: 210px; vertical-alignment: center; }
                             Text { text: "Details"; font-size: 12px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
                             Text { text: "Review"; font-size: 12px; font-weight: 700; width: 72px; vertical-alignment: center; }
                         }
@@ -448,7 +612,7 @@ export component MainWindow inherits Window {
                     ListView {
                         vertical-stretch: 1;
                         for w[idx] in root.warnings: Rectangle {
-                            background: Math.mod(idx, 2) == 0 ? transparent : #8080800d;
+                            background: Math.mod(idx, 2) == 0 ? transparent : Ink.panel;
                             HorizontalBox {
                                 spacing: 8px;
                                 padding: 4px;
@@ -539,7 +703,7 @@ export component MainWindow inherits Window {
                     Rectangle {
                         height: 26px;
                         border-radius: 4px;
-                        background: #8080801a;
+                        background: Ink.hover;
                         HorizontalBox {
                             padding-left: 8px;
                             padding-right: 8px;
@@ -548,7 +712,7 @@ export component MainWindow inherits Window {
                             spacing: 8px;
                             Text { text: "Action"; font-size: 12px; font-weight: 700; width: 64px; vertical-alignment: center; }
                             Text { text: "Provenance"; font-size: 12px; font-weight: 700; width: 130px; vertical-alignment: center; }
-                            Text { text: "Locator"; font-size: 12px; font-weight: 700; width: 165px; vertical-alignment: center; }
+                            Text { text: "Location"; font-size: 12px; font-weight: 700; width: 165px; vertical-alignment: center; }
                             Rectangle {
                                 horizontal-stretch: 1;
                                 min-width: 0px;
@@ -567,7 +731,7 @@ export component MainWindow inherits Window {
                     ListView {
                         vertical-stretch: 1;
                         for r[idx] in root.review-rows: Rectangle {
-                            background: r.seg_id == root.selected-seg-id ? #0078d41f : (Math.mod(idx, 2) == 0 ? transparent : #8080800d);
+                            background: r.seg_id == root.selected-seg-id ? Ink.active : (Math.mod(idx, 2) == 0 ? transparent : Ink.panel);
                             HorizontalBox {
                                 spacing: 8px;
                                 padding: 4px;
@@ -715,9 +879,9 @@ export component MainWindow inherits Window {
                     HorizontalBox {
                         Button { text: "Open track…"; enabled: !root.is-busy; clicked => { root.track-action("open",0); } }
                         Text { text: "From / A"; vertical-alignment: center; }
-                        LineEdit { text <=> root.source-lang; width: 66px; enabled: !root.is-busy; }
+                        LanguagePicker { source: true; label: "Source language"; code <=> root.source-lang; enabled: !root.is-busy; }
                         Text { text: "To / B"; vertical-alignment: center; }
-                        LineEdit { text <=> root.target-lang; width: 66px; enabled: !root.is-busy; }
+                        LanguagePicker { label: "Target language"; code <=> root.target-lang; enabled: !root.is-busy; }
                         LineEdit { text <=> root.backend-spec; accessible-label: "Backend"; enabled: !root.is-busy; }
                         Button { text: "Export results…"; enabled: !root.is-busy && root.track-done; clicked => { root.track-action("export",0); } }
                         Button { text: "Close track"; enabled: !root.is-busy; clicked => { root.track-action("clear",0); } }
@@ -735,7 +899,7 @@ export component MainWindow inherits Window {
                         if root.track-still: Rectangle {
                             horizontal-stretch: 1;
                             min-width: 330px;
-                            background: #e5eeee;
+                            background: Ink.hover;
                             clip: true;
                             view := Rectangle {
                                 width: min(parent.width,parent.height * root.track-width / root.track-height);
@@ -760,13 +924,13 @@ export component MainWindow inherits Window {
                             horizontal-stretch: 1;
                             min-width: 330px;
                             for row in root.track-rows: Rectangle {
-                                background: root.track-index == row.idx ? #d5ede8 : #f1f5f7;
+                                background: root.track-index == row.idx ? Ink.active : Ink.panel;
                                 height: 105px;
                                 VerticalLayout {
                                     padding: 8px;
-                                    Text { text: row.label; color: #346270; font-weight: 600; overflow: elide; }
-                                    Text { text: root.track-reveal ? row.original : row.input; color: #243c48; overflow: elide; font-size: 16px; }
-                                    Text { text: root.track-reveal ? "" : row.result; color: #0d5853; font-size: 19px; wrap: word-wrap; overflow: elide; }
+                                    Text { text: row.label; color: Ink.muted; font-weight: 600; overflow: elide; }
+                                    Text { text: root.track-reveal ? row.original : row.input; color: Ink.text; overflow: elide; font-size: 16px; }
+                                    Text { text: root.track-reveal ? "" : row.result; color: Ink.text; font-size: 19px; wrap: word-wrap; overflow: elide; }
                                 }
                                 TouchArea { enabled: !root.is-busy; clicked => { root.track-action("select",row.idx); } }
                             }
@@ -814,7 +978,16 @@ export component MainWindow inherits Window {
 
                     HorizontalBox {
                         spacing: 8px;
-                        Text { text: "ASR:"; vertical-alignment: center; }
+                        Text { text: "From"; vertical-alignment: center; horizontal-stretch: 0; }
+                        LanguagePicker { source: true; label: "Recording language"; code <=> root.source-lang; enabled: !root.is-busy; }
+                        Text { text: "To"; vertical-alignment: center; horizontal-stretch: 0; }
+                        LanguagePicker { label: "Caption language"; code <=> root.target-lang; enabled: !root.is-busy; }
+                        Text { text: "Model"; vertical-alignment: center; }
+                        LineEdit { text <=> root.backend-spec; enabled: !root.is-busy; accessible-label: "Translation model"; }
+                    }
+                    HorizontalBox {
+                        spacing: 8px;
+                        Text { text: "Speech model"; vertical-alignment: center; }
                         LineEdit {
                             text <=> root.audio-asr-spec;
                             placeholder-text: "fake | whisper-cli:<model.bin>";
@@ -860,22 +1033,28 @@ export component MainWindow inherits Window {
 
             }
             if root.active-tab == 3: VerticalBox {
-                    spacing: 12px;
-                    padding: 14px;
+                    spacing: 16px;
+                    padding-top: 26px;
+                    padding-bottom: 20px;
+                    padding-left: 25px;
+                    padding-right: 25px;
                     HorizontalLayout {
                         spacing: 8px;
-                        Text { text: "Translate text"; font-size: 25px; font-weight: 700; vertical-alignment: center; }
+                        Text { text: "Translate text"; color: Ink.text; font-size: 28px; font-weight: 650; vertical-alignment: center; }
                         Rectangle { horizontal-stretch: 1; }
-                        Button { text: "Open file…"; enabled: !root.is-busy; clicked => { root.active-tab = 0; root.choose-file(); } }
-                        Button { text: "Open clip…"; enabled: !root.is-busy; clicked => { root.track-mode = false; root.active-tab = 2; root.choose-audio-file(); } }
-                        Button { text: "Look"; clicked => { root.track-mode = true; root.active-tab = 2; } }
-                        Button { text: "Models"; clicked => { root.active-tab = 5; } }
+                        Action { label: "Open file"; framed: true; icon: "M5 3 H14 L19 8 V21 H5 Z M14 3 V8 H19 M8 12 H16 M8 16 H14"; enabled: !root.is-busy; clicked => { root.active-tab = 0; root.choose-file(); } }
+                        Action { label: "Audio"; framed: true; icon: "M3 10 V14 M7 6 V18 M11 2 V22 M15 7 V17 M19 4 V20 M23 10 V14"; enabled: !root.is-busy; clicked => { root.track-mode = false; root.active-tab = 2; root.choose-audio-file(); } }
+                        Action { label: "Image or clip"; framed: true; icon: "M3 4 H21 V20 H3 Z M3 17 L9 11 L14 16 L17 13 L21 17 M15 8 H17 V9 H15 Z"; clicked => { root.track-mode = true; root.active-tab = 2; } }
                     }
                     HorizontalLayout {
                         spacing: 10px;
-                        Text { text: root.demo ? "Sample output only. Choose a local model for real translation." : root.backend-spec + "    /    Project   " + root.project-id + (root.glossary-file == "" ? "" : "    /    Glossary on"); horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
-                        CheckBox { text: "Larger text"; checked <=> root.larger-type; }
-                        Button { text: root.show-options ? "Hide options" : "Model and project"; clicked => { root.show-options = !root.show-options; } }
+                        Rectangle {
+                            width: 10px;
+                            Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.demo ? Ink.warning : Ink.accent; }
+                        }
+                        Text { text: root.demo ? "Demo mode" : root.friendly-model(root.backend-spec); max-width: 290px; overflow: elide; font-size: 14px; font-weight: 600; color: Ink.text; vertical-alignment: center; }
+                        Text { text: root.demo ? "Uses sample output" : (root.project-id == "desktop" ? "" : root.project-id) + (root.glossary-file == "" ? "" : "    Glossary on"); color: Ink.muted; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                        Action { label: root.show-options ? "Hide options" : "Model and project"; icon: "M2 7 H7 M11 7 H22 M7 5 H11 V9 H7 Z M2 17 H14 M18 17 H22 M14 15 H18 V19 H14 Z"; clicked => { root.show-options = !root.show-options; } }
                     }
                     if root.show-options: HorizontalBox {
                         Text { text: root.demo ? "Demo only. Choose an installed model for translation." : "Local backend"; vertical-alignment: center; }
@@ -892,82 +1071,91 @@ export component MainWindow inherits Window {
                         if root.glossary-file != "": Button { text: "Remove glossary"; enabled: !root.is-busy; clicked => { root.glossary-file = ""; } }
                     }
                     HorizontalLayout {
-                        spacing: 10px;
+                        spacing: 16px;
                         vertical-stretch: 1;
                         Rectangle {
+                            min-width: 358px;
                             horizontal-stretch: 1;
-                            min-width: 300px;
-                            border-radius: 14px;
-                            background: #eef4f7;
+                            border-radius: 18px;
+                            background: Ink.panel;
                             border-width: 1px;
-                            border-color: #d5e1e7;
+                            border-color: Ink.rule;
                             VerticalLayout {
                                 padding: 16px;
                                 spacing: 12px;
                                 HorizontalLayout {
-                                    spacing: 8px;
-                                    Text { text: "Original"; font-size: 16px; font-weight: 700; color: #123743; vertical-alignment: center; }
-                                    ComboBox { accessible-label: "Original language"; model: ["auto", "en", "de", "fr", "es", "ja", "zh", "ko", "ar", "pl", "pt", "ru", "uk", "hi", "th", "it", "el", "he", "nl"]; current-value <=> root.source-lang; width: 85px; }
+                                    spacing: 2px;
+                                    LanguagePicker { label: "Original language"; source: true; code <=> root.source-lang; enabled: !root.is-busy; }
                                     Rectangle { horizontal-stretch: 1; }
-                                    Button { text: "Paste"; enabled: !root.is-busy; clicked => { quick-input.focus(); quick-input.paste(); } }
-                                    Button { text: "Identify"; enabled: !root.is-busy && root.quick-source != ""; clicked => { root.detect-quick-lang(); } }
+                                    Action { label: "Identify"; enabled: !root.is-busy && root.quick-source != ""; clicked => { root.detect-quick-lang(); } }
+                                    Action { label: "Paste"; icon: "M9 5 H5 V21 H19 V5 H15 M9 3 H15 V8 H9 Z M8 12 H16 M8 16 H14"; enabled: !root.is-busy; clicked => { quick-input.focus(); quick-input.paste(); } }
                                 }
                                 quick-input := TextEdit {
                                     text <=> root.quick-source;
                                     accessible-label: "Original text";
-                                    font-size: root.larger-type ? 23px : 19px;
+                                    font-size: root.larger-type ? 23px : 18px;
                                     wrap: word-wrap;
                                     placeholder-text: "Type or paste a message";
                                     vertical-stretch: 1;
                                 }
-                                Text { text: root.source-lang == "auto" ? "Identify automatically" : "Source selected manually"; color: #385965; overflow: elide; font-size: 13px; }
+                                HorizontalLayout {
+                                    Text { text: root.character-count(root.quick-source); color: Ink.muted; font-size: 13px; vertical-alignment: center; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    if root.quick-source != "": Action { label: "Clear"; size: 30px; enabled: !root.is-busy; clicked => {
+                                        root.quick-source = ""; root.quick-target = ""; root.quick-result-label = "";
+                                        root.quick-status = ""; root.quick-details = ""; root.quick-warnings-summary = "";
+                                        quick-input.focus();
+                                    } }
+                                    if root.quick-source == "": Action { label: "Try sample"; framed: true; size: 30px; enabled: !root.is-busy; clicked => { root.quick-source = root.sample-text; quick-input.focus(); } }
+                                }
                             }
                         }
                         Rectangle {
+                            min-width: 358px;
                             horizontal-stretch: 1;
-                            min-width: 300px;
-                            border-radius: 14px;
-                            background: #e4f4ef;
+                            border-radius: 18px;
+                            background: Ink.panel;
                             border-width: 1px;
-                            border-color: #b7dfd2;
+                            border-color: Ink.rule;
                             VerticalLayout {
                                 padding: 16px;
                                 spacing: 12px;
                                 HorizontalLayout {
-                                    spacing: 8px;
-                                    Text { text: "Translation"; font-size: 16px; font-weight: 700; color: #123743; vertical-alignment: center; }
-                                    ComboBox { accessible-label: "Translation language"; model: ["en", "de", "fr", "es", "ja", "zh", "ko", "ar", "pl", "pt", "ru", "uk", "hi", "th", "it", "el", "he", "nl"]; current-value <=> root.target-lang; width: 85px; }
+                                    spacing: 2px;
+                                    LanguagePicker { label: "Translation language"; code <=> root.target-lang; enabled: !root.is-busy; }
                                     Rectangle { horizontal-stretch: 1; }
-                                    Button { text: "Copy"; enabled: root.quick-target != ""; clicked => { quick-target-edit.select-all(); quick-target-edit.copy(); quick-target-edit.clear-selection(); root.quick-status = "Copied the result."; } }
-                                    Button { text: "Export…"; enabled: root.quick-target != ""; clicked => { root.export-quick-text(); } }
+                                    Action { label: "Copy"; icon: "M8 8 H20 V21 H8 Z M5 16 H3 V3 H15 V5"; enabled: root.quick-target != ""; clicked => { quick-target-edit.select-all(); quick-target-edit.copy(); quick-target-edit.clear-selection(); root.quick-status = "Copied."; } }
+                                    Action { label: "Export"; icon: "M12 2 V15 M7 10 L12 15 L17 10 M3 15 V21 H21 V15"; enabled: root.quick-target != ""; clicked => { root.export-quick-text(); } }
                                 }
                                 quick-target-edit := TextEdit {
                                     text <=> root.quick-target;
                                     accessible-label: "Translation text";
-                                    font-size: root.larger-type ? 23px : 19px;
+                                    font-size: root.larger-type ? 23px : 18px;
                                     wrap: word-wrap;
-                                    placeholder-text: "Your editable result will appear here";
+                                    placeholder-text: "Translation";
                                     vertical-stretch: 1;
                                 }
-                                Text { text: root.quick-result-label == "" ? "Editable result" : root.quick-result-label; color: #385965; overflow: elide; font-size: 13px; }
+                                HorizontalLayout {
+                                    height: 30px;
+                                    Text { text: root.quick-result-label; color: Ink.muted; overflow: elide; font-size: 13px; vertical-alignment: center; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Text { text: root.character-count(root.quick-target); color: Ink.muted; font-size: 13px; vertical-alignment: center; }
+                                }
                             }
                         }
                     }
                     HorizontalLayout {
                         spacing: 10px;
-                        Button { text: root.span-text != "" ? (root.demo ? "Demo passage" : "Translate passage") : (root.demo ? "Run demo" : "Translate"); width: 146px; primary: true; enabled: !root.is-busy && root.quick-source != "" && root.backend-spec != ""; clicked => { root.translate-text-clicked(); } }
-                        if root.quick-source != "": Button { text: "Explore"; enabled: !root.is-busy; clicked => { root.archive("handoff"); } }
-                        Button { text: "Swap"; accessible-label: "Swap languages"; enabled: !root.is-busy; clicked => { root.swap-quick-langs(); } }
-                        Button { text: "Clear"; enabled: !root.is-busy; clicked => {
-                            root.quick-source = ""; root.quick-target = ""; root.quick-result-label = "";
-                            root.quick-status = ""; root.quick-warnings-summary = "";
-                            quick-input.focus();
-                        } }
-                        if root.quick-source == "": Button { text: "Try sample"; enabled: !root.is-busy; clicked => { root.quick-source = root.sample-text; quick-input.focus(); } }
-                        Text { text: "Tone"; vertical-alignment: center; }
-                        ComboBox { model: ["default", "formal", "informal", "polite"]; current-value <=> root.formality; width: 110px; }
+                        Action { label: "Swap"; size: 44px; icon: "M3 7 H20 L15 2 M21 17 H4 L9 22"; framed: true; enabled: !root.is-busy; clicked => { root.swap-quick-langs(); } }
+                        if root.quick-source != "": Action { label: "Explore"; size: 44px; framed: true; enabled: !root.is-busy; clicked => { root.archive("handoff"); } }
+                        Rectangle { width: 4px; }
+                        Text { text: "Tone"; color: Ink.muted; vertical-alignment: center; }
+                        ComboBox { model: ["Default", "Formal", "Informal", "Polite"]; current-value <=> root.tone-label; width: 116px; }
+                        Rectangle { width: 4px; }
+                        CheckBox { text: "Larger text"; checked <=> root.larger-type; }
                         Rectangle { horizontal-stretch: 1; }
-                        Text { text: "Ctrl+Enter to run    /    Esc to cancel"; vertical-alignment: center; overflow: elide; }
+                        Text { text: root.is-busy ? "Esc to cancel" : "Ctrl+Enter"; color: Ink.muted; vertical-alignment: center; font-size: 13px; }
+                        Action { label: root.span-text != "" ? (root.demo ? "Demo passage" : "Translate passage") : (root.demo ? "Run demo" : "Translate"); icon: "M3 12 H21 M14 5 L21 12 L14 19"; size: 44px; primary: true; enabled: !root.is-busy && root.quick-source != "" && root.backend-spec != ""; clicked => { root.translate-text-clicked(); } }
                     }
                     if root.span-rows.length > 0: ListView {
                         height: 90px;
@@ -979,8 +1167,9 @@ export component MainWindow inherits Window {
                             Button { text: root.span-index == i ? "Use all text" : "Use passage"; enabled: !root.is-busy; clicked => { root.span-index = root.span-index == i ? -1 : i; } }
                         }
                     }
-                    if root.quick-status != "": Text { text: root.quick-status; font-size: 14px; wrap: word-wrap; }
-                    if root.quick-warnings-summary != "": Text { text: root.quick-warnings-summary; font-size: 13px; wrap: word-wrap; }
+                    if root.show-options && root.quick-details != "": Text { text: root.quick-details; color: Ink.muted; font-size: 13px; wrap: word-wrap; }
+                    if root.quick-status != "": Text { text: root.quick-status; color: Ink.muted; font-size: 14px; wrap: word-wrap; }
+                    if root.quick-warnings-summary != "": Text { text: root.quick-warnings-summary; color: Ink.warning; font-size: 13px; wrap: word-wrap; }
                 }
 
             if root.active-tab == 4: VerticalBox {
@@ -1007,7 +1196,7 @@ export component MainWindow inherits Window {
                     Rectangle {
                         height: 26px;
                         border-radius: 4px;
-                        background: #8080801a;
+                        background: Ink.hover;
                         HorizontalBox {
                             padding-left: 8px;
                             padding-right: 8px;
@@ -1015,7 +1204,7 @@ export component MainWindow inherits Window {
                             padding-bottom: 2px;
                             spacing: 8px;
                             Text { text: "State"; font-size: 12px; font-weight: 700; width: 150px; vertical-alignment: center; }
-                            Text { text: "Langs"; font-size: 12px; font-weight: 700; width: 64px; vertical-alignment: center; }
+                            Text { text: "Languages"; font-size: 12px; font-weight: 700; width: 155px; vertical-alignment: center; }
                             Text { text: "Backend"; font-size: 12px; font-weight: 700; width: 130px; vertical-alignment: center; }
                             Text { text: "Source File"; font-size: 12px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
                             Text { text: "Actions"; font-size: 12px; font-weight: 700; width: 220px; vertical-alignment: center; }
@@ -1024,12 +1213,12 @@ export component MainWindow inherits Window {
                     ListView {
                         vertical-stretch: 1;
                         for j[idx] in root.jobs: Rectangle {
-                            background: Math.mod(idx, 2) == 0 ? transparent : #8080800d;
+                            background: Math.mod(idx, 2) == 0 ? transparent : Ink.panel;
                             HorizontalBox {
                                 spacing: 8px;
                                 padding: 4px;
                                 Text { text: j.state; font-weight: 600; width: 150px; vertical-alignment: center; }
-                                Text { text: j.langs; width: 64px; vertical-alignment: center; }
+                                Text { text: j.langs; width: 155px; overflow: elide; vertical-alignment: center; }
                                 Text { text: j.model; width: 130px; vertical-alignment: center; }
                                 Text { text: j.source; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
                                 Button {
@@ -1198,7 +1387,7 @@ export component MainWindow inherits Window {
                         font-weight: 600;
                     }
                     Text {
-                        text: "Quick Text works with an installed model or a labeled demo. Open Files to inspect without a model. Choose Models to import local weights. No automatic downloads.";
+                        text: "Translations use the model you choose. The app runs on this device and never downloads models automatically. External model servers have their own network settings. Use Files to inspect a document without a model.";
                         wrap: word-wrap;
                     }
                     Text {

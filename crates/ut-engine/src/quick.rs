@@ -137,6 +137,9 @@ impl QuickSession {
                 translation.push_str(line);
                 continue;
             }
+            let src_ir = SegmentIr::from_wire_input(text).map_err(|errors| {
+                UtError::Usage(format!("Check the source markup. {}", errors[0]))
+            })?;
             let start_byte = line.len() - line.trim_start().len();
             let matched = effective_glossary
                 .map(|g| g.match_source(text, effective_src, target_lang))
@@ -159,9 +162,13 @@ impl QuickSession {
             if cancel.is_cancelled() {
                 return Err(UtError::Cancelled);
             }
-            let src_ir = SegmentIr::plain(text);
             let out = out.trim();
-            let tgt_ir = SegmentIr::plain(out);
+            let tgt_ir = src_ir.parse_wire_output(out).map_err(|errors| {
+                UtError::QaThresholdTripped(format!(
+                    "Translation changed protected markup. {}",
+                    errors[0]
+                ))
+            })?;
             let qa = ut_core::check_segment_qa(
                 &src_ir,
                 &tgt_ir,

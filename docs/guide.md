@@ -2,6 +2,14 @@
 
 [Overview](../README.md) · [Real translation and timings](local-validation.md) · [Validation](preview-validation.md) · [Roadmap](../ROADMAP.md)
 
+## Make it yours
+
+The app follows your device's appearance. Choose **Light** or **Dark** from **Theme** to override it, or **System** to follow the device again. This setting applies across the desktop and survives a restart. For a one-time override, launch `ut-desktop --theme dark`. See the [light screenshot](screenshots/quick-text.png) and [dark screenshot](screenshots/quick-text-dark.png).
+
+Choose a language by name, or select **Detect language** for the original. For a regional tag outside the list, choose **Other code** and enter a language code such as `fr-CA`. The menu lists language choices. Each model has its own supported pairs. CLI commands and preset files use language codes.
+
+**Larger text** increases both editors' type size. **Model and project** includes the model, project, glossary and timing details for the last successful request.
+
 ## Choose a workflow
 
 | Task | Where to start | What to check |
@@ -11,13 +19,13 @@
 | Work on a document | **Files** can inspect a document before loading weights. Choose the output language and translate a separate copy. | **Review** opens the saved revision. Check each warning at its location. **Approve here** affects this document. **Save to project** also adds to approved memory. |
 | Resume a job | Open **Jobs** for the saved job and output path. | Retry a locked save to deliver the staged bytes. Restore the matching original before resuming interrupted work. |
 | Translate captions | Open a recording in **Media**, choose a local recognizer and edit the timestamped text. | The default recognizer is a demo. For speech choose an installed model. Export original, translated or bilingual captions separately. |
-| Review a still or clip | **Look** opens **Media**. Choose **Open track**, then the annotation JSON and matching original. | Select a line by region or list. Use **Show original** to compare, **Update line** to correct the source and **Export results** for a new text or caption file. |
+| Review a still or clip | **Image or clip** opens **Media**. Choose **Open track**, then the annotation JSON and matching original. | Select a line by region or list. Use **Show original** to compare, **Update line** to correct the source and **Export results** for a new text or caption file. |
 | Explore unfamiliar text | From Translate, use **Explore**, or add local transcriptions in **Discover**. | Check each token against the cited document and line. A reading stays provisional. Save a session or export findings explicitly. |
 | Record an agreement | Choose **Discover** then **First Contact**. Enter two tokens with a demonstrated action and object. | A demonstration and a confirmed interpretation are separate. Skip adds no evidence. Correct a numbered observation or retract a particular agreement. Changes stay in this encounter. |
 
 ### Try a conversation or image
 
-Run `translator fixtures generate demo` once in a new folder. From **Media** select **Look and replay**, then open `demo/turns.json` followed by `demo/interview-sample.wav`. Enter `en` for speaker A and `de` for B. **Demo all** runs without weights. The recording is synthetic and the turns are scripted. Seek to 400 ms for a gap or 430 ms for the reply. Select the reply, edit its source and choose **Update line**. A changed language pair or model requires updating the whole track. The original stays intact.
+Run `translator fixtures generate demo` once in a new folder. From **Media** select **Look and replay**, then open `demo/turns.json` followed by `demo/interview-sample.wav`. Choose **English** for speaker A and **German** for B. **Demo all** runs without weights. The recording is synthetic and the turns are scripted. Seek to 400 ms for a gap or 430 ms for the reply. Select the reply, edit its source and choose **Update line**. A changed language pair or model requires updating the whole track. The original stays intact.
 
 For visual text, create a Windows OCR annotation file using the [image procedure](preview-validation.md) and open it with the original PNG. The preview accepts still PNGs up to 32 MiB, 16 megapixels and 8,192 pixels per edge. Use **Choose glossary** for terminology in a still or a visual caption track. Conversation replay reverses direction with the speaker and ignores one-way glossaries. Save results before closing a track. Time selection uses annotations. It does not play or recognize video.
 
@@ -60,6 +68,8 @@ translator eval run --backend fake:glossary --compare fake
 translator first-contact benchmark --seeds 50 --budget 10
 translator completions bash   # or zsh | fish | powershell
 ```
+
+Quick Text checks numbered formatting spans such as `<g1>Gate 7</g1>` and placeholders such as `<x2/>`. Keep tags balanced and unique within each line. If the model drops a tag or swaps two tagged amounts, the request stops before saving. Check the meaning of the remaining text yourself.
 
 For real text use `--backend ollama:<installed-model>` or `--backend pack:<id>@<version>` with a local GGUF and llama-cli. For actual transcription choose `--asr whisper-cli:<local-model.bin>`. The default speech recognizer is also a demo. `--from auto` returns `SOURCE_UNCERTAIN` for insufficient or mixed evidence. Inspect the spans and set `--from` to override it. A `partial` receipt means some content still needs attention, even if the command succeeded.
 

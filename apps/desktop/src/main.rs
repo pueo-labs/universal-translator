@@ -1,6 +1,8 @@
 mod discover;
 mod encounter;
 mod media;
+mod preferences;
+use preferences::language;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -507,6 +509,12 @@ fn main() {
     };
 
     let ui = MainWindow::new().expect("failed to initialize native Slint window");
+    preferences::install(
+        &ui,
+        args.windows(2)
+            .find(|pair| pair[0] == "--theme")
+            .map(|pair| pair[1].as_str()),
+    );
     discover::install(&ui);
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     ui.set_sample_text("Hi Maya,\n\nOur train leaves at 09:30 from platform 4. Please bring the tickets and a jacket.\n\nIf it rains, we can meet inside the station instead.".into());
@@ -613,7 +621,10 @@ fn main() {
                     }
                     ui.set_status_line(SharedString::from(format!(
                         "Loaded preset '{}' ({}->{}, formality={})",
-                        preset.name, preset.source_lang, preset.target_lang, preset.style.formality
+                        preset.name,
+                        language(&preset.source_lang),
+                        language(&preset.target_lang),
+                        preset.style.formality
                     )));
                 }
                 Err(e) => {
@@ -807,8 +818,8 @@ fn main() {
                             ui.set_status_line(SharedString::from(format!(
                                 "Saved [{}] ({} to {}) in {} ms · {} · Reused {} · Approved matches {}",
                                 receipt.status,
-                                receipt.source_lang,
-                                receipt.target_lang,
+                                language(&receipt.source_lang),
+                                language(&receipt.target_lang),
                                 receipt.elapsed_ms,
                                 receipt.model.model_id,
                                 receipt.coverage.reused_ice,
@@ -1733,7 +1744,7 @@ fn main() {
                                 script: format!(
                                     "{}   {}",
                                     span.script,
-                                    span.candidate.as_deref().unwrap_or("?")
+                                    span.candidate.as_deref().map(language).unwrap_or("Unknown")
                                 )
                                 .into(),
                                 content: {
@@ -1751,7 +1762,11 @@ fn main() {
                     }
                     format!(
                         "{} {} {} {}",
-                        r.candidates.join(" / "),
+                        r.candidates
+                            .iter()
+                            .map(|tag| language(tag))
+                            .collect::<Vec<_>>()
+                            .join(" / "),
                         r.evidence,
                         r.action,
                         if r.truncated {
@@ -1805,7 +1820,8 @@ fn main() {
             let project = ui.get_project_id().to_string();
             let session = Arc::clone(&quick_session);
             let cancel = register_cancel_token(&cancel_slot);
-            ui.set_quick_status("Working locally. The previous result stays visible.".into());
+            ui.set_quick_details("".into());
+            ui.set_quick_status("Translating…".into());
             ui.set_is_busy(true);
             let ui_cb = ui_weak.clone();
             let cancel_done = Arc::clone(&cancel_slot);
@@ -1862,22 +1878,21 @@ fn main() {
                             timing,
                         }) => {
                             ui.set_quick_target(SharedString::from(tx));
-                            ui.set_quick_result_label(
-                                format!(
-                                    "{} · {} to {}",
-                                    if backend == "fake" || backend.starts_with("fake:") {
-                                        "Demo result"
-                                    } else {
-                                        "Translation"
-                                    },
-                                    if selected.is_empty(){src_lang}else{format!("{src_lang} selection")},
-                                    tgt_lang
-                                )
-                                .into(),
-                            );
-                            ui.set_quick_status(SharedString::from(format!(
+                            let from = if src_lang == "auto" {
+                                let assessment = ut_core::identify_text(&src);
+                                assessment.source().map(language).unwrap_or("Original").to_owned()
+                            } else {
+                                language(&src_lang).to_owned()
+                            };
+                            let demo = backend == "fake" || backend.starts_with("fake:");
+                            let heading = if demo { "Demo · " } else { "" };
+                            let passage = if selected.is_empty() { "" } else { " selection" };
+                            ui.set_quick_result_label(format!("{heading}{from}{passage} to {}", language(&tgt_lang)).into());
+                            let duration=started.elapsed();
+                            ui.set_quick_status(if demo { "Demo complete".into() } else { format!("Translated in {:.2} s",duration.as_secs_f64()).into() });
+                            ui.set_quick_details(SharedString::from(format!(
                                 "{} ms total   /   {queue_ms} ms queued   /   {} ms to start   /   {} ms computing   /   {}   /   {} warnings",
-                                started.elapsed().as_millis(),
+                                duration.as_millis(),
                                 timing.startup_ms,
                                 timing.compute_ms,
                                 model.model_id,
@@ -1958,7 +1973,11 @@ fn main() {
                         job_id: SharedString::from(j.job_id.0),
                         state: SharedString::from(j.state),
                         source: SharedString::from(j.source_path),
-                        langs: SharedString::from(format!("{}->{}", j.source_lang, j.target_lang)),
+                        langs: SharedString::from(format!(
+                            "{} to {}",
+                            language(&j.source_lang),
+                            language(&j.target_lang)
+                        )),
                         model: SharedString::from(j.model_id),
                     })
                     .collect();
@@ -2416,6 +2435,9 @@ fn main() {
         println!(
             "{}",
             serde_json::json!({
+                "theme":ui.get_appearance().as_str(),"dark":ui.get_dark(),
+                "source_label":language(ui.get_source_lang().as_str()), "target_label":language(ui.get_target_lang().as_str()),
+                "details":ui.get_quick_details().as_str(),
                 "ok":ok,"track_status":ui.get_track_status().as_str(),"track_selection":ui.get_track_index(),"passages":ui.get_span_rows().row_count(),"version":env!("CARGO_PKG_VERSION"),"tab":ui.get_active_tab(),
                 "status":ui.get_status_line().as_str(),"quick_status":ui.get_quick_status().as_str(),
                 "target":ui.get_target_lang().as_str(),"revision":ui.get_review_doc_rev_id().as_str(),

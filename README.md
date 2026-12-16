@@ -4,15 +4,18 @@ Translate text and editable documents on your own computer. Keep the original, r
 
 [Download a preview](https://github.com/pueo-labs/universal-translator/releases) · [User guide and CLI examples](docs/guide.md) · [Roadmap](ROADMAP.md)
 
-![Universal Translator running on Windows. A message about a train leaving at 09:30 from platform 4 appears beside its German translation.](docs/screenshots/quick-text.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/quick-text-dark.png">
+  <img src="docs/screenshots/quick-text.png" alt="Universal Translator on Windows showing a message about a train leaving at 09:30 from platform 4 alongside its German translation.">
+</picture>
 
-*English to German on a Windows PC with an RTX 4090. The desktop translated the built-in sample using a locally installed Gemma 4 model. [Reproduce this run](docs/local-validation.md).*
+*English to German on a Windows PC with an RTX 4090. Gemma 4 translated this sample on the device. [Reproduce this run](docs/local-validation.md).*
 
 ## Try it
 
 1. Download the archive for your platform and check it against `SHA256SUMS.txt`. Extract the whole archive and open `bin/ut-desktop` or `bin/ut-desktop.exe`.
 2. Select **Try sample**. **Run demo** shows the workflow without model weights. Use **Open file** to inspect a document.
-3. For a real translation, choose **Model and project**, enter an installed backend such as `ollama:gemma4:e2b` and select **Translate**. No model is downloaded automatically.
+3. For a real translation, choose **Model and project**, enter an installed backend such as `ollama:gemma4:e2b` and select **Translate**.
 
 ## Beyond text
 

@@ -96,6 +96,40 @@ pub fn extract_invariants(ir: &SegmentIr, locale: &str) -> InvariantManifest {
     }
 }
 
+/// Associate each number with its innermost span, independent of word order.
+/// Tag counts alone cannot tell whether a gate and a departure time were swapped.
+#[derive(Default)]
+struct SpanContent {
+    numbers: BTreeMap<(u32, String), usize>,
+    words: BTreeSet<u32>,
+}
+
+fn span_content(ir: &SegmentIr) -> SpanContent {
+    use crate::ir::InlineToken;
+    let mut stack = Vec::new();
+    let mut values = SpanContent::default();
+    for token in &ir.tokens {
+        match token {
+            InlineToken::Open(id) => stack.push(*id),
+            InlineToken::Close(_) => {
+                stack.pop();
+            }
+            InlineToken::Text(text) => {
+                if let Some(&id) = stack.last() {
+                    if text.chars().any(char::is_alphabetic) {
+                        values.words.insert(id);
+                    }
+                    for (number, count) in extract_numbers_and_structured(text).0 {
+                        *values.numbers.entry((id, number)).or_default() += count;
+                    }
+                }
+            }
+            InlineToken::Placeholder(_) => {}
+        }
+    }
+    values
+}
+
 /// Run deterministic QA across source and target segment IRs.
 pub fn check_segment_qa(
     source: &SegmentIr,
@@ -136,6 +170,33 @@ pub fn check_segment_qa(
                 "source={:?} target={:?}",
                 src_inv.canonical_numbers, tgt_inv.canonical_numbers
             )),
+        });
+    }
+
+    let mut changed_format = !src_plain.contains("**") && tgt_plain.matches("**").count() >= 2;
+    if !source.tags.is_empty() {
+        let before = span_content(source);
+        let after = span_content(target);
+        changed_format |= !before.words.is_subset(&after.words);
+        if !before.numbers.is_empty() && before.numbers != after.numbers {
+            warnings.push(Warning {
+                code: WarningCode::NumberMismatch,
+                severity: Severity::Blocking,
+                locator: loc.clone(),
+                message: "A protected number changed or moved to a different inline span.".into(),
+                detail: None,
+            });
+        }
+    }
+
+    if changed_format {
+        warnings.push(Warning {
+            code: WarningCode::DegradedFormatting,
+            severity: Severity::Warning,
+            locator: loc.clone(),
+            message: "Check the formatting. A span lost its words or the model added emphasis."
+                .into(),
+            detail: None,
         });
     }
 
@@ -268,7 +329,7 @@ pub fn check_segment_qa(
             code: WarningCode::PolarityShift,
             severity: Severity::Warning,
             locator: loc.clone(),
-            message: "Possible negation or modality shift — review polarity carefully".into(),
+            message: "Check whether the translation preserves negation and obligation.".into(),
             detail: Some(format!(
                 "src_neg={} tgt_neg={} src_mod={:?} tgt_mod={:?}",
                 src_inv.negation_events,
@@ -486,7 +547,8 @@ fn extract_numbers_and_structured(
     let mut structured = BTreeMap::new();
 
     for raw in norm.split_whitespace() {
-        let tok = raw.trim_matches(|c: char| {
+        // Markdown emphasis can touch a number without changing its value.
+        let tok = raw.trim_matches('*').trim_matches(|c: char| {
             matches!(
                 c,
                 '(' | ')'
@@ -1063,6 +1125,15 @@ fn count_negation_events(text: &str, locale: &str) -> usize {
             let markers = ["不", "没", "沒有", "禁止", "不得", "不可"];
             markers.iter().filter(|m| text.contains(*m)).count()
         }
+        "th" => {
+            // อย่า is a negative imperative. อย่าง is also used for comparisons and adverbs.
+            text.matches("ไม่").count()
+                + text.matches("ห้าม").count()
+                + text
+                    .match_indices("อย่า")
+                    .filter(|(pos, word)| !text[*pos + word.len()..].starts_with('ง'))
+                    .count()
+        }
         "ar" => words
             .iter()
             .filter(|&&w| matches!(w, "لا" | "لم" | "لن" | "ليس" | "غير"))
@@ -1090,6 +1161,24 @@ fn count_negation_events(text: &str, locale: &str) -> usize {
     }
 }
 
+fn german_prohibition(text: &str) -> bool {
+    let mut modal = false;
+    let mut last = 0;
+    for (offset, word) in text.unicode_word_indices() {
+        if text[last..offset].contains(['.', ',', '!', '?', ';', ':', '\n']) {
+            modal = false;
+        }
+        last = offset + word.len();
+        match word {
+            "darf" | "dürfen" | "darfst" | "dürft" => modal = true,
+            "nicht" if modal => return true,
+            "aber" | "sondern" | "muss" | "müssen" => modal = false,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn detect_modality(text: &str, locale: &str) -> ModalityBucket {
     let lower = text.to_lowercase();
     let words: Vec<&str> = lower.unicode_words().collect();
@@ -1098,11 +1187,9 @@ fn detect_modality(text: &str, locale: &str) -> ModalityBucket {
     let lang = primary_lang(locale);
     match lang {
         "de" => {
-            if has_pair("darf", "nicht")
-                || has_pair("dürfen", "nicht")
-                || has_word("verboten")
-                || has_word("untersagt")
-            {
+            // A limit can separate the modal from "nicht". Respect clause breaks
+            // without splitting numeric separators in a localized amount.
+            if german_prohibition(&lower) || has_word("verboten") || has_word("untersagt") {
                 ModalityBucket::Prohibition
             } else if has_word("muss") || has_word("müssen") || has_word("erforderlich") {
                 ModalityBucket::Obligation
@@ -1223,6 +1310,97 @@ fn looks_like_llm_hijack(tgt: &str, src: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flag_lost_styling_and_unsolicited_markdown() {
+        let source = SegmentIr::from_wire_input("<g1>Gate 7</g1>").expect("input");
+        for result in ["Tor <g1>7</g1>", "<g1>**Tor 7**</g1>"] {
+            let target = source.parse_wire_output(result).expect("well-formed");
+            let qa = check_segment_qa(&source, &target, None, None, &QaConfig::new("en", "de"));
+            assert!(!qa.has_blocking(), "{qa:?}");
+            assert!(
+                qa.warnings
+                    .iter()
+                    .any(|w| w.code == WarningCode::DegradedFormatting)
+            );
+        }
+    }
+
+    #[test]
+    fn bound_numbers_follow_their_own_tags_when_phrases_move() {
+        let source = SegmentIr::from_wire_input("<g1>Gate 7</g1> closes at <g2>16:30</g2>.<x3/>")
+            .expect("wire input");
+        let cfg = QaConfig::new("en", "de");
+        let check = |s| {
+            let target = source.parse_wire_output(s).expect("valid tag structure");
+            check_segment_qa(&source, &target, None, None, &cfg).has_blocking()
+        };
+        assert!(!check(
+            "Um <g2>16:30 Uhr</g2> schließt <g1>Flugsteig 7</g1>.<x3/>"
+        ));
+        assert!(check(
+            "Um <g1>16:30 Uhr</g1> schließt <g2>Flugsteig 7</g2>.<x3/>"
+        ));
+        assert!(check(
+            "<g1>Flugsteig</g1> 7 schließt um <g2>16:30 Uhr</g2>.<x3/>"
+        ));
+        assert!(
+            source
+                .parse_wire_output("Torre 7 schließt um <g2>16:30</g2>.<x3/>")
+                .is_err()
+        );
+        assert!(SegmentIr::from_wire_input("<g1>unclosed").is_err());
+        assert!(SegmentIr::from_wire_input("<x1/><x1/>").is_err());
+        let literal = "2 < 8 and <green> and <x>.";
+        assert_eq!(
+            SegmentIr::from_wire_input(literal)
+                .expect("literal")
+                .plain_text(),
+            literal
+        );
+        let source = SegmentIr::from_wire_input("<g1>1,250.50</g1>").expect("amount");
+        let tgt = source
+            .parse_wire_output("<g1>1.250,50</g1>")
+            .expect("localized");
+        assert!(!check_segment_qa(&source, &tgt, None, None, &cfg).has_blocking());
+    }
+
+    #[test]
+    fn recognize_limits_and_warn_when_the_prohibition_is_removed() {
+        let warns = |source: &str, target: &str, locale| {
+            check_segment_qa(
+                &SegmentIr::plain(source),
+                &SegmentIr::plain(target),
+                None,
+                None,
+                &QaConfig::new("en", locale),
+            )
+            .warnings
+            .iter()
+            .any(|w| w.code == WarningCode::PolarityShift)
+        };
+        let limit = "The reserve must not exceed 1,250.50 euros.";
+        assert!(!warns(
+            limit,
+            "Die Rücklage darf 1.250,50 Euro nicht überschreiten.",
+            "de"
+        ));
+        assert!(warns(
+            limit,
+            "Die Rücklage darf 1.250,50 Euro überschreiten.",
+            "de"
+        ));
+        assert_eq!(
+            detect_modality("Er darf gehen. Ich gehe nicht.", "de"),
+            ModalityBucket::Permission
+        );
+        let price = "Do not pay more than 15 baht.";
+        assert!(!warns(price, "ห้ามจ่ายเกิน 15 บาท", "th"));
+        assert!(!warns(price, "ไม่ให้เงินเกิน 15 บาท", "th"));
+        assert!(!warns(price, "อย่าจ่ายเกิน 15 บาท", "th"));
+        assert_eq!(count_negation_events("อย่างดี", "th"), 0);
+        assert!(warns(price, "จ่าย 15 บาท", "th"));
+    }
 
     #[test]
     fn accepts_localized_german_number_and_rejects_currency_swap() {

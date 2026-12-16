@@ -108,8 +108,52 @@ impl SegmentIr {
         out
     }
 
+    /// Quick Text accepts explicit formatting tags without a backing Office document.
+    /// Treat a source tag as required and unique, just like protected file markup.
+    pub fn from_wire_input(wire: &str) -> Result<Self, Vec<TagValidationError>> {
+        let tokens = Self::wire_tokens(wire);
+        let mut tags = BTreeMap::new();
+        for token in &tokens {
+            let (id, kind) = match token {
+                InlineToken::Open(id) => (*id, InlineTagKind::Paired),
+                InlineToken::Placeholder(id) => (*id, InlineTagKind::Placeholder),
+                _ => continue,
+            };
+            tags.insert(
+                id,
+                InlineTag {
+                    id,
+                    kind,
+                    can_reorder: true,
+                    can_copy: false,
+                    can_delete: false,
+                    original_data_ref: String::new(),
+                    label: None,
+                },
+            );
+        }
+        let source = Self {
+            tokens,
+            tags,
+            original_data: BTreeMap::new(),
+        };
+        source.validate_target(&source)?;
+        Ok(source)
+    }
+
     /// Parse LLM wire syntax (`<gN>`, `</gN>`, `<xN/>`) while preserving literal `<` text that is not a wire tag.
     pub fn parse_wire_output(&self, wire: &str) -> Result<SegmentIr, Vec<TagValidationError>> {
+        let candidate = SegmentIr {
+            tokens: Self::wire_tokens(wire),
+            tags: self.tags.clone(),
+            original_data: self.original_data.clone(),
+        };
+
+        self.validate_target(&candidate)?;
+        Ok(candidate)
+    }
+
+    fn wire_tokens(wire: &str) -> Vec<InlineToken> {
         let mut tokens = Vec::new();
         let mut text_buf = String::new();
         let bytes = wire.as_bytes();
@@ -134,14 +178,7 @@ impl SegmentIr {
             tokens.push(InlineToken::Text(text_buf));
         }
 
-        let candidate = SegmentIr {
-            tokens,
-            tags: self.tags.clone(),
-            original_data: self.original_data.clone(),
-        };
-
-        self.validate_target(&candidate)?;
-        Ok(candidate)
+        tokens
     }
 
     /// Deterministically validate a translated candidate against this source IR's tag contract.
@@ -243,29 +280,18 @@ impl SegmentIr {
 
 fn try_parse_wire_tag(s: &str, start: usize) -> Option<(InlineToken, usize)> {
     let rest = &s[start..];
-    if let Some(after) = rest.strip_prefix("</g") {
-        let end = after.find('>')?;
-        let digits = &after[..end];
-        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-            let id: u32 = digits.parse().ok()?;
-            return Some((InlineToken::Close(id), start + 3 + end + 1));
-        }
-    } else if let Some(after) = rest.strip_prefix("<g") {
-        let end = after.find('>')?;
-        let digits = &after[..end];
-        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-            let id: u32 = digits.parse().ok()?;
-            return Some((InlineToken::Open(id), start + 2 + end + 1));
-        }
-    } else if let Some(after) = rest.strip_prefix("<x") {
-        let end = after.find("/>")?;
-        let digits = &after[..end];
-        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-            let id: u32 = digits.parse().ok()?;
-            return Some((InlineToken::Placeholder(id), start + 2 + end + 2));
-        }
-    }
-    None
+    let (after, suffix, token): (&str, &str, fn(u32) -> InlineToken) =
+        if let Some(after) = rest.strip_prefix("</g") {
+            (after, ">", InlineToken::Close)
+        } else if let Some(after) = rest.strip_prefix("<g") {
+            (after, ">", InlineToken::Open)
+        } else {
+            (rest.strip_prefix("<x")?, "/>", InlineToken::Placeholder)
+        };
+    // Stop at the first non-digit. Repeated literal '<g' must stay linear.
+    let end = after.bytes().take_while(u8::is_ascii_digit).count();
+    let tail = after[end..].strip_prefix(suffix)?;
+    Some((token(after[..end].parse().ok()?), s.len() - tail.len()))
 }
 
 pub fn is_illegal_xml10_char(cp: u32) -> bool {

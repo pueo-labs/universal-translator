@@ -58,14 +58,20 @@ try {
     if (!$inspect.supported) {throw 'Cannot inspect without a model'}
     & $bin text 'Review the files.' --to de --backend pack:missing --json | Out-Null
     if ($LASTEXITCODE -ne 3) {throw 'Missing pack did not return exit 3'}
-    $null = Invoke-PreviewDesktop first-run
-    $desktopResult = Invoke-PreviewDesktop sample --sample --run --from en --to de --backend fake
-    if ($desktopResult.tab -ne 3 -or $desktopResult.quick_status -notmatch 'ms' -or $desktopResult.result_sha256 -notmatch '^[a-f0-9]{64}$') {
+    $first = Invoke-PreviewDesktop first-run
+    if ($first.theme -ne 'System') {throw 'Fresh profile did not follow the system theme'}
+    $desktopResult = Invoke-PreviewDesktop sample --theme light --sample --run --from en --to de --backend fake
+    if ($desktopResult.tab -ne 3 -or $desktopResult.details -notmatch 'ms' -or $desktopResult.result_sha256 -notmatch '^[a-f0-9]{64}$' -or
+        $desktopResult.source_label -ne 'English' -or $desktopResult.target_label -ne 'German' -or $desktopResult.dark) {
         throw 'Desktop sample did not finish'
     }
+    $dark = Invoke-PreviewDesktop dark --theme dark --sample --run --from en --to de --backend fake
+    if (!$dark.dark -or $dark.result_sha256 -ne $desktopResult.result_sha256) {throw 'Theme changed the translation or did not apply'}
     $mixed = 'Please check the budget for the new office. Bitte lesen Sie die neue Liste und kontrollieren Sie den Betrag.'
     $found = Invoke-PreviewDesktop passages --text $mixed --identify --to ja
-    if ($found.passages -ne 2 -or $found.target -ne 'ja') { throw 'Mixed passages lost or target changed' }
+    if ($found.passages -ne 2 -or $found.target -ne 'ja' -or $found.target_label -ne 'Japanese' -or $found.theme -ne 'System') {
+        throw 'Mixed passages lost, target changed or temporary theme leaked'
+    }
     $short = Invoke-PreviewDesktop short --text 'OK' --identify --to ja
     if ($short.quick_status -notmatch 'Choose the source language' -or $short.target -ne 'ja') { throw 'Ambiguous language guessed' }
     $missing = Invoke-PreviewDesktop missing --text 'Please review the updated quarterly budget.' --identify --to ja --backend pack:missing
@@ -120,5 +126,5 @@ if ($Office) {
 $report = [ordered]@{schema_version=1; version=$version.version; archive=$name; sha256=$actual;
     os=[Environment]::OSVersion.VersionString; arch=$env:PROCESSOR_ARCHITECTURE; backend=$route; quick=$quick.samples;
     documents=$results; windows_locked_save='passed'; office_reopen=$Office.IsPresent;
-    desktop=@('first-run','sample','passages','short','missing','discovery','overflow','gap'); network='not measured'; folder=$dir}
+    desktop=@('first-run','sample','dark','passages','short','missing','discovery','overflow','gap'); network='not measured'; folder=$dir}
 $report | ConvertTo-Json -Depth 10 | Tee-Object -FilePath (Join-Path $dir 'qualification.json')

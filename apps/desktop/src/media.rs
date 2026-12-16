@@ -93,8 +93,8 @@ fn show(ui: &MainWindow, s: &Session) {
             if let Some(r) = r {
                 tag.push_str(&format!(
                     "   /   {} to {}    {}",
-                    r.from,
-                    r.to,
+                    language(&r.from),
+                    language(&r.to),
                     match r.status {
                         "unchanged_review" => "unchanged",
                         "committed" => "translated",

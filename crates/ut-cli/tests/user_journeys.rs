@@ -641,6 +641,40 @@ fn quick_preserves_line_boundaries_and_counts_repeated_trials() {
 }
 
 #[test]
+fn quick_refuses_changed_inline_tags_before_publishing() {
+    let p = Profile::new();
+    let s = "<g1>Gate 7</g1> closes at <g2>16:30</g2>.";
+    p.run(
+        &[
+            "text",
+            s,
+            "--from",
+            "en",
+            "--to",
+            "de",
+            "--backend",
+            "fake:polish-drift",
+            "--out",
+            "lost.txt",
+        ],
+        6,
+    );
+    assert!(!p.0.join("lost.txt").exists());
+    let good = p.json(&[
+        "text",
+        s,
+        "--from",
+        "en",
+        "--to",
+        "de",
+        "--backend",
+        "fake:echo",
+    ]);
+    assert_eq!(good["translation"], s);
+    assert_eq!(good["warnings"], serde_json::json!([]));
+}
+
+#[test]
 fn quick_worker_flushes_and_never_reuses_failed_or_canceled_streams() {
     use ut_core::{CancelToken, StyleProfile, UtError};
     use ut_engine::QuickSession;
