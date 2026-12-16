@@ -242,15 +242,16 @@ impl SessionBundle {
                 .superseded_by
                 .map(|id| id.to_string())
                 .unwrap_or_default();
+            let prov = format!("{:?}", ev.segmentation_source);
             csv.push_str(&format!(
-                "{},{:?},{},{},{},{},{:?},{}\n",
+                "{},{:?},{},{},{},{},{},{}\n",
                 ev.event_id,
                 ev.direction,
                 ut_core::glossary::csv_escape_safe(&toks),
                 ut_core::glossary::csv_escape_safe(&acts),
                 ut_core::glossary::csv_escape_safe(&objs),
                 ut_core::glossary::csv_escape_safe(&pair),
-                ev.segmentation_source,
+                ut_core::glossary::csv_escape_safe(&prov),
                 sup
             ));
         }

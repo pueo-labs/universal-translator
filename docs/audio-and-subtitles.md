@@ -1,6 +1,8 @@
 # Audio Clips, Subtitles, Speech & Dubbing Architecture
 
-Reviewed 2026-12-15. Deep engineering design for Wave 3 (local clip transcription, translated subtitles, intact timestamps) and later opt-in speech milestones (consented TTS/dubbing and live two-way speech), honoring Universal Translator's **Rust-first, minimal-dependency, Python-free, offline-by-default** boundaries.
+Reviewed 2026-12-15. Deep engineering design for Wave 3 (local clip transcription, translated subtitles, intact timestamps) and later opt-in speech milestones (Wave 6 ONNX neural audio packs; Wave 8 consented TTS/dubbing and live two-way speech), honoring Universal Translator's **Rust-first, minimal-dependency, Python-free, offline-by-default** boundaries.
+
+> **Current Implementation Status (`crates/ut-audio`):** Shipped today are Tier-1 pure-Rust decoding (`symphonia` + `hound` + custom mono 16 kHz linear resampler for WAV/FLAC/MP3/M4A/OGG Vorbis), explicit Tier-2 `--allow-ffmpeg` piping (`-protocol_whitelist file,pipe`), pure-Rust `EnergySpectralVad` behind the `VadEngine` trait, `whisper-cli:<model.bin>` ASR (`-mc 0`), honest `[inaudible]` protection (`INAUDIBLE_SPAN`), word-level speaker overlap joins (`assign_speakers_by_word_overlap`), editable `.ut-transcript.json`, script-aware Latin/CJK/Arabic BiDi SRT/WebVTT (`preserve-cues` & `resegment-turns`, `--bilingual`), and live `SubER` evaluation. ONNX neural packs (**Silero VAD v5**, Parakeet TDT / SenseVoice / Qwen3-ASR, CTC forced aligners, Sortformer/pyannote diarization, `rubato`/`libopus`, and "Compress for reading speed" diff passes) are **Wave 6** expansions below.
 
 ---
 
@@ -60,7 +62,7 @@ Reviewed 2026-12-15. Deep engineering design for Wave 3 (local clip transcriptio
 
 - **Select [Silero VAD v5](https://github.com/snakers4/silero-vad) (MIT license):** Runs at <1 ms per 32 ms frame on **1 CPU thread** via `ort` or `sherpa-onnx`.
 - **Reject [TEN VAD](https://github.com/TEN-framework/ten-vad):** Uses a non-OSI custom license with commercial/competitive restrictions incompatible with clean distribution.
-- **Timeline preservation rule:** Use a conservative threshold (~0.20–0.30) with 150–300 ms padding so soft consonants are not clipped, map every speech span back onto **original media milliseconds**, and preserve silence intervals explicitly in the IR (`SegmentKind::Silence`).
+- **Timeline preservation rule:** Use a conservative threshold (~0.20–0.30) with 150–300 ms padding so soft consonants are not clipped, map every speech span back onto **original media milliseconds**, and preserve silence intervals explicitly in the IR (`TranscriptUnitKind::Silence`).
 
 ---
 
@@ -86,7 +88,7 @@ Reviewed 2026-12-15. Deep engineering design for Wave 3 (local clip transcriptio
 **Mandatory Wave 3 guardrails:**
 1. Run Silero VAD v5 first so silence and steady HVAC/room hum never enter Whisper.
 2. Disable cross-chunk conditioning by default (`condition_on_previous_text = false` / `-mc 0`) and enforce gzip entropy + logprob rejection thresholds.
-3. **Explicit `[inaudible]` emission (not silent omission):** When VAD detects active speech energy (≥ 400 ms) but ASR returns empty, trips repetition/entropy filters, or fails low-logprob hallucination checks, emit a timestamped `[inaudible]` placeholder segment with a `Warning::InaudibleSpan` linked to source playback.
+3. **Explicit `[inaudible]` emission (not silent omission):** When VAD detects active speech energy (≥ 400 ms) but ASR returns empty, trips repetition/entropy filters, or fails low-logprob hallucination checks, emit a timestamped `[inaudible]` placeholder segment with `WarningCode::InaudibleSpan` (`"INAUDIBLE_SPAN"`) linked to source playback.
 4. **Protect uncertainty tags through MT:** Pass `[inaudible]`, `[music]`, and `[overlap]` as protected `<ph>` tokens so the text translator never rewrites or deletes them.
 5. **Forced alignment:** Use native timestamps for Parakeet TDT; for Whisper, ship DTW as baseline (matching model-specific head presets) and support an optional **INT8 CTC Forced Aligner** (`wav2vec2`/MMS via `ort`) when tighter word bounds or post-edit re-alignment are needed.
 

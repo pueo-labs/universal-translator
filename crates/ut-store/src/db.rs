@@ -312,7 +312,7 @@ impl UtStore {
         let now = unix_now();
         let style_json = serde_json::to_string(style)?;
         let style_hash = style.hash().0;
-        let seg_hash = sha256_str("srx-default-v1").0;
+        let seg_hash = sha256_str("ut-srx-rules-v2:en,de,fr,es,it,pl,ru,cjk").0;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -321,8 +321,11 @@ impl UtStore {
             "INSERT INTO projects (project_id, name, source_locale, target_locale, style_profile_json, style_profile_hash, segmenter_rules_hash, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(project_id) DO UPDATE SET
+               source_locale = excluded.source_locale,
+               target_locale = excluded.target_locale,
                style_profile_json = excluded.style_profile_json,
-               style_profile_hash = excluded.style_profile_hash",
+               style_profile_hash = excluded.style_profile_hash,
+               segmenter_rules_hash = excluded.segmenter_rules_hash",
             params![project_id, name, source_locale, target_locale, style_json, style_hash, seg_hash, now],
         )
         .map_err(|e| UtError::Storage(e.to_string()))?;
@@ -678,6 +681,79 @@ impl UtStore {
         }))
     }
 
+    pub fn load_revision_by_id(&self, seg_rev_id: &str) -> UtResult<Option<StoredSegmentRevision>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT seg_rev_id, seg_id, target_ir_json, target_plain, provenance_kind, base_rev_id, style_profile_hash, stale_reasons_json, is_active, created_at
+                 FROM segment_revisions WHERE seg_rev_id = ?1",
+                params![seg_rev_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                        r.get::<_, i64>(8)?,
+                        r.get::<_, i64>(9)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+
+        let Some((
+            seg_rev_id,
+            seg_id,
+            target_ir_json,
+            target_plain,
+            prov,
+            base_rev_id,
+            style_hash,
+            stale_json,
+            is_active,
+            created_at,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        Ok(Some(StoredSegmentRevision {
+            seg_rev_id,
+            seg_id,
+            target_ir: serde_json::from_str(&target_ir_json)?,
+            target_plain,
+            provenance: SegmentProvenance::from_db(&prov),
+            base_rev_id,
+            style_profile_hash: style_hash,
+            stale_reasons: serde_json::from_str(&stale_json)?,
+            is_active: is_active != 0,
+            created_at,
+        }))
+    }
+
+    pub fn mark_active_revision_stale(
+        &mut self,
+        seg_id: &str,
+        stale_reasons: &[String],
+    ) -> UtResult<()> {
+        let stale_json = serde_json::to_string(stale_reasons)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "UPDATE segment_revisions SET stale_reasons_json = ?1 WHERE seg_id = ?2 AND is_active = 1",
+            params![stale_json, seg_id],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
     /// Strictly write-gated TM insertion: rejects unapproved MT/fuzzy/polish entries at Rust AND SQL layers!
     pub fn commit_tm_entry(
         &mut self,
@@ -944,6 +1020,11 @@ impl UtStore {
 
         while let Some(rel) = tmx_xml[cursor..].find("<tu") {
             let start = cursor + rel;
+            let next_b = tmx_xml.as_bytes().get(start + 3).copied();
+            if !matches!(next_b, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')) {
+                cursor = start + 3;
+                continue;
+            }
             let Some(end_rel) = tmx_xml[start..].find("</tu>") else {
                 break;
             };
@@ -1178,19 +1259,67 @@ fn extract_tmx_lang(tuv: &str) -> Option<String> {
 }
 
 fn extract_tmx_seg_plain(tuv: &str) -> Option<String> {
-    let s = tuv.find("<seg>")? + 5;
+    let mut scan = 0usize;
+    let seg_open_start = loop {
+        let rel = tuv[scan..].find("<seg")?;
+        let abs = scan + rel;
+        if matches!(
+            tuv.as_bytes().get(abs + 4).copied(),
+            Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')
+        ) {
+            break abs;
+        }
+        scan = abs + 4;
+    };
+    let s = tuv[seg_open_start..].find('>')? + seg_open_start + 1;
     let e = tuv[s..].find("</seg>")? + s;
     let raw = &tuv[s..e];
-    // Strip vendor inline tag soup (<bpt>/<ept>/<ph>/<it>) to clean plain text
+    // Strip vendor inline tag soup including `<bpt>...</bpt>`, `<ept>...</ept>`, `<ph>...</ph>`, `<it>...</it>`, `<ut>...</ut>` bodies!
     let mut plain = String::with_capacity(raw.len());
-    let mut in_tag = false;
-    for ch in raw.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => plain.push(ch),
-            _ => {}
+    let mut i = 0usize;
+    let bytes = raw.as_bytes();
+    let mut skip_inline_end: Option<&'static str> = None;
+    while i < bytes.len() {
+        if let Some(end_tag) = skip_inline_end {
+            if let Some(rel) = raw[i..].find(end_tag) {
+                i += rel + end_tag.len();
+                skip_inline_end = None;
+                continue;
+            } else {
+                break;
+            }
         }
+        if bytes[i] == b'<' {
+            let rest = &raw[i..];
+            let Some(gt) = rest.find('>') else {
+                break;
+            };
+            let tag = &rest[..=gt];
+            if !tag.ends_with("/>") {
+                for (open, close) in [
+                    ("<bpt", "</bpt>"),
+                    ("<ept", "</ept>"),
+                    ("<ph", "</ph>"),
+                    ("<it", "</it>"),
+                    ("<ut", "</ut>"),
+                ] {
+                    if tag.starts_with(open)
+                        && matches!(
+                            tag.as_bytes().get(open.len()).copied(),
+                            Some(b'>' | b' ' | b'\t')
+                        )
+                    {
+                        skip_inline_end = Some(close);
+                        break;
+                    }
+                }
+            }
+            i += gt + 1;
+            continue;
+        }
+        let ch = raw[i..].chars().next().unwrap_or('\0');
+        plain.push(ch);
+        i += ch.len_utf8();
     }
     Some(
         plain

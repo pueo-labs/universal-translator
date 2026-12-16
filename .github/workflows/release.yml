@@ -1,0 +1,223 @@
+name: Release — Multi-Platform Offline Archives ($0 Self-Hosted)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag label (e.g. v0.1.0-preview)"
+        required: false
+        default: "v0.1.0-dryrun"
+      dry_run:
+        description: "Build and checksum archives without publishing a GitHub Release"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.target_label }} ($0)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target_label: linux-x86_64
+            runs_on: [self-hosted, Linux, X64]
+            os: Linux
+            ext: tar.gz
+          - target_label: linux-aarch64
+            runs_on: [self-hosted, Linux, ARM64]
+            os: Linux
+            ext: tar.gz
+          - target_label: macos-arm64
+            runs_on: [self-hosted, pueo-macos]
+            os: macOS
+            ext: tar.gz
+          - target_label: windows-x86_64
+            runs_on: [self-hosted, pueo-windows]
+            os: Windows
+            ext: zip
+    runs-on: ${{ matrix.runs_on }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Ensure Linux Desktop Native Libs
+        if: matrix.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          MISSING=0
+          for pkg in xkbcommon gtk+-3.0 wayland-client egl gl x11; do
+            if ! pkg-config --exists "$pkg" 2>/dev/null; then
+              MISSING=1
+              break
+            fi
+          done
+          if [ "$MISSING" -eq 1 ]; then
+            if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+              sudo apt-get update
+              sudo apt-get install -y pkg-config libxkbcommon-dev libgtk-3-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcursor-dev libxrandr-dev libxi-dev
+            else
+              echo "Skipping apt-get (no passwordless sudo); using preinstalled runner packages."
+            fi
+          fi
+
+      - name: Build Release Binaries (CLI, C-ABI FFI, Native Slint Desktop)
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          cargo build --release -p ut-cli -p ut-ffi
+          cargo build --release --manifest-path apps/desktop/Cargo.toml
+
+      - name: Package Unix Archive (tar.gz)
+        if: matrix.os != 'Windows'
+        shell: bash
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v0.1.0-dryrun' }}
+          TARGET_LABEL: ${{ matrix.target_label }}
+        run: |
+          set -euo pipefail
+          STAGE="universal-translator-${TAG}-${TARGET_LABEL}"
+          rm -rf dist "$STAGE"
+          mkdir -p dist "$STAGE/bin" "$STAGE/lib" "$STAGE/include" "$STAGE/completions"
+
+          cp target/release/translator "$STAGE/bin/translator"
+          cp target/release/ut-desktop "$STAGE/bin/ut-desktop"
+          chmod +x "$STAGE/bin/translator" "$STAGE/bin/ut-desktop"
+
+          # Smoke-test built binary before packaging
+          "$STAGE/bin/translator" --version
+          "$STAGE/bin/translator" doctor --json | grep -q '"network_egress": "denied"'
+          "$STAGE/bin/translator" completions bash > "$STAGE/completions/translator.bash"
+          "$STAGE/bin/translator" completions zsh > "$STAGE/completions/_translator"
+          "$STAGE/bin/translator" completions fish > "$STAGE/completions/translator.fish"
+          "$STAGE/bin/translator" completions powershell > "$STAGE/completions/_translator.ps1"
+
+          for f in target/release/libut_ffi.so target/release/libut_ffi.dylib target/release/libut_ffi.a; do
+            if [ -f "$f" ]; then
+              cp "$f" "$STAGE/lib/"
+            fi
+          done
+          cp crates/ut-ffi/include/universal_translator.h "$STAGE/include/"
+          cp -R bindings "$STAGE/bindings"
+          cp -R skills "$STAGE/skills"
+          cp README.md LICENSE "$STAGE/"
+
+          tar -czf "dist/${STAGE}.tar.gz" "$STAGE"
+          ls -lh "dist/${STAGE}.tar.gz"
+
+      - name: Package Windows Archive (zip)
+        if: matrix.os == 'Windows'
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v0.1.0-dryrun' }}
+          TARGET_LABEL: ${{ matrix.target_label }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = "universal-translator-$($env:TAG)-$($env:TARGET_LABEL)"
+          if (Test-Path dist) { Remove-Item -Recurse -Force dist }
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path dist, "$stage\bin", "$stage\lib", "$stage\include", "$stage\completions" | Out-Null
+
+          Copy-Item "target\release\translator.exe" "$stage\bin\translator.exe"
+          Copy-Item "target\release\ut-desktop.exe" "$stage\bin\ut-desktop.exe"
+
+          # Smoke-test built binary before packaging
+          & "$stage\bin\translator.exe" --version
+          $doc = & "$stage\bin\translator.exe" doctor --json | Out-String
+          if ($doc -notmatch '"network_egress":\s*"denied"') { throw "Doctor check did not report network_egress=denied" }
+          & "$stage\bin\translator.exe" completions bash | Set-Content -Encoding utf8 "$stage\completions\translator.bash"
+          & "$stage\bin\translator.exe" completions zsh | Set-Content -Encoding utf8 "$stage\completions\_translator"
+          & "$stage\bin\translator.exe" completions fish | Set-Content -Encoding utf8 "$stage\completions\translator.fish"
+          & "$stage\bin\translator.exe" completions powershell | Set-Content -Encoding utf8 "$stage\completions\_translator.ps1"
+
+          foreach ($f in @("target\release\ut_ffi.dll", "target\release\ut_ffi.dll.lib", "target\release\ut_ffi.lib")) {
+            if (Test-Path $f) { Copy-Item $f "$stage\lib\" }
+          }
+          Copy-Item "crates\ut-ffi\include\universal_translator.h" "$stage\include\"
+          Copy-Item -Recurse "bindings" "$stage\bindings"
+          Copy-Item -Recurse "skills" "$stage\skills"
+          Copy-Item "README.md", "LICENSE" "$stage\"
+
+          Compress-Archive -Path $stage -DestinationPath "dist\$stage.zip" -Force
+          Get-Item "dist\$stage.zip" | Format-List Name, Length
+
+      - name: Upload Release Archive Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target_label }}
+          path: dist/universal-translator-*
+          if-no-files-found: error
+
+  publish:
+    name: Checksum & Publish GitHub Release ($0)
+    needs: build
+    runs-on: [self-hosted, Linux, X64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download All Platform Archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate & Verify SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          ls -la
+          sha256sum universal-translator-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Publish GitHub Release (Tag Pushes Only)
+        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<EOF
+          ## Universal Translator ${TAG} (Local-First Preview Release)
+
+          **Make language the only thing that has to change.** Zero-network core workspace, surgical OOXML preservation, native Slint 1.19 desktop app (zero WebView), panic-safe C-ABI (\`ut-ffi\`) with Swift/C#/Kotlin bindings, shell completions, and portable agent skill (\`SKILL.md\`).
+
+          ### Included In Every Platform Archive
+          - \`bin/translator\` — Local-first CLI, isolated \`__worker\`, \`mcp-serve\`, offline 7-axis \`eval\`, \`doctor\`, portable \`preset\`, \`glossary diff\`, \`review impact\`, and First Contact BOED/EIG workbench
+          - \`bin/ut-desktop\` — Native Slint 1.19 desktop workspace (zero Electron/WebView)
+          - \`lib/\` & \`include/universal_translator.h\` — Shared/static \`ut-ffi\` C-ABI library + header
+          - \`bindings/\` — Thin Swift (macOS/iOS), C# (.NET/WinUI 3), and Kotlin (Android) wrappers
+          - \`skills/universal-translator/SKILL.md\` — Portable host-agent skill
+          - \`completions/\` — Generated shell completions for Bash, Zsh, Fish, and PowerShell
+
+          ### Honest Preview Notice
+          - These archives are **unsigned preview builds** built cleanly on self-hosted CI runners with verified \`SHA256SUMS.txt\`. Signed/notarized installers (\`.dmg\`, \`.msi\`, \`.deb\`/AppImage) and OS kernel sandboxes (\`seccomp\`/AppContainer/App Sandbox) are tracked in **Wave 7** (\`ROADMAP.md\`).
+          - No model weights are bundled or auto-downloaded. Run \`translator doctor\` to check local runtimes and import local GGUF weights explicitly with \`translator models import\` or connect to local loopback Ollama (\`--backend ollama:<model>\`).
+
+          ### Verify Checksums
+          \`\`\`bash
+          sha256sum -c SHA256SUMS.txt --ignore-missing
+          \`\`\`
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" dist/* \
+              --title "Universal Translator ${TAG}" \
+              --notes-file release-notes.md
+          fi

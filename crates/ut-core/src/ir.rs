@@ -110,14 +110,6 @@ impl SegmentIr {
 
     /// Parse LLM wire syntax (`<gN>`, `</gN>`, `<xN/>`) while preserving literal `<` text that is not a wire tag.
     pub fn parse_wire_output(&self, wire: &str) -> Result<SegmentIr, Vec<TagValidationError>> {
-        let mut errors = Vec::new();
-        for ch in wire.chars() {
-            let cp = ch as u32;
-            if is_illegal_xml10_char(cp) {
-                errors.push(TagValidationError::IllegalXmlControlChar(cp));
-            }
-        }
-
         let mut tokens = Vec::new();
         let mut text_buf = String::new();
         let bytes = wire.as_bytes();
@@ -148,15 +140,8 @@ impl SegmentIr {
             original_data: self.original_data.clone(),
         };
 
-        if let Err(mut val_errs) = self.validate_target(&candidate) {
-            errors.append(&mut val_errs);
-        }
-
-        if errors.is_empty() {
-            Ok(candidate)
-        } else {
-            Err(errors)
-        }
+        self.validate_target(&candidate)?;
+        Ok(candidate)
     }
 
     /// Deterministically validate a translated candidate against this source IR's tag contract.
@@ -185,12 +170,12 @@ impl SegmentIr {
                         *open_counts.entry(*id).or_insert(0) += 1;
                     }
                 },
-                InlineToken::Close(id) => {
-                    if !self.tags.contains_key(id) {
-                        errors.push(TagValidationError::UnknownTagId(*id));
-                        continue;
+                InlineToken::Close(id) => match self.tags.get(id) {
+                    None => errors.push(TagValidationError::UnknownTagId(*id)),
+                    Some(tag) if tag.kind != InlineTagKind::Paired => {
+                        errors.push(TagValidationError::WrongTagKind(*id, "paired"));
                     }
-                    match stack.pop() {
+                    Some(_) => match stack.pop() {
                         Some(top) if top == *id => {}
                         Some(top) => errors.push(TagValidationError::MismatchedClose(
                             *id,
@@ -200,8 +185,8 @@ impl SegmentIr {
                             *id,
                             "no open tag".to_string(),
                         )),
-                    }
-                }
+                    },
+                },
                 InlineToken::Placeholder(id) => match self.tags.get(id) {
                     None => errors.push(TagValidationError::UnknownTagId(*id)),
                     Some(tag) if tag.kind != InlineTagKind::Placeholder => {

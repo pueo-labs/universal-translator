@@ -114,6 +114,19 @@ pub unsafe extern "C" fn ut_cancel_token_free(handle: *mut UtCancelHandle) {
     }
 }
 
+/// Inspect local device capabilities (OS, CPU, RAM, local runtimes, CAS packs, formats) with zero egress.
+#[unsafe(no_mangle)]
+pub extern "C" fn ut_doctor_json(verify_models: i32) -> *mut c_char {
+    let result = std::panic::catch_unwind(|| match ut_engine::run_doctor(verify_models != 0) {
+        Ok(report) => serde_json::to_string(&report)
+            .unwrap_or_else(|e| error_json("SERIALIZE", &e.to_string())),
+        Err(e) => error_json(&format!("EXIT_{}", e.exit_code()), &e.to_string()),
+    });
+    into_c_string(
+        result.unwrap_or_else(|_| error_json("PANIC", "internal panic caught at FFI boundary")),
+    )
+}
+
 /// Detect dominant language of a UTF-8 text string locally (zero network/model).
 ///
 /// # Safety
@@ -236,6 +249,10 @@ struct FfiTranslateFileRequest {
     #[serde(default)]
     write_receipt_file: bool,
     #[serde(default)]
+    formality: Option<String>,
+    #[serde(default)]
+    style_instructions: Option<String>,
+    #[serde(default)]
     mirror_vml_fallback: bool,
     revise_from_doc_rev_id: Option<String>,
 }
@@ -282,25 +299,46 @@ pub unsafe extern "C" fn ut_translate_file_json(
             Some("overwrite") => CollisionPolicy::Overwrite,
             _ => CollisionPolicy::Fail,
         };
-        let glossary = req.glossary_path.as_deref().and_then(|gp| {
-            let raw = std::fs::read_to_string(gp).ok()?;
-            if raw.contains("<tbx") {
-                Some(Glossary::from_tbx(gp, &raw))
-            } else {
-                Some(Glossary::from_delimited(
-                    gp,
-                    &raw,
-                    &req.source_lang,
-                    &req.target_lang,
-                ))
+        let glossary = match req.glossary_path.as_deref() {
+            Some(gp) if !gp.trim().is_empty() => {
+                let raw = match std::fs::read_to_string(gp) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return error_json(
+                            "USAGE",
+                            &format!("failed to read glossary_path '{gp}': {e}"),
+                        );
+                    }
+                };
+                if raw.contains("<tbx") {
+                    Some(Glossary::from_tbx(gp, &raw))
+                } else {
+                    Some(Glossary::from_delimited(
+                        gp,
+                        &raw,
+                        &req.source_lang,
+                        &req.target_lang,
+                    ))
+                }
             }
-        });
+            _ => None,
+        };
         let cancel = if cancel_handle.is_null() {
             CancelToken::new()
         } else {
             // SAFETY: caller guarantees `cancel_handle` stays alive for the duration of this call.
             unsafe { (*cancel_handle).token.clone() }
         };
+        let mut style = StyleProfile::default_for(&req.target_lang);
+        if let Some(f) = req.formality.as_deref() {
+            if let Err(e) = ut_core::validate_formality(f) {
+                return error_json("USAGE", &e.to_string());
+            }
+            style.formality = f.trim().to_ascii_lowercase();
+        }
+        if let Some(instr) = req.style_instructions {
+            style.instructions = instr;
+        }
         let opts = TranslateJobOptions {
             input_path: PathBuf::from(req.input_path),
             output_path: req.output_path.map(PathBuf::from),
@@ -312,7 +350,7 @@ pub unsafe extern "C" fn ut_translate_file_json(
             project_id: req.project_id,
             db_path: req.db_path.map(PathBuf::from),
             glossary,
-            style: StyleProfile::default_for(&req.target_lang),
+            style,
             collision,
             allow_ffmpeg: req.allow_ffmpeg,
             bilingual_subtitles: req.bilingual_subtitles,
@@ -500,12 +538,16 @@ pub unsafe extern "C" fn ut_free_string(ptr: *mut c_char) {
 
 fn validate_worker_exe_path(raw: &str) -> Result<PathBuf, (String, String)> {
     let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
-        || trimmed.starts_with(r"\\")
-        || trimmed.starts_with("//")
+    let bytes = trimmed.as_bytes();
+    let mixed_unc_or_device = (bytes.len() >= 2
+        && matches!(bytes[0], b'\\' | b'/')
+        && matches!(bytes[1], b'\\' | b'/'))
         || trimmed.starts_with(r"\?\")
         || trimmed.starts_with(r"\.\")
+        || (cfg!(windows) && trimmed.starts_with('\\'));
+    if trimmed.is_empty()
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || mixed_unc_or_device
     {
         return Err((
             "INVALID_WORKER_EXE".into(),

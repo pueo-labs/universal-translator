@@ -27,17 +27,19 @@ pub fn reject_unsafe_raw_path(raw: &str) -> UtResult<()> {
             message: "Control character in path refused".into(),
         });
     }
-    if raw.starts_with(r"\\")
-        || raw.starts_with("//")
+    let bytes = raw.as_bytes();
+    let mixed_unc_or_device = (bytes.len() >= 2
+        && matches!(bytes[0], b'\\' | b'/')
+        && matches!(bytes[1], b'\\' | b'/'))
         || raw.starts_with(r"\?\")
         || raw.starts_with(r"\.\")
-    {
+        || (cfg!(windows) && raw.starts_with('\\'));
+    if mixed_unc_or_device {
         return Err(UtError::SecurityRefusal {
             code: "PATH_CONFINEMENT_DENIED".into(),
             message: format!("UNC or device path '{raw}' refused"),
         });
     }
-    let bytes = raw.as_bytes();
     let colon_scan_start = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         if !matches!(bytes.get(2), Some(b'\\' | b'/')) {
             return Err(UtError::SecurityRefusal {
@@ -414,6 +416,7 @@ fn tool_definitions() -> Value {
                     "text": { "type": "string" },
                     "from": { "type": "string", "default": "auto" },
                     "to": { "type": "string" },
+                    "formality": { "type": "string", "default": "default" },
                     "backend": { "type": "string", "default": "fake" }
                 },
                 "required": ["text", "to"]
@@ -429,6 +432,7 @@ fn tool_definitions() -> Value {
                     "to": { "type": "string" },
                     "from": { "type": "string", "default": "auto" },
                     "out_path": { "type": "string" },
+                    "formality": { "type": "string", "default": "default" },
                     "backend": { "type": "string", "default": "fake" },
                     "glossary_path": { "type": "string" },
                     "project": { "type": "string", "default": "mcp" },
@@ -489,8 +493,12 @@ fn dispatch_tool(
             let text = req_str(args, "text")?;
             let to = req_str(args, "to")?;
             let from = args.get("from").and_then(Value::as_str).unwrap_or("auto");
+            let formality = args.get("formality").and_then(Value::as_str).unwrap_or("default");
             ut_core::validate_lang_code(from, true)?;
             ut_core::validate_lang_code(to, false)?;
+            ut_core::validate_formality(formality)?;
+            let mut style = StyleProfile::default_for(to);
+            style.formality = formality.trim().to_ascii_lowercase();
             let backend = resolve_mcp_backend(
                 args.get("backend").and_then(Value::as_str),
                 pinned_backend,
@@ -503,7 +511,7 @@ fn dispatch_tool(
                 &backend,
                 &TranslateJobOptions::default_worker_exe(),
                 None,
-                &StyleProfile::default_for(to),
+                &style,
                 &CancelToken::new(),
             )?;
             Ok(json!({
@@ -517,8 +525,12 @@ fn dispatch_tool(
             let raw_in = req_str(args, "path")?;
             let to = req_str(args, "to")?;
             let from = args.get("from").and_then(Value::as_str).unwrap_or("auto");
+            let formality = args.get("formality").and_then(Value::as_str).unwrap_or("default");
             ut_core::validate_lang_code(from, true)?;
             ut_core::validate_lang_code(to, false)?;
+            ut_core::validate_formality(formality)?;
+            let mut style = StyleProfile::default_for(to);
+            style.formality = formality.trim().to_ascii_lowercase();
             let backend = resolve_mcp_backend(
                 args.get("backend").and_then(Value::as_str),
                 pinned_backend,
@@ -530,8 +542,13 @@ fn dispatch_tool(
                 Some(raw_out) => Some(confine_target_path(root_canon, raw_out)?),
                 None => {
                     let derived = ut_store::derive_output_path(&in_path, to);
-                    let derived_str = derived.to_string_lossy();
-                    Some(confine_target_path(root_canon, &derived_str)?)
+                    let rel = derived.strip_prefix(root_canon).map_err(|_| {
+                        UtError::SecurityRefusal {
+                            code: "PATH_CONFINEMENT_DENIED".into(),
+                            message: "Derived default output path escaped --allow-root".into(),
+                        }
+                    })?;
+                    Some(confine_target_path(root_canon, &rel.to_string_lossy())?)
                 }
             };
             let db_path = match args.get("db_path").and_then(Value::as_str) {
@@ -563,7 +580,7 @@ fn dispatch_tool(
                 project_id: project.into(),
                 db_path,
                 glossary,
-                style: StyleProfile::default_for(to),
+                style,
                 // Hard safety boundary: MCP mode NEVER allows overwrite!
                 collision: CollisionPolicy::NextAvailable,
                 allow_ffmpeg: false,

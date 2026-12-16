@@ -7,14 +7,15 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::{ModelRc, PhysicalSize, Rgb8Pixel, SharedString, VecModel};
+use slint::{Model, ModelRc, PhysicalSize, Rgb8Pixel, SharedString, VecModel};
 use ut_audio::Transcript;
-use ut_core::{CancelToken, CollisionPolicy, Glossary, StyleProfile};
+use ut_core::{CancelToken, CollisionPolicy, Glossary, ProjectPreset, StyleProfile};
 use ut_engine::{
-    ReviewRow, TranslateJobOptions, approve_review_segment, default_db_path, export_review_xliff,
-    export_reviewed_document, inspect_file, load_review_rows, polish_review_segment,
-    reject_polish_segment, resume_job, retry_review_segment, retry_save_job,
-    transcribe_audio_file, translate_file, translate_text,
+    DeviceDoctorReport, ReviewRow, SubtitleMode, TranslateJobOptions, approve_review_segment,
+    default_db_path, export_review_xliff, export_reviewed_document, inspect_file, load_review_rows,
+    polish_review_segment, preview_revision_impact, reject_polish_segment, resume_job,
+    retry_review_segment, retry_save_job, run_doctor, transcribe_audio_file, translate_file,
+    translate_text,
 };
 use ut_ooxml::OoxmlPolicy;
 use ut_registry::ModelRegistry;
@@ -75,6 +76,101 @@ fn apply_filter_to_review_ui(ui: &MainWindow, all_rows: &[ReviewSegmentRow]) {
     )));
 }
 
+fn style_from_ui(target_lang: &str, formality: &str) -> StyleProfile {
+    let mut s = StyleProfile::default_for(target_lang);
+    let f = formality.trim().to_ascii_lowercase();
+    if matches!(f.as_str(), "default" | "formal" | "informal" | "polite") {
+        s.formality = f;
+    }
+    s
+}
+
+fn format_transcript_text(tr: &Transcript) -> String {
+    let mut lines = Vec::new();
+    for u in &tr.units {
+        match u.kind {
+            ut_audio::asr::TranscriptUnitKind::Silence => {}
+            ut_audio::asr::TranscriptUnitKind::Inaudible => {
+                lines.push(format!(
+                    "[{} - {}] [inaudible]",
+                    format_ms(u.start_ms),
+                    format_ms(u.end_ms)
+                ));
+            }
+            ut_audio::asr::TranscriptUnitKind::Speech => {
+                lines.push(format!(
+                    "[{} - {}] {}",
+                    format_ms(u.start_ms),
+                    format_ms(u.end_ms),
+                    u.text
+                ));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+fn apply_transcript_edits(tr: &mut Transcript, edited_text: &str) {
+    let edited_lines: Vec<String> = edited_text
+        .lines()
+        .map(|l| {
+            l.find("] ")
+                .map(|p| l[p + 2..].trim().to_string())
+                .unwrap_or_else(|| l.trim().to_string())
+        })
+        .filter(|l| !l.is_empty())
+        .collect();
+    let mut line_idx = 0usize;
+    for u in &mut tr.units {
+        if u.kind != ut_audio::asr::TranscriptUnitKind::Silence {
+            if let Some(new_txt) = edited_lines.get(line_idx)
+                && u.kind == ut_audio::asr::TranscriptUnitKind::Speech
+            {
+                u.text = new_txt.clone();
+            }
+            line_idx += 1;
+        }
+    }
+}
+
+fn format_doctor_report(rep: &DeviceDoctorReport) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "Device: {}/{} · {} threads · {:.1} GiB RAM · network={}\nRecommended Tier: {}\nSQLite WAL DB: {} (writable={})\n",
+        rep.os,
+        rep.arch,
+        rep.cpu_threads,
+        rep.total_ram_gib,
+        rep.network_egress,
+        rep.recommended_tier,
+        rep.db_path,
+        rep.db_writable
+    ));
+    out.push_str("Local Runtimes:\n");
+    for rt in &rep.runtimes {
+        out.push_str(&format!(
+            "  - {:16} available={:<5} {} ({})\n",
+            rt.name,
+            rt.available,
+            rt.path_or_endpoint.as_deref().unwrap_or("-"),
+            rt.detail
+        ));
+    }
+    if !rep.ollama_local_models.is_empty() {
+        out.push_str(&format!(
+            "Loopback Ollama Models: {}\n",
+            rep.ollama_local_models.join(", ")
+        ));
+    }
+    out.push_str(&format!(
+        "Audio Codecs: Tier-1 [{}] | Tier-2 FFmpeg available={}\nBuilt-in Formats: {}\n",
+        rep.tier1_audio_codecs.join(", "),
+        rep.tier2_ffmpeg_available,
+        rep.builtin_formats.join(", ")
+    ));
+    out
+}
+
 fn sync_selected_segment_with_rows(ui: &MainWindow, all_rows: &[ReviewSegmentRow]) {
     let selected_id = ui.get_selected_seg_id();
     if selected_id.is_empty() {
@@ -84,11 +180,13 @@ fn sync_selected_segment_with_rows(ui: &MainWindow, all_rows: &[ReviewSegmentRow
         ui.set_selected_seg_source(updated.source_wire.clone());
         ui.set_selected_seg_target(updated.target_wire.clone());
         ui.set_selected_seg_badge(updated.badge.clone());
+        ui.set_selected_seg_base(updated.base_target_wire.clone());
     } else {
         ui.set_selected_seg_id(SharedString::default());
         ui.set_selected_seg_source(SharedString::default());
         ui.set_selected_seg_target(SharedString::default());
         ui.set_selected_seg_badge(SharedString::default());
+        ui.set_selected_seg_base(SharedString::default());
     }
 }
 
@@ -109,6 +207,7 @@ fn populate_review_ui(
                     badge: SharedString::from(provenance_badge(&r.provenance)),
                     source_wire: SharedString::from(r.source_wire),
                     target_wire: SharedString::from(r.target_wire),
+                    base_target_wire: SharedString::from(r.base_target_wire.unwrap_or_default()),
                 })
                 .collect();
             if let Ok(mut guard) = cache.lock() {
@@ -372,8 +471,9 @@ fn main() {
                 .add_filter(
                     "Translatable Files",
                     &[
-                        "docx", "pptx", "xlsx", "md", "html", "htm", "txt", "ftl", "srt", "vtt",
-                        "po", "xcstrings", "xml", "wav", "flac", "mp3", "ogg", "m4a", "json",
+                        "docx", "pptx", "xlsx", "md", "html", "htm", "txt", "ftl", "mf2", "arb",
+                        "srt", "vtt", "po", "xcstrings", "xml", "wav", "flac", "mp3", "ogg",
+                        "m4a", "json", "pdf",
                     ],
                 )
                 .pick_file()
@@ -393,6 +493,111 @@ fn main() {
                 && let Some(ui) = ui_weak.upgrade()
             {
                 ui.set_glossary_file(SharedString::from(path.display().to_string()));
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_load_preset_clicked(move || {
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("Project Preset JSON", &["json"])
+                .pick_file()
+            else {
+                return;
+            };
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            match std::fs::read_to_string(&path)
+                .map_err(ut_core::UtError::from)
+                .and_then(|raw| {
+                    let p: ProjectPreset = serde_json::from_str(&raw)?;
+                    p.validate()?;
+                    Ok(p)
+                }) {
+                Ok(preset) => {
+                    ui.set_preset_name(SharedString::from(preset.name.clone()));
+                    ui.set_project_id(SharedString::from(preset.project_id.clone()));
+                    ui.set_source_lang(SharedString::from(preset.source_lang.clone()));
+                    ui.set_target_lang(SharedString::from(preset.target_lang.clone()));
+                    ui.set_formality(SharedString::from(preset.style.formality.clone()));
+                    if let Some(b) = &preset.backend_spec {
+                        ui.set_backend_spec(SharedString::from(b.clone()));
+                    }
+                    if let Some(gp) = &preset.glossary_path {
+                        let resolved = if Path::new(gp).is_absolute() {
+                            PathBuf::from(gp)
+                        } else {
+                            path.parent().unwrap_or_else(|| Path::new(".")).join(gp)
+                        };
+                        ui.set_glossary_file(SharedString::from(resolved.display().to_string()));
+                    }
+                    ui.set_status_line(SharedString::from(format!(
+                        "Loaded preset '{}' ({}->{}, formality={})",
+                        preset.name, preset.source_lang, preset.target_lang, preset.style.formality
+                    )));
+                }
+                Err(e) => {
+                    ui.set_status_line(SharedString::from(format!("Preset load error: {e}")));
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_save_preset_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let project_id = ui.get_project_id().trim().to_string();
+            let default_name = format!(
+                "{}.ut-preset.json",
+                if project_id.is_empty() { "desktop" } else { project_id.as_str() }
+            );
+            let Some(save_path) = rfd::FileDialog::new()
+                .add_filter("Project Preset JSON", &["json"])
+                .set_file_name(&default_name)
+                .save_file()
+            else {
+                return;
+            };
+            let name = save_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Local Preset")
+                .to_string();
+            let mut preset = ProjectPreset::new(
+                name.clone(),
+                if project_id.is_empty() { "desktop".into() } else { project_id },
+                ui.get_source_lang().to_string(),
+                ui.get_target_lang().to_string(),
+                ui.get_formality().to_string(),
+            );
+            let backend = ui.get_backend_spec().trim().to_string();
+            if !backend.is_empty() {
+                preset.backend_spec = Some(backend);
+            }
+            let gloss = ui.get_glossary_file().trim().to_string();
+            if !gloss.is_empty() {
+                preset.glossary_path = Some(gloss);
+            }
+            match preset
+                .validate()
+                .and_then(|()| Ok(serde_json::to_string_pretty(&preset)?))
+                .and_then(|json| Ok(std::fs::write(&save_path, json)?))
+            {
+                Ok(()) => {
+                    ui.set_preset_name(SharedString::from(name));
+                    ui.set_status_line(SharedString::from(format!(
+                        "Saved portable preset -> {}",
+                        save_path.display()
+                    )));
+                }
+                Err(e) => {
+                    ui.set_status_line(SharedString::from(format!("Preset save error: {e}")));
+                }
             }
         });
     }
@@ -432,6 +637,7 @@ fn main() {
             let input_path = PathBuf::from(ui.get_selected_file().as_str());
             let source_lang = ui.get_source_lang().to_string();
             let target_lang = ui.get_target_lang().to_string();
+            let formality = ui.get_formality().to_string();
             let backend_spec = ui.get_backend_spec().to_string();
             let glossary_path = ui.get_glossary_file().to_string();
             let project_id = ui.get_project_id().to_string();
@@ -477,7 +683,7 @@ fn main() {
                     },
                     db_path: None,
                     glossary,
-                    style: StyleProfile::default_for(&target_lang),
+                    style: style_from_ui(&target_lang, &formality),
                     collision: CollisionPolicy::NextAvailable,
                     allow_ffmpeg: false,
                     bilingual_subtitles: false,
@@ -573,7 +779,10 @@ fn main() {
                 return;
             };
             let p = PathBuf::from(ui.get_last_output_path().as_str());
-            let dir = p.parent().unwrap_or_else(|| Path::new("."));
+            let dir = p
+                .parent()
+                .filter(|d| !d.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
             #[cfg(windows)]
             {
                 let _ = Command::new("explorer").arg(dir).spawn();
@@ -586,6 +795,41 @@ fn main() {
             {
                 let _ = Command::new("xdg-open").arg(dir).spawn();
             }
+        });
+    }
+
+    // Jump straight from a File warning locator to that exact segment in the Review tab!
+    {
+        let ui_weak = ui.as_weak();
+        let cache = Arc::clone(&review_cache);
+        ui.on_jump_to_warning_locator(move |locator| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let rev_id = ui.get_review_doc_rev_id().to_string();
+            if !rev_id.is_empty() && cache.lock().map(|g| g.is_empty()).unwrap_or(true) {
+                populate_review_ui(&ui, &rev_id, &cache);
+            }
+            ui.set_review_filter_badge(SharedString::from("All"));
+            ui.set_review_filter_query(locator.clone());
+            if let Ok(guard) = cache.lock() {
+                apply_filter_to_review_ui(&ui, &guard);
+                let loc_l = locator.as_str().to_lowercase();
+                if let Some(m) = guard
+                    .iter()
+                    .find(|r| r.locator.as_str().to_lowercase().contains(&loc_l))
+                {
+                    ui.set_selected_seg_id(m.seg_id.clone());
+                    ui.set_selected_seg_source(m.source_wire.clone());
+                    ui.set_selected_seg_target(m.target_wire.clone());
+                    ui.set_selected_seg_badge(m.badge.clone());
+                    ui.set_selected_seg_base(m.base_target_wire.clone());
+                }
+            }
+            ui.set_active_tab(1);
+            ui.set_status_line(SharedString::from(format!(
+                "Jumped to Review segment matching locator '{locator}'."
+            )));
         });
     }
 
@@ -672,6 +916,11 @@ fn main() {
                     badge: SharedString::from(badge),
                     source_wire: SharedString::from(src),
                     target_wire: SharedString::from(tgt),
+                    base_target_wire: SharedString::from(if badge == "[POLISH DIFF]" {
+                        "Überprüfen Sie jedes lokale Konto vor dem Export."
+                    } else {
+                        ""
+                    }),
                 });
             }
             if let Ok(mut guard) = cache.lock() {
@@ -686,13 +935,104 @@ fn main() {
 
     {
         let ui_weak = ui.as_weak();
-        ui.on_select_review_segment(move |seg_id, src, tgt, badge| {
+        ui.on_select_review_segment(move |seg_id, src, tgt, badge, base| {
             if let Some(ui) = ui_weak.upgrade() {
                 ui.set_selected_seg_id(seg_id);
                 ui.set_selected_seg_source(src);
                 ui.set_selected_seg_target(tgt);
                 ui.set_selected_seg_badge(badge);
+                ui.set_selected_seg_base(base);
             }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_step_review_segment(move |delta| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let model = ui.get_review_rows();
+            let count = model.row_count();
+            if count == 0 {
+                return;
+            }
+            let cur_id = ui.get_selected_seg_id();
+            let cur_idx = (0..count).find(|&i| {
+                model
+                    .row_data(i)
+                    .map(|r| r.seg_id == cur_id)
+                    .unwrap_or(false)
+            });
+            let next_idx = match cur_idx {
+                Some(i) if delta < 0 => i.saturating_sub(1),
+                Some(i) => (i + 1).min(count - 1),
+                None => 0,
+            };
+            if let Some(r) = model.row_data(next_idx) {
+                ui.set_selected_seg_id(r.seg_id);
+                ui.set_selected_seg_source(r.source_wire);
+                ui.set_selected_seg_target(r.target_wire);
+                ui.set_selected_seg_badge(r.badge);
+                ui.set_selected_seg_base(r.base_target_wire);
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_preview_glossary_impact(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let rev_id = ui.get_review_doc_rev_id().to_string();
+            let glossary_path = ui.get_glossary_file().to_string();
+            let src_lang = ui.get_source_lang().to_string();
+            let tgt_lang = ui.get_target_lang().to_string();
+            let formality = ui.get_formality().to_string();
+            ui.set_is_busy(true);
+            ui.set_review_status(SharedString::from(
+                "Computing zero-LLM glossary & formality impact preview…",
+            ));
+            let ui_cb = ui_weak.clone();
+            thread::spawn(move || {
+                let glossary = load_glossary_auto(&glossary_path, &src_lang, &tgt_lang);
+                let style = style_from_ui(&tgt_lang, &formality);
+                let res = preview_revision_impact(
+                    &default_db_path(),
+                    &rev_id,
+                    None,
+                    glossary.as_ref(),
+                    Some(&style),
+                    false,
+                );
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_cb.upgrade() {
+                        ui.set_is_busy(false);
+                        match res {
+                            Ok(rep) => {
+                                let g_info = rep
+                                    .glossary_diff
+                                    .as_ref()
+                                    .map(|d| {
+                                        format!(
+                                            " | Glossary diff: +{} -{} ~{}",
+                                            d.added, d.removed, d.modified
+                                        )
+                                    })
+                                    .unwrap_or_default();
+                                ui.set_review_status(SharedString::from(format!(
+                                    "Impact Preview (0 LLM calls): {}/{} locked, {} would reopen{g_info}",
+                                    rep.locked_reused, rep.total_segments, rep.reopened_count
+                                )));
+                            }
+                            Err(e) => ui.set_review_status(SharedString::from(format!(
+                                "Impact preview error: {e}"
+                            ))),
+                        }
+                    }
+                });
+            });
         });
     }
 
@@ -737,6 +1077,7 @@ fn main() {
             let glossary_path = ui.get_glossary_file().to_string();
             let src_lang = ui.get_source_lang().to_string();
             let tgt_lang = ui.get_target_lang().to_string();
+            let feedback = ui.get_retry_feedback().trim().to_string();
             let cancel = register_cancel_token(&cancel_slot);
             ui.set_is_busy(true);
             let ui_cb = ui_weak.clone();
@@ -744,6 +1085,11 @@ fn main() {
             let cancel_done = Arc::clone(&cancel_slot);
             thread::spawn(move || {
                 let glossary = load_glossary_auto(&glossary_path, &src_lang, &tgt_lang);
+                let fb_opt = if feedback.is_empty() {
+                    None
+                } else {
+                    Some(feedback.as_str())
+                };
                 let res = retry_review_segment(
                     &default_db_path(),
                     &rev_id,
@@ -751,7 +1097,7 @@ fn main() {
                     &backend,
                     &TranslateJobOptions::default_worker_exe(),
                     glossary.as_ref(),
-                    None,
+                    fb_opt,
                     &cancel,
                 );
                 clear_cancel_token(&cancel_done);
@@ -984,33 +1330,13 @@ fn main() {
                     ui.set_is_busy(false);
                     match res {
                         Ok((tr, _)) => {
-                            let mut lines = Vec::new();
-                            for u in &tr.units {
-                                match u.kind {
-                                    ut_audio::asr::TranscriptUnitKind::Silence => {}
-                                    ut_audio::asr::TranscriptUnitKind::Inaudible => {
-                                        lines.push(format!(
-                                            "[{} - {}] [inaudible]",
-                                            format_ms(u.start_ms),
-                                            format_ms(u.end_ms)
-                                        ));
-                                    }
-                                    ut_audio::asr::TranscriptUnitKind::Speech => {
-                                        lines.push(format!(
-                                            "[{} - {}] {}",
-                                            format_ms(u.start_ms),
-                                            format_ms(u.end_ms),
-                                            u.text
-                                        ));
-                                    }
-                                }
-                            }
+                            let formatted = format_transcript_text(&tr);
                             let dur = tr.duration_ms;
                             let warn_cnt = tr.warnings.len();
                             if let Ok(mut guard) = tr_done.lock() {
                                 *guard = Some(tr);
                             }
-                            ui.set_audio_transcript_text(SharedString::from(lines.join("\n")));
+                            ui.set_audio_transcript_text(SharedString::from(formatted));
                             ui.set_audio_status(SharedString::from(format!(
                                 "Transcribed {dur} ms ({warn_cnt} warning(s)). Edit text above before translating."
                             )));
@@ -1019,6 +1345,81 @@ fn main() {
                     }
                 });
             });
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let tr_slot = Arc::clone(&active_transcript);
+        ui.on_save_transcript_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let maybe_tr = tr_slot.lock().ok().and_then(|g| g.clone());
+            let Some(mut tr) = maybe_tr else {
+                ui.set_audio_status(SharedString::from(
+                    "Transcribe or load a transcript first before saving.",
+                ));
+                return;
+            };
+            apply_transcript_edits(&mut tr, ui.get_audio_transcript_text().as_str());
+            if let Ok(mut guard) = tr_slot.lock() {
+                *guard = Some(tr.clone());
+            }
+            if let Some(save_path) = rfd::FileDialog::new()
+                .add_filter("Universal Translator Transcript JSON", &["json"])
+                .set_file_name("transcript.ut-transcript.json")
+                .save_file()
+            {
+                match serde_json::to_string_pretty(&tr)
+                    .map_err(ut_core::UtError::from)
+                    .and_then(|json| Ok(std::fs::write(&save_path, json)?))
+                {
+                    Ok(()) => ui.set_audio_status(SharedString::from(format!(
+                        "Saved editable transcript -> {}",
+                        save_path.display()
+                    ))),
+                    Err(e) => ui.set_audio_status(SharedString::from(format!(
+                        "Transcript save error: {e}"
+                    ))),
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let tr_slot = Arc::clone(&active_transcript);
+        ui.on_load_transcript_clicked(move || {
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("Universal Translator Transcript JSON", &["json"])
+                .pick_file()
+            else {
+                return;
+            };
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            match std::fs::read_to_string(&path)
+                .map_err(ut_core::UtError::from)
+                .and_then(|raw| Ok(serde_json::from_str::<Transcript>(&raw)?))
+            {
+                Ok(tr) => {
+                    let formatted = format_transcript_text(&tr);
+                    let dur = tr.duration_ms;
+                    if let Ok(mut guard) = tr_slot.lock() {
+                        *guard = Some(tr);
+                    }
+                    ui.set_audio_transcript_text(SharedString::from(formatted));
+                    ui.set_audio_status(SharedString::from(format!(
+                        "Loaded transcript ({dur} ms) from {}",
+                        path.display()
+                    )));
+                }
+                Err(e) => ui.set_audio_status(SharedString::from(format!(
+                    "Transcript load error: {e}"
+                ))),
+            }
         });
     }
 
@@ -1040,6 +1441,9 @@ fn main() {
             let edited_text = ui.get_audio_transcript_text().to_string();
             let src_lang = ui.get_source_lang().to_string();
             let tgt_lang = ui.get_target_lang().to_string();
+            let formality = ui.get_formality().to_string();
+            let glossary_path = ui.get_glossary_file().to_string();
+            let project_id = ui.get_project_id().to_string();
             let backend = ui.get_backend_spec().to_string();
             let asr_spec = ui.get_audio_asr_spec().trim().to_string();
             let asr_spec = if asr_spec.is_empty() {
@@ -1048,39 +1452,26 @@ fn main() {
                 asr_spec
             };
             let bilingual = ui.get_audio_bilingual();
+            let subtitle_mode = if ui.get_audio_subtitle_mode().as_str() == "resegment-turns" {
+                SubtitleMode::ResegmentTurns
+            } else {
+                SubtitleMode::PreserveCues
+            };
             let maybe_tr = tr_slot.lock().ok().and_then(|g| g.clone());
             let Some(mut tr) = maybe_tr else {
-                ui.set_audio_status(SharedString::from("Transcribe an audio file first."));
+                ui.set_audio_status(SharedString::from("Transcribe or load a transcript first."));
                 return;
             };
 
             // Apply any user edits from the editable transcript text box back onto speech units!
-            let edited_lines: Vec<String> = edited_text
-                .lines()
-                .map(|l| {
-                    l.find("] ")
-                        .map(|p| l[p + 2..].trim().to_string())
-                        .unwrap_or_else(|| l.trim().to_string())
-                })
-                .filter(|l| !l.is_empty())
-                .collect();
-            let mut line_idx = 0usize;
-            for u in &mut tr.units {
-                if u.kind != ut_audio::asr::TranscriptUnitKind::Silence {
-                    if let Some(new_txt) = edited_lines.get(line_idx)
-                        && u.kind == ut_audio::asr::TranscriptUnitKind::Speech
-                    {
-                        u.text = new_txt.clone();
-                    }
-                    line_idx += 1;
-                }
-            }
+            apply_transcript_edits(&mut tr, &edited_text);
 
             let cancel = register_cancel_token(&cancel_slot);
             ui.set_is_busy(true);
             let ui_cb = ui_weak.clone();
             let cancel_done = Arc::clone(&cancel_slot);
             thread::spawn(move || {
+                let glossary = load_glossary_auto(&glossary_path, &src_lang, &tgt_lang);
                 let tmp_tr = std::env::temp_dir().join(format!(
                     "ut-desktop-ed-{}.ut-transcript.json",
                     ut_core::JobId::new()
@@ -1097,14 +1488,18 @@ fn main() {
                             backend_spec: backend,
                             asr_spec,
                             worker_exe: TranslateJobOptions::default_worker_exe(),
-                            project_id: "desktop".into(),
+                            project_id: if project_id.trim().is_empty() {
+                                "desktop".into()
+                            } else {
+                                project_id
+                            },
                             db_path: None,
-                            glossary: None,
-                            style: StyleProfile::default_for(&tgt_lang),
+                            glossary,
+                            style: style_from_ui(&tgt_lang, &formality),
                             collision: CollisionPolicy::NextAvailable,
                             allow_ffmpeg: false,
                             bilingual_subtitles: bilingual,
-                            subtitle_mode: ut_engine::SubtitleMode::PreserveCues,
+                            subtitle_mode,
                             write_receipt_file: false,
                             ooxml_policy: OoxmlPolicy::default(),
                             revise_from_doc_rev_id: None,
@@ -1134,6 +1529,61 @@ fn main() {
     // ---- QUICK TEXT TAB ----
     {
         let ui_weak = ui.as_weak();
+        ui.on_swap_quick_langs(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let old_src = ui.get_source_lang().to_string();
+            let old_tgt = ui.get_target_lang().to_string();
+            let next_tgt = if old_src == "auto" {
+                let det = ut_core::detect_language(ui.get_quick_source().as_str());
+                if det.lang != old_tgt && det.lang != "und" {
+                    det.lang
+                } else {
+                    "en".into()
+                }
+            } else {
+                old_src
+            };
+            ui.set_source_lang(SharedString::from(old_tgt));
+            ui.set_target_lang(SharedString::from(next_tgt));
+            let old_txt_tgt = ui.get_quick_target();
+            if !old_txt_tgt.is_empty() {
+                let old_txt_src = ui.get_quick_source();
+                ui.set_quick_source(old_txt_tgt);
+                ui.set_quick_target(old_txt_src);
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_export_quick_text(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let content = ui.get_quick_target().to_string();
+            if content.is_empty() {
+                return;
+            }
+            if let Some(save_path) = rfd::FileDialog::new()
+                .add_filter("Plain Text / Markdown", &["txt", "md"])
+                .set_file_name("translation.txt")
+                .save_file()
+            {
+                match std::fs::write(&save_path, content) {
+                    Ok(()) => ui.set_quick_status(SharedString::from(format!(
+                        "Exported translation -> {}",
+                        save_path.display()
+                    ))),
+                    Err(e) => ui.set_quick_status(SharedString::from(format!("Export error: {e}"))),
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
         ui.on_detect_quick_lang(move || {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
@@ -1159,6 +1609,7 @@ fn main() {
             let src = ui.get_quick_source().to_string();
             let src_lang = ui.get_source_lang().to_string();
             let tgt_lang = ui.get_target_lang().to_string();
+            let formality = ui.get_formality().to_string();
             let backend = ui.get_backend_spec().to_string();
             let gloss_path = ui.get_glossary_file().to_string();
             let cancel = register_cancel_token(&cancel_slot);
@@ -1167,6 +1618,7 @@ fn main() {
             let cancel_done = Arc::clone(&cancel_slot);
             thread::spawn(move || {
                 let glossary = load_glossary_auto(&gloss_path, &src_lang, &tgt_lang);
+                let style = style_from_ui(&tgt_lang, &formality);
                 let res = translate_text(
                     &src,
                     &src_lang,
@@ -1174,7 +1626,7 @@ fn main() {
                     &backend,
                     &TranslateJobOptions::default_worker_exe(),
                     glossary.as_ref(),
-                    &StyleProfile::default_for(&tgt_lang),
+                    &style,
                     &cancel,
                 );
                 clear_cancel_token(&cancel_done);
@@ -1191,9 +1643,20 @@ fn main() {
                                 model.model_id,
                                 warns.len()
                             )));
+                            let warn_summary = if warns.is_empty() {
+                                String::new()
+                            } else {
+                                warns
+                                    .iter()
+                                    .map(|w| format!("[{:?}] {}", w.code, w.message))
+                                    .collect::<Vec<_>>()
+                                    .join(" | ")
+                            };
+                            ui.set_quick_warnings_summary(SharedString::from(warn_summary));
                         }
                         Err(e) => {
                             ui.set_quick_status(SharedString::from(format!("Error: {e}")));
+                            ui.set_quick_warnings_summary(SharedString::default());
                         }
                     }
                 });
@@ -1202,6 +1665,36 @@ fn main() {
     }
 
     // ---- SHARED SQLITE WAL JOBS QUEUE TAB ----
+    {
+        let ui_weak = ui.as_weak();
+        let cache = Arc::clone(&review_cache);
+        ui.on_purge_project_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let proj = ui.get_project_id().trim().to_string();
+            if proj.is_empty() {
+                return;
+            }
+            match UtStore::open(&default_db_path()).and_then(|mut s| s.purge_project(&proj)) {
+                Ok(()) => {
+                    if let Ok(mut guard) = cache.lock() {
+                        guard.clear();
+                    }
+                    ui.set_review_rows(ModelRc::new(VecModel::from(Vec::new())));
+                    ui.set_selected_seg_id(SharedString::default());
+                    ui.set_selected_seg_base(SharedString::default());
+                    ui.invoke_refresh_jobs();
+                    ui.set_status_line(SharedString::from(format!(
+                        "Purged all local jobs, revisions, FTS rows, and TM entries for project '{proj}'."
+                    )));
+                }
+                Err(e) => {
+                    ui.set_status_line(SharedString::from(format!("Purge failed: {e}")));
+                }
+            }
+        });
+    }
     {
         let ui_weak = ui.as_weak();
         ui.on_refresh_jobs(move || {
@@ -1403,6 +1896,54 @@ fn main() {
                     }
                 });
             });
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_run_doctor_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            ui.set_is_busy(true);
+            ui.set_doctor_output(SharedString::from(
+                "Inspecting local CPU/RAM, SQLite WAL path, local runtimes, and CAS model packs…",
+            ));
+            let ui_cb = ui_weak.clone();
+            thread::spawn(move || {
+                let res = run_doctor(false);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_cb.upgrade() {
+                        ui.set_is_busy(false);
+                        match res {
+                            Ok(rep) => {
+                                ui.set_doctor_output(SharedString::from(format_doctor_report(&rep)));
+                                ui.set_models_status(SharedString::from(format!(
+                                    "Device Doctor complete: {} ({:.1} GiB RAM, {} threads)",
+                                    rep.recommended_tier, rep.total_ram_gib, rep.cpu_threads
+                                )));
+                            }
+                            Err(e) => {
+                                ui.set_doctor_output(SharedString::from(format!("Doctor error: {e}")));
+                            }
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        ui.on_use_model_pack(move |pack_id| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let spec = format!("pack:{pack_id}");
+                ui.set_backend_spec(SharedString::from(spec.clone()));
+                ui.set_models_status(SharedString::from(format!(
+                    "Selected active backend '{spec}'."
+                )));
+                ui.set_status_line(SharedString::from(format!("Active backend set to {spec}")));
+            }
         });
     }
 
@@ -1685,6 +2226,16 @@ fn main() {
             ui.set_selected_seg_source(chosen.source_wire.clone());
             ui.set_selected_seg_target(chosen.target_wire.clone());
             ui.set_selected_seg_badge(chosen.badge.clone());
+            ui.set_selected_seg_base(chosen.base_target_wire.clone());
+        }
+    }
+    if args.iter().any(|a| a == "--doctor") {
+        if headless_window.is_some() {
+            if let Ok(rep) = run_doctor(false) {
+                ui.set_doctor_output(SharedString::from(format_doctor_report(&rep)));
+            }
+        } else {
+            ui.invoke_run_doctor_clicked();
         }
     }
     if args.iter().any(|a| a == "--fc-proof") {

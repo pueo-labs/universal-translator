@@ -42,6 +42,9 @@ pub struct OoxmlPolicy {
     pub auto_rtl_layout: bool,
     /// When true, structurally mirrors translated text into matching `mc:Fallback` VML paragraphs.
     pub mirror_vml_fallback: bool,
+    /// When true (used exclusively by human-approved `export_reviewed_document`), skips blocking QA
+    /// while still enforcing strict inline tag & XML well-formedness validation.
+    pub skip_blocking_qa: bool,
     pub limits: security::OoxmlLimits,
 }
 
@@ -58,6 +61,7 @@ impl Default for OoxmlPolicy {
             allow_digital_signatures: false,
             auto_rtl_layout: true,
             mirror_vml_fallback: false,
+            skip_blocking_qa: false,
             limits: security::OoxmlLimits::default(),
         }
     }
@@ -242,7 +246,7 @@ pub(crate) fn translate_with_validation<T: SegmentTranslator>(
                     Some(&seg.locator),
                     qa_cfg,
                 );
-                if qa.has_blocking() && attempt == 0 {
+                if !policy.skip_blocking_qa && qa.has_blocking() && attempt == 0 {
                     let msg = qa
                         .warnings
                         .iter()
@@ -253,7 +257,7 @@ pub(crate) fn translate_with_validation<T: SegmentTranslator>(
                     retry_feedback = Some(msg);
                     continue;
                 }
-                if qa.has_blocking() {
+                if !policy.skip_blocking_qa && qa.has_blocking() {
                     // Fail closed on persistent blocking QA / prompt-injection violations: preserve original source!
                     warnings.extend(qa.warnings);
                     return Ok((None, warnings, true));
@@ -280,14 +284,26 @@ pub(crate) fn translate_with_validation<T: SegmentTranslator>(
                     message: format!("Tag validation failed after retry: {summary}"),
                     detail: Some(clean_out.clone()),
                 });
-                if policy.allow_degraded_tags
-                    && !seg
-                        .ir
-                        .tags
-                        .values()
-                        .any(|t| t.kind == ut_core::InlineTagKind::Placeholder)
-                {
+                let has_non_degradable = seg
+                    .ir
+                    .tags
+                    .values()
+                    .any(|t| t.kind == ut_core::InlineTagKind::Placeholder || !t.can_copy);
+                if policy.allow_degraded_tags && !has_non_degradable {
                     let plain = strip_wire_tags_best_effort(&clean_out);
+                    let degraded = SegmentIr::plain(plain);
+                    let degraded_qa = ut_core::check_segment_qa(
+                        &SegmentIr::plain(seg.ir.plain_text()),
+                        &degraded,
+                        glossary,
+                        Some(&seg.locator),
+                        qa_cfg,
+                    );
+                    if !policy.skip_blocking_qa && degraded_qa.has_blocking() {
+                        warnings.extend(degraded_qa.warnings);
+                        return Ok((None, warnings, true));
+                    }
+                    warnings.extend(degraded_qa.warnings);
                     warnings.push(Warning {
                         code: WarningCode::DegradedFormatting,
                         severity: ut_core::Severity::Warning,
@@ -295,7 +311,6 @@ pub(crate) fn translate_with_validation<T: SegmentTranslator>(
                         message: "Degraded formatting fallback applied (plain text in base run style)".into(),
                         detail: None,
                     });
-                    let degraded = SegmentIr::plain(plain);
                     translator.on_segment_accepted(seg, &degraded);
                     return Ok((Some(degraded), warnings, true));
                 }

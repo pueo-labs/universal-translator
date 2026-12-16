@@ -2,7 +2,7 @@
 
 Universal Translator ships a single, minimal-dependency, zero-egress Rust core exported through a panic-safe C-ABI ([`crates/ut-ffi/include/universal_translator.h`](../crates/ut-ffi/include/universal_translator.h)).
 
-Native platform shells (SwiftUI on macOS/iOS, WinUI 3 / .NET NativeAOT on Windows, Jetpack Compose on Android, GTK4 on Linux, and our included standalone Slint desktop app in [`apps/desktop/`](../apps/desktop/)) bind directly to this C-ABI with **zero WebView, Electron, Tauri, Python, or Node.js wrappers**.
+Native platform shells (SwiftUI on macOS/iOS, WinUI 3 / .NET NativeAOT on Windows, Jetpack Compose on Android, and GTK4/C/C++/Zig on Linux) bind directly to this C-ABI with **zero WebView, Electron, Tauri, Python, or Node.js wrappers**. *(The included standalone Slint 1.19 desktop app in [`apps/desktop/`](../apps/desktop/) links the Rust workspace crates directly in pure Rust while sharing the exact same SQLite WAL database, CAS model registry, and isolated worker.)*
 
 ## Contents
 
@@ -10,8 +10,19 @@ Native platform shells (SwiftUI on macOS/iOS, WinUI 3 / .NET NativeAOT on Window
 | --- | --- | --- |
 | macOS / iOS (SwiftUI) | [`swift/module.modulemap`](swift/module.modulemap), [`swift/UniversalTranslator.swift`](swift/UniversalTranslator.swift) | `libut_ffi.a` / `libut_ffi.dylib` / XCFramework |
 | Windows (WinUI 3 / .NET 8–10 NativeAOT) | [`csharp/UniversalTranslator.cs`](csharp/UniversalTranslator.cs) | `ut_ffi.dll` |
-| Android (Jetpack Compose / Kotlin) | [`kotlin/UniversalTranslator.kt`](kotlin/UniversalTranslator.kt) | `libut_ffi.so` (per ABI via `cargo-ndk`) |
+| Android (Jetpack Compose / Kotlin via JNA) | [`kotlin/UniversalTranslator.kt`](kotlin/UniversalTranslator.kt) | `libut_ffi.so` (per ABI via `cargo-ndk`, 16 KB aligned) |
 | C / C++ / GTK4 / Zig | [`../crates/ut-ffi/include/universal_translator.h`](../crates/ut-ffi/include/universal_translator.h) | `libut_ffi.so` / `libut_ffi.a` |
+
+## Exported C-ABI Capabilities
+
+- `ut_version_json()` — version, `schema_version`, and `network_egress: "denied"`.
+- `ut_doctor_json(verify_models)` — offline device diagnostics (CPU/RAM, recommended tier, local runtimes, loopback Ollama models, SQLite WAL writability, CAS model packs).
+- `ut_configure_worker_exe(path)` — one-time immutable pinning of the out-of-process worker executable at startup.
+- `ut_detect_language_json(text)` — pure-Rust script and language detection.
+- `ut_inspect_file_json(path)` — zero-worker structural inspection (including pure-Rust PDF blocker/metadata inspection).
+- `ut_translate_file_json(request_json, cancel_handle)` — full document/localization/subtitle/audio translation supporting `formality`, `style_instructions`, `glossary_path`, `revise_from_doc_rev_id`, and `collision`.
+- `ut_list_jobs_json(db_path, limit)`, `ut_load_review_rows_json(db_path, doc_rev_id)`, `ut_approve_segment_json(...)`, `ut_export_reviewed_doc_json(...)`.
+- `ut_first_contact_benchmark_json(seeds, budget)` — offline pure-Rust BOED/EIG proof.
 
 ## Building the Shared / Static Library
 
@@ -31,8 +42,9 @@ xcodebuild -create-xcframework \
   -library target/aarch64-apple-ios-sim/release/libut_ffi.a -headers crates/ut-ffi/include \
   -output UniversalTranslatorFFI.xcframework
 
-# Android (arm64-v8a + x86_64 shared libraries via cargo-ndk)
-cargo ndk -t arm64-v8a -t x86_64 -o app/src/main/jniLibs build --release -p ut-ffi
+# Android (arm64-v8a + x86_64 shared libraries via cargo-ndk with mandatory 16 KB page alignment)
+RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
+  cargo ndk -t arm64-v8a -t x86_64 -o app/src/main/jniLibs build --release -p ut-ffi
 ```
 
 ## ABI Contract & Safety Invariants

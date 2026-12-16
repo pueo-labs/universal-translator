@@ -175,7 +175,14 @@ fn attr_val(s: &str, name: &str) -> Option<String> {
     let needle = format!("{name}=\"");
     let pos = open.find(&needle)? + needle.len();
     let end = open[pos..].find('"')?;
-    Some(open[pos..pos + end].to_string())
+    Some(
+        open[pos..pos + end]
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    )
 }
 
 fn inner_xml_text(xml: &str, tag: &str) -> Option<String> {
@@ -231,6 +238,8 @@ where
         for line in block.lines() {
             if let Some(val) = parse_po_quoted(line, "msgid ") {
                 msgid = Some(val);
+                msgid_plural = None;
+                skip_old_plurals = false;
                 active_field = 1;
                 lines_out.push(line.to_string());
             } else if let Some(val) = parse_po_quoted(line, "msgid_plural ") {
@@ -400,6 +409,11 @@ where
         };
         let open_end = tag_start + open_end_rel + 1;
         let open_tag = &src[tag_start..open_end];
+        if open_tag.trim_end().ends_with("/>") {
+            out.push_str(open_tag);
+            i = open_end;
+            continue;
+        }
         let Some(close_rel) = src[open_end..].find("</string>") else {
             out.push_str(&src[tag_start..]);
             return Ok((out, translated));
@@ -485,23 +499,41 @@ where
     if trimmed.starts_with(".input")
         || trimmed.starts_with(".local")
         || trimmed.starts_with(".match")
-        || src.contains("{{")
+        || trimmed.starts_with("{{")
     {
-        return translate_icu_mf2(src, &mut translate_fn);
+        return translate_icu_mf2(src, target_lang, &mut translate_fn);
     }
-    translate_icu_mf1(src, target_lang, &mut translate_fn)
+    translate_icu_mf1(src, target_lang, false, &mut translate_fn)
 }
 
-fn translate_icu_mf2<F>(src: &str, translate_fn: &mut F) -> UtResult<(String, usize)>
+fn translate_icu_mf2<F>(
+    src: &str,
+    target_lang: &str,
+    translate_fn: &mut F,
+) -> UtResult<(String, usize)>
 where
     F: FnMut(&str) -> UtResult<String>,
 {
-    let mut out = String::with_capacity(src.len() + 64);
+    let mut out = String::with_capacity(src.len() + 128);
     let mut i = 0usize;
     let mut count = 0usize;
+    let mut has_match = src.trim_start().contains(".match ");
+    let mut seen_keys: Vec<String> = Vec::new();
+    let mut star_template: Option<String> = None;
+
     while let Some(rel) = src[i..].find("{{") {
         let start = i + rel;
-        out.push_str(&src[i..start + 2]);
+        let prefix = &src[i..start];
+        out.push_str(prefix);
+        if has_match {
+            if let Some(key_line) = prefix.lines().last() {
+                let key = key_line.trim();
+                if !key.is_empty() && !key.starts_with('.') {
+                    seen_keys.push(key.to_string());
+                }
+            }
+        }
+        out.push_str("{{");
         let body_start = start + 2;
         let Some(end_rel) = src[body_start..].find("}}") else {
             out.push_str(&src[body_start..]);
@@ -509,6 +541,9 @@ where
         };
         let body_end = body_start + end_rel;
         let body = &src[body_start..body_end];
+        if seen_keys.last().map(String::as_str) == Some("*") {
+            star_template = Some(body.to_string());
+        }
         let masks = find_brace_placeholders(body, false);
         let tx = translate_with_masks(body, &masks, translate_fn)?;
         count += 1;
@@ -516,13 +551,79 @@ where
         out.push_str("}}");
         i = body_end + 2;
     }
+
+    // Expand missing target CLDR plural variants inside single-key `.match` blocks (e.g. EN -> PL/AR)
+    let is_plural_match = has_match
+        && seen_keys
+            .iter()
+            .any(|k| matches!(k.as_str(), "zero" | "one" | "two" | "few" | "many"));
+    if is_plural_match && let Some(ref star_src) = star_template {
+        let mut missing = Vec::new();
+        for cat in cldr_plural_categories(target_lang) {
+            if *cat == "other" {
+                continue;
+            }
+            if !seen_keys.iter().any(|k| k == cat) {
+                let masks = find_brace_placeholders(star_src, false);
+                let tx = translate_with_masks(star_src, &masks, translate_fn)?;
+                count += 1;
+                missing.push(format!("{cat} {{{{{tx}}}}}"));
+            }
+        }
+        if !missing.is_empty() {
+            // Insert generated target plural branches cleanly right before `* {{...}}`
+            if let Some(star_pos) = out.rfind("* {{") {
+                let insertion = format!("{}\n", missing.join("\n"));
+                out.insert_str(star_pos, &insertion);
+            }
+        }
+    }
+    let _ = &mut has_match;
+
     out.push_str(&src[i..]);
     Ok((out, count))
+}
+
+/// Translate Flutter / Dart `.arb` JSON localization bundles while preserving `@key` metadata objects,
+/// updating `@@locale`, and protecting ICU / `{placeholder}` syntax inside every message value!
+pub fn translate_arb_json<F>(
+    src: &str,
+    target_lang: &str,
+    mut translate_fn: F,
+) -> UtResult<(String, usize)>
+where
+    F: FnMut(&str) -> UtResult<String>,
+{
+    let mut root: serde_json::Value = serde_json::from_str(src)?;
+    let Some(obj) = root.as_object_mut() else {
+        return Ok((src.to_string(), 0));
+    };
+    obj.insert(
+        "@@locale".to_string(),
+        serde_json::Value::String(target_lang.to_string()),
+    );
+    let mut translated = 0usize;
+    let keys: Vec<String> = obj.keys().cloned().collect();
+    for key in keys {
+        if key.starts_with('@') {
+            continue;
+        }
+        if let Some(val) = obj.get(&key).and_then(|v| v.as_str()).map(ToString::to_string) {
+            if val.trim().is_empty() {
+                continue;
+            }
+            let (tx, n) = translate_icu_message(&val, target_lang, |s| translate_fn(s))?;
+            obj.insert(key, serde_json::Value::String(tx));
+            translated += n.max(1);
+        }
+    }
+    Ok((serde_json::to_string_pretty(&root)?, translated))
 }
 
 fn translate_icu_mf1<F>(
     src: &str,
     target_lang: &str,
+    in_plural: bool,
     translate_fn: &mut F,
 ) -> UtResult<(String, usize)>
 where
@@ -576,7 +677,7 @@ where
         let lead = &seg[..lead_len];
         let trail = &seg[seg.len() - trail_len..];
         let core = seg.trim();
-        let masks = find_brace_placeholders(core, false);
+        let masks = find_brace_placeholders(core, in_plural);
         let tx = translate_with_masks(core, &masks, tfn)?;
         out.push_str(lead);
         out.push_str(&tx);
@@ -602,7 +703,8 @@ where
                             other_src = Some(body.clone());
                         }
                         seen_keys.push(key.clone());
-                        let (tx_body, n) = translate_icu_mf1(body, target_lang, translate_fn)?;
+                        let (tx_body, n) =
+                            translate_icu_mf1(body, target_lang, is_plural || in_plural, translate_fn)?;
                         count += n;
                         rendered_branches.push((key.clone(), tx_body));
                     }
@@ -613,7 +715,7 @@ where
                             for &cat in cldr_plural_categories(target_lang) {
                                 if !seen_keys.iter().any(|k| k == cat) {
                                     let (tx_body, n) =
-                                        translate_icu_mf1(&fallback_body, target_lang, translate_fn)?;
+                                        translate_icu_mf1(&fallback_body, target_lang, true, translate_fn)?;
                                     count += n;
                                     let insert_pos = rendered_branches
                                         .iter()

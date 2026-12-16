@@ -455,13 +455,25 @@ fn normalize_digits(s: &str) -> String {
             '٠'..='٩' => char::from_u32('0' as u32 + (c as u32 - '٠' as u32)).unwrap_or(c),
             '۰'..='۹' => char::from_u32('0' as u32 + (c as u32 - '۰' as u32)).unwrap_or(c),
             '０'..='９' => char::from_u32('0' as u32 + (c as u32 - '０' as u32)).unwrap_or(c),
+            '−' => '-', // Normalize Unicode minus sign (U+2212) to ASCII hyphen-minus
             other => other,
         })
         .collect()
 }
 
+fn mask_urls_and_emails_with_spaces(text: &str) -> String {
+    let mut masked = text.to_string();
+    for (url, _) in extract_urls_and_emails(text) {
+        if !url.is_empty() {
+            masked = masked.replace(&url, " ");
+        }
+    }
+    masked
+}
+
 fn extract_numbers_and_structured(text: &str) -> (BTreeMap<String, usize>, BTreeMap<String, usize>) {
-    let norm = normalize_digits(text);
+    let cleaned = mask_urls_and_emails_with_spaces(text);
+    let norm = normalize_digits(&cleaned);
     let mut numbers = BTreeMap::new();
     let mut structured = BTreeMap::new();
 
@@ -514,9 +526,9 @@ fn extract_numbers_and_structured(text: &str) -> (BTreeMap<String, usize>, BTree
             continue;
         }
 
-        // Strip leading/trailing currency/percent/unit symbols to inspect numeric core
+        // Strip leading/trailing currency/percent/unit symbols to inspect numeric core (preserve '-')
         let stripped = tok
-            .trim_start_matches(['$', '€', '£', '¥', '+', '−'])
+            .trim_start_matches(['$', '€', '£', '¥', '+'])
             .trim_end_matches(|c: char| {
                 c == '%' || c.is_alphabetic() || matches!(c, '$' | '€' | '£' | '¥' | '°' | '²' | '³')
             });

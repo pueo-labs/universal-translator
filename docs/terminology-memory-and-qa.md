@@ -2,6 +2,8 @@
 
 Reviewed 2026-12-15. Deep design for Waves 4 and 5: adapting proven CAT (Computer-Assisted Translation) concepts into a clean, minimal-dependency local Rust workflow without enterprise TMS bloat.
 
+> **Current Implementation Status (`ut-core`, `ut-formats`, `ut-store`, `ut-review`):** All core algorithms below — concept-oriented CSV/TBX-Basic glossaries with 4-layer pure-Rust morphological matching, `glossary diff`, portable `ProjectPreset` (`*.ut-preset.json`), SQLite `CHECK`-enforced `HumanApproved` TM write-gating, TMX 1.4b import/export, XLIFF 2.2 review export/import, pure-Rust SRX 2.0 sentence segmentation (with `srx_rules_hash`), ICU MF1/MF2 + CLDR plural expansion, 4-tier Patience LCS + ICE revision alignment (`--revise-from`, `review impact`), deterministic QA, and invariant-locked Polish — are implemented in **zero-extra-dependency pure Rust** (using `unicode-segmentation` + `unicode-width`, without pulling `ICU4X`, `rust-stemmers`, or `similar`). Optional Wave 6 refinements noted below include 1:2/2:1 split-merge alignment and Tier-B LLM semantic verification.
+
 ---
 
 ## 1. Domain Model: Keep Glossary, Memory, and Style Strictly Separate
@@ -102,7 +104,7 @@ Translators ignore QA tools whose false-positive rate exceeds ~15–20%. Every c
 
 ### Negation, Modality & Omission Checks (Honest Two-Tier Design)
 
-- **Tier A — Deterministic Polarity & Deontic Modality Tripwire (always on, Advisory):** Compact per-language lexicons normalizing negative concord (FR `ne...pas`, RU `не + ни-*` = 1 logical negation) and 3 deontic buckets (`Obligation`, `Prohibition`, `Permission`). Flags `PolarityShiftWarning` when polarity or `Prohibition ↔ Permission/Obligation` flips. Strictly advisory because valid paraphrases (`"avoid"` ↔ `"nicht verwenden"`) shift surface markers.
+- **Tier A — Deterministic Polarity & Deontic Modality Tripwire (always on, Advisory):** Compact per-language lexicons normalizing negative concord (FR `ne...pas`, RU `не + ни-*` = 1 logical negation) and 3 deontic buckets (`Obligation`, `Prohibition`, `Permission`). Flags `WarningCode::PolarityShift` (`"POLARITY_SHIFT"`) when polarity or `Prohibition ↔ Permission/Obligation` flips. Strictly advisory because valid paraphrases (`"avoid"` ↔ `"nicht verwenden"`) shift surface markers.
 - **Tier B — Optional Semantic / Alignment Verification:** Reuses the already-installed local LLM on flagged or high-stakes segments to check 4 grounded predicates (`omitted_clause`, `added_fact`, `flipped_negation_or_modality`, `altered_actor_or_scope`) quoting exact spans. Future optional packs (SimAlign/Awesome-Align word alignment or bidirectional NLI) remain supplementary — [Vrabcová et al. (EMNLP 2025 Findings)](https://aclanthology.org/2025.findings-emnlp.1391/) showed small multilingual NLI encoders suffer from negation blindness on flexible-word-order languages.
 
 ### Optional "Polish" Pass with Hard Invariant Lock
@@ -114,15 +116,16 @@ Inspired by DeepL Write (UX) and Retonr (fidelity gating):
 
 ---
 
-## 6. Reference SQLite Workspace Schema (Key Tables)
+## 6. Implemented SQLite Workspace Schema (`crates/ut-store/src/db.rs`)
 
-One portable `project.utdb` (SQLite WAL + FTS5 via bundled `rusqlite`):
-- `projects`, `style_profiles`: project locale pair, active style profile hash, pinned `segmenter_rules_hash`.
-- `glossary_concepts`, `glossary_terms`: concept-oriented termbase with precomputed `norm_stem` index.
+One portable `jobs.utdb` (SQLite WAL + FTS5 via bundled `rusqlite`):
+- `projects`: project locale pair, active `StyleProfile` JSON + `style_profile_hash`, and pinned `segmenter_rules_hash`.
+- `jobs`, `job_events`: resumable job queue, staged paths for Windows `OUTPUT_FILE_LOCKED` recovery, receipt JSON, and structured lifecycle events.
+- `glossaries`: versioned concept-oriented glossary JSON per project.
 - `doc_revisions`, `segments`, `segments_fts`: structural locators, advisory `native_anchor`, `layout_box_hash`, XLIFF 2.2 `source_ir_json`, `ice_double_hash`, and FTS5 inverted index.
-- `segment_revisions`, `segment_glossary_deps`: provenance enum, `base_rev_id` (for non-destructive polish), `invariant_manifest_json`, `DerivationFingerprint`, `stale_reasons_json`, and `O(affected)` glossary invalidation edges.
-- `tm_stores`, `tm_entries`, `tm_fts`: project-scoped approved memory strictly constrained to `HumanApproved` / `ImportedExternal`.
-- `qa_findings`, `qa_suppressions`: tiered QA findings and revision-stable suppression keys.
+- `segment_revisions`, `segment_glossary_deps`: provenance enum, `base_rev_id` (for non-destructive `PolishedDraft` revert), `style_profile_hash`, `stale_reasons_json`, and `O(affected)` glossary invalidation edges.
+- `tm_stores`, `tm_entries`, `tm_fts`: project-scoped approved memory strictly constrained via SQL `CHECK` to `HumanApproved` / `ImportedExternal`.
+- `qa_suppressions`: revision-stable per-project QA suppression keys.
 
 ---
 

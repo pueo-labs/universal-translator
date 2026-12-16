@@ -68,7 +68,11 @@ impl InferenceAdapter for LookupAdapter {
         let active: Vec<&ExchangeEvent> = session
             .events
             .iter()
-            .filter(|e| e.superseded_by.is_none())
+            .filter(|e| {
+                e.superseded_by.is_none()
+                    && !matches!(e.partner_feedback, Some(PartnerFeedback::Rejected))
+                    && e.world_context.task_succeeded != Some(false)
+            })
             .collect();
         let mut hypotheses = Vec::new();
         for ev in &active {
@@ -102,7 +106,10 @@ impl InferenceAdapter for LookupAdapter {
         signal_tokens: &[String],
     ) -> PredictionOutcome {
         for ev in session.events.iter().rev() {
-            if ev.superseded_by.is_some() {
+            if ev.superseded_by.is_some()
+                || matches!(ev.partner_feedback, Some(PartnerFeedback::Rejected))
+                || ev.world_context.task_succeeded == Some(false)
+            {
                 continue;
             }
             if ev.signal.tokens() == signal_tokens {
@@ -133,7 +140,10 @@ impl InferenceAdapter for LookupAdapter {
         object: &str,
     ) -> PredictionOutcome {
         for ev in session.events.iter().rev() {
-            if ev.superseded_by.is_some() {
+            if ev.superseded_by.is_some()
+                || matches!(ev.partner_feedback, Some(PartnerFeedback::Rejected))
+                || ev.world_context.task_succeeded == Some(false)
+            {
                 continue;
             }
             if ev
@@ -232,6 +242,11 @@ impl ExactBoedAdapter {
             if ev.superseded_by.is_some() {
                 continue;
             }
+            if matches!(ev.partner_feedback, Some(PartnerFeedback::Rejected))
+                || ev.world_context.task_succeeded == Some(false)
+            {
+                continue;
+            }
             let toks = ev.signal.tokens();
             if toks.len() != 2 {
                 continue;
@@ -273,7 +288,7 @@ impl ExactBoedAdapter {
             }
         }
 
-        let eps = self.slip_epsilon;
+        let eps = self.slip_epsilon.clamp(1e-6, 0.49);
         let mut log_order_ev = [0.0f64; 2];
         let mut action_to_tok: [HashMap<String, BTreeMap<String, f64>>; 2] = Default::default();
         let mut object_to_tok: [HashMap<String, BTreeMap<String, f64>>; 2] = Default::default();
@@ -652,9 +667,9 @@ impl InferenceAdapter for ExactBoedAdapter {
                 },
             };
         }
-        // Account for probability mass assigned to __UNSEEN__ so we NEVER commit when an atom is unlearned!
+        // Always preserve probability mass assigned to __UNSEEN__ so renormalization never inflates a sub-threshold candidate!
         let seen_mass: f64 = pred_dist.values().sum();
-        if seen_mass < self.commit_threshold {
+        if seen_mass < 1.0 - 1e-12 {
             pred_dist.insert("<unobserved-signal>".into(), (1.0 - seen_mass).max(0.0));
         }
         normalize_prob_map(&mut pred_dist);
@@ -682,7 +697,10 @@ impl InferenceAdapter for ExactBoedAdapter {
         let mut seen_objects: BTreeSet<String> = BTreeSet::new();
 
         for ev in &session.events {
-            if ev.superseded_by.is_some() {
+            if ev.superseded_by.is_some()
+                || matches!(ev.partner_feedback, Some(PartnerFeedback::Rejected))
+                || ev.world_context.task_succeeded == Some(false)
+            {
                 continue;
             }
             if let Some((a, o)) = &ev.world_context.demonstrated_pair {

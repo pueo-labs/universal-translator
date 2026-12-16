@@ -552,7 +552,7 @@ fn extract_docx_paragraph(
     let mut warnings = Vec::new();
     let p_range = p.range();
     let p_slice = &xml[p_range.clone()];
-    let open_end = p_slice.find('>')?;
+    let open_end = crate::patch::find_opening_tag_end(p_slice)?;
     let p_open_tag = p_slice[..=open_end].to_string();
 
     let p_pr_node = p
@@ -992,7 +992,6 @@ fn rebuild_docx_paragraph(
 
     let base_rpr = inject_docx_lang_and_rtl(plan.base_rpr_xml.as_deref(), target_lang, rtl);
     let mut open_stack: Vec<u32> = Vec::new();
-    let mut in_hyperlink = false;
 
     for tok in &target.tokens {
         match tok {
@@ -1002,21 +1001,18 @@ fn rebuild_docx_paragraph(
                     && let Some((h_open, _)) = decode_link_data(orig)
                 {
                     out.push_str(&h_open);
-                    in_hyperlink = true;
                 }
                 open_stack.push(*id);
             }
             InlineToken::Close(id) => {
                 open_stack.pop();
-                if in_hyperlink
-                    && let Some(tag) = target.tags.get(id)
+                if let Some(tag) = target.tags.get(id)
                     && target
                         .original_data
                         .get(&tag.original_data_ref)
                         .is_some_and(|o| decode_link_data(o).is_some())
                 {
                     out.push_str("</w:hyperlink>");
-                    in_hyperlink = false;
                 }
             }
             InlineToken::Placeholder(id) => {
@@ -1153,36 +1149,64 @@ fn inject_docx_lang_and_rtl(existing_rpr: Option<&str>, target_lang: &str, rtl: 
 }
 
 /// Remove XML elements matching `tag_name` (both self-closing `<w:lang .../>` and paired `<w:lang ...></w:lang>`)
-/// safely using `roxmltree` so sibling tags like `<w:b/>` are never corrupted!
+/// safely using `quick_xml::Reader` (namespace-prefix agnostic so Word 2010+ `w14:`/`w15:`/`w16:` sibling tags never fail!).
 pub(crate) fn strip_self_closing_tag(xml: &str, tag_name: &str) -> String {
+    use quick_xml::Reader;
+    use quick_xml::events::Event;
+
     let local = tag_name.split(':').next_back().unwrap_or(tag_name);
-    let wrapped = format!(
-        "<_r xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">{xml}</_r>"
-    );
-    let prefix_len = wrapped.find('>').map(|i| i + 1).unwrap_or(0);
-    if let Ok(doc) = roxmltree::Document::parse(&wrapped) {
-        let mut ranges: Vec<std::ops::Range<usize>> = doc
-            .descendants()
-            .filter(|n| n.is_element() && n.tag_name().name() == local)
-            .map(|n| n.range())
-            .filter(|r| r.start >= prefix_len && r.end <= prefix_len + xml.len())
-            .map(|r| (r.start - prefix_len)..(r.end - prefix_len))
-            .collect();
-        if !ranges.is_empty() {
-            ranges.sort_by_key(|r| r.start);
-            let mut out = String::with_capacity(xml.len());
-            let mut cur = 0usize;
-            for r in ranges {
-                if r.start >= cur {
-                    out.push_str(&xml[cur..r.start]);
-                    cur = r.end;
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().check_end_names = false;
+    let mut out = String::with_capacity(xml.len());
+    let mut last_copy = 0usize;
+    let mut skip_depth = 0usize;
+
+    loop {
+        let ev_start = reader.buffer_position() as usize;
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let ev_end = reader.buffer_position() as usize;
+                let n_local = e.local_name();
+                if skip_depth > 0 {
+                    skip_depth += 1;
+                } else if n_local.as_ref() == local {
+                    out.push_str(&xml[last_copy..ev_start]);
+                    skip_depth = 1;
+                }
+                if skip_depth > 0 {
+                    last_copy = ev_end;
                 }
             }
-            out.push_str(&xml[cur..]);
-            return out;
+            Ok(Event::End(_)) => {
+                let ev_end = reader.buffer_position() as usize;
+                if skip_depth > 0 {
+                    skip_depth -= 1;
+                    last_copy = ev_end;
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                let ev_end = reader.buffer_position() as usize;
+                let n_local = e.local_name();
+                if skip_depth > 0 {
+                    last_copy = ev_end;
+                } else if n_local.as_ref() == local {
+                    out.push_str(&xml[last_copy..ev_start]);
+                    last_copy = ev_end;
+                }
+            }
+            Ok(Event::Eof) => break,
+            Ok(_) => {
+                if skip_depth > 0 {
+                    last_copy = reader.buffer_position() as usize;
+                }
+            }
+            Err(_) => return xml.to_string(),
         }
     }
-    xml.to_string()
+    if last_copy <= xml.len() {
+        out.push_str(&xml[last_copy..]);
+    }
+    out
 }
 
 pub(crate) fn normalize_ooxml_locale(lang: &str) -> String {

@@ -28,5 +28,8 @@ slint = { version = "1.19", default-features = false, features = [
     "accessibility",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+fontique = { version = "0.12", features = ["fontconfig-dlopen"] }
+
 [build-dependencies]
 slint-build = "1.19"

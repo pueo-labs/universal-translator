@@ -233,21 +233,59 @@ pub fn decode_xml_utf8(bytes: &[u8], part_name: &str) -> UtResult<String> {
         });
     }
     if bytes.starts_with(&[0xFF, 0xFE]) && bytes.len() >= 2 {
-        let units: Vec<u16> = bytes[2..]
+        let payload = &bytes[2..];
+        if !payload.len().is_multiple_of(2) {
+            return Err(UtError::UnsupportedInput {
+                code: "INVALID_XML_UTF16".into(),
+                message: format!("Part '{part_name}' has truncated UTF-16LE byte length"),
+            });
+        }
+        let units: Vec<u16> = payload
             .as_chunks::<2>()
             .0
             .iter()
             .map(|&c| u16::from_le_bytes(c))
             .collect();
-        return String::from_utf16(&units).map_err(|e| UtError::UnsupportedInput {
+        let decoded = String::from_utf16(&units).map_err(|e| UtError::UnsupportedInput {
             code: "INVALID_XML_UTF16".into(),
             message: format!("Part '{part_name}' is not valid UTF-16LE: {e}"),
-        });
+        })?;
+        return Ok(rewrite_utf16_xml_decl(&decoded));
     }
     String::from_utf8(bytes.to_vec()).map_err(|e| UtError::UnsupportedInput {
         code: "INVALID_XML_UTF8".into(),
         message: format!("Part '{part_name}' is not valid UTF-8: {e}"),
     })
+}
+
+fn rewrite_utf16_xml_decl(xml: &str) -> String {
+    let trimmed = xml.trim_start();
+    let offset = xml.len() - trimmed.len();
+    if !trimmed.starts_with("<?xml") {
+        return xml.to_string();
+    }
+    let Some(end_rel) = trimmed.find("?>") else {
+        return xml.to_string();
+    };
+    let decl = &trimmed[..end_rel + 2];
+    let lower = decl.to_ascii_lowercase();
+    for pat in [
+        "encoding=\"utf-16le\"",
+        "encoding=\"utf-16be\"",
+        "encoding=\"utf-16\"",
+        "encoding='utf-16le'",
+        "encoding='utf-16be'",
+        "encoding='utf-16'",
+    ] {
+        if let Some(pos) = lower.find(pat) {
+            let mut out = String::with_capacity(xml.len());
+            out.push_str(&xml[..offset + pos]);
+            out.push_str("encoding=\"UTF-8\"");
+            out.push_str(&xml[offset + pos + pat.len()..]);
+            return out;
+        }
+    }
+    xml.to_string()
 }
 
 /// Streaming O(N)-time, O(1)-memory XML pre-validator run BEFORE `roxmltree` DOM construction

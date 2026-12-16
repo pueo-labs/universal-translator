@@ -75,12 +75,15 @@ pub fn align_document_revision(
     let changed_concepts = diff_glossary_concepts(old_glossary, new_glossary);
 
     // Index old segments for Tier 1 (ICE + exact source hash) and Tier 2 (advisory native anchor)
-    let mut old_by_ice: HashMap<&str, usize> = HashMap::new();
+    let mut old_by_ice: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut old_by_norm: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut old_by_anchor: HashMap<&str, usize> = HashMap::new();
 
     for (idx, (st, _)) in old_segments.iter().enumerate() {
-        old_by_ice.insert(st.segment.ice_double_hash.as_str(), idx);
+        old_by_ice
+            .entry(st.segment.ice_double_hash.as_str())
+            .or_default()
+            .push(idx);
         old_by_norm
             .entry(st.segment.source_norm_hash.as_str())
             .or_default()
@@ -104,9 +107,26 @@ pub fn align_document_revision(
     let mut matched_old_for_new: HashMap<usize, (usize, AlignmentTier, u16)> = HashMap::new();
     let mut used_old: HashSet<usize> = HashSet::new();
 
-    // Seed Patience LCS exact matches first
+    // Seed Patience LCS exact matches first, still enforcing context/role safety gates!
     for (oi, ni) in patience_pairs {
-        matched_old_for_new.insert(ni, (oi, AlignmentTier::LockedIceMovedOrExact, 10200));
+        let old_seg = &old_segments[oi].0.segment;
+        let new_seg = &new_segments[ni];
+        let same_role = old_seg.container_role == new_seg.container_role;
+        let (tier, score) = if old_seg.ice_double_hash == new_seg.ice_double_hash && same_role {
+            (AlignmentTier::LockedIceMovedOrExact, 10200)
+        } else {
+            let neighbor_matches = (oi > 0 && ni > 0 && old_hashes[oi - 1] == new_hashes[ni - 1])
+                || (oi + 1 < old_hashes.len()
+                    && ni + 1 < new_hashes.len()
+                    && old_hashes[oi + 1] == new_hashes[ni + 1]);
+            let is_short_ambiguous = new_seg.source_plain.unicode_words().count() < 3;
+            if (neighbor_matches && same_role) || (same_role && !is_short_ambiguous) {
+                (AlignmentTier::LockedIceMovedOrExact, 10100)
+            } else {
+                (AlignmentTier::ExactContextChanged, 10000)
+            }
+        };
+        matched_old_for_new.insert(ni, (oi, tier, score));
         used_old.insert(oi);
     }
 
@@ -115,16 +135,39 @@ pub fn align_document_revision(
         if matched_old_for_new.contains_key(&ni) {
             continue;
         }
-        if let Some(&oi) = old_by_ice.get(new_seg.ice_double_hash.as_str()) {
-            if !used_old.contains(&oi) {
-                matched_old_for_new.insert(ni, (oi, AlignmentTier::LockedIceMovedOrExact, 10200));
+        if let Some(cands) = old_by_ice.get(new_seg.ice_double_hash.as_str()) {
+            let best_ice = cands
+                .iter()
+                .copied()
+                .filter(|idx| !used_old.contains(idx))
+                .max_by_key(|&idx| old_segments[idx].0.segment.container_role == new_seg.container_role);
+            if let Some(oi) = best_ice {
+                let same_role = old_segments[oi].0.segment.container_role == new_seg.container_role;
+                let (tier, score) = if same_role {
+                    (AlignmentTier::LockedIceMovedOrExact, 10200)
+                } else {
+                    (AlignmentTier::ExactContextChanged, 10000)
+                };
+                matched_old_for_new.insert(ni, (oi, tier, score));
                 used_old.insert(oi);
                 continue;
             }
         }
-        // Check exact normalized source match (including single moved paragraphs or boundary sentences of a moved block)
+        // Check exact normalized source match (preferring best neighbor + role match among duplicates!)
         if let Some(cands) = old_by_norm.get(new_seg.source_norm_hash.as_str()) {
-            if let Some(&oi) = cands.iter().find(|&&idx| !used_old.contains(&idx)) {
+            let best_cand = cands
+                .iter()
+                .copied()
+                .filter(|idx| !used_old.contains(idx))
+                .max_by_key(|&oi| {
+                    let same_role = old_segments[oi].0.segment.container_role == new_seg.container_role;
+                    let neighbor_matches = (oi > 0 && ni > 0 && old_hashes[oi - 1] == new_hashes[ni - 1])
+                        || (oi + 1 < old_hashes.len()
+                            && ni + 1 < new_hashes.len()
+                            && old_hashes[oi + 1] == new_hashes[ni + 1]);
+                    (u8::from(neighbor_matches && same_role), u8::from(neighbor_matches), u8::from(same_role))
+                });
+            if let Some(oi) = best_cand {
                 let old_seg = &old_segments[oi].0.segment;
                 let same_role = old_seg.container_role == new_seg.container_role;
                 let neighbor_matches = (oi > 0
@@ -309,6 +352,118 @@ pub fn align_document_revision(
         locked_reused,
         reopened_count,
         plans,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConceptChangeKind {
+    Added,
+    Removed,
+    Modified,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConceptDiff {
+    pub concept_id: String,
+    pub change: ConceptChangeKind,
+    pub old_summary: Option<String>,
+    pub new_summary: Option<String>,
+}
+
+/// Structured glossary delta report powering `translator glossary diff` and `translator review impact`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlossaryDiff {
+    pub added: usize,
+    pub removed: usize,
+    pub modified: usize,
+    pub unchanged: usize,
+    pub changes: Vec<ConceptDiff>,
+}
+
+/// Compute a deterministic, human-readable diff between two concept-oriented glossaries.
+pub fn diff_glossaries(old: Option<&Glossary>, new: Option<&Glossary>) -> GlossaryDiff {
+    let summarize = |c: &ut_core::GlossaryConcept| -> String {
+        let mut parts: Vec<String> = c
+            .variants
+            .iter()
+            .map(|v| format!("[{}:{:?}] {}", v.locale, v.status, v.text))
+            .collect();
+        parts.sort();
+        parts.join(" | ")
+    };
+
+    let mut old_map: HashMap<&str, (&ut_core::GlossaryConcept, String)> = HashMap::new();
+    if let Some(g) = old {
+        for c in &g.concepts {
+            old_map.insert(c.concept_id.as_str(), (c, c.revision_hash().0));
+        }
+    }
+    let mut new_map: HashMap<&str, (&ut_core::GlossaryConcept, String)> = HashMap::new();
+    if let Some(g) = new {
+        for c in &g.concepts {
+            new_map.insert(c.concept_id.as_str(), (c, c.revision_hash().0));
+        }
+    }
+
+    let mut all_ids: Vec<&str> = old_map
+        .keys()
+        .chain(new_map.keys())
+        .copied()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    all_ids.sort_unstable();
+
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    let mut modified = 0usize;
+    let mut unchanged = 0usize;
+    let mut changes = Vec::new();
+
+    for cid in all_ids {
+        match (old_map.get(cid), new_map.get(cid)) {
+            (None, Some((nc, _))) => {
+                added += 1;
+                changes.push(ConceptDiff {
+                    concept_id: cid.to_string(),
+                    change: ConceptChangeKind::Added,
+                    old_summary: None,
+                    new_summary: Some(summarize(nc)),
+                });
+            }
+            (Some((oc, _)), None) => {
+                removed += 1;
+                changes.push(ConceptDiff {
+                    concept_id: cid.to_string(),
+                    change: ConceptChangeKind::Removed,
+                    old_summary: Some(summarize(oc)),
+                    new_summary: None,
+                });
+            }
+            (Some((oc, oh)), Some((nc, nh))) => {
+                if oh == nh {
+                    unchanged += 1;
+                } else {
+                    modified += 1;
+                    changes.push(ConceptDiff {
+                        concept_id: cid.to_string(),
+                        change: ConceptChangeKind::Modified,
+                        old_summary: Some(summarize(oc)),
+                        new_summary: Some(summarize(nc)),
+                    });
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
+    GlossaryDiff {
+        added,
+        removed,
+        modified,
+        unchanged,
+        changes,
     }
 }
 

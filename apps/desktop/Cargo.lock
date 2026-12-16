@@ -5132,6 +5132,7 @@ dependencies = [
 name = "ut-desktop"
 version = "0.1.0"
 dependencies = [
+ "fontique",
  "png",
  "rfd",
  "serde_json",

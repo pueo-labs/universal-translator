@@ -231,22 +231,34 @@ impl Glossary {
         src_locale: &str,
         tgt_locale: &str,
     ) -> Self {
-        let delimiter = if content.lines().next().unwrap_or("").contains('\t') {
+        let content = content.strip_prefix('\u{FEFF}').unwrap_or(content);
+        let first_data_line = content
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with('#'))
+            .unwrap_or("");
+        let delimiter = if first_data_line.contains('\t') {
             '\t'
         } else {
             ','
         };
         let mut concepts = Vec::new();
-        for (idx, raw_line) in content.lines().enumerate() {
+        let mut seen_first_row = false;
+        for raw_line in content.lines() {
             let line = raw_line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
             let cols = parse_csv_line(line, delimiter);
-            if idx == 0
-                && cols.first().map(|s| s.eq_ignore_ascii_case("source")).unwrap_or(false)
-            {
-                continue;
+            if !seen_first_row {
+                seen_first_row = true;
+                if cols
+                    .first()
+                    .map(|s| s.trim_start_matches('\u{FEFF}').eq_ignore_ascii_case("source"))
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
             }
             if cols.len() < 2 {
                 continue;
@@ -653,7 +665,7 @@ fn contains_word_or_cjk(text: &str, needle: &str, case_sensitive: bool) -> bool 
         if before_ok && after_ok {
             return true;
         }
-        start = abs + ndl.len();
+        start = abs + hay[abs..].chars().next().map_or(1, char::len_utf8);
     }
     false
 }

@@ -1,8 +1,13 @@
 use ut_core::glossary::primary_lang;
 
+/// Deterministic SHA-256 fingerprint of the built-in SRX segmentation rule set.
+pub fn srx_rules_hash() -> String {
+    ut_core::sha256_str("ut-srx-rules-v2:en,de,fr,es,it,pl,ru,cjk").0
+}
+
 /// SRX-inspired locale-aware sentence segmenter.
-/// Handles European abbreviations (`z. B.`, `Abs.`, `Nr.`, `Dr.`, `e.g.`, `v.`), decimals/URLs,
-/// and CJK terminal punctuation (`。！？`) keeping closing brackets (`」』）】`) attached!
+/// Handles European abbreviations (`z. B.`, `Abs.`, `Nr.`, `Dr.`, `e.g.`, `M.`, `Sr.`, `np.`, `т.д.`),
+/// decimals/URLs, and CJK terminal punctuation (`。！？`) keeping compound marks (`！？`) and closing quotes (`」』）】”’》`) attached!
 pub fn segment_sentences_srx(text: &str, locale: &str) -> Vec<String> {
     if text.trim().is_empty() {
         return Vec::new();
@@ -16,10 +21,18 @@ pub fn segment_sentences_srx(text: &str, locale: &str) -> Vec<String> {
     while i < chars.len() {
         let ch = chars[i];
 
-        // CJK sentence-ending punctuation (no whitespace required; attach trailing closing quotes)
+        // CJK sentence-ending punctuation (absorb compound marks `！？` + trailing closing quotes/brackets)
         if matches!(ch, '。' | '！' | '？' | '．') {
             let mut end = i + 1;
-            while end < chars.len() && matches!(chars[end], '」' | '』' | '）' | '】' | '"' | '\'') {
+            while end < chars.len() && matches!(chars[end], '。' | '！' | '？' | '．') {
+                end += 1;
+            }
+            while end < chars.len()
+                && matches!(
+                    chars[end],
+                    '」' | '』' | '）' | '】' | '”' | '’' | '》' | '〉' | '〕' | '］' | '｝' | '"' | '\''
+                )
+            {
                 end += 1;
             }
             let seg: String = chars[start..end].iter().collect();
@@ -34,20 +47,16 @@ pub fn segment_sentences_srx(text: &str, locale: &str) -> Vec<String> {
         // Latin/Cyrillic terminal punctuation followed by whitespace + sentence start
         if matches!(ch, '.' | '!' | '?') {
             let mut end = i + 1;
-            while end < chars.len() && matches!(chars[end], '"' | '\'' | ')' | ']' | '»' | '”') {
+            while end < chars.len() && matches!(chars[end], '.' | '!' | '?') {
+                end += 1;
+            }
+            while end < chars.len() && matches!(chars[end], '"' | '\'' | ')' | ']' | '»' | '”' | '’') {
                 end += 1;
             }
             let followed_by_ws = end < chars.len() && chars[end].is_whitespace();
             let at_end = end == chars.len();
 
             if at_end || (followed_by_ws && !is_non_breaking_abbrev(&chars[start..=i], &lang)) {
-                // Don't split decimals like 3.14 or URLs like example.com
-                let prev_digit = i > 0 && chars[i - 1].is_ascii_digit();
-                let next_digit = i + 1 < chars.len() && chars[i + 1].is_ascii_digit();
-                if ch == '.' && prev_digit && next_digit {
-                    i += 1;
-                    continue;
-                }
                 let seg: String = chars[start..end].iter().collect();
                 if !seg.trim().is_empty() {
                     sentences.push(seg.trim().to_string());
@@ -78,24 +87,54 @@ fn is_non_breaking_abbrev(slice_up_to_dot: &[char], lang: &str) -> bool {
         .split_whitespace()
         .last()
         .unwrap_or("")
-        .trim_start_matches(['(', '[', '"', '\'']);
+        .trim_start_matches(['(', '[', '"', '\'', '«', '“']);
     let lower = last_token.to_lowercase();
 
-    // German / common European abbreviations & ordinal dates ("1. Januar")
-    if lang == "de" {
-        let de_abbrevs = [
-            "z.", "b.", "bzw.", "abs.", "nr.", "dr.", "prof.", "art.", "ca.", "usw.", "inkl.",
-            "zzgl.", "gem.", "lit.", "vgl.",
-        ];
-        if de_abbrevs.contains(&lower.as_str()) {
-            return true;
-        }
-        // German ordinal number like "1." or "15."
-        if let Some(num) = lower.strip_suffix('.') {
-            if !num.is_empty() && num.len() <= 2 && num.chars().all(|c| c.is_ascii_digit()) {
+    match lang {
+        "de" => {
+            let de_abbrevs = [
+                "z.", "b.", "bzw.", "abs.", "nr.", "dr.", "prof.", "art.", "ca.", "usw.", "inkl.",
+                "zzgl.", "gem.", "lit.", "vgl.",
+            ];
+            if de_abbrevs.contains(&lower.as_str()) {
                 return true;
             }
+            if let Some(num) = lower.strip_suffix('.') {
+                if !num.is_empty() && num.len() <= 2 && num.chars().all(|c| c.is_ascii_digit()) {
+                    return true;
+                }
+            }
         }
+        "fr" if ["m.", "mme.", "mlle.", "dr.", "prof.", "art.", "env.", "ex.", "p.", "cf."]
+            .contains(&lower.as_str()) =>
+        {
+            return true;
+        }
+        "es" | "it"
+            if [
+                "sr.", "sra.", "srta.", "dr.", "dra.", "prof.", "art.", "pág.", "pag.", "ej.",
+                "es.", "dott.", "sig.",
+            ]
+            .contains(&lower.as_str()) =>
+        {
+            return true;
+        }
+        "pl" if [
+            "np.", "tj.", "tzn.", "m.in.", "dr.", "prof.", "art.", "ust.", "poz.", "nr.", "ul.",
+        ]
+        .contains(&lower.as_str()) =>
+        {
+            return true;
+        }
+        "ru" | "uk"
+            if [
+                "г.", "ул.", "д.", "стр.", "рис.", "табл.", "т.д.", "т.п.", "т.е.", "см.", "др.",
+            ]
+            .contains(&lower.as_str()) =>
+        {
+            return true;
+        }
+        _ => {}
     }
 
     let common = ["dr.", "mr.", "mrs.", "ms.", "prof.", "e.g.", "i.e.", "vs.", "v.", "no.", "fig.", "st."];

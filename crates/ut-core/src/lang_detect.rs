@@ -69,7 +69,10 @@ pub fn detect_language(text: &str) -> DetectedLanguage {
     }
 
     // 1. Non-Latin script dominance checks
-    if hiragana_katakana >= 2 || (hiragana_katakana > 0 && hiragana_katakana + han > latin) {
+    if hiragana_katakana > 0
+        && (hiragana_katakana + han) >= latin
+        && (hiragana_katakana >= 2 || hiragana_katakana * 10 >= han)
+    {
         let ratio = (hiragana_katakana + han) as f64 / total_alpha as f64;
         return DetectedLanguage {
             lang: "ja".into(),

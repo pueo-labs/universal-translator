@@ -58,6 +58,11 @@ public struct UniversalTranslatorClient: Sendable {
         }
     }
 
+    /// Inspect local device capabilities (OS, CPU, RAM, local runtimes, CAS packs, formats) with zero egress.
+    public func doctorJSON(verifyModels: Bool = false) throws -> String {
+        try consumeOwnedCString(ut_doctor_json(verifyModels ? 1 : 0))
+    }
+
     /// Detect dominant language of UTF-8 text locally (zero network or model calls).
     public func detectLanguageJSON(text: String) throws -> String {
         try withValidatedCString(text) { cText in

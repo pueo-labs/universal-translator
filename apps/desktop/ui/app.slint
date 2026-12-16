@@ -21,6 +21,7 @@ export struct ReviewSegmentRow {
     badge: string,
     source_wire: string,
     target_wire: string,
+    base_target_wire: string,
 }
 
 export struct ModelPackRow {
@@ -45,10 +46,12 @@ export component MainWindow inherits Window {
     in-out property <string> revise-from-rev: "";
     in-out property <string> source-lang: "auto";
     in-out property <string> target-lang: "de";
+    in-out property <string> formality: "default";
+    in-out property <string> preset-name: "";
     in-out property <string> backend-spec: "fake";
     in-out property <bool> mirror-vml-fallback: false;
     in-out property <string> status-line: "Offline · Local-only (zero network egress)";
-    in-out property <string> inspect-summary: "Choose a DOCX, PPTX, XLSX, Markdown, HTML, Fluent, subtitle, or audio file to inspect locally.";
+    in-out property <string> inspect-summary: "Choose a DOCX, PPTX, XLSX, Markdown, HTML, Fluent, ICU MF2, ARB, subtitle, audio, or PDF file to inspect locally.";
     in-out property <string> last-output-path: "";
     in-out property <bool> is-busy: false;
 
@@ -65,10 +68,13 @@ export component MainWindow inherits Window {
     in-out property <string> selected-seg-source: "";
     in-out property <string> selected-seg-target: "";
     in-out property <string> selected-seg-badge: "";
+    in-out property <string> selected-seg-base: "";
+    in-out property <string> retry-feedback: "";
 
     // Audio Transcript tab state
     in-out property <string> audio-file: "";
     in-out property <string> audio-asr-spec: "fake";
+    in-out property <string> audio-subtitle-mode: "preserve-cues";
     in-out property <bool> audio-allow-ffmpeg: false;
     in-out property <bool> audio-bilingual: false;
     in-out property <string> audio-transcript-text: "";
@@ -77,12 +83,14 @@ export component MainWindow inherits Window {
     // Models & Privacy tab state
     in-out property <string> import-pack-id: "local-gguf";
     in-out property <string> models-status: "Zero HTTP/TLS crates in core · network=denied · Explicit local SHA-256 CAS import only.";
+    in-out property <string> doctor-output: "Click 'Run Device Doctor' to inspect local CPU/RAM, SQLite WAL path, local runtimes, and installed SHA-256 CAS model packs.";
     in-out property <[ModelPackRow]> model-packs: [];
 
     // Quick Text tab state
     in-out property <string> quick-source: "Review the important budget ($1,250.50) locally.";
     in-out property <string> quick-target: "";
     in-out property <string> quick-status: "";
+    in-out property <string> quick-warnings-summary: "";
 
     // First Contact tab state
     in-out property <string> fc-signal: "KA LU";
@@ -93,14 +101,20 @@ export component MainWindow inherits Window {
     // Callbacks: Files & Quick Text
     callback choose-file();
     callback choose-glossary();
+    callback load-preset-clicked();
+    callback save-preset-clicked();
     callback inspect-clicked();
     callback translate-file-clicked();
     callback cancel-clicked();
     callback open-output-folder();
+    callback jump-to-warning-locator(string);
     callback translate-text-clicked();
+    callback swap-quick-langs();
+    callback export-quick-text();
 
     // Callbacks: Jobs
     callback refresh-jobs();
+    callback purge-project-clicked();
     callback resume-job-clicked(string);
     callback retry-save-clicked(string);
     callback open-job-review(string);
@@ -110,7 +124,9 @@ export component MainWindow inherits Window {
     callback load-review-revision(string);
     callback apply-review-filter();
     callback load-stress-5000();
-    callback select-review-segment(string, string, string, string);
+    callback select-review-segment(string, string, string, string, string);
+    callback step-review-segment(int);
+    callback preview-glossary-impact();
     callback detect-quick-lang();
     callback approve-segment-clicked();
     callback retry-segment-clicked();
@@ -122,12 +138,16 @@ export component MainWindow inherits Window {
     // Callbacks: Audio Transcript
     callback choose-audio-file();
     callback transcribe-audio-clicked();
+    callback save-transcript-clicked();
+    callback load-transcript-clicked();
     callback translate-audio-subtitles-clicked();
 
     // Callbacks: Models & Privacy
     callback refresh-models();
+    callback run-doctor-clicked();
     callback import-local-model-clicked();
     callback verify-models-clicked();
+    callback use-model-pack(string);
     callback remove-model-pack(string);
 
     // Callbacks: First Contact
@@ -138,6 +158,39 @@ export component MainWindow inherits Window {
     callback fc-export-cldf();
     callback fc-export-elan();
     callback run-first-contact-proof();
+
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape && root.is-busy) {
+                root.cancel-clicked();
+                return accept;
+            }
+            if (event.modifiers.control && event.text == Key.Return) {
+                if (root.active-tab == 0 && !root.is-busy && root.selected-file != "") {
+                    root.translate-file-clicked();
+                    return accept;
+                }
+                if (root.active-tab == 1 && !root.is-busy && root.selected-seg-id != "") {
+                    root.approve-segment-clicked();
+                    return accept;
+                }
+                if (root.active-tab == 3 && !root.is-busy) {
+                    root.translate-text-clicked();
+                    return accept;
+                }
+            }
+            if (event.modifiers.alt) {
+                if (event.text == "1") { root.active-tab = 0; return accept; }
+                if (event.text == "2") { root.active-tab = 1; return accept; }
+                if (event.text == "3") { root.active-tab = 2; return accept; }
+                if (event.text == "4") { root.active-tab = 3; return accept; }
+                if (event.text == "5") { root.active-tab = 4; return accept; }
+                if (event.text == "6") { root.active-tab = 5; return accept; }
+                if (event.text == "7") { root.active-tab = 6; return accept; }
+                if (event.text == "8") { root.active-tab = 7; return accept; }
+            }
+            return reject;
+        }
 
     VerticalBox {
         padding: 12px;
@@ -206,13 +259,21 @@ export component MainWindow inherits Window {
                         }
                         LineEdit {
                             text <=> root.selected-file;
-                            placeholder-text: "Path to .docx, .pptx, .xlsx, .md, .html, .ftl, .srt, .vtt, .po, .wav…";
+                            placeholder-text: "Path to .docx, .pptx, .xlsx, .md, .html, .ftl, .mf2, .arb, .srt, .vtt, .po, .txt, .wav, .pdf…";
                             horizontal-stretch: 1;
                         }
                         Button {
                             text: "Inspect";
                             enabled: !root.is-busy && root.selected-file != "";
                             clicked => { root.inspect-clicked(); }
+                        }
+                        Button {
+                            text: "Load Preset…";
+                            clicked => { root.load-preset-clicked(); }
+                        }
+                        Button {
+                            text: "Save Preset…";
+                            clicked => { root.save-preset-clicked(); }
                         }
                     }
 
@@ -222,26 +283,32 @@ export component MainWindow inherits Window {
                         ComboBox {
                             model: ["auto", "en", "de", "fr", "es", "ja", "zh", "ko", "ar", "pl", "pt", "ru", "uk", "hi", "th"];
                             current-value <=> root.source-lang;
-                            width: 78px;
+                            width: 74px;
                         }
                         Text { text: "To:"; vertical-alignment: center; }
                         ComboBox {
                             model: ["de", "fr", "es", "ja", "zh", "ko", "ar", "pl", "pt", "en"];
                             current-value <=> root.target-lang;
-                            width: 80px;
+                            width: 74px;
+                        }
+                        Text { text: "Formality:"; vertical-alignment: center; }
+                        ComboBox {
+                            model: ["default", "formal", "informal", "polite"];
+                            current-value <=> root.formality;
+                            width: 92px;
                         }
                         Text { text: "Project:"; vertical-alignment: center; }
-                        LineEdit { text <=> root.project-id; width: 96px; }
-                        Text { text: "Revise From:"; vertical-alignment: center; }
+                        LineEdit { text <=> root.project-id; width: 84px; }
+                        Text { text: "Revise:"; vertical-alignment: center; }
                         LineEdit {
                             text <=> root.revise-from-rev;
                             placeholder-text: "optional rev:<v1_job>";
-                            width: 175px;
+                            width: 145px;
                         }
                         Text { text: "Backend:"; vertical-alignment: center; }
                         LineEdit {
                             text <=> root.backend-spec;
-                            placeholder-text: "fake | fake:glossary | pack:<id> | ollama:<model> | llama-server-gguf:<gguf>";
+                            placeholder-text: "fake | pack:<id> | ollama:<model> | llama-server-gguf:<gguf>";
                             horizontal-stretch: 1;
                         }
                         Button {
@@ -273,9 +340,10 @@ export component MainWindow inherits Window {
                             checked <=> root.mirror-vml-fallback;
                         }
                         Text {
-                            text: root.glossary-file == "" ? "Glossary: none" : "Glossary: " + root.glossary-file;
+                            text: (root.preset-name == "" ? "" : "Preset: " + root.preset-name + " · ") + (root.glossary-file == "" ? "Glossary: none" : "Glossary: " + root.glossary-file);
                             vertical-alignment: center;
                             horizontal-stretch: 1;
+                            overflow: elide;
                         }
                     }
 
@@ -309,9 +377,10 @@ export component MainWindow inherits Window {
                             padding-top: 2px;
                             padding-bottom: 2px;
                             spacing: 8px;
-                            Text { text: "Severity / Code"; font-size: 12px; font-weight: 700; width: 220px; vertical-alignment: center; }
-                            Text { text: "Locator"; font-size: 12px; font-weight: 700; width: 220px; vertical-alignment: center; }
+                            Text { text: "Severity / Code"; font-size: 12px; font-weight: 700; width: 215px; vertical-alignment: center; }
+                            Text { text: "Locator"; font-size: 12px; font-weight: 700; width: 210px; vertical-alignment: center; }
                             Text { text: "Details"; font-size: 12px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                            Text { text: "Review"; font-size: 12px; font-weight: 700; width: 72px; vertical-alignment: center; }
                         }
                     }
 
@@ -322,9 +391,18 @@ export component MainWindow inherits Window {
                             HorizontalBox {
                                 spacing: 8px;
                                 padding: 4px;
-                                Text { text: "[" + w.severity + "] " + w.code; font-weight: 600; width: 220px; vertical-alignment: center; }
-                                Text { text: w.locator; width: 220px; vertical-alignment: center; }
+                                Text { text: "[" + w.severity + "] " + w.code; font-weight: 600; width: 215px; vertical-alignment: center; }
+                                Text { text: w.locator; width: 210px; vertical-alignment: center; }
                                 Text { text: w.message; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                                if w.locator != "" && root.review-doc-rev-id != "": Button {
+                                    text: "Jump →";
+                                    width: 72px;
+                                    height: 26px;
+                                    clicked => { root.jump-to-warning-locator(w.locator); }
+                                }
+                                if w.locator == "" || root.review-doc-rev-id == "": Rectangle {
+                                    width: 72px;
+                                }
                             }
                         }
                     }
@@ -355,6 +433,11 @@ export component MainWindow inherits Window {
                             clicked => { root.load-review-revision(root.review-doc-rev-id); }
                         }
                         Button {
+                            text: "Glossary Impact";
+                            enabled: root.review-doc-rev-id != "";
+                            clicked => { root.preview-glossary-impact(); }
+                        }
+                        Button {
                             text: "Export XLIFF 2.2…";
                             enabled: root.review-doc-rev-id != "";
                             clicked => { root.export-xliff-clicked(); }
@@ -376,9 +459,9 @@ export component MainWindow inherits Window {
                             horizontal-stretch: 1;
                         }
                         ComboBox {
-                            model: ["All", "[APPROVED TM]", "[LOCKED · ICE]", "[FRESH MT]", "[POLISH DIFF]"];
+                            model: ["All", "[APPROVED TM]", "[LOCKED · ICE]", "[HUMAN EDITED]", "[FRESH MT]", "[POLISH DIFF]", "[FUZZY REPAIR]", "[IMPORTED TM]", "[UNTRANSLATED]"];
                             current-value <=> root.review-filter-badge;
-                            width: 145px;
+                            width: 152px;
                         }
                         Button {
                             text: "Apply";
@@ -435,7 +518,7 @@ export component MainWindow inherits Window {
                                     width: 64px;
                                     height: 30px;
                                     clicked => {
-                                        root.select-review-segment(r.seg_id, r.source_wire, r.target_wire, r.badge);
+                                        root.select-review-segment(r.seg_id, r.source_wire, r.target_wire, r.badge, r.base_target_wire);
                                     }
                                 }
                                 Text { text: r.badge; font-weight: 700; width: 130px; vertical-alignment: center; horizontal-alignment: left; }
@@ -466,36 +549,75 @@ export component MainWindow inherits Window {
                             vertical-stretch: 0;
                             padding: 0px;
                             spacing: 8px;
+                            Button {
+                                text: "← Prev";
+                                height: 30px;
+                                enabled: root.review-rows.length > 0;
+                                clicked => { root.step-review-segment(-1); }
+                            }
+                            Button {
+                                text: "Next →";
+                                height: 30px;
+                                enabled: root.review-rows.length > 0;
+                                clicked => { root.step-review-segment(1); }
+                            }
                             Text {
                                 text: root.selected-seg-id == "" ? "Select a segment above to approve, edit, retry, or polish." : "Segment: " + root.selected-seg-id + "  " + root.selected-seg-badge;
                                 font-weight: 600;
                                 horizontal-stretch: 1;
                                 vertical-alignment: center;
+                                overflow: elide;
                             }
                             Button {
                                 text: "Approve -> Project TM";
                                 primary: true;
-                                height: 32px;
+                                height: 30px;
                                 enabled: !root.is-busy && root.selected-seg-id != "";
                                 clicked => { root.approve-segment-clicked(); }
                             }
                             Button {
                                 text: "Retry 1 Segment";
-                                height: 32px;
+                                height: 30px;
                                 enabled: !root.is-busy && root.selected-seg-id != "";
                                 clicked => { root.retry-segment-clicked(); }
                             }
                             Button {
                                 text: "Invariant Polish";
-                                height: 32px;
+                                height: 30px;
                                 enabled: !root.is-busy && root.selected-seg-id != "";
                                 clicked => { root.polish-segment-clicked(); }
                             }
                             Button {
                                 text: "Reject Polish";
-                                height: 32px;
+                                height: 30px;
                                 enabled: !root.is-busy && root.selected-seg-id != "";
                                 clicked => { root.reject-polish-clicked(); }
+                            }
+                        }
+                        if root.selected-seg-base != "": Rectangle {
+                            border-radius: 4px;
+                            background: #b0600018;
+                            border-width: 1px;
+                            border-color: #b0600044;
+                            HorizontalBox {
+                                padding: 6px;
+                                Text {
+                                    text: "Prior Base Revision (preserved for Reject Polish): " + root.selected-seg-base;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                        }
+                        HorizontalBox {
+                            vertical-stretch: 0;
+                            padding: 0px;
+                            spacing: 8px;
+                            Text { text: "Retry Feedback:"; font-size: 12px; vertical-alignment: center; }
+                            LineEdit {
+                                text <=> root.retry-feedback;
+                                placeholder-text: "Optional guidance for Retry 1 Segment (e.g., use formal register, shorten for slide fit)…";
+                                horizontal-stretch: 1;
                             }
                         }
                         HorizontalBox {
@@ -505,12 +627,12 @@ export component MainWindow inherits Window {
                             TextEdit {
                                 text: root.selected-seg-source;
                                 read-only: true;
-                                height: 82px;
+                                height: 74px;
                                 horizontal-stretch: 1;
                             }
                             TextEdit {
                                 text <=> root.selected-seg-target;
-                                height: 82px;
+                                height: 74px;
                                 horizontal-stretch: 1;
                             }
                         }
@@ -535,6 +657,12 @@ export component MainWindow inherits Window {
                             placeholder-text: "WAV, FLAC, MP3, M4A (pure-Rust) or OGG/MP4/MKV (with FFmpeg opt-in)";
                             horizontal-stretch: 1;
                         }
+                        Text { text: "Mode:"; vertical-alignment: center; }
+                        ComboBox {
+                            model: ["preserve-cues", "resegment-turns"];
+                            current-value <=> root.audio-subtitle-mode;
+                            width: 148px;
+                        }
                         CheckBox {
                             text: "Allow External FFmpeg";
                             checked <=> root.audio-allow-ffmpeg;
@@ -551,7 +679,7 @@ export component MainWindow inherits Window {
                         LineEdit {
                             text <=> root.audio-asr-spec;
                             placeholder-text: "fake | whisper-cli:<model.bin>";
-                            width: 210px;
+                            width: 185px;
                         }
                         Button {
                             text: "Transcribe Locally";
@@ -560,16 +688,24 @@ export component MainWindow inherits Window {
                             clicked => { root.transcribe-audio-clicked(); }
                         }
                         Button {
+                            text: "Load Transcript…";
+                            clicked => { root.load-transcript-clicked(); }
+                        }
+                        Button {
+                            text: "Save Transcript…";
+                            enabled: root.audio-transcript-text != "";
+                            clicked => { root.save-transcript-clicked(); }
+                        }
+                        Button {
                             text: "Translate & Export VTT/SRT…";
                             enabled: !root.is-busy && root.audio-transcript-text != "";
                             clicked => { root.translate-audio-subtitles-clicked(); }
                         }
-                        Text {
-                            text: root.audio-status;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                            overflow: elide;
-                        }
+                    }
+
+                    Text {
+                        text: root.audio-status;
+                        wrap: word-wrap;
                     }
 
                     Text {
@@ -592,6 +728,49 @@ export component MainWindow inherits Window {
 
                     HorizontalBox {
                         spacing: 8px;
+                        Text { text: "From:"; vertical-alignment: center; }
+                        ComboBox {
+                            model: ["auto", "en", "de", "fr", "es", "ja", "zh", "ko", "ar", "pl", "pt", "ru", "uk", "hi", "th"];
+                            current-value <=> root.source-lang;
+                            width: 78px;
+                        }
+                        Button {
+                            text: "⇄";
+                            width: 36px;
+                            clicked => { root.swap-quick-langs(); }
+                        }
+                        Text { text: "To:"; vertical-alignment: center; }
+                        ComboBox {
+                            model: ["de", "fr", "es", "ja", "zh", "ko", "ar", "pl", "pt", "en"];
+                            current-value <=> root.target-lang;
+                            width: 80px;
+                        }
+                        Text { text: "Formality:"; vertical-alignment: center; }
+                        ComboBox {
+                            model: ["default", "formal", "informal", "polite"];
+                            current-value <=> root.formality;
+                            width: 96px;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button {
+                            text: "Copy Translation";
+                            enabled: root.quick-target != "";
+                            clicked => {
+                                quick-target-edit.select-all();
+                                quick-target-edit.copy();
+                                quick-target-edit.clear-selection();
+                                root.quick-status = "Copied translation to local clipboard.";
+                            }
+                        }
+                        Button {
+                            text: "Export Text…";
+                            enabled: root.quick-target != "";
+                            clicked => { root.export-quick-text(); }
+                        }
+                    }
+
+                    HorizontalBox {
+                        spacing: 8px;
                         vertical-stretch: 1;
                         VerticalBox {
                             horizontal-stretch: 1;
@@ -604,7 +783,7 @@ export component MainWindow inherits Window {
                         VerticalBox {
                             horizontal-stretch: 1;
                             Text { text: "Translation (" + root.target-lang + "):"; font-weight: 600; }
-                            TextEdit {
+                            quick-target-edit := TextEdit {
                                 text <=> root.quick-target;
                                 vertical-stretch: 1;
                             }
@@ -628,7 +807,14 @@ export component MainWindow inherits Window {
                             text: root.quick-status;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
+                            overflow: elide;
                         }
+                    }
+
+                    if root.quick-warnings-summary != "": Text {
+                        text: root.quick-warnings-summary;
+                        font-size: 12px;
+                        wrap: word-wrap;
                     }
                 }
             }
@@ -639,13 +825,21 @@ export component MainWindow inherits Window {
                     spacing: 8px;
                     padding: 8px;
                     HorizontalBox {
+                        spacing: 8px;
                         Button {
                             text: "Refresh Shared SQLite Queue";
                             clicked => { root.refresh-jobs(); }
                         }
+                        Button {
+                            text: "Purge Project (" + root.project-id + ")";
+                            enabled: !root.is-busy && root.project-id != "";
+                            clicked => { root.purge-project-clicked(); }
+                        }
                         Text {
                             text: "Shared SQLite WAL database with `translator` CLI (resume interrupted jobs or retry locked saves)";
                             vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
                         }
                     }
                     Rectangle {
@@ -727,6 +921,11 @@ export component MainWindow inherits Window {
                             text: "Refresh";
                             clicked => { root.refresh-models(); }
                         }
+                        Button {
+                            text: "Run Device Doctor";
+                            enabled: !root.is-busy;
+                            clicked => { root.run-doctor-clicked(); }
+                        }
                     }
 
                     Text {
@@ -739,16 +938,30 @@ export component MainWindow inherits Window {
                         for m in root.model-packs: HorizontalBox {
                             spacing: 8px;
                             padding: 4px;
-                            Text { text: m.pack_id; font-weight: 700; width: 180px; vertical-alignment: center; }
-                            Text { text: "v" + m.version; width: 70px; vertical-alignment: center; }
-                            Text { text: m.backend; width: 110px; vertical-alignment: center; }
-                            Text { text: m.license; width: 120px; vertical-alignment: center; }
+                            Text { text: m.pack_id; font-weight: 700; width: 170px; vertical-alignment: center; }
+                            Text { text: "v" + m.version; width: 64px; vertical-alignment: center; }
+                            Text { text: m.backend; width: 105px; vertical-alignment: center; }
+                            Text { text: m.license; width: 110px; vertical-alignment: center; }
                             Text { text: "sha256:" + m.sha_short; horizontal-stretch: 1; vertical-alignment: center; }
+                            Button {
+                                text: "Use Pack";
+                                clicked => { root.use-model-pack(m.pack_id); }
+                            }
                             Button {
                                 text: "Remove";
                                 clicked => { root.remove-model-pack(m.pack_id); }
                             }
                         }
+                    }
+
+                    Text {
+                        text: "Offline Device Doctor (CPU/RAM, Local Runtimes, Loopback Ollama & CAS Fit):";
+                        font-weight: 600;
+                    }
+                    TextEdit {
+                        text: root.doctor-output;
+                        read-only: true;
+                        height: 150px;
                     }
                 }
             }
@@ -821,11 +1034,17 @@ export component MainWindow inherits Window {
                         text: "Shares the exact Rust core, SQLite WAL job store, SHA-256 CAS model registry, and out-of-process sandboxed inference worker with the `translator` CLI.";
                         wrap: word-wrap;
                     }
+                    Text {
+                        text: "Keyboard Shortcuts: Ctrl+Enter (Translate / Approve) · Esc (Cancel active worker) · Alt+1..8 (Switch tabs)";
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
                     AboutSlint {
                         preferred-height: 96px;
                     }
                 }
             }
         }
+    }
     }
 }

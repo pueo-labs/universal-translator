@@ -178,9 +178,15 @@ fn is_already_exists(err: &std::io::Error) -> bool {
     err.kind() == std::io::ErrorKind::AlreadyExists || err.raw_os_error() == Some(183)
 }
 
+#[cfg(windows)]
 fn is_windows_lock_error(err: &std::io::Error) -> bool {
     matches!(err.raw_os_error(), Some(5 | 32 | 33))
         || err.kind() == std::io::ErrorKind::PermissionDenied
+}
+
+#[cfg(not(windows))]
+fn is_windows_lock_error(_err: &std::io::Error) -> bool {
+    false
 }
 
 #[cfg(windows)]

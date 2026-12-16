@@ -35,6 +35,9 @@ UtCancelHandle* ut_cancel_token_new(void);
 void ut_cancel_token_cancel(const UtCancelHandle* handle);
 void ut_cancel_token_free(UtCancelHandle* handle);
 
+/** Inspect local device hardware, runtimes, codecs, and CAS packs with zero network egress. */
+char* ut_doctor_json(int32_t verify_models);
+
 /** Detect dominant language of UTF-8 text locally (zero network/model). */
 char* ut_detect_language_json(const char* text_utf8);
 

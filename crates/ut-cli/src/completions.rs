@@ -1,0 +1,130 @@
+use ut_core::{UtError, UtResult};
+
+/// Generate dependency-free native shell completion scripts for `translator`.
+pub fn generate_completion_script(shell: &str) -> UtResult<String> {
+    match shell.to_ascii_lowercase().as_str() {
+        "bash" => Ok(BASH_COMPLETION.to_string()),
+        "zsh" => Ok(ZSH_COMPLETION.to_string()),
+        "fish" => Ok(FISH_COMPLETION.to_string()),
+        "powershell" | "pwsh" => Ok(PWSH_COMPLETION.to_string()),
+        other => Err(UtError::Usage(format!(
+            "Unsupported shell '{other}' (expected bash|zsh|fish|powershell)"
+        ))),
+    }
+}
+
+const BASH_COMPLETION: &str = r#"_translator_completions() {
+    local cur prev words cword
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+    local cmds="doctor inspect detect translate batch text transcribe jobs tm models glossary preset review eval mcp-serve first-contact fixtures completions version help"
+    if [[ ${COMP_CWORD} -eq 1 ]]; then
+        COMPREPLY=( $(compgen -W "${cmds}" -- "${cur}") )
+        return 0
+    fi
+    case "${COMP_WORDS[1]}" in
+        jobs) COMPREPLY=( $(compgen -W "list resume retry-save purge" -- "${cur}") ) ;;
+        tm) COMPREPLY=( $(compgen -W "import export stats" -- "${cur}") ) ;;
+        models) COMPREPLY=( $(compgen -W "list import verify remove" -- "${cur}") ) ;;
+        glossary) COMPREPLY=( $(compgen -W "convert import diff" -- "${cur}") ) ;;
+        preset) COMPREPLY=( $(compgen -W "init show validate" -- "${cur}") ) ;;
+        review) COMPREPLY=( $(compgen -W "revisions list approve retry polish reject-polish impact export-xliff import-xliff export-doc align" -- "${cur}") ) ;;
+        eval) COMPREPLY=( $(compgen -W "run" -- "${cur}") ) ;;
+        first-contact) COMPREPLY=( $(compgen -W "init propose observe interpret compose export benchmark contamination" -- "${cur}") ) ;;
+        completions) COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "${cur}") ) ;;
+        *)
+            if [[ "${cur}" == --* ]]; then
+                COMPREPLY=( $(compgen -W "--to --from --out --out-dir --backend --asr --glossary --preset --formality --collision --project --db --revise-from --subtitle-mode --bilingual --allow-ffmpeg --receipt --recursive --ext --allow-root --verify-models --mark-stale --json --help --version" -- "${cur}") )
+            else
+                COMPREPLY=( $(compgen -f -- "${cur}") )
+            fi
+            ;;
+    esac
+}
+complete -F _translator_completions translator
+"#;
+
+const ZSH_COMPLETION: &str = r#"#compdef translator
+_translator() {
+    local -a commands
+    commands=(
+        'doctor:Inspect local hardware, runtimes, codecs, and CAS model packs'
+        'inspect:Inspect document, localization, PDF, or audio file locally'
+        'detect:Detect dominant language of a file or text string'
+        'translate:Translate a local document, subtitle, or audio file non-destructively'
+        'batch:Batch-translate a directory of local files'
+        'text:Translate a text string or stdin locally'
+        'transcribe:Transcribe local audio to .ut-transcript.json, SRT, or WebVTT'
+        'jobs:List, resume, retry-save, or purge SQLite WAL jobs'
+        'tm:Import, export, or inspect project-scoped TMX 1.4b memory'
+        'models:List, import, verify, or remove SHA-256 CAS model packs'
+        'glossary:Convert, import, or diff CSV/TSV/TBX glossaries'
+        'preset:Init, show, or validate portable .ut-preset.json profiles'
+        'review:Review, approve, retry, polish, diff impact, or export reviewed documents'
+        'eval:Run 7-axis offline evaluation and bootstrap comparison'
+        'mcp-serve:Run path-confined, backend-pinned stdio MCP server'
+        'first-contact:Interactive BOED/EIG workbench and synthetic proof'
+        'fixtures:Generate synthetic Office, subtitle, glossary, and audio fixtures'
+        'completions:Generate bash, zsh, fish, or powershell completions'
+    )
+    _arguments -C '1: :->cmds' '*::arg:->args'
+    case "$state" in
+        cmds) _describe 'command' commands ;;
+        args) _files ;;
+    esac
+}
+_translator "$@"
+"#;
+
+const FISH_COMPLETION: &str = r#"complete -c translator -f
+for cmd in doctor inspect detect translate batch text transcribe jobs tm models glossary preset review eval mcp-serve first-contact fixtures completions version help
+    complete -c translator -n "__fish_use_subcommand" -a "$cmd"
+end
+complete -c translator -n "__fish_seen_subcommand_from jobs" -a "list resume retry-save purge"
+complete -c translator -n "__fish_seen_subcommand_from tm" -a "import export stats"
+complete -c translator -n "__fish_seen_subcommand_from models" -a "list import verify remove"
+complete -c translator -n "__fish_seen_subcommand_from glossary" -a "convert import diff"
+complete -c translator -n "__fish_seen_subcommand_from preset" -a "init show validate"
+complete -c translator -n "__fish_seen_subcommand_from review" -a "revisions list approve retry polish reject-polish impact export-xliff import-xliff export-doc align"
+complete -c translator -n "__fish_seen_subcommand_from completions" -a "bash zsh fish powershell"
+complete -c translator -l to -d "Target BCP-47 language"
+complete -c translator -l from -d "Source language or auto"
+complete -c translator -l backend -d "Local backend spec"
+complete -c translator -l formality -a "default formal informal polite"
+complete -c translator -l preset -r -d "Portable .ut-preset.json file"
+complete -c translator -l glossary -r -d "CSV/TSV/TBX glossary file"
+complete -c translator -l json -d "Machine-readable JSON output"
+"#;
+
+const PWSH_COMPLETION: &str = r#"Register-ArgumentCompleter -Native -CommandName translator -ScriptBlock {
+    param($wordToComplete, $commandAst, $cursorPosition)
+    $cmds = @('doctor','inspect','detect','translate','batch','text','transcribe','jobs','tm','models','glossary','preset','review','eval','mcp-serve','first-contact','fixtures','completions','version','help')
+    $tokens = $commandAst.CommandElements | ForEach-Object { $_.Extent.Text }
+    if ($tokens.Count -le 2) {
+        $cmds | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+            [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+        }
+        return
+    }
+    $flags = @('--to','--from','--out','--out-dir','--backend','--asr','--glossary','--preset','--formality','--collision','--project','--db','--revise-from','--subtitle-mode','--bilingual','--allow-ffmpeg','--receipt','--recursive','--ext','--allow-root','--verify-models','--mark-stale','--json','--help','--version')
+    $flags | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+        [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
+    }
+}
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_all_four_shell_completions_covering_subcommands() {
+        for sh in ["bash", "zsh", "fish", "powershell"] {
+            let script = generate_completion_script(sh).expect("gen");
+            for sub in ["doctor", "preset", "review", "mcp-serve", "first-contact", "completions"] {
+                assert!(script.contains(sub), "{sh} missing subcommand {sub}");
+            }
+        }
+        assert!(generate_completion_script("tcsh").is_err());
+    }
+}

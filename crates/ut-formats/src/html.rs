@@ -79,18 +79,29 @@ where
             let self_closing = trimmed.ends_with('/') || is_html_void_element(&tag_name);
 
             // HTML5 raw text elements (`<script>`, `<style>`): scan directly for `</script` / `</style`
-            // so `if (x < 10)` inside JS never swallows `</script>`!
+            // followed by HTML5 tag delimiter (`>`, `/`, whitespace) so JS string literals like `"</scripture>"` never close early!
             if matches!(tag_name.as_str(), "script" | "style") && !self_closing {
                 out.push_str(tag_str);
                 i += gt_rel + 1;
                 let close_needle = format!("</{tag_name}");
                 let lower_rest = src[i..].to_ascii_lowercase();
-                if let Some(close_rel) = lower_rest.find(&close_needle) {
-                    let close_start = i + close_rel;
-                    let close_end = src[close_start..]
-                        .find('>')
-                        .map(|p| close_start + p + 1)
-                        .unwrap_or(bytes.len());
+                let mut scan = 0usize;
+                let mut found_end = None;
+                while let Some(close_rel) = lower_rest[scan..].find(&close_needle) {
+                    let pos = scan + close_rel;
+                    let after = lower_rest.as_bytes().get(pos + close_needle.len()).copied();
+                    if matches!(after, Some(b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | 0x0C)) {
+                        let close_start = i + pos;
+                        let close_end = src[close_start..]
+                            .find('>')
+                            .map(|p| close_start + p + 1)
+                            .unwrap_or(bytes.len());
+                        found_end = Some(close_end);
+                        break;
+                    }
+                    scan = pos + close_needle.len();
+                }
+                if let Some(close_end) = found_end {
                     out.push_str(&src[i..close_end]);
                     i = close_end;
                 } else {
@@ -100,13 +111,11 @@ where
                 continue;
             }
 
-            let lower_tag = tag_str.to_ascii_lowercase();
             let is_non_translatable = matches!(
                 tag_name.as_str(),
                 "script" | "style" | "code" | "pre" | "kbd" | "samp" | "var" | "svg"
-            ) || lower_tag.contains("translate=\"no\"")
-                || lower_tag.contains("translate='no'")
-                || has_notranslate_class(&lower_tag);
+            ) || extract_html_attr_lower(tag_str, "translate").as_deref() == Some("no")
+                || has_notranslate_class(tag_str);
 
             if !self_closing {
                 if let Some((top, depth)) = skip_tag_stack.last_mut()
@@ -171,14 +180,9 @@ where
     Ok((out, translated_count))
 }
 
-fn has_notranslate_class(lower_tag: &str) -> bool {
-    if let Some(pos) = lower_tag.find("class=\"") {
-        let rest = &lower_tag[pos + 7..];
-        if let Some(end) = rest.find('"') {
-            return rest[..end].split_whitespace().any(|c| c == "notranslate");
-        }
-    }
-    false
+fn has_notranslate_class(tag: &str) -> bool {
+    extract_html_attr_lower(tag, "class")
+        .is_some_and(|val| val.split_whitespace().any(|c| c == "notranslate"))
 }
 
 fn find_html_tag_end(s: &str) -> Option<usize> {
@@ -249,36 +253,68 @@ fn is_translatable_meta_tag(tag: &str) -> bool {
     false
 }
 
+/// Strictly quote-aware HTML opening-tag attribute parser so attribute names inside other quoted values
+/// (e.g. `data-info="use title='bar'"`) or hyphenated names (`data-lang`) NEVER match!
 fn find_html_attr_value_span(tag: &str, attr: &str) -> Option<(usize, usize, char)> {
-    let lower = tag.to_ascii_lowercase();
-    let target = attr.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    let mut search_from = 0usize;
-
-    while let Some(rel) = lower[search_from..].find(&target) {
-        let pos = search_from + rel;
-        let boundary_ok = pos > 0 && bytes[pos - 1].is_ascii_whitespace();
-        let after_name = pos + target.len();
-        if boundary_ok && after_name < bytes.len() {
-            let mut eq_idx = after_name;
-            while eq_idx < bytes.len() && bytes[eq_idx].is_ascii_whitespace() {
-                eq_idx += 1;
+    let bytes = tag.as_bytes();
+    let mut i = 0usize;
+    if bytes.first() == Some(&b'<') {
+        i += 1;
+    }
+    // Skip tag name
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' && bytes[i] != b'/'
+    {
+        i += 1;
+    }
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] == b'>' || bytes[i] == b'/' {
+            break;
+        }
+        let name_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'>'
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        let name = &tag[name_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
             }
-            if eq_idx < bytes.len() && bytes[eq_idx] == b'=' {
-                let mut q_idx = eq_idx + 1;
-                while q_idx < bytes.len() && bytes[q_idx].is_ascii_whitespace() {
-                    q_idx += 1;
-                }
-                if q_idx < bytes.len() && matches!(bytes[q_idx], b'"' | b'\'') {
-                    let quote = bytes[q_idx] as char;
-                    let val_start = q_idx + 1;
-                    if let Some(end_rel) = tag[val_start..].find(quote) {
-                        return Some((val_start, val_start + end_rel, quote));
+            if i < bytes.len() && matches!(bytes[i], b'"' | b'\'') {
+                let quote = bytes[i] as char;
+                let val_start = i + 1;
+                if let Some(end_rel) = tag[val_start..].find(quote) {
+                    let val_end = val_start + end_rel;
+                    if name.eq_ignore_ascii_case(attr) {
+                        return Some((val_start, val_end, quote));
                     }
+                    i = val_end + 1;
+                    continue;
+                } else {
+                    break;
+                }
+            } else {
+                // Unquoted attribute value
+                let val_start = i;
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+                    i += 1;
+                }
+                if name.eq_ignore_ascii_case(attr) {
+                    return Some((val_start, i, '"'));
                 }
             }
         }
-        search_from = pos + 1;
     }
     None
 }
@@ -332,16 +368,12 @@ fn update_html_root_attrs(tag: &str, lang: &str, is_rtl: bool) -> String {
 }
 
 fn set_or_insert_attr(tag: &str, attr: &str, value: &str) -> String {
-    let needle = format!("{attr}=\"");
-    if let Some(pos) = tag.find(&needle) {
-        let val_start = pos + needle.len();
-        if let Some(end_rel) = tag[val_start..].find('"') {
-            let mut out = String::with_capacity(tag.len() + value.len());
-            out.push_str(&tag[..val_start]);
-            out.push_str(value);
-            out.push_str(&tag[val_start + end_rel..]);
-            return out;
-        }
+    if let Some((val_start, val_end, _)) = find_html_attr_value_span(tag, attr) {
+        let mut out = String::with_capacity(tag.len() + value.len());
+        out.push_str(&tag[..val_start]);
+        out.push_str(value);
+        out.push_str(&tag[val_end..]);
+        return out;
     }
     if let Some(end) = tag.rfind('>') {
         let mut out = String::with_capacity(tag.len() + attr.len() + value.len() + 4);

@@ -11,7 +11,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_FONTCONFIG_DLOPEN: "1"
 
 jobs:
   verify:
@@ -70,7 +69,7 @@ jobs:
           import pathlib, re, sys
           root = pathlib.Path('.').resolve()
           missing = []
-          for md in list(root.glob('*.md')) + list((root / 'docs').glob('*.md')) + list((root / 'bindings').glob('*.md')):
+          for md in list(root.glob('*.md')) + list((root / 'docs').glob('*.md')) + list((root / 'bindings').glob('*.md')) + list((root / 'skills').rglob('*.md')):
               text = md.read_text(encoding='utf-8')
               for target in re.findall(r'!?\[[^\]]*\]\(([^)]+)\)', text):
                   if target.startswith(('http://', 'https://', 'mailto:', '#')):
@@ -92,7 +91,7 @@ jobs:
         run: |
           set -euo pipefail
           MISSING=0
-          for pkg in xkbcommon fontconfig gtk+-3.0 wayland-client egl gl x11; do
+          for pkg in xkbcommon gtk+-3.0 wayland-client egl gl x11; do
             if ! pkg-config --exists "$pkg" 2>/dev/null; then
               MISSING=1
               break
@@ -135,11 +134,16 @@ jobs:
             fi
           }
           run_offline "$BIN" --version
+          run_offline "$BIN" doctor --json > "$WORKDIR/doctor.json"
           run_offline "$BIN" fixtures generate "$WORKDIR"
+          run_offline "$BIN" preset init "$WORKDIR/demo.ut-preset.json" --from en --to de --formality formal --glossary "$WORKDIR/glossary.csv" --json > /dev/null
+          run_offline "$BIN" preset validate "$WORKDIR/demo.ut-preset.json" --json > /dev/null
+          run_offline "$BIN" completions bash > /dev/null
           run_offline "$BIN" inspect "$WORKDIR/quarterly-plan.docx" --json > "$WORKDIR/inspect.json"
           run_offline "$BIN" translate "$WORKDIR/quarterly-plan.docx" --from auto --to de --backend fake --db "$WORKDIR/jobs.utdb" --receipt --json > "$WORKDIR/receipt.json"
           run_offline "$BIN" eval run --backend fake:glossary --compare fake --json > "$WORKDIR/eval.json"
           run_offline "$BIN" first-contact benchmark --seeds 20 --budget 10 --json > "$WORKDIR/fc.json"
+          grep -q '"network_egress": "denied"' "$WORKDIR/doctor.json"
           grep -q '"network_egress": "denied"' "$WORKDIR/receipt.json"
           echo "Offline zero-egress runtime proof passed!"
 

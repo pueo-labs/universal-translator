@@ -246,6 +246,50 @@ fn mcp_stdio_server_enforces_path_confinement_and_runs_local_tools() {
             .contains("PATH_CONFINEMENT_DENIED")
     );
 
+    // Mixed-separator UNC prefix bypass attempt (`\/` and `/\`) must be refused before canonicalize!
+    let bad_mixed_unc = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "ut_inspect_file",
+                "arguments": { "path": r"\/attacker.example\share\plan.docx" }
+            }
+        }),
+    );
+    assert_eq!(bad_mixed_unc["result"]["isError"], true);
+    assert!(
+        bad_mixed_unc["result"]["content"][0]["text"]
+            .as_str()
+            .expect("txt")
+            .contains("PATH_CONFINEMENT_DENIED")
+    );
+
+    // Omitting optional `out_path` must derive cleanly inside --allow-root on Windows (`\\?\`) too!
+    let tx_default_out = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": "ut_translate_file",
+                "arguments": {
+                    "path": "plan.docx",
+                    "to": "fr",
+                    "formality": "formal",
+                    "backend": "fake"
+                }
+            }
+        }),
+    );
+    assert_eq!(tx_default_out["result"]["isError"], false, "default out_path failed: {tx_default_out}");
+    assert!(jail.join("plan.fr.docx").exists());
+
     drop(stdin);
     let status = child.wait().expect("wait mcp");
     assert!(status.success());

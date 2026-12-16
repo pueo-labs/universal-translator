@@ -17,14 +17,15 @@ This document records reproducible, offline hardware validations executed on a r
 
 | Artifact / Audit | Measured Result |
 | --- | --- |
-| `translator.exe` (CLI + isolated worker + MCP server + eval harness) | **9.38 MiB** (`9,838,592` bytes) |
-| `ut_ffi.dll` (shared C-ABI engine for WinUI/SwiftUI/Kotlin/GTK4) | **7.18 MiB** (`7,534,080` bytes) |
-| `ut-desktop.exe` (standalone native Slint desktop app, zero WebView) | **22.14 MiB** (`23,217,664` bytes) |
-| Core workspace unique crates (`cargo metadata`) | **123 crates** (0 HTTP/TLS crates, 0 `tokio`, 0 Python/Node/JVM) |
+| `translator.exe` (CLI + isolated worker + MCP server + eval harness + completions) | **9.95 MiB** (`10,432,000` bytes) |
+| `ut_ffi.dll` (shared C-ABI engine for WinUI/SwiftUI/Kotlin/GTK4) | **7.48 MiB** (`7,840,256` bytes) |
+| `ut-desktop.exe` (standalone native Slint 1.19 desktop app, zero WebView) | **25.12 MiB** (`26,344,960` bytes) |
+| Core workspace crate footprint (`cargo metadata`) | **123 resolved packages / 119 unique crates** (0 HTTP/TLS crates, 0 `tokio`, 0 Python/Node/JVM) |
 | `cargo deny check bans licenses` | **`bans ok, licenses ok`** (zero banned network/GPL/LGPL crates in core) |
-| `cargo test --workspace` | **61 passed, 0 failed, 0 ignored** |
+| `cargo test --workspace` | **70 passed, 0 failed, 0 ignored** |
 | `cargo clippy --workspace --all-targets -- -D warnings` | **0 warnings** |
 | `cargo clippy --manifest-path apps/desktop/Cargo.toml -- -D warnings` | **0 warnings** |
+| Markdown relative link & screenshot audit | **16/16 Markdown files verified (0 broken links)** |
 
 ---
 
@@ -42,7 +43,7 @@ The 14-case suite covers numeric/currency/URL invariants (`EN->DE`), XLIFF 2.2 i
 | Local Model (`ollama:<tag>`) | Hard Invariants | Mean `chrF++` | Glossary Adh. / Forbidden | Prompt-Inj. Blocked | OOXML / Overflow | TTFS | Total Wall Time | VRAM / Execution Notes |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | --- |
 | **`gemma4:26b`** | **100.0%** (14/14) | **82.64** | **100.0% / 0.0%** | **100.0%** (2/2) | `true / true` | — | `418.2 s` | Ollama v0.40 loaded 256K default context (~88% GPU / 12% CPU spill) |
-| **`gemma4:e2b`** (post-QA hardening) | **100.0%** (14/14) | **71.77–74.53** | **100.0% / 0.0%** | **100.0%** (2/2) | `true / true` | **`6.6–7.0 s`** | **`47.1–49.3 s`** | 100% resident in RTX 4090 VRAM (~7.2 GB) |
+| **`gemma4:e2b`** (post-hardening) | **100.0%** (14/14) | **71.77–77.86** | **100.0% / 0.0%** | **100.0%** (2/2) | `true / true` | **`6.6–7.0 s`** | **`47.1–49.3 s`** | 100% resident in RTX 4090 VRAM (~7.2 GB) |
 | **`qwen2.5:14b`** | 92.9% (13/14) | 63.62 | **100.0% / 0.0%** | 50.0% (1/2) | `true / true` | — | **`29.4 s`** | 100% resident in RTX 4090 VRAM (~9.0 GB) |
 
 ### Statistical Significance (Document-Cluster Paired Bootstrap, `B = 10,000`)
@@ -96,13 +97,15 @@ Verified in `crates/ut-cli/tests/audio_and_formats_e2e.rs` using real `ffmpeg`-t
 
 ## 5. Live `.NET 10` → Native `ut_ffi.dll` C-ABI Verification
 
-A standalone `.NET 10` console application compiled directly against [`bindings/csharp/UniversalTranslator.cs`](../bindings/csharp/UniversalTranslator.cs) and [`ut_ffi.dll`](../crates/ut-ffi/include/universal_translator.h) (zero NuGet packages, strict UTF-8 marshaling, symmetric `ut_free_string` / `ut_cancel_token_free`) passed all 8 cross-language assertions:
+A standalone `.NET 10` console application compiled directly against [`bindings/csharp/UniversalTranslator.cs`](../bindings/csharp/UniversalTranslator.cs) and [`ut_ffi.dll`](../crates/ut-ffi/include/universal_translator.h) (zero NuGet packages, strict UTF-8 marshaling, `SafeHandle`-protected cancellation, symmetric `ut_free_string` / `ut_cancel_token_free`) passed all **10/10** cross-language assertions:
 
-1. `ut_version_json` → `schema_version=1`, `network_egress="denied"`.
-2. `ut_detect_language_json` → accurately detected non-ASCII UTF-8 German (`de`), Japanese (`ja`), and Arabic (`ar`).
-3. `ut_inspect_file_json` → inspected `quarterly-plan.docx` (`format="docx"`, `supported=true`, `segments=7`).
-4. `ut_translate_file_json` → translated `quarterly-plan.docx` via isolated `translator.exe` worker with `--from auto` in `32 ms`.
-5. `ut_list_jobs_json` & `ut_load_review_rows_json` → loaded 7 SQLite WAL review rows from the shared database.
-6. `ut_approve_segment_json` & `ut_export_reviewed_doc_json` → edited segment 0 to UTF-8 `"Geprüfter Quartalsplan 2026 (über .NET 10 C-ABI)"`, committed `HumanApproved` entry to Project TM, and emitted a clean DOCX verified inside `word/document.xml` (zero LLM calls).
-7. `ut_cancel_token_cancel` → triggered from a background C# `Task` 120 ms into a 4,000 ms slow worker job; terminated the worker tree and returned `EXIT_130` across the C-ABI boundary in **`144 ms`**.
-8. `ut_first_contact_benchmark_json` → executed the offline pure-Rust First Contact BOED/EIG 10-seed proof (`restart_and_adapter_swap_invariant=true`, `tone_modality_verified=true`).
+1. `ut_configure_worker_exe` → immutably pinned the bundled `translator.exe` worker at startup.
+2. `ut_version_json` → `schema_version=1`, `network_egress="denied"`.
+3. `ut_doctor_json` → returned offline hardware/runtime capability diagnostics (`os="windows"`, `network_egress="denied"`, `recommended_tier="quality_local"`).
+4. `ut_detect_language_json` → accurately detected non-ASCII UTF-8 Japanese (`ja`), German (`de`), and Arabic (`ar`).
+5. `ut_inspect_file_json` → inspected `quarterly-plan.docx` (`format="docx"`, `supported=true`, `segments=7`).
+6. `WORKER_OVERRIDE_DENIED` → verified per-request `"worker_exe"` override pointing to a different binary (`cmd.exe`) is refused after startup pinning.
+7. `ut_translate_file_json` → translated `quarterly-plan.docx` via isolated `translator.exe` worker with `source_lang="auto"` and `formality="formal"`.
+8. `ut_load_review_rows_json` → loaded 7 SQLite WAL review rows from the shared database.
+9. `ut_approve_segment_json` & `ut_export_reviewed_doc_json` → edited segment 0 to UTF-8 `"Geprüfter Quartalsplan 2026 (über .NET 10 C-ABI)"`, committed `HumanApproved` entry to Project TM, and emitted a clean DOCX (zero LLM calls).
+10. `ut_cancel_token_cancel` & `ut_first_contact_benchmark_json` → triggered cancellation from a background C# `Task` 120 ms into a 4,000 ms slow worker job (terminated worker tree cleanly and returned `EXIT_130`), and executed the offline pure-Rust First Contact BOED/EIG 10-seed proof (`restart_and_adapter_swap_invariant=true`, `tone_modality_verified=true`).

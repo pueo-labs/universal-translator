@@ -75,6 +75,11 @@ public static class UniversalTranslatorClient
         return ConsumeOwnedUtf8(UtNativeMethods.ut_configure_worker_exe(ToUtf8NullTerminated(workerExePath)));
     }
 
+    public static string DoctorJson(bool verifyModels = false)
+    {
+        return ConsumeOwnedUtf8(UtNativeMethods.ut_doctor_json(verifyModels ? 1 : 0));
+    }
+
     public static string DetectLanguageJson(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
@@ -222,6 +227,9 @@ internal static class UtNativeMethods
 
     [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr ut_configure_worker_exe(byte[] pathUtf8);
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr ut_doctor_json(int verifyModels);
 
     [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr ut_cancel_token_new();

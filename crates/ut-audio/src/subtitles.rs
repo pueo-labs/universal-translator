@@ -735,7 +735,10 @@ fn parse_ts(s: &str) -> Option<u64> {
         _ => frac,
     };
     let ms: u64 = padded.parse().ok()?;
-    Some(h * 3_600_000 + m * 60_000 + sec * 1_000 + ms)
+    h.checked_mul(3_600_000)?
+        .checked_add(m.checked_mul(60_000)?)?
+        .checked_add(sec.checked_mul(1_000)?)?
+        .checked_add(ms)
 }
 
 /// Subtitle Edit Rate (SubER-inspired joint text + break + timing error metric, 0.0 = exact match).

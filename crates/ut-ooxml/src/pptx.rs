@@ -454,10 +454,14 @@ fn plan_pptx_part<R: Read + Seek>(
     let mut alt_texts = Vec::new();
     let warnings = Vec::new();
 
-    // Shapes (`p:sp`)
+    // Shapes (`p:sp`), skipping `mc:Fallback` to prevent duplicate segments & seg.id collisions
     for sp in doc
         .descendants()
-        .filter(|n| n.is_element() && n.tag_name().name() == "sp")
+        .filter(|n| {
+            n.is_element()
+                && n.tag_name().name() == "sp"
+                && !n.ancestors().any(|a| a.is_element() && a.tag_name().name() == "Fallback")
+        })
     {
         // Never translate template placeholder prompt text on slideMasters/slideLayouts!
         let ph_type = sp
@@ -509,10 +513,14 @@ fn plan_pptx_part<R: Read + Seek>(
         }
     }
 
-    // Tables (`a:tbl`)
+    // Tables (`a:tbl`), skipping `mc:Fallback`
     for (tbl_idx, tbl) in doc
         .descendants()
-        .filter(|n| n.is_element() && n.tag_name().name() == "tbl")
+        .filter(|n| {
+            n.is_element()
+                && n.tag_name().name() == "tbl"
+                && !n.ancestors().any(|a| a.is_element() && a.tag_name().name() == "Fallback")
+        })
         .enumerate()
     {
         for (cell_idx, tc) in tbl
@@ -603,7 +611,7 @@ fn extract_shape_box_spec(sp: Node<'_, '_>, ph_type: Option<&str>) -> Option<Lay
         .find(|n| n.is_element() && n.tag_name().name() == "ext")?;
     let cx: f64 = ext.attribute("cx")?.parse().ok()?;
     let cy: f64 = ext.attribute("cy")?.parse().ok()?;
-    if cx <= 0.0 || cy <= 0.0 {
+    if !cx.is_finite() || !cy.is_finite() || cx <= 0.0 || cy <= 0.0 {
         return None;
     }
 
@@ -651,6 +659,7 @@ fn extract_shape_box_spec(sp: Node<'_, '_>, ph_type: Option<&str>) -> Option<Lay
         .find(|n| n.is_element() && n.tag_name().name() == "rPr" && n.attribute("sz").is_some())
         .and_then(|r| r.attribute("sz"))
         .and_then(|v| v.parse::<f64>().ok())
+        .filter(|sz| sz.is_finite() && *sz > 0.0)
         .map(|sz| sz / 100.0)
         .unwrap_or(match ph_type {
             Some("title" | "ctrTitle") => 32.0,
@@ -774,6 +783,10 @@ fn extract_pptx_paragraph(
             .find(|c| c.is_element() && c.tag_name().name() == "rPr")
             .map(|n| xml[n.range()].to_string())
             .unwrap_or_default();
+        // Never hoist hyperlink click properties into the paragraph's default base style!
+        if raw_rpr.contains("hlinkClick") {
+            continue;
+        }
         let norm = normalize_pptx_rpr(&raw_rpr);
         let entry = rpr_counts.entry(norm).or_insert_with(|| {
             let ord = seen_order;

@@ -34,6 +34,8 @@ pub struct EvalCase {
 pub struct EvalCaseResult {
     pub doc_id: String,
     pub category: String,
+    pub source_lang: String,
+    pub target_lang: String,
     pub source_wire: String,
     pub output_wire: String,
     pub hard_invariants_ok: bool,
@@ -514,6 +516,8 @@ pub fn run_eval_suite(
         results.push(EvalCaseResult {
             doc_id: case.doc_id.clone(),
             category: case.category.clone(),
+            source_lang: case.source_lang.clone(),
+            target_lang: case.target_lang.clone(),
             source_wire: case.source_wire.clone(),
             output_wire: out_wire,
             hard_invariants_ok: hard_ok,
@@ -553,14 +557,52 @@ pub fn run_eval_suite(
         Err(_) => (false, false),
     };
 
-    let ref_cues = vec![ut_audio::SubtitleCue {
-        index: 1,
-        start_ms: 0,
-        end_ms: 2500,
-        speaker: None,
-        lines: vec!["Willkommen bei Universal Translator.".into()],
-    }];
-    let hyp_cues = ref_cues.clone();
+    let ref_cues = vec![
+        ut_audio::SubtitleCue {
+            index: 1,
+            start_ms: 0,
+            end_ms: 2500,
+            speaker: None,
+            lines: vec!["Willkommen bei Universal Translator.".into()],
+        },
+        ut_audio::SubtitleCue {
+            index: 2,
+            start_ms: 2600,
+            end_ms: 5200,
+            speaker: None,
+            lines: vec!["Alle Dateien bleiben vollständig lokal.".into()],
+        },
+    ];
+    let sub_sources = [
+        ("sub:1", 0u64, 2500u64, "Welcome to Universal Translator."),
+        ("sub:2", 2600u64, 5200u64, "All files stay completely local."),
+    ];
+    let mut hyp_cues = Vec::with_capacity(sub_sources.len());
+    for (idx, (sid, st, en, text)) in sub_sources.iter().enumerate() {
+        let req = TranslationRequest {
+            job_id: JobId::new(),
+            segment_id: (*sid).into(),
+            source_lang: "en".into(),
+            target_lang: "de".into(),
+            source_wire: (*text).into(),
+            matched_terms: vec![],
+            style: StyleProfile::default_for("de"),
+            past_context: vec![],
+            fuzzy_examples: vec![],
+            retry_feedback: None,
+        };
+        let tx = sup
+            .translate(req, PromptConfig::default(), cancel)
+            .map(|(t, _, _)| t)
+            .unwrap_or_else(|_| (*text).into());
+        hyp_cues.push(ut_audio::SubtitleCue {
+            index: idx + 1,
+            start_ms: *st,
+            end_ms: *en,
+            speaker: None,
+            lines: vec![tx],
+        });
+    }
     let suber = ut_audio::compute_suber(&hyp_cues, &ref_cues);
 
     let _ = sup.flush_state();
@@ -632,8 +674,8 @@ pub fn compare_backends(
         cesa_inputs.push(CesaCandidateInput {
             doc_id: ra.doc_id.clone(),
             category: ra.category.clone(),
-            source_lang: "en".into(),
-            target_lang: "de".into(),
+            source_lang: ra.source_lang.clone(),
+            target_lang: ra.target_lang.clone(),
             source_text: ra.source_wire.clone(),
             candidate_a_text: ra.output_wire.clone(),
             candidate_b_text: rb.output_wire.clone(),

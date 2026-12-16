@@ -26,13 +26,13 @@ Recent 2024–2025 hybrid work — **[BED-LLM](https://arxiv.org/abs/2508.21184)
 
 Benchmarks testing LLMs on unseen low-resource grammars — **[MTOB (Kalamang, ICLR 2024)](https://arxiv.org/abs/2309.16575)**, **[LingOly (NeurIPS 2024)](https://arxiv.org/abs/2406.06196)**, and **[LingOly-TOO (2025)](https://arxiv.org/abs/2503.02972)** — show frontier LLMs still trail a single human learner on the same grammar book (44.7–45.8 vs. 51.6–57.0 chrF on MTOB), collapse sharply under orthographic obfuscation (`LingOly-TOO`), hallucinate fluent answers when evidence is underdetermined, and cannot separate partner-confirmed commitments from guesses across restarts.
 
-**Architectural decision:** Build First Contact around a **deterministic pure-Rust Bayesian/symbolic core** (exact/beam posterior + EIG planner + optional native-Rust **[Stitch](https://github.com/mlb2251/stitch)** MDL library compression from [Bowers et al., POPL 2023](https://arxiv.org/abs/2211.16605) / [LILO, ICLR 2024](https://arxiv.org/abs/2310.19791)). Plug an optional local LLM in strictly behind a swappable `ProposalAdapter` trait.
+**Architectural decision:** Build First Contact around a **deterministic pure-Rust Bayesian/symbolic core** (`crates/ut-first-contact`: exact posterior + EIG planner + formal `EquivalenceClass` abstention implemented today; optional native-Rust **[Stitch](https://github.com/mlb2251/stitch)** MDL library compression from [Bowers et al., POPL 2023](https://arxiv.org/abs/2211.16605) / [LILO, ICLR 2024](https://arxiv.org/abs/2310.19791) remains a Phase 2 expansion). Plug an optional local LLM in strictly behind a swappable `InferenceAdapter` trait.
 
 ---
 
 ## 2. Model-Independent Session Schema & Formal Calibrated Abstention
 
-Represent every First Contact session as an append-only, content-addressed **event-sourced bundle** (canonical JSONL + SQLite index + SHA-256 local media assets) so swapping models or restarting processes can **never** mutate evidence or promote a model guess into a confirmed fact:
+Represent every First Contact session as an append-only, content-addressed **event-sourced bundle** (currently serialized as a portable JSON `SessionBundle` with SHA-256 signal hashes and CLDF/ELAN export in `crates/ut-first-contact`; SQLite/JSONL indexing for multi-GB audio/video media assets is planned for Phase 2) so swapping models or restarting processes can **never** mutate evidence or promote a model guess into a confirmed fact:
 
 - **`ConsentManifest`:** Participant consent scope, local-only lock, retention and export permissions.
 - **`ExchangeEvent[]` (immutable ground truth):** Direction (`Inbound` | `OutboundExperimental` | `SharedDemo`), modality-specific anchors (glyph IDs, audio `[ms_start, ms_end]`, image bbox, video `[frame_start, frame_end]`), segmentation provenance (`HumanManual` vs. `AutoAdapter`), grounded `world_context`, `partner_feedback` (`Accepted`/`Rejected`/`Corrected { replaces_event_id }`/`TaskSucceeded`).
@@ -43,11 +43,11 @@ Represent every First Contact session as an append-only, content-addressed **eve
 
 ---
 
-## 3. Pure-Rust Offline Synthetic Proof (`ut-first-contact-core`)
+## 3. Pure-Rust Offline Synthetic Proof (`ut-first-contact` — Phase 1 Implemented)
 
 Implements [first-contact.md](first-contact.md)'s *"First proof, offline and cheap"* with **zero LLM, zero network, and < 5 ms per turn on CPU**:
 
-- **Environment & Sealed Scripted Partner:** Small ontology (e.g., 6 objects × 4 actions, holding out 25–30% of `(action, object)` combinations during training) rendered in two modalities over the exact same cognitive core: (1) procedurally generated vector glyphs (`G01..G16`), and (2) pure-Rust synthesized WAV tone/tap clips with manual `[ms_start, ms_end]` boundaries. Secret grammar sampled per seed: word order (`AO`/`OA`), optional affix/unsegmented concatenation, and partner slip rate $\epsilon \in \{0.0, 0.05\}$.
+- **Environment & Sealed Scripted Partner:** Small ontology (6 objects × 4 actions, holding out 25% of `(action, object)` combinations during training) rendered in two modalities over the exact same cognitive core: (1) procedurally generated vector glyphs, and (2) pure-Rust synthesized WAV tone/tap clips with manual `[ms_start, ms_end]` boundaries. Secret grammar sampled per seed covers word order (`AO`/`OA`) and bijective vocabulary mappings today; optional affixation, unsegmented concatenation, and partner-slip noise ($\epsilon = 0.05$) are tracked for Phase 2 stress testing.
 - **Mandatory stress fixtures:** Confounded co-occurrence scenes, a **mid-session contradictory partner correction** (testing 1-turn recovery + 0% collateral invalidation), and a **mathematically indistinguishable signal pair** (exact isomorphism control requiring 100% abstention).
 - **Controlled 3-policy sweep (≥ 100 seeded languages, identical interaction budget):**
   1. *Lookup / Memorization* (0% on held-out combinations).

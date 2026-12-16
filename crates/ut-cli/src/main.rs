@@ -1,23 +1,29 @@
+mod completions;
 mod mcp;
 
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode as StdExitCode;
 
 use ut_core::{
-    CancelToken, CollisionPolicy, ExitCode, Glossary, StyleProfile, UtError, UtResult,
+    CancelToken, CollisionPolicy, ExitCode, Glossary, ProjectPreset, StyleProfile, UtError,
+    UtResult,
 };
 use ut_engine::{
     BatchJobOptions, SubtitleMode, TranslateJobOptions, approve_review_segment, default_db_path,
     detect_file_language, export_review_xliff, export_reviewed_document, import_review_xliff,
-    inspect_file, load_review_rows, polish_review_segment, reject_polish_segment, resume_job,
-    retry_review_segment, retry_save_job, transcribe_audio_file, translate_batch_directory,
-    translate_file, translate_text,
+    inspect_file, load_review_rows, polish_review_segment, preview_revision_impact,
+    reject_polish_segment, resume_job, retry_review_segment, retry_save_job, run_doctor,
+    transcribe_audio_file, translate_batch_directory, translate_file, translate_text,
 };
 use ut_ooxml::{OoxmlPolicy, extract_segments_stream, fixtures};
 use ut_registry::ModelRegistry;
-use ut_store::{SegmentProvenance, StoredSegment, StoredSegmentRevision, UtStore};
+use ut_store::{
+    SegmentProvenance, StagedOutput, StoredSegment, StoredSegmentRevision, UtStore,
+    commit_staged_file,
+};
 
 fn main() -> StdExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -36,13 +42,16 @@ fn main() -> StdExitCode {
         Err(err) => {
             let code = err.exit_code();
             if json_mode {
-                let payload = serde_json::json!({
-                    "schema_version": ut_core::SCHEMA_VERSION,
-                    "ok": false,
-                    "exit_code": code,
-                    "error": err.to_string(),
-                });
-                println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+                if !matches!(&err, UtError::UnsupportedInput { code, .. } if code == "INSPECT_BLOCKERS")
+                {
+                    let payload = serde_json::json!({
+                        "schema_version": ut_core::SCHEMA_VERSION,
+                        "ok": false,
+                        "exit_code": code,
+                        "error": err.to_string(),
+                    });
+                    println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+                }
             } else {
                 eprintln!("error: {}", ut_core::sanitize_terminal_text(&err.to_string()));
             }
@@ -77,7 +86,12 @@ fn run_cli(args: &[String], json_mode: bool) -> UtResult<()> {
         return Ok(());
     }
 
+    if !matches!(cmd, "help" | "-h" | "--help" | "version" | "-V" | "--version") {
+        validate_value_flags(&args[1..])?;
+    }
+
     match cmd {
+        "doctor" => cmd_doctor(&args[1..], json_mode),
         "inspect" => cmd_inspect(&args[1..], json_mode),
         "detect" => cmd_detect(&args[1..], json_mode),
         "translate" => cmd_translate(&args[1..], json_mode),
@@ -88,15 +102,179 @@ fn run_cli(args: &[String], json_mode: bool) -> UtResult<()> {
         "tm" => cmd_tm(&args[1..], json_mode),
         "models" => cmd_models(&args[1..], json_mode),
         "glossary" => cmd_glossary(&args[1..], json_mode),
+        "preset" => cmd_preset(&args[1..], json_mode),
         "review" => cmd_review(&args[1..], json_mode),
         "eval" => cmd_eval(&args[1..], json_mode),
         "mcp-serve" => cmd_mcp_serve(&args[1..]),
         "first-contact" => cmd_first_contact(&args[1..], json_mode),
         "fixtures" => cmd_fixtures(&args[1..]),
+        "completions" => cmd_completions(&args[1..]),
         other => Err(UtError::Usage(format!(
             "unknown subcommand '{other}'. Run `translator --help`."
         ))),
     }
+}
+
+fn load_preset_file(path: &str) -> UtResult<(ProjectPreset, Option<Glossary>)> {
+    let raw = fs::read_to_string(path)?;
+    let preset: ProjectPreset = serde_json::from_str(&raw)?;
+    preset.validate()?;
+    let gloss = if let Some(inline) = preset.inline_glossary.clone() {
+        Some(inline)
+    } else if let Some(ref gp) = preset.glossary_path {
+        let base_dir = Path::new(path).parent().unwrap_or_else(|| Path::new("."));
+        let resolved = if Path::new(gp).is_absolute() {
+            PathBuf::from(gp)
+        } else {
+            base_dir.join(gp)
+        };
+        Some(load_glossary_file(
+            &resolved.to_string_lossy(),
+            &preset.source_lang,
+            &preset.target_lang,
+        )?)
+    } else {
+        None
+    };
+    Ok((preset, gloss))
+}
+
+fn cmd_doctor(args: &[String], json_mode: bool) -> UtResult<()> {
+    let verify_models = has_flag(args, "--verify-models");
+    let report = run_doctor(verify_models)?;
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "Universal Translator Device Doctor ({}/{} · {} threads · {:.1} GiB RAM · network={})",
+            report.os,
+            report.arch,
+            report.cpu_threads,
+            report.total_ram_gib,
+            report.network_egress
+        );
+        println!("  Recommended tier: {}", report.recommended_tier);
+        println!(
+            "  Shared SQLite DB: {} (writable={})",
+            report.db_path, report.db_writable
+        );
+        println!("  Local runtimes:");
+        for rt in &report.runtimes {
+            println!(
+                "    - {:16} available={:<5} {} ({})",
+                rt.name,
+                rt.available,
+                rt.path_or_endpoint.as_deref().unwrap_or("-"),
+                rt.detail
+            );
+        }
+        if !report.ollama_local_models.is_empty() {
+            println!(
+                "  Ollama loopback models: {}",
+                report.ollama_local_models.join(", ")
+            );
+        }
+        println!(
+            "  Installed CAS packs ({}): {}",
+            report.installed_packs.len(),
+            report.registry_root
+        );
+        for p in &report.installed_packs {
+            println!(
+                "    - {} v{} [{}] pairs={:?} fits_ram={} verified={:?}",
+                p.pack_id, p.version, p.backend, p.qualified_pairs, p.fits_device_ram, p.sha256_verified
+            );
+        }
+        println!("  Built-in formats: {}", report.builtin_formats.join(", "));
+        println!(
+            "  Audio codecs: Tier-1 pure-Rust [{}] | Tier-2 opt-in FFmpeg available={}",
+            report.tier1_audio_codecs.join(", "),
+            report.tier2_ffmpeg_available
+        );
+        for n in &report.notes {
+            println!("  Note: {n}");
+        }
+    }
+    Ok(())
+}
+
+fn cmd_preset(args: &[String], json_mode: bool) -> UtResult<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("");
+    match sub {
+        "init" => {
+            let out_file = positional(&args[1..], 0)
+                .ok_or_else(|| UtError::Usage("preset init requires <file.ut-preset.json>".into()))?;
+            let name = flag_value(args, "--name").unwrap_or_else(|| "Default Local Preset".into());
+            let project_id = flag_value(args, "--project").unwrap_or_else(|| "default".into());
+            let source_lang = flag_value(args, "--from").unwrap_or_else(|| "auto".into());
+            let target_lang = flag_value(args, "--to").unwrap_or_else(|| "de".into());
+            let formality = flag_value(args, "--formality").unwrap_or_else(|| "default".into());
+            let mut preset = ProjectPreset::new(name, project_id, source_lang, target_lang, formality);
+            preset.backend_spec = flag_value(args, "--backend");
+            if let Some(gp) = flag_value(args, "--glossary") {
+                if has_flag(args, "--embed-glossary") {
+                    preset.inline_glossary = Some(load_glossary_file(
+                        &gp,
+                        &preset.source_lang,
+                        &preset.target_lang,
+                    )?);
+                } else {
+                    preset.glossary_path = Some(gp);
+                }
+            }
+            preset.validate()?;
+            let json = serde_json::to_string_pretty(&preset)?;
+            fs::write(&out_file, json)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&preset)?);
+            } else {
+                println!(
+                    "Created portable preset '{}' ({}->{}, formality={}) -> {out_file}",
+                    preset.name, preset.source_lang, preset.target_lang, preset.style.formality
+                );
+            }
+            Ok(())
+        }
+        "show" | "validate" => {
+            let file = positional(&args[1..], 0)
+                .ok_or_else(|| UtError::Usage(format!("preset {sub} requires <file.ut-preset.json>")))?;
+            let (preset, gloss) = load_preset_file(&file)?;
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "valid": true,
+                        "digest": preset.digest().0,
+                        "glossary_concepts": gloss.as_ref().map(|g| g.concepts.len()).unwrap_or(0),
+                        "preset": preset
+                    }))?
+                );
+            } else {
+                println!(
+                    "Preset '{}' [project={}] {} -> {} (formality={}, style_hash={}, glossary_concepts={})",
+                    preset.name,
+                    preset.project_id,
+                    preset.source_lang,
+                    preset.target_lang,
+                    preset.style.formality,
+                    preset.style.hash().short(),
+                    gloss.as_ref().map(|g| g.concepts.len()).unwrap_or(0)
+                );
+            }
+            Ok(())
+        }
+        other => Err(UtError::Usage(format!(
+            "unknown preset subcommand '{other}' (expected init|show|validate)"
+        ))),
+    }
+}
+
+fn cmd_completions(args: &[String]) -> UtResult<()> {
+    let shell = positional(args, 0)
+        .ok_or_else(|| UtError::Usage("completions requires <bash|zsh|fish|powershell>".into()))?;
+    let script = completions::generate_completion_script(&shell)?;
+    print!("{script}");
+    Ok(())
 }
 
 fn load_glossary_file(path: &str, src_lang: &str, tgt_lang: &str) -> UtResult<Glossary> {
@@ -164,25 +342,47 @@ fn cmd_inspect(args: &[String], json_mode: bool) -> UtResult<()> {
 fn cmd_translate(args: &[String], json_mode: bool) -> UtResult<()> {
     let input = positional(args, 0)
         .ok_or_else(|| UtError::Usage("translate requires an input file path".into()))?;
+    let loaded_preset = match flag_value(args, "--preset") {
+        Some(p) => Some(load_preset_file(&p)?),
+        None => None,
+    };
+    let (preset_opt, preset_gloss) = match loaded_preset {
+        Some((p, g)) => (Some(p), g),
+        None => (None, None),
+    };
+
     let target_lang = flag_value(args, "--to")
-        .ok_or_else(|| UtError::Usage("translate requires --to <lang>".into()))?;
-    let source_lang = flag_value(args, "--from").unwrap_or_else(|| "en".into());
+        .or_else(|| preset_opt.as_ref().map(|p| p.target_lang.clone()))
+        .ok_or_else(|| UtError::Usage("translate requires --to <lang> (or --preset <file>)".into()))?;
+    let source_lang = flag_value(args, "--from")
+        .or_else(|| preset_opt.as_ref().map(|p| p.source_lang.clone()))
+        .unwrap_or_else(|| "en".into());
     let output_path = flag_value(args, "--out").map(PathBuf::from);
-    let backend_spec = flag_value(args, "--backend").unwrap_or_else(|| "fake".into());
+    let backend_spec = flag_value(args, "--backend")
+        .or_else(|| preset_opt.as_ref().and_then(|p| p.backend_spec.clone()))
+        .unwrap_or_else(|| "fake".into());
     let asr_spec = flag_value(args, "--asr").unwrap_or_else(|| "fake".into());
-    let project_id = flag_value(args, "--project").unwrap_or_else(|| "default".into());
+    let project_id = flag_value(args, "--project")
+        .or_else(|| preset_opt.as_ref().map(|p| p.project_id.clone()))
+        .unwrap_or_else(|| "default".into());
     let db_path = flag_value(args, "--db").map(PathBuf::from);
-    let formality = flag_value(args, "--formality").unwrap_or_else(|| "default".into());
+    let formality = flag_value(args, "--formality")
+        .or_else(|| preset_opt.as_ref().map(|p| p.style.formality.clone()))
+        .unwrap_or_else(|| "default".into());
+    ut_core::validate_formality(&formality)?;
     let collision = parse_collision(args)?;
 
     let glossary = if let Some(gp) = flag_value(args, "--glossary") {
         Some(load_glossary_file(&gp, &source_lang, &target_lang)?)
     } else {
-        None
+        preset_gloss
     };
 
-    let mut style = StyleProfile::default_for(&target_lang);
-    style.formality = formality;
+    let mut style = preset_opt
+        .as_ref()
+        .map(|p| p.style.clone())
+        .unwrap_or_else(|| StyleProfile::default_for(&target_lang));
+    style.formality = formality.trim().to_ascii_lowercase();
 
     let mut ooxml_policy = OoxmlPolicy::default();
     if has_flag(args, "--mirror-vml-fallback") {
@@ -260,14 +460,33 @@ fn cmd_detect(args: &[String], json_mode: bool) -> UtResult<()> {
 fn cmd_batch(args: &[String], json_mode: bool) -> UtResult<()> {
     let input_dir = positional(args, 0)
         .ok_or_else(|| UtError::Usage("batch requires <input_dir> --to <lang> --out-dir <dir>".into()))?;
+    let loaded_preset = match flag_value(args, "--preset") {
+        Some(p) => Some(load_preset_file(&p)?),
+        None => None,
+    };
+    let (preset_opt, preset_gloss) = match loaded_preset {
+        Some((p, g)) => (Some(p), g),
+        None => (None, None),
+    };
     let target_lang = flag_value(args, "--to")
-        .ok_or_else(|| UtError::Usage("batch requires --to <lang>".into()))?;
+        .or_else(|| preset_opt.as_ref().map(|p| p.target_lang.clone()))
+        .ok_or_else(|| UtError::Usage("batch requires --to <lang> (or --preset <file>)".into()))?;
     let output_dir = flag_value(args, "--out-dir")
         .ok_or_else(|| UtError::Usage("batch requires --out-dir <dir>".into()))?;
-    let source_lang = flag_value(args, "--from").unwrap_or_else(|| "auto".into());
-    let backend_spec = flag_value(args, "--backend").unwrap_or_else(|| "fake".into());
+    let source_lang = flag_value(args, "--from")
+        .or_else(|| preset_opt.as_ref().map(|p| p.source_lang.clone()))
+        .unwrap_or_else(|| "auto".into());
+    let backend_spec = flag_value(args, "--backend")
+        .or_else(|| preset_opt.as_ref().and_then(|p| p.backend_spec.clone()))
+        .unwrap_or_else(|| "fake".into());
     let asr_spec = flag_value(args, "--asr").unwrap_or_else(|| "fake".into());
-    let project_id = flag_value(args, "--project").unwrap_or_else(|| "batch".into());
+    let project_id = flag_value(args, "--project")
+        .or_else(|| preset_opt.as_ref().map(|p| p.project_id.clone()))
+        .unwrap_or_else(|| "batch".into());
+    let formality = flag_value(args, "--formality")
+        .or_else(|| preset_opt.as_ref().map(|p| p.style.formality.clone()))
+        .unwrap_or_else(|| "default".into());
+    ut_core::validate_formality(&formality)?;
     let db_path = flag_value(args, "--db").map(PathBuf::from);
     let collision = parse_collision(args)?;
     let extensions: Vec<String> = flag_value(args, "--ext")
@@ -281,8 +500,13 @@ fn cmd_batch(args: &[String], json_mode: bool) -> UtResult<()> {
     let glossary = if let Some(gp) = flag_value(args, "--glossary") {
         Some(load_glossary_file(&gp, &source_lang, &target_lang)?)
     } else {
-        None
+        preset_gloss
     };
+    let mut style = preset_opt
+        .as_ref()
+        .map(|p| p.style.clone())
+        .unwrap_or_else(|| StyleProfile::default_for(&target_lang));
+    style.formality = formality.trim().to_ascii_lowercase();
 
     let opts = BatchJobOptions {
         input_dir: PathBuf::from(input_dir),
@@ -297,7 +521,7 @@ fn cmd_batch(args: &[String], json_mode: bool) -> UtResult<()> {
         project_id,
         db_path,
         glossary,
-        style: StyleProfile::default_for(&target_lang),
+        style,
         collision,
         allow_ffmpeg: has_flag(args, "--allow-ffmpeg"),
         write_receipt_files: has_flag(args, "--receipt"),
@@ -357,18 +581,65 @@ fn print_receipt(receipt: &ut_core::TranslationReceipt, json_mode: bool) -> UtRe
 }
 
 fn cmd_text(args: &[String], json_mode: bool) -> UtResult<()> {
-    let text = positional(args, 0)
-        .ok_or_else(|| UtError::Usage("text requires a text string argument".into()))?;
+    let raw_pos = positional(args, 0);
+    let text = match raw_pos.as_deref() {
+        Some("-") | None => {
+            const MAX_STDIN_BYTES: u64 = 4 * 1024 * 1024;
+            let mut buf = Vec::new();
+            std::io::stdin()
+                .take(MAX_STDIN_BYTES + 1)
+                .read_to_end(&mut buf)?;
+            if buf.len() as u64 > MAX_STDIN_BYTES {
+                return Err(UtError::SecurityRefusal {
+                    code: "STDIN_TOO_LARGE".into(),
+                    message: "Stdin input exceeded 4 MiB safety limit".into(),
+                });
+            }
+            let s = String::from_utf8(buf)
+                .map_err(|_| UtError::Usage("Stdin text must be valid UTF-8".into()))?;
+            let trimmed = s.trim_end_matches(['\r', '\n']).to_string();
+            if trimmed.is_empty() {
+                return Err(UtError::Usage(
+                    "text requires a string argument or UTF-8 input on stdin".into(),
+                ));
+            }
+            trimmed
+        }
+        Some(s) => s.to_string(),
+    };
+
+    let loaded_preset = match flag_value(args, "--preset") {
+        Some(p) => Some(load_preset_file(&p)?),
+        None => None,
+    };
+    let (preset_opt, preset_gloss) = match loaded_preset {
+        Some((p, g)) => (Some(p), g),
+        None => (None, None),
+    };
     let target_lang = flag_value(args, "--to")
-        .ok_or_else(|| UtError::Usage("text requires --to <lang>".into()))?;
-    let source_lang = flag_value(args, "--from").unwrap_or_else(|| "en".into());
-    let backend = flag_value(args, "--backend").unwrap_or_else(|| "fake".into());
+        .or_else(|| preset_opt.as_ref().map(|p| p.target_lang.clone()))
+        .ok_or_else(|| UtError::Usage("text requires --to <lang> (or --preset <file>)".into()))?;
+    let source_lang = flag_value(args, "--from")
+        .or_else(|| preset_opt.as_ref().map(|p| p.source_lang.clone()))
+        .unwrap_or_else(|| "en".into());
+    let backend = flag_value(args, "--backend")
+        .or_else(|| preset_opt.as_ref().and_then(|p| p.backend_spec.clone()))
+        .unwrap_or_else(|| "fake".into());
+    let formality = flag_value(args, "--formality")
+        .or_else(|| preset_opt.as_ref().map(|p| p.style.formality.clone()))
+        .unwrap_or_else(|| "default".into());
+    ut_core::validate_formality(&formality)?;
     let glossary = if let Some(gp) = flag_value(args, "--glossary") {
         Some(load_glossary_file(&gp, &source_lang, &target_lang)?)
     } else {
-        None
+        preset_gloss
     };
-    let style = StyleProfile::default_for(&target_lang);
+    let mut style = preset_opt
+        .as_ref()
+        .map(|p| p.style.clone())
+        .unwrap_or_else(|| StyleProfile::default_for(&target_lang));
+    style.formality = formality.trim().to_ascii_lowercase();
+
     let (translated, warnings, model) = translate_text(
         &text,
         &source_lang,
@@ -379,6 +650,17 @@ fn cmd_text(args: &[String], json_mode: bool) -> UtResult<()> {
         &style,
         &CancelToken::new(),
     )?;
+
+    let written_out = if let Some(out_path_str) = flag_value(args, "--out") {
+        let collision = parse_collision(args)?;
+        let out_path = PathBuf::from(&out_path_str);
+        let staged = StagedOutput::write_bytes(&out_path, &ut_core::JobId::new(), translated.as_bytes())?;
+        let final_path = commit_staged_file(&staged.staged_path, &out_path, collision)?;
+        Some(final_path.display().to_string())
+    } else {
+        None
+    };
+
     if json_mode {
         println!(
             "{}",
@@ -386,12 +668,17 @@ fn cmd_text(args: &[String], json_mode: bool) -> UtResult<()> {
                 "schema_version": ut_core::SCHEMA_VERSION,
                 "source": text,
                 "translation": translated,
+                "output_path": written_out,
                 "model": model,
                 "warnings": warnings,
             }))?
         );
     } else {
-        println!("{}", ut_core::sanitize_terminal_text(&translated));
+        if let Some(p) = written_out {
+            println!("Saved translated text -> {p}");
+        } else {
+            println!("{}", ut_core::sanitize_terminal_text(&translated));
+        }
         for w in warnings {
             eprintln!(
                 "warn [{:?}]: {}",
@@ -600,13 +887,29 @@ fn cmd_models(args: &[String], json_mode: bool) -> UtResult<()> {
                 .ok_or_else(|| UtError::Usage("models import requires <pack_id> <file>".into()))?;
             let version = flag_value(args, "--version").unwrap_or_else(|| "1.0.0".into());
             let license = flag_value(args, "--license").unwrap_or_else(|| "Apache-2.0".into());
+            let backend = flag_value(args, "--backend").unwrap_or_else(|| "llama_gguf".into());
+            let pairs: Vec<String> = flag_value(args, "--pairs")
+                .map(|s| {
+                    s.split(',')
+                        .map(|p| p.trim().to_string())
+                        .filter(|p| !p.is_empty())
+                        .collect()
+                })
+                .filter(|v: &Vec<String>| !v.is_empty())
+                .unwrap_or_else(|| vec!["en-de".into(), "en-ja".into()]);
+            let min_ram_gb: u64 = match flag_value(args, "--min-ram-gb") {
+                Some(raw) => raw.parse::<u64>().map_err(|_| {
+                    UtError::Usage(format!("invalid --min-ram-gb '{raw}' (expected integer GiB)"))
+                })?,
+                None => 8,
+            };
             let m = reg.import_local_file(
                 &pack_id,
                 &version,
-                "llama_gguf",
+                &backend,
                 &license,
-                vec!["en-de".into(), "en-ja".into()],
-                8 * 1024 * 1024 * 1024,
+                pairs,
+                min_ram_gb.saturating_mul(1024 * 1024 * 1024),
                 Path::new(&file),
             )?;
             if json_mode {
@@ -694,8 +997,35 @@ fn cmd_glossary(args: &[String], json_mode: bool) -> UtResult<()> {
             }
             Ok(())
         }
+        "diff" => {
+            let old_file = positional(&args[1..], 0)
+                .ok_or_else(|| UtError::Usage("glossary diff requires <old_glossary> <new_glossary>".into()))?;
+            let new_file = positional(&args[1..], 1)
+                .ok_or_else(|| UtError::Usage("glossary diff requires <old_glossary> <new_glossary>".into()))?;
+            let g_old = load_glossary_file(&old_file, &src, &tgt)?;
+            let g_new = load_glossary_file(&new_file, &src, &tgt)?;
+            let diff = ut_review::diff_glossaries(Some(&g_old), Some(&g_new));
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&diff)?);
+            } else {
+                println!(
+                    "Glossary diff: +{} added, -{} removed, ~{} modified, {} unchanged",
+                    diff.added, diff.removed, diff.modified, diff.unchanged
+                );
+                for ch in &diff.changes {
+                    println!(
+                        "  [{:?}] {}: {} -> {}",
+                        ch.change,
+                        ch.concept_id,
+                        ch.old_summary.as_deref().unwrap_or("(none)"),
+                        ch.new_summary.as_deref().unwrap_or("(none)")
+                    );
+                }
+            }
+            Ok(())
+        }
         _ => Err(UtError::Usage(
-            "glossary supports: convert <csv|tbx> --format tbx|csv | import <csv|tbx> --project <id>".into(),
+            "glossary supports: convert <csv|tbx> --format tbx|csv | import <csv|tbx> --project <id> | diff <old> <new>".into(),
         )),
     }
 }
@@ -934,8 +1264,85 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
             }
             Ok(())
         }
+        "impact" => {
+            let doc_rev_id = positional(&args[1..], 0).ok_or_else(|| {
+                UtError::Usage("review impact requires <doc_rev_id> [--file <v2>] [--glossary <v2>] [--formality <f>] [--preset <p>] [--mark-stale]".into())
+            })?;
+            let store = UtStore::open(&db_path)?;
+            let doc_rev = store
+                .get_doc_revision(&doc_rev_id)?
+                .ok_or_else(|| UtError::Usage(format!("Document revision '{doc_rev_id}' not found")))?;
+            let project = store
+                .get_project(&doc_rev.project_id)?
+                .ok_or_else(|| UtError::Usage(format!("Project '{}' not found", doc_rev.project_id)))?;
+            drop(store);
+
+            let loaded_preset = match flag_value(args, "--preset") {
+                Some(p) => Some(load_preset_file(&p)?),
+                None => None,
+            };
+            let (preset_opt, preset_gloss) = match loaded_preset {
+                Some((p, g)) => (Some(p), g),
+                None => (None, None),
+            };
+            let new_file = flag_value(args, "--file").map(PathBuf::from);
+            let new_glossary = if let Some(gp) = flag_value(args, "--glossary") {
+                Some(load_glossary_file(
+                    &gp,
+                    &project.source_locale,
+                    &project.target_locale,
+                )?)
+            } else {
+                preset_gloss
+            };
+            let new_style = if let Some(f) = flag_value(args, "--formality") {
+                ut_core::validate_formality(&f)?;
+                let mut s = project.style_profile.clone();
+                s.formality = f.trim().to_ascii_lowercase();
+                Some(s)
+            } else {
+                preset_opt.map(|p| p.style)
+            };
+            let mark_stale = has_flag(args, "--mark-stale");
+
+            let rep = preview_revision_impact(
+                &db_path,
+                &doc_rev_id,
+                new_file.as_deref(),
+                new_glossary.as_ref(),
+                new_style.as_ref(),
+                mark_stale,
+            )?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            } else {
+                println!(
+                    "Revision Impact ({}): {} total · {} locked/reused · {} reopened (marked_stale={})",
+                    rep.base_doc_rev_id,
+                    rep.total_segments,
+                    rep.locked_reused,
+                    rep.reopened_count,
+                    rep.marked_stale_in_db
+                );
+                if let Some(gd) = &rep.glossary_diff {
+                    println!(
+                        "  Glossary delta: +{} added, -{} removed, ~{} modified, {} unchanged",
+                        gd.added, gd.removed, gd.modified, gd.unchanged
+                    );
+                }
+                for seg in rep.segments.iter().filter(|s| s.reopened) {
+                    println!(
+                        "  REOPEN [{}] {}: {}",
+                        ut_core::sanitize_terminal_text(&seg.locator),
+                        seg.reasons.join(", "),
+                        ut_core::sanitize_terminal_text(&seg.source_plain)
+                    );
+                }
+            }
+            Ok(())
+        }
         other => Err(UtError::Usage(format!(
-            "unknown review subcommand '{other}' (expected revisions|list|approve|retry|polish|reject-polish|export-xliff|import-xliff|export-doc|align)"
+            "unknown review subcommand '{other}' (expected revisions|list|approve|retry|polish|reject-polish|impact|export-xliff|import-xliff|export-doc|align)"
         ))),
     }
 }
@@ -1139,9 +1546,17 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
             let mut ws = load_fc_file(&file)?;
 
             let signal = if let Some(range) = flag_value(args, "--audio-range") {
-                let mut parts = range.split(':');
-                let start_ms: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-                let end_ms: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(start_ms + 500);
+                let (s_raw, e_raw) = range.split_once(':').ok_or_else(|| {
+                    UtError::Usage(format!(
+                        "invalid --audio-range '{range}' (expected <start_ms>:<end_ms>)"
+                    ))
+                })?;
+                let start_ms: u64 = s_raw.parse().map_err(|_| {
+                    UtError::Usage(format!("invalid --audio-range start_ms '{s_raw}'"))
+                })?;
+                let end_ms: u64 = e_raw.parse().map_err(|_| {
+                    UtError::Usage(format!("invalid --audio-range end_ms '{e_raw}'"))
+                })?;
                 SignalAnchor::AudioRange {
                     asset_sha256: ut_core::sha256_str(&sig_str),
                     start_ms,
@@ -1152,9 +1567,12 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
                 SignalAnchor::Glyphs { tokens }
             };
 
-            let feedback = if let Some(corr_id) = flag_value(args, "--correct-event")
-                .and_then(|s| s.parse::<u64>().ok())
-            {
+            let feedback = if let Some(raw_corr) = flag_value(args, "--correct-event") {
+                let corr_id: u64 = raw_corr.parse().map_err(|_| {
+                    UtError::Usage(format!(
+                        "invalid --correct-event '{raw_corr}' (expected positive integer event id)"
+                    ))
+                })?;
                 Some(PartnerFeedback::Corrected {
                     replaces_event_id: corr_id,
                     corrected_action: action.clone(),
@@ -1294,14 +1712,20 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
             Ok(())
         }
         "benchmark" => {
-            let seeds: usize = flag_value(args, "--seeds")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(50)
-                .clamp(1, 5_000);
-            let budget: usize = flag_value(args, "--budget")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(10)
-                .clamp(1, 500);
+            let seeds: usize = match flag_value(args, "--seeds") {
+                Some(raw) => raw.parse::<usize>().map_err(|_| {
+                    UtError::Usage(format!("invalid --seeds '{raw}' (expected integer 1..=5000)"))
+                })?,
+                None => 50,
+            }
+            .clamp(1, 5_000);
+            let budget: usize = match flag_value(args, "--budget") {
+                Some(raw) => raw.parse::<usize>().map_err(|_| {
+                    UtError::Usage(format!("invalid --budget '{raw}' (expected integer 1..=500)"))
+                })?,
+                None => 10,
+            }
+            .clamp(1, 500);
             let card = ut_first_contact::run_synthetic_benchmark(seeds, budget);
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&card)?);
@@ -1363,80 +1787,154 @@ fn cmd_fixtures(args: &[String]) -> UtResult<()> {
     fs::write(dir.join("product-deck.pptx"), fixtures::synthetic_rich_pptx())?;
     fs::write(dir.join("sales-q1.xlsx"), fixtures::synthetic_formula_xlsx())?;
     fs::write(dir.join("summary-multisheet.xlsx"), fixtures::synthetic_multisheet_xlsx())?;
+    fs::write(
+        dir.join("captions.vtt"),
+        "WEBVTT\n\n00:00:00.000 --> 00:00:02.400\n<v Speaker 1>Welcome to Universal Translator.\n\n00:00:02.500 --> 00:00:05.000\n<v Speaker 1>All files stay completely offline.\n",
+    )?;
+    fs::write(
+        dir.join("glossary.csv"),
+        "source,target,forbidden,dnt,domain\nworkspace,Arbeitsbereich,Workspace,false,product\nUniversal Translator,Universal Translator,,true,brand\n",
+    )?;
+    fs::write(
+        dir.join("messages.mf2"),
+        ".input {$count :number}\n.match $count\none {{Saved {$count} local file.}}\n* {{Saved {$count} local files.}}\n",
+    )?;
     ut_first_contact::synthesize_tone_tap_wav(
         &dir.join("interview-sample.wav"),
         &[320.0, 440.0, 520.0, 380.0],
         350,
     )?;
-    println!("Generated synthetic DOCX (rich + torture), PPTX, XLSX (single + multisheet), and WAV fixtures in {}", dir.display());
+    println!("Generated synthetic DOCX (rich + torture), PPTX, XLSX (single + multisheet), VTT, glossary CSV, ICU MF2, and WAV fixtures in {}", dir.display());
+    Ok(())
+}
+
+const VALUE_FLAGS: &[&str] = &[
+    "--to",
+    "--from",
+    "--out",
+    "--backend",
+    "--asr",
+    "--glossary",
+    "--preset",
+    "--formality",
+    "--collision",
+    "--project",
+    "--db",
+    "--format",
+    "--version",
+    "--license",
+    "--pairs",
+    "--min-ram-gb",
+    "--name",
+    "--file",
+    "--seeds",
+    "--budget",
+    "--expected-sha256",
+    "--text",
+    "--feedback",
+    "--compare",
+    "--cesa-out",
+    "--revise-from",
+    "--out-dir",
+    "--ext",
+    "--allow-root",
+    "--actions",
+    "--objects",
+    "--partner",
+    "--notes",
+    "--signal",
+    "--action",
+    "--object",
+    "--correct-event",
+    "--audio-range",
+    "--subtitle-mode",
+];
+
+fn validate_value_flags(args: &[String]) -> UtResult<()> {
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--" {
+            break;
+        }
+        if VALUE_FLAGS.contains(&a.as_str()) {
+            let Some(next) = args.get(i + 1) else {
+                return Err(UtError::Usage(format!("Flag '{a}' requires a value")));
+            };
+            if next.starts_with("--") {
+                return Err(UtError::Usage(format!(
+                    "Flag '{a}' requires a value (got flag '{next}'; use `{a}=<value>` if literal)"
+                )));
+            }
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
     Ok(())
 }
 
 fn flag_value(args: &[String], flag: &str) -> Option<String> {
-    let mut iter = args.iter();
-    while let Some(a) = iter.next() {
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--" {
+            break;
+        }
         if a == flag {
-            return iter.next().cloned();
+            return args.get(i + 1).cloned();
         }
         if let Some(rest) = a.strip_prefix(&format!("{flag}=")) {
             return Some(rest.to_string());
         }
+        if VALUE_FLAGS.contains(&a.as_str()) {
+            i += 2;
+            continue;
+        }
+        i += 1;
     }
     None
 }
 
 fn has_flag(args: &[String], flag: &str) -> bool {
-    args.iter().any(|a| a == flag)
-}
-
-fn positional(args: &[String], index: usize) -> Option<String> {
-    let value_flags = [
-        "--to",
-        "--from",
-        "--out",
-        "--backend",
-        "--asr",
-        "--glossary",
-        "--formality",
-        "--collision",
-        "--project",
-        "--db",
-        "--format",
-        "--version",
-        "--license",
-        "--seeds",
-        "--budget",
-        "--expected-sha256",
-        "--text",
-        "--feedback",
-        "--compare",
-        "--cesa-out",
-        "--revise-from",
-        "--out-dir",
-        "--ext",
-        "--allow-root",
-        "--actions",
-        "--objects",
-        "--partner",
-        "--notes",
-        "--signal",
-        "--action",
-        "--object",
-        "--correct-event",
-        "--audio-range",
-        "--subtitle-mode",
-    ];
-    let mut pos = Vec::new();
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
-        if value_flags.contains(&a.as_str()) {
+        if a == "--" {
+            break;
+        }
+        if a == flag {
+            return true;
+        }
+        if VALUE_FLAGS.contains(&a.as_str()) {
             i += 2;
             continue;
         }
-        if a.starts_with("--") {
+        i += 1;
+    }
+    false
+}
+
+fn positional(args: &[String], index: usize) -> Option<String> {
+    let mut pos = Vec::new();
+    let mut i = 0;
+    let mut after_terminator = false;
+    while i < args.len() {
+        let a = &args[i];
+        if !after_terminator && a == "--" {
+            after_terminator = true;
             i += 1;
             continue;
+        }
+        if !after_terminator {
+            if VALUE_FLAGS.contains(&a.as_str()) {
+                i += 2;
+                continue;
+            }
+            if a.starts_with("--") {
+                i += 1;
+                continue;
+            }
         }
         pos.push(a.clone());
         i += 1;
@@ -1449,24 +1947,27 @@ fn print_help() {
         "Universal Translator (local-first, minimal-dependency Rust CLI)
 
 USAGE:
+  translator doctor [--verify-models] [--json]
   translator inspect <file> [--json]
   translator detect <file|text> [--json]
-  translator translate <file> --to <lang> [--from auto|<lang>] [--out <path>]
+  translator translate <file> --to <lang> [--from auto|<lang>] [--out <path>] [--preset <file.ut-preset.json>]
                        [--revise-from <doc_rev_id>]
                        [--backend fake|fake:expand|pack:<id>|llama-cli:<gguf>|llama-server-gguf:<gguf>|ollama:<model>]
-                       [--glossary <csv|tbx>] [--formality default|formal|informal]
+                       [--glossary <csv|tbx>] [--formality default|formal|informal|polite]
                        [--collision fail|next-available|overwrite] [--mirror-vml-fallback] [--translate-comments] [--no-translate-notes]
                        [--subtitle-mode preserve-cues|resegment-turns] [--bilingual] [--receipt] [--project <id>] [--db <path>] [--json]
-  translator batch <input_dir> --to <lang> --out-dir <dir> [--from auto|<lang>] [--recursive] [--ext docx,pptx,md] [--backend <spec>] [--json]
-  translator text <string> --to <lang> [--from <lang>] [--backend <spec>] [--glossary <csv|tbx>] [--json]
-  translator transcribe <audio> --out <file.srt|file.vtt|file.ut-transcript.json> [--from <lang>] [--asr fake|whisper-cli:<bin>] [--allow-ffmpeg] [--json]
+  translator batch <input_dir> --to <lang> --out-dir <dir> [--from auto|<lang>] [--preset <file>] [--formality <f>] [--recursive] [--ext docx,pptx,md] [--backend <spec>] [--json]
+  translator text [<string>|-] --to <lang> [--from <lang>] [--preset <file>] [--formality <f>] [--backend <spec>] [--glossary <csv|tbx>] [--out <path>] [--json]
+  translator transcribe <audio> --out <file.srt|file.vtt|file.ut-transcript.json> [--from <lang>] [--asr fake|whisper-cli:<model.bin>] [--allow-ffmpeg] [--json]
   translator jobs list|resume|retry-save|purge [--db <path>] [--json]
   translator tm import|export|stats [--project <id>] [--from <lang>] [--to <lang>] [--out <file.tmx>] [--db <path>] [--json]
-  translator models list|import|verify|remove [--json]
-  translator glossary convert|import <csv|tbx> --from <src> --to <tgt> [--format tbx|csv] [--project <id>] [--db <path>]
-  translator review revisions|list|approve|retry|polish|reject-polish|export-xliff|import-xliff|export-doc|align [--db <path>] [--json]
+  translator models list|import|verify|remove [--pairs en-de,en-ja] [--min-ram-gb 8] [--backend llama_gguf] [--json]
+  translator glossary convert|import|diff <file> [<file2>] --from <src> --to <tgt> [--format tbx|csv] [--project <id>] [--db <path>]
+  translator preset init|show|validate <file.ut-preset.json> [--name <n>] [--project <id>] [--from <l>] [--to <l>] [--formality <f>] [--glossary <g>] [--embed-glossary] [--json]
+  translator review revisions|list|approve|retry|polish|reject-polish|impact|export-xliff|import-xliff|export-doc|align [--db <path>] [--json]
   translator eval run --backend <spec> [--compare <spec_b>] [--cesa-out <file.jsonl>] [--json]
   translator mcp-serve --allow-root <dir> [--backend <spec>]
+  translator completions bash|zsh|fish|powershell
   translator --version | -V
   translator first-contact init|propose|observe|interpret|compose|export <session.json> [--json]
   translator first-contact benchmark|contamination [--seeds N] [--budget N] [--json]

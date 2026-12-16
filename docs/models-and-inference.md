@@ -1,6 +1,6 @@
 # Local Translation Models, Rust-First Runtimes, Quantization & Constrained Decoding
 
-Reviewed 2026-12-15. Surveys the 2025–2026 open-weight translation model landscape, Python-free inference runtimes, quantization and hybrid-cache risks, desktop hardware sizing, and glossary/context decoding strategies. Pairs with the focused candidate check in [index-translate-evaluation.md](index-translate-evaluation.md) and the evaluation/security protocol in [evaluation-and-security.md](evaluation-and-security.md).
+Reviewed 2026-12-15. Surveys the 2025–2026 open-weight translation model landscape, Python-free inference runtimes, quantization and hybrid-cache risks, desktop hardware sizing, and glossary/context decoding strategies. Pairs with the focused candidate check in [index-translate-evaluation.md](index-translate-evaluation.md), verified local RTX 4090 runs (`Gemma 4` and `Qwen 2.5`) in [benchmarks-rtx4090.md](benchmarks-rtx4090.md), and the evaluation/security protocol in [evaluation-and-security.md](evaluation-and-security.md). *(Note: `Index-Translate`, `Hy-MT2`, and `EuroLLM` GGUF trials and `llguidance`/GBNF decoding remain Wave 6 evaluations.)*
 
 ---
 
@@ -51,7 +51,7 @@ The runtime must run offline on macOS (Metal), Windows (Vulkan/CUDA/CPU), and Li
   1. Verify SHA-256 of model files in Rust *before* launching the sandboxed sidecar.
   2. **Never execute embedded GGUF `tokenizer.chat_template`** (build prompts strictly in versioned Rust adapters).
   3. Quarantine `mmproj` vision/audio projectors until multimodal support is explicitly qualified.
-  4. Use stdio pipes, Unix domain sockets, or Windows named pipes — **never** bind a localhost TCP port by default.
+  4. Keep host↔worker IPC on anonymous stdio pipes (`translator ↔ __worker`, zero TCP). Inside the worker, `llama-cli:` uses stdio directly; explicit `llama-server-gguf:` binds an ephemeral `127.0.0.1` port protected by a 256-bit OS CSPRNG Bearer `--api-key`, and explicit `ollama:` connects strictly to loopback `127.0.0.1:11434` via zero-crate `std::net::TcpStream`.
   5. Test **mid-generation cancellation** explicitly so cancelled jobs immediately abort decode and release active slots without leaking VRAM/RAM.
 
 ---
@@ -104,7 +104,7 @@ Index-Translate (Qwen3.5 backbone) pairs **8 full-GQA layers** with **24 Gated D
 
 Hostile instructions embedded in DOCX prose, hidden runs, comments, or slide notes hijack general chat LLMs at high rates ([WMT24 Prompt Injection MT Test Suite, `arXiv:2410.05047`](https://arxiv.org/abs/2410.05047)). Defense in depth:
 1. Prefer translation-specialized models (`Index-Translate`, `Hy-MT2`) over chat assistants.
-2. Wrap untrusted source text in **per-job cryptographic random nonce delimiters** (FATH pattern, [`arXiv:2410.21492`](https://arxiv.org/abs/2410.21492), e.g., `<src_8f3a9c>...</src_8f3a9c>` → `<tgt_8f3a9c>...</tgt_8f3a9c>`), optionally enforced by `llguidance`.
+2. Wrap untrusted source text in **per-segment cryptographic random 128-bit nonce delimiters** (FATH pattern, [`arXiv:2410.21492`](https://arxiv.org/abs/2410.21492), e.g., `<src_<32-hex>>...</src_<32-hex>>` → `<tgt_<32-hex>>...</tgt_<32-hex>>`), optionally enforced by `llguidance` in Wave 6.
 3. Enforce **zero ambient authority** in the worker (no tools, no filesystem writes, no network).
 4. Flag language-mismatch, refusal boilerplate, length collapse, or dropped placeholders deterministically.
 

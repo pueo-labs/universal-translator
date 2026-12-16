@@ -15,6 +15,7 @@ import kotlin.concurrent.write
 interface UtFfiNative : Library {
     fun ut_version_json(): Pointer?
     fun ut_configure_worker_exe(pathUtf8: ByteArray): Pointer?
+    fun ut_doctor_json(verifyModels: Int): Pointer?
     fun ut_cancel_token_new(): Pointer?
     fun ut_cancel_token_cancel(handle: Pointer?)
     fun ut_cancel_token_free(handle: Pointer?)
@@ -98,6 +99,9 @@ class UniversalTranslatorClient(
 
     fun configureWorkerExeJson(workerExePath: String): String =
         consumeOwned(native.ut_configure_worker_exe(workerExePath.toUtf8CString()))
+
+    fun doctorJson(verifyModels: Boolean = false): String =
+        consumeOwned(native.ut_doctor_json(if (verifyModels) 1 else 0))
 
     fun detectLanguageJson(text: String): String =
         consumeOwned(native.ut_detect_language_json(text.toUtf8CString()))

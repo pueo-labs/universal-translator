@@ -304,17 +304,26 @@ pub fn translate_xlsx<R: Read + Seek, W: Write + Seek, T: SegmentTranslator>(
                     XlsxCellSource::SharedIndex { v_range, .. } => {
                         let new_idx = orig_shared_len + appended_shared.len();
                         appended_shared.push(target_text);
+                        let v_tag = extract_tag_qname(&plan.original_xml[v_range.clone()], "v");
                         patches.push(BytePatch {
                             start: v_range.start,
                             end: v_range.end,
-                            replacement: format!("<v>{new_idx}</v>"),
+                            replacement: format!("<{v_tag}>{new_idx}</{v_tag}>"),
                         });
                     }
                     XlsxCellSource::InlineString { is_range } => {
+                        let is_tag = extract_tag_qname(&plan.original_xml[is_range.clone()], "is");
+                        let t_tag = match is_tag.split_once(':') {
+                            Some((pfx, _)) => format!("{pfx}:t"),
+                            None => "t".to_string(),
+                        };
                         patches.push(BytePatch {
                             start: is_range.start,
                             end: is_range.end,
-                            replacement: format!("<is>{}</is>", format_text_element("t", &target_text)),
+                            replacement: format!(
+                                "<{is_tag}>{}</{is_tag}>",
+                                format_text_element(&t_tag, &target_text)
+                            ),
                         });
                     }
                 }
@@ -572,4 +581,19 @@ fn append_shared_strings_xml(
 
     let _ = parse_xml_strict(&out, "xl/sharedStrings.xml", limits)?;
     Ok(out)
+}
+
+fn extract_tag_qname(slice: &str, fallback: &str) -> String {
+    let Some(rest) = slice.strip_prefix('<') else {
+        return fallback.to_string();
+    };
+    let name: String = rest
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != '>' && *c != '/')
+        .collect();
+    if name.is_empty() {
+        fallback.to_string()
+    } else {
+        name
+    }
 }

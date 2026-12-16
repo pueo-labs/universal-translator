@@ -105,8 +105,8 @@ pub fn synthesize_tone_tap_wav(path: &Path, freqs_hz: &[f32], dur_ms_each: u32) 
     };
     let mut writer = hound::WavWriter::create(path, spec)
         .map_err(|e| UtError::Internal(format!("wav synth create: {e}")))?;
-    let samples_per_tone = (sr * dur_ms_each) / 1000;
-    let gap_samples = (sr * 80) / 1000;
+    let samples_per_tone = ((sr as u64 * dur_ms_each as u64) / 1000) as usize;
+    let gap_samples = ((sr as u64 * 80) / 1000) as usize;
 
     for &f in freqs_hz {
         for i in 0..samples_per_tone {
@@ -431,7 +431,11 @@ fn verify_restart_and_adapter_swap(ontology: &WorldOntology) -> bool {
 }
 
 fn verify_tone_wav_modality(ontology: &WorldOntology) -> bool {
-    let wav_path = std::env::temp_dir().join(format!("ut_fc_tone_{}.wav", std::process::id()));
+    let wav_path = std::env::temp_dir().join(format!(
+        "ut_fc_tone_{}_{}.wav",
+        std::process::id(),
+        ut_core::csprng_hex(8)
+    ));
     let Ok(hash) = synthesize_tone_tap_wav(&wav_path, &[440.0, 660.0], 200) else {
         return false;
     };

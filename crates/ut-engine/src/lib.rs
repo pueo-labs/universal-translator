@@ -1,9 +1,12 @@
+pub mod doctor;
+
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+pub use doctor::{DeviceDoctorReport, InstalledPackStatus, RuntimeProbe, run_doctor};
 use serde::{Deserialize, Serialize};
 use ut_audio::{
     AsrBackend, EnergySpectralVad, FakeAsrBackend, SubtitleFormat, WhisperCppCliBackend,
@@ -19,8 +22,10 @@ use ut_core::{
     UtResult, Warning, WarningCode, detect_language, sha256_bytes, sha256_file,
 };
 use ut_formats::{
-    export_xliff_22, import_xliff_22, translate_android_strings_xml, translate_fluent_ftl,
-    translate_html_surgical, translate_markdown_surgical, translate_po, translate_xcstrings,
+    export_xliff_22, import_xliff_22, inspect_pdf_bytes, segment_sentences_srx,
+    translate_android_strings_xml, translate_arb_json, translate_fluent_ftl,
+    translate_html_surgical, translate_icu_message, translate_markdown_surgical, translate_po,
+    translate_xcstrings,
 };
 use ut_model_ipc::{WorkerConfig, WorkerSupervisor};
 use ut_ooxml::{OoxmlPolicy, SegmentTranslator, extract_segments_stream, inspect_stream, translate_stream};
@@ -115,6 +120,7 @@ pub struct ReviewRow {
     pub provenance: SegmentProvenance,
     pub active_rev_id: Option<String>,
     pub base_rev_id: Option<String>,
+    pub base_target_wire: Option<String>,
     pub stale_reasons: Vec<String>,
 }
 
@@ -212,11 +218,19 @@ pub fn inspect_file(path: &Path, policy: &OoxmlPolicy) -> UtResult<InspectReport
             Ok(rep)
         }
         "md" | "markdown" | "html" | "htm" | "txt" | "srt" | "vtt" | "po" | "xcstrings" | "xml"
-        | "ftl" => {
+        | "ftl" | "mf2" | "arb" => {
             let bytes = fs::read(path)?;
             let sha = sha256_bytes(&bytes);
             let text = String::from_utf8_lossy(&bytes);
-            let segments = text.lines().filter(|l| !l.trim().is_empty()).count();
+            let segments = if ext == "txt" {
+                let det = detect_language(&text);
+                text.lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(|l| segment_sentences_srx(l, &det.lang).len().max(1))
+                    .sum()
+            } else {
+                text.lines().filter(|l| !l.trim().is_empty()).count()
+            };
             Ok(InspectReport {
                 schema_version: SCHEMA_VERSION,
                 source_path: path.display().to_string(),
@@ -268,7 +282,56 @@ pub fn inspect_file(path: &Path, policy: &OoxmlPolicy) -> UtResult<InspectReport
             })
         }
         "pdf" => {
-            let sha = sha256_file(path)?;
+            let mut f = File::open(path)?;
+            let mut buf = Vec::new();
+            const MAX_PDF_INSPECT: u64 = 100 * 1024 * 1024;
+            f.by_ref().take(MAX_PDF_INSPECT + 1).read_to_end(&mut buf)?;
+            if buf.len() as u64 > MAX_PDF_INSPECT {
+                return Err(UtError::SecurityRefusal {
+                    code: "PDF_TOO_LARGE".into(),
+                    message: "PDF exceeded 100 MiB inspection cap".into(),
+                });
+            }
+            let sha = sha256_bytes(&buf);
+            let pdf = inspect_pdf_bytes(&buf)?;
+            let mut blockers = vec![Warning {
+                code: WarningCode::PdfFidelityTier,
+                severity: Severity::Blocking,
+                locator: None,
+                message: format!(
+                    "PDF {} ({} page(s)) is a separate reading/OCR fidelity tier (not an editable OOXML round-trip format)",
+                    pdf.pdf_version, pdf.page_count
+                ),
+                detail: None,
+            }];
+            let mut warnings = Vec::new();
+            if pdf.encrypted {
+                blockers.push(Warning {
+                    code: WarningCode::WriteProtected,
+                    severity: Severity::Blocking,
+                    locator: None,
+                    message: "PDF contains an /Encrypt dictionary (password-protected/encrypted PDF)".into(),
+                    detail: None,
+                });
+            }
+            if !pdf.has_text_layer && pdf.has_images {
+                warnings.push(Warning {
+                    code: WarningCode::ImageTextUnhandled,
+                    severity: Severity::Warning,
+                    locator: None,
+                    message: "PDF appears to be scanned/image-only (no embedded text layer detected; requires local OCR tier)".into(),
+                    detail: None,
+                });
+            }
+            if pdf.has_signatures {
+                warnings.push(Warning {
+                    code: WarningCode::DigitalSignature,
+                    severity: Severity::Warning,
+                    locator: None,
+                    message: "PDF contains digital signature fields (/Sig / /ByteRange)".into(),
+                    detail: None,
+                });
+            }
             Ok(InspectReport {
                 schema_version: SCHEMA_VERSION,
                 source_path: path.display().to_string(),
@@ -276,16 +339,10 @@ pub fn inspect_file(path: &Path, policy: &OoxmlPolicy) -> UtResult<InspectReport
                 format: "pdf".into(),
                 supported: false,
                 translatable_segments: 0,
-                parts_inspected: 0,
+                parts_inspected: pdf.page_count,
                 skipped_parts: vec![path.display().to_string()],
-                blockers: vec![Warning {
-                    code: WarningCode::PdfFidelityTier,
-                    severity: Severity::Blocking,
-                    locator: None,
-                    message: "PDF is a separate reading/OCR fidelity tier (not an editable OOXML round-trip format)".into(),
-                    detail: None,
-                }],
-                warnings: vec![],
+                blockers,
+                warnings,
             })
         }
         other => Err(UtError::UnsupportedInput {
@@ -357,12 +414,23 @@ impl<'a> WorkerSegmentBridge<'a> {
     ) -> Option<(String, bool)> {
         let role_str = format!("{:?}", canon.container_role);
         let word_count = canon.source_plain.split_whitespace().count();
+        let cjk_or_thai_chars = canon
+            .source_plain
+            .chars()
+            .filter(|&c| {
+                matches!(
+                    c as u32,
+                    0x3040..=0x30FF | 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xAC00..=0xD7AF | 0x0E00..=0x0E7F
+                )
+            })
+            .count();
 
-        // Pass 1: Strict Double-Context ICE from HumanApproved project TM only!
+        // Pass 1: Strict Double-Context ICE from HumanApproved project TM only (role + style + neighbors match!)
         for entry in &self.project_tm {
             if entry.approval_provenance != "HumanApproved"
                 || entry.style_profile_hash != self.style_hash
                 || entry.source_norm_hash != canon.source_norm_hash.0
+                || entry.container_role != role_str
             {
                 continue;
             }
@@ -385,8 +453,8 @@ impl<'a> WorkerSegmentBridge<'a> {
             }
         }
 
-        // Pass 2: 100% Exact TM match (HumanApproved + same container role + >= 3 words)
-        if word_count >= 3 {
+        // Pass 2: 100% Exact TM match (HumanApproved + same container role + >= 3 words OR >= 6 CJK/Thai chars)
+        if word_count >= 3 || cjk_or_thai_chars >= 6 {
             for entry in &self.project_tm {
                 if entry.approval_provenance != "HumanApproved"
                     || entry.style_profile_hash != self.style_hash
@@ -418,6 +486,7 @@ impl<'a> WorkerSegmentBridge<'a> {
         let mut scored: Vec<(u16, &TmEntry)> = self
             .project_tm
             .iter()
+            .filter(|e| e.style_profile_hash == self.style_hash)
             .filter_map(|e| {
                 let s = ut_review::fuzzy_score_with_penalties(&e.source_plain, source_plain);
                 if s >= 4500 {
@@ -846,8 +915,8 @@ pub fn translate_batch_directory(
 
     let allowed_exts: HashSet<String> = if opts.extensions.is_empty() {
         [
-            "docx", "pptx", "xlsx", "md", "markdown", "html", "htm", "txt", "ftl", "srt", "vtt",
-            "po", "xcstrings", "xml", "wav", "flac", "mp3", "m4a",
+            "docx", "pptx", "xlsx", "md", "markdown", "html", "htm", "txt", "ftl", "mf2", "arb",
+            "srt", "vtt", "po", "xcstrings", "xml", "wav", "flac", "mp3", "m4a",
         ]
         .into_iter()
         .map(ToString::to_string)
@@ -1374,6 +1443,62 @@ fn translate_file_internal(
                 };
                 Ok((out.into_bytes(), cov, vec![], "fluent_ftl".into()))
             }
+            "mf2" => {
+                let src = fs::read_to_string(&opts.input_path)?;
+                let mut bridge = make_plain_bridge(
+                    &mut supervisor,
+                    project_tm,
+                    style_hash,
+                    &job_id,
+                    opts,
+                    prompt_cfg,
+                    cancel,
+                );
+                let mut idx = 0usize;
+                let (out, count) = translate_icu_message(&src, &opts.target_lang, |s| {
+                    idx += 1;
+                    bridge.translate_plain_str(
+                        &format!("mf2:{idx}"),
+                        s,
+                        &opts.source_lang,
+                        &opts.target_lang,
+                    )
+                })?;
+                let cov = Coverage {
+                    total_segments: count,
+                    translated: count,
+                    ..Default::default()
+                };
+                Ok((out.into_bytes(), cov, vec![], "icu_mf2".into()))
+            }
+            "arb" => {
+                let src = fs::read_to_string(&opts.input_path)?;
+                let mut bridge = make_plain_bridge(
+                    &mut supervisor,
+                    project_tm,
+                    style_hash,
+                    &job_id,
+                    opts,
+                    prompt_cfg,
+                    cancel,
+                );
+                let mut idx = 0usize;
+                let (out, count) = translate_arb_json(&src, &opts.target_lang, |s| {
+                    idx += 1;
+                    bridge.translate_plain_str(
+                        &format!("arb:{idx}"),
+                        s,
+                        &opts.source_lang,
+                        &opts.target_lang,
+                    )
+                })?;
+                let cov = Coverage {
+                    total_segments: count,
+                    translated: count,
+                    ..Default::default()
+                };
+                Ok((out.into_bytes(), cov, vec![], "flutter_arb".into()))
+            }
             "srt" | "vtt" => {
                 let src = fs::read_to_string(&opts.input_path)?;
                 let is_vtt = ext == "vtt";
@@ -1461,17 +1586,42 @@ fn translate_file_internal(
                 );
                 let mut out_lines = Vec::new();
                 let mut count = 0usize;
+                let sep = if matches!(
+                    ut_core::glossary::primary_lang(&opts.target_lang)
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "ja" | "zh" | "th"
+                ) {
+                    ""
+                } else {
+                    " "
+                };
                 for (i, line) in src.lines().enumerate() {
                     if line.trim().is_empty() {
                         out_lines.push(String::new());
                     } else {
-                        count += 1;
-                        out_lines.push(bridge.translate_plain_str(
-                            &format!("txt:{i}"),
-                            line,
-                            &opts.source_lang,
-                            &opts.target_lang,
-                        )?);
+                        let sents = segment_sentences_srx(line, &opts.source_lang);
+                        if sents.len() <= 1 {
+                            count += 1;
+                            out_lines.push(bridge.translate_plain_str(
+                                &format!("txt:{i}"),
+                                line,
+                                &opts.source_lang,
+                                &opts.target_lang,
+                            )?);
+                        } else {
+                            let mut tx_sents = Vec::with_capacity(sents.len());
+                            for (si, sent) in sents.iter().enumerate() {
+                                count += 1;
+                                tx_sents.push(bridge.translate_plain_str(
+                                    &format!("txt:{i}:{si}"),
+                                    sent,
+                                    &opts.source_lang,
+                                    &opts.target_lang,
+                                )?);
+                            }
+                            out_lines.push(tx_sents.join(sep));
+                        }
                     }
                 }
                 let cov = Coverage {
@@ -1713,6 +1863,129 @@ fn translate_transcript_to_subtitles(
     Ok((rendered, cov, sub_warns, out_ext))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImpactSegmentItem {
+    pub seg_id: String,
+    pub locator: String,
+    pub source_plain: String,
+    pub tier: ut_review::AlignmentTier,
+    pub reopened: bool,
+    pub reasons: Vec<String>,
+}
+
+/// Zero-LLM dry-run impact preview showing exactly which approved segments stay locked
+/// and which reopen when a source file, glossary, or style/formality profile changes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevisionImpactReport {
+    pub schema_version: u32,
+    pub base_doc_rev_id: String,
+    pub project_id: String,
+    pub source_path: String,
+    pub total_segments: usize,
+    pub locked_reused: usize,
+    pub reopened_count: usize,
+    pub glossary_diff: Option<ut_review::GlossaryDiff>,
+    pub marked_stale_in_db: bool,
+    pub segments: Vec<ImpactSegmentItem>,
+}
+
+/// Preview (and optionally mark stale in SQLite without touching target text) the exact segment-level
+/// impact of a new source file, updated glossary, or updated style/formality profile — ZERO LLM calls!
+pub fn preview_revision_impact(
+    db_path: &Path,
+    doc_rev_id: &str,
+    new_source_path: Option<&Path>,
+    new_glossary: Option<&Glossary>,
+    new_style: Option<&StyleProfile>,
+    mark_stale: bool,
+) -> UtResult<RevisionImpactReport> {
+    let mut store = UtStore::open(db_path)?;
+    let doc_rev = store
+        .get_doc_revision(doc_rev_id)?
+        .ok_or_else(|| UtError::Usage(format!("Document revision '{doc_rev_id}' not found")))?;
+    let project = store
+        .get_project(&doc_rev.project_id)?
+        .ok_or_else(|| UtError::Usage(format!("Project '{}' not found", doc_rev.project_id)))?;
+    let old_glossary = store.load_project_glossary(&doc_rev.project_id)?;
+    let old_segs = store.load_doc_segments(doc_rev_id)?;
+
+    let mut old_pairs = Vec::with_capacity(old_segs.len());
+    for s in &old_segs {
+        let rev = store.load_active_revision(&s.seg_id)?;
+        old_pairs.push((s.clone(), rev));
+    }
+
+    let (target_source_path, new_segments) = if let Some(p) = new_source_path {
+        let (_, extracted, _) = extract_segments_stream(File::open(p)?, &OoxmlPolicy::default())?;
+        (p.display().to_string(), extracted)
+    } else {
+        (
+            doc_rev.source_path.clone(),
+            old_segs.iter().map(|s| s.segment.clone()).collect(),
+        )
+    };
+
+    let effective_style = new_style.unwrap_or(&project.style_profile);
+    let effective_glossary = new_glossary.or(old_glossary.as_ref());
+    let gloss_diff = new_glossary.map(|ng| ut_review::diff_glossaries(old_glossary.as_ref(), Some(ng)));
+
+    let summary = ut_review::align_document_revision(
+        &old_pairs,
+        &new_segments,
+        old_glossary.as_ref(),
+        effective_glossary,
+        &project.source_locale,
+        &project.target_locale,
+        effective_style,
+        &HashSet::new(),
+    );
+
+    let seg_meta: HashMap<&str, (&str, &str)> = new_segments
+        .iter()
+        .map(|s| (s.id.as_str(), (s.locator.display.as_str(), s.source_plain.as_str())))
+        .collect();
+
+    let mut items = Vec::with_capacity(summary.plans.len());
+    for plan in &summary.plans {
+        let (loc, src_plain) = seg_meta
+            .get(plan.new_seg_id.as_str())
+            .copied()
+            .unwrap_or(("", ""));
+        let reasons: Vec<String> = plan
+            .reopen_reasons
+            .iter()
+            .map(|r| format!("{r:?}"))
+            .collect();
+        if mark_stale
+            && new_source_path.is_none()
+            && let Some(old_db_seg_id) = &plan.matched_old_seg_id
+        {
+            let _ = store.mark_active_revision_stale(old_db_seg_id, &reasons);
+        }
+        items.push(ImpactSegmentItem {
+            seg_id: plan.new_seg_id.clone(),
+            locator: loc.to_string(),
+            source_plain: src_plain.to_string(),
+            tier: plan.tier,
+            reopened: plan.reopened,
+            reasons,
+        });
+    }
+
+    Ok(RevisionImpactReport {
+        schema_version: SCHEMA_VERSION,
+        base_doc_rev_id: doc_rev_id.to_string(),
+        project_id: doc_rev.project_id,
+        source_path: target_source_path,
+        total_segments: summary.total_segments,
+        locked_reused: summary.locked_reused,
+        reopened_count: summary.reopened_count,
+        glossary_diff: gloss_diff,
+        marked_stale_in_db: mark_stale && new_source_path.is_none(),
+        segments: items,
+    })
+}
+
 /// Retry committing a preserved `.ut-tmp` staged copy after a Windows Word/PowerPoint lock clears!
 pub fn retry_save_job(job_id: &str, db_path: &Path, policy: CollisionPolicy) -> UtResult<PathBuf> {
     let mut store = UtStore::open(db_path)?;
@@ -1744,25 +2017,41 @@ pub fn load_review_rows(db_path: &Path, doc_rev_id: &str) -> UtResult<Vec<Review
     let mut out = Vec::with_capacity(segs.len());
     for s in segs {
         let active = store.load_active_revision(&s.seg_id)?;
-        let (target_plain, target_wire, provenance, active_rev_id, base_rev_id, stale_reasons) =
-            match active {
-                Some(r) => (
+        let (
+            target_plain,
+            target_wire,
+            provenance,
+            active_rev_id,
+            base_rev_id,
+            base_target_wire,
+            stale_reasons,
+        ) = match active {
+            Some(r) => {
+                let base_wire = r
+                    .base_rev_id
+                    .as_deref()
+                    .and_then(|bid| store.load_revision_by_id(bid).ok().flatten())
+                    .map(|br| br.target_ir.to_wire_string());
+                (
                     r.target_plain,
                     r.target_ir.to_wire_string(),
                     r.provenance,
                     Some(r.seg_rev_id),
                     r.base_rev_id,
+                    base_wire,
                     r.stale_reasons,
-                ),
-                None => (
-                    String::new(),
-                    String::new(),
-                    SegmentProvenance::Untranslated,
-                    None,
-                    None,
-                    Vec::new(),
-                ),
-            };
+                )
+            }
+            None => (
+                String::new(),
+                String::new(),
+                SegmentProvenance::Untranslated,
+                None,
+                None,
+                None,
+                Vec::new(),
+            ),
+        };
         out.push(ReviewRow {
             db_seg_id: s.seg_id,
             seg_id: s.segment.id,
@@ -1775,6 +2064,7 @@ pub fn load_review_rows(db_path: &Path, doc_rev_id: &str) -> UtResult<Vec<Review
             provenance,
             active_rev_id,
             base_rev_id,
+            base_target_wire,
             stale_reasons,
         });
     }
@@ -2059,20 +2349,54 @@ pub fn export_review_xliff(db_path: &Path, doc_rev_id: &str) -> UtResult<String>
 }
 
 /// Import reviewed targets from an OASIS XLIFF 2.2 file back into an existing document revision.
+/// Only `state="final"` with `approve_final = true` enters `HumanApproved` / Project TM;
+/// non-final segments are stored strictly as `HumanEdited` (preventing unapproved TM laundering!).
 pub fn import_review_xliff(
     db_path: &Path,
     doc_rev_id: &str,
     xliff_xml: &str,
     approve_final: bool,
 ) -> UtResult<usize> {
+    let mut store = UtStore::open(db_path)?;
+    let doc_rev = store
+        .get_doc_revision(doc_rev_id)?
+        .ok_or_else(|| UtError::Usage(format!("Document revision '{doc_rev_id}' not found")))?;
+    let project = store
+        .get_project(&doc_rev.project_id)?
+        .ok_or_else(|| UtError::Usage(format!("Project '{}' not found", doc_rev.project_id)))?;
     let units = import_xliff_22(xliff_xml);
     let mut updated = 0usize;
     for u in units {
         let Some(wire) = u.target_as_wire() else {
             continue;
         };
-        let commit_tm = approve_final && u.state == "final";
-        if approve_review_segment(db_path, doc_rev_id, &u.unit_id, Some(&wire), commit_tm).is_ok() {
+        let is_final_approved = approve_final && u.state == "final";
+        if is_final_approved {
+            drop(store);
+            approve_review_segment(db_path, doc_rev_id, &u.unit_id, Some(&wire), true)?;
+            store = UtStore::open(db_path)?;
+            updated += 1;
+        } else if let Ok(stored) = find_stored_segment(&store, doc_rev_id, &u.unit_id) {
+            let active = store.load_active_revision(&stored.seg_id)?;
+            let target_ir = stored.segment.ir.parse_wire_output(&wire).map_err(|errs| {
+                let msg = errs
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                UtError::Usage(format!("XLIFF unit '{}' broke inline tags: {msg}", u.unit_id))
+            })?;
+            let new_rev_id = format!("xlf:{}", JobId::new());
+            store.save_segment_revision(
+                &new_rev_id,
+                &stored.seg_id,
+                &target_ir,
+                SegmentProvenance::HumanEdited,
+                active.as_ref().map(|r| r.seg_rev_id.as_str()),
+                &project.style_profile_hash,
+                &[],
+                &[],
+            )?;
             updated += 1;
         }
     }
@@ -2105,12 +2429,16 @@ pub fn export_reviewed_document(
     let mut translator = StoredRevisionTranslator { targets };
     let src_file = File::open(&doc_rev.source_path)?;
     let mut out_cursor = Cursor::new(Vec::new());
+    let export_policy = OoxmlPolicy {
+        skip_blocking_qa: true,
+        ..Default::default()
+    };
     let _ = translate_stream(
         src_file,
         &mut out_cursor,
         &project.source_locale,
         &project.target_locale,
-        &OoxmlPolicy::default(),
+        &export_policy,
         glossary.as_ref(),
         &mut translator,
     )?;

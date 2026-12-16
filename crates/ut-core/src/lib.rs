@@ -3,6 +3,7 @@ pub mod glossary;
 pub mod ids;
 pub mod ir;
 pub mod lang_detect;
+pub mod preset;
 pub mod prompt;
 pub mod qa;
 pub mod receipt;
@@ -21,6 +22,7 @@ pub use ir::{
     Segment, SegmentIr, TagValidationError,
 };
 pub use lang_detect::{DetectedLanguage, detect_language};
+pub use preset::{ProjectPreset, validate_formality};
 pub use prompt::{FathEnvelope, PromptBuilder, PromptConfig, PromptMode, TranslationRequest};
 pub use qa::{InvariantManifest, QaConfig, QaReport, check_segment_qa, verify_polish_invariants};
 pub use receipt::{
