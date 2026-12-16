@@ -12,9 +12,7 @@ use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
 use crate::docx::{attr_by_local, normalize_ooxml_locale};
-use crate::patch::{
-    BytePatch, apply_byte_patches, escape_xml_text, patch_opening_tag_attr,
-};
+use crate::patch::{BytePatch, apply_byte_patches, escape_xml_text, patch_opening_tag_attr};
 use crate::security::{
     archive_has_name, decode_xml_utf8, list_archive_names, parse_xml_strict, read_part_bounded,
     scan_package_hazards, simple_locator,
@@ -115,9 +113,11 @@ fn discover_pptx_parts<R: Read + Seek>(
             .filter(|n| n.is_element() && n.tag_name().name() == "sldId")
         {
             let sld_id = sld.attribute("id").map(ToString::to_string);
-            if let Some(rid) = attr_by_local(sld, "id")
-                .and_then(|_| sld.attributes().find(|a| a.name() == "id" && a.namespace().is_some()).map(|a| a.value()))
-            {
+            if let Some(rid) = attr_by_local(sld, "id").and_then(|_| {
+                sld.attributes()
+                    .find(|a| a.name() == "id" && a.namespace().is_some())
+                    .map(|a| a.value())
+            }) {
                 if let Some(target) = rel_map.get(rid) {
                     if archive_has_name(archive, target) {
                         parts.push((target.clone(), Some(slide_num), sld_id));
@@ -198,7 +198,14 @@ pub fn inspect_pptx<R: Read + Seek>(
 
     let mut total_segments = 0usize;
     for (part, slide_idx, sld_id) in &parts {
-        let plan = plan_pptx_part(archive, part, *slide_idx, sld_id.as_deref(), policy, &mut running_total)?;
+        let plan = plan_pptx_part(
+            archive,
+            part,
+            *slide_idx,
+            sld_id.as_deref(),
+            policy,
+            &mut running_total,
+        )?;
         total_segments += plan.paragraphs.len() + plan.alt_texts.len();
         warnings.extend(plan.warnings);
     }
@@ -229,7 +236,14 @@ pub fn extract_pptx_segments<R: Read + Seek>(
 
     let mut out = Vec::new();
     for (part, slide_idx, sld_id) in &parts {
-        let plan = plan_pptx_part(archive, part, *slide_idx, sld_id.as_deref(), policy, &mut running_total)?;
+        let plan = plan_pptx_part(
+            archive,
+            part,
+            *slide_idx,
+            sld_id.as_deref(),
+            policy,
+            &mut running_total,
+        )?;
         warnings.extend(plan.warnings);
         for p in plan.paragraphs {
             out.push(p.segment);
@@ -266,7 +280,14 @@ pub fn translate_pptx<R: Read + Seek, W: Write + Seek, T: SegmentTranslator>(
 
     let mut plans = Vec::new();
     for (part, slide_idx, sld_id) in &parts {
-        let plan = plan_pptx_part(archive, part, *slide_idx, sld_id.as_deref(), policy, &mut running_total)?;
+        let plan = plan_pptx_part(
+            archive,
+            part,
+            *slide_idx,
+            sld_id.as_deref(),
+            policy,
+            &mut running_total,
+        )?;
         warnings.extend(plan.warnings.clone());
         plans.push(plan);
     }
@@ -297,7 +318,8 @@ pub fn translate_pptx<R: Read + Seek, W: Write + Seek, T: SegmentTranslator>(
         let mut patches = Vec::new();
 
         // Group shape-level translated text for Tier-1 overflow estimation
-        let mut shape_texts: HashMap<String, (LayoutBoxSpec, Locator, Vec<String>)> = HashMap::new();
+        let mut shape_texts: HashMap<String, (LayoutBoxSpec, Locator, Vec<String>)> =
+            HashMap::new();
 
         for p_plan in &plan.paragraphs {
             total_segments += 1;
@@ -404,8 +426,8 @@ pub fn translate_pptx<R: Read + Seek, W: Write + Seek, T: SegmentTranslator>(
     let names = list_archive_names(archive)?;
     for name in names {
         if let Some(new_xml) = patched_parts.remove(&name) {
-            let options = SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
+            let options =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
             zip_writer
                 .start_file(&name, options)
                 .map_err(|e| UtError::Internal(format!("zip write error: {e}")))?;
@@ -414,9 +436,9 @@ pub fn translate_pptx<R: Read + Seek, W: Write + Seek, T: SegmentTranslator>(
             let raw_entry = archive
                 .by_name(&name)
                 .map_err(|e| UtError::Internal(format!("zip copy error for '{name}': {e}")))?;
-            zip_writer
-                .raw_copy_file(raw_entry)
-                .map_err(|e| UtError::Internal(format!("zip raw_copy_file error for '{name}': {e}")))?;
+            zip_writer.raw_copy_file(raw_entry).map_err(|e| {
+                UtError::Internal(format!("zip raw_copy_file error for '{name}': {e}"))
+            })?;
         }
     }
     zip_writer
@@ -455,20 +477,23 @@ fn plan_pptx_part<R: Read + Seek>(
     let warnings = Vec::new();
 
     // Shapes (`p:sp`), skipping `mc:Fallback` to prevent duplicate segments & seg.id collisions
-    for sp in doc
-        .descendants()
-        .filter(|n| {
-            n.is_element()
-                && n.tag_name().name() == "sp"
-                && !n.ancestors().any(|a| a.is_element() && a.tag_name().name() == "Fallback")
-        })
-    {
+    for sp in doc.descendants().filter(|n| {
+        n.is_element()
+            && n.tag_name().name() == "sp"
+            && !n
+                .ancestors()
+                .any(|a| a.is_element() && a.tag_name().name() == "Fallback")
+    }) {
         // Never translate template placeholder prompt text on slideMasters/slideLayouts!
         let ph_type = sp
             .descendants()
             .find(|n| n.is_element() && n.tag_name().name() == "ph")
             .and_then(|ph| ph.attribute("type"));
-        if is_master_or_layout && sp.descendants().any(|n| n.is_element() && n.tag_name().name() == "ph") {
+        if is_master_or_layout
+            && sp
+                .descendants()
+                .any(|n| n.is_element() && n.tag_name().name() == "ph")
+        {
             continue;
         }
         let shape_id = sp
@@ -519,7 +544,9 @@ fn plan_pptx_part<R: Read + Seek>(
         .filter(|n| {
             n.is_element()
                 && n.tag_name().name() == "tbl"
-                && !n.ancestors().any(|a| a.is_element() && a.tag_name().name() == "Fallback")
+                && !n
+                    .ancestors()
+                    .any(|a| a.is_element() && a.tag_name().name() == "Fallback")
         })
         .enumerate()
     {
@@ -728,8 +755,12 @@ pub fn estimate_pptx_box_overflow(
     if ratio > 1.02 {
         let mode_note = match spec.autofit {
             AutofitMode::NoAutofit => "box has a:noAutofit (text will clip or overflow)",
-            AutofitMode::NormAutofit => "box has a:normAutofit (PowerPoint will shrink text on open)",
-            AutofitMode::ShapeAutofit => "box has a:spAutoFit (shape may grow and collide with neighbors)",
+            AutofitMode::NormAutofit => {
+                "box has a:normAutofit (PowerPoint will shrink text on open)"
+            }
+            AutofitMode::ShapeAutofit => {
+                "box has a:spAutoFit (shape may grow and collide with neighbors)"
+            }
             AutofitMode::Unspecified => "fixed box geometry exceeded",
         };
         return Some(Warning {
@@ -773,7 +804,10 @@ fn extract_pptx_paragraph(
     // Dominant a:rPr hoisting (deterministic BTreeMap + first-seen tie-breaker!)
     let mut rpr_counts: BTreeMap<String, (usize, usize, String)> = BTreeMap::new();
     let mut seen_order = 0usize;
-    for child in p.children().filter(|c| c.is_element() && c.tag_name().name() == "r") {
+    for child in p
+        .children()
+        .filter(|c| c.is_element() && c.tag_name().name() == "r")
+    {
         let txt = collect_pptx_run_text(child);
         if txt.is_empty() {
             continue;
@@ -1082,7 +1116,11 @@ fn upsert_opening_tag_attr(elem_xml: &str, attr_name: &str, new_val_escaped: &st
             break;
         }
         let name_start = i;
-        while i < open_end && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b'/' {
+        while i < open_end
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'/'
+        {
             i += 1;
         }
         let name = &open_tag[name_start..i];
@@ -1123,7 +1161,8 @@ fn upsert_opening_tag_attr(elem_xml: &str, attr_name: &str, new_val_escaped: &st
     } else {
         open_end
     };
-    let mut out = String::with_capacity(elem_xml.len() + attr_name.len() + new_val_escaped.len() + 4);
+    let mut out =
+        String::with_capacity(elem_xml.len() + attr_name.len() + new_val_escaped.len() + 4);
     out.push_str(&elem_xml[..insert_at]);
     out.push_str(&format!(" {attr_name}=\"{new_val_escaped}\""));
     out.push_str(&elem_xml[insert_at..=open_end]);
@@ -1140,7 +1179,13 @@ fn update_pptx_rpr_lang(existing: Option<&str>, bcp47: &str) -> String {
 
 fn normalize_pptx_rpr(rpr: &str) -> String {
     let mut cleaned = rpr.to_string();
-    for attr in ["dirty=\"0\"", "dirty=\"1\"", "smtClean=\"0\"", "smtClean=\"1\"", "err=\"1\""] {
+    for attr in [
+        "dirty=\"0\"",
+        "dirty=\"1\"",
+        "smtClean=\"0\"",
+        "smtClean=\"1\"",
+        "err=\"1\"",
+    ] {
         cleaned = cleaned.replace(attr, "");
     }
     cleaned.retain(|c| !c.is_whitespace());

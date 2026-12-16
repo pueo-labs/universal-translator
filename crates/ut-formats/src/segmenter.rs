@@ -30,7 +30,18 @@ pub fn segment_sentences_srx(text: &str, locale: &str) -> Vec<String> {
             while end < chars.len()
                 && matches!(
                     chars[end],
-                    '」' | '』' | '）' | '】' | '”' | '’' | '》' | '〉' | '〕' | '］' | '｝' | '"' | '\''
+                    '」' | '』'
+                        | '）'
+                        | '】'
+                        | '”'
+                        | '’'
+                        | '》'
+                        | '〉'
+                        | '〕'
+                        | '］'
+                        | '｝'
+                        | '"'
+                        | '\''
                 )
             {
                 end += 1;
@@ -50,7 +61,9 @@ pub fn segment_sentences_srx(text: &str, locale: &str) -> Vec<String> {
             while end < chars.len() && matches!(chars[end], '.' | '!' | '?') {
                 end += 1;
             }
-            while end < chars.len() && matches!(chars[end], '"' | '\'' | ')' | ']' | '»' | '”' | '’') {
+            while end < chars.len()
+                && matches!(chars[end], '"' | '\'' | ')' | ']' | '»' | '”' | '’')
+            {
                 end += 1;
             }
             let followed_by_ws = end < chars.len() && chars[end].is_whitespace();
@@ -105,8 +118,10 @@ fn is_non_breaking_abbrev(slice_up_to_dot: &[char], lang: &str) -> bool {
                 }
             }
         }
-        "fr" if ["m.", "mme.", "mlle.", "dr.", "prof.", "art.", "env.", "ex.", "p.", "cf."]
-            .contains(&lower.as_str()) =>
+        "fr" if [
+            "m.", "mme.", "mlle.", "dr.", "prof.", "art.", "env.", "ex.", "p.", "cf.",
+        ]
+        .contains(&lower.as_str()) =>
         {
             return true;
         }
@@ -128,7 +143,17 @@ fn is_non_breaking_abbrev(slice_up_to_dot: &[char], lang: &str) -> bool {
         }
         "ru" | "uk"
             if [
-                "г.", "ул.", "д.", "стр.", "рис.", "табл.", "т.д.", "т.п.", "т.е.", "см.", "др.",
+                "г.",
+                "ул.",
+                "д.",
+                "стр.",
+                "рис.",
+                "табл.",
+                "т.д.",
+                "т.п.",
+                "т.е.",
+                "см.",
+                "др.",
             ]
             .contains(&lower.as_str()) =>
         {
@@ -137,7 +162,9 @@ fn is_non_breaking_abbrev(slice_up_to_dot: &[char], lang: &str) -> bool {
         _ => {}
     }
 
-    let common = ["dr.", "mr.", "mrs.", "ms.", "prof.", "e.g.", "i.e.", "vs.", "v.", "no.", "fig.", "st."];
+    let common = [
+        "dr.", "mr.", "mrs.", "ms.", "prof.", "e.g.", "i.e.", "vs.", "v.", "no.", "fig.", "st.",
+    ];
     common.contains(&lower.as_str())
 }
 
@@ -153,6 +180,9 @@ mod tests {
 
         let ja = "「これは最初の文です。」次の文が続きます。";
         let j_segs = segment_sentences_srx(ja, "ja");
-        assert_eq!(j_segs, vec!["「これは最初の文です。」", "次の文が続きます。"]);
+        assert_eq!(
+            j_segs,
+            vec!["「これは最初の文です。」", "次の文が続きます。"]
+        );
     }
 }

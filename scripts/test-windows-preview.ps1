@@ -1,0 +1,93 @@
+# Verify a trusted local preview without changing the normal app profile.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string] $Archive,
+    [Parameter(Mandatory)][string] $Checksums,
+    [string] $Backend,
+    [switch] $Office
+)
+$ErrorActionPreference = 'Stop'
+# Exit 3 and exit 5 are part of this test even when the caller treats native errors as terminating.
+$PSNativeCommandUseErrorActionPreference = $false
+$Archive = (Resolve-Path -LiteralPath $Archive).Path
+$name = [IO.Path]::GetFileName($Archive)
+$expected = @(Get-Content -LiteralPath $Checksums | Where-Object {
+    $_ -cmatch ('^[a-fA-F0-9]{64} [ *]' + [regex]::Escape($name) + '$')
+})
+$actual = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($expected.Count -ne 1 -or $actual -ne $expected[0].Substring(0,64)) { throw 'Missing, duplicate or mismatched SHA-256 entry.' }
+$dir = Join-Path ([IO.Path]::GetTempPath()) ("ut-preview-" + [guid]::NewGuid())
+$install = Join-Path $dir 'install'
+Expand-Archive -LiteralPath $Archive -DestinationPath $install
+$root = Join-Path $install ([IO.Path]::GetFileNameWithoutExtension($name))
+$bin = Join-Path $root 'bin\translator.exe'
+$desktop = Join-Path $root 'bin\ut-desktop.exe'
+$inputs = Join-Path $dir 'inputs'
+$before = @{}
+foreach ($key in 'UT_DB_PATH','UT_MODEL_DIR','PATH') { $before[$key] = [Environment]::GetEnvironmentVariable($key) }
+function Invoke-PreviewCli {
+    $text = & $bin @args --json | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "CLI failed ($LASTEXITCODE) $text" }
+    $text | ConvertFrom-Json
+}
+try {
+    $env:UT_DB_PATH = Join-Path $dir 'jobs.utdb'
+    $env:UT_MODEL_DIR = Join-Path $dir 'models'
+    $env:PATH = "$env:SystemRoot\System32"
+    $version = Invoke-PreviewCli --version
+    & $bin fixtures generate $inputs | Out-Null
+    if ($LASTEXITCODE -ne 0) {throw 'Fixture generation failed'}
+    $deckPath = Join-Path $inputs 'product-deck.pptx'
+    $preset = Join-Path $inputs 'sample.ut-preset.json'
+    $null = Invoke-PreviewCli preset init $preset --from en --to de --glossary (Join-Path $inputs 'glossary.csv')
+    if ((Invoke-PreviewCli preset validate $preset).glossary_concepts -ne 2) {throw 'Preset did not retain its glossary'}
+    if (!(Test-Path -LiteralPath "$root\lib\ut_ffi.dll")) { throw 'FFI library missing' }
+    if (!(Test-Path -LiteralPath "$root\skills\universal-translator\SKILL.md")) { throw 'Skill missing' }
+    $inspect = Invoke-PreviewCli inspect $deckPath
+    if (!$inspect.supported) {throw 'Cannot inspect without a model'}
+    & $bin text 'Review the files.' --to de --backend pack:missing --json | Out-Null
+    if ($LASTEXITCODE -ne 3) {throw 'Missing pack did not return exit 3'}
+    $shot = Join-Path $dir 'first-run.png'
+    $process = Start-Process -FilePath $desktop -WindowStyle Hidden -ArgumentList @('--render-screenshot',('"' + $shot + '"')) -Wait -PassThru
+    if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $shot)) {throw 'Desktop render failed'}
+    $route = if ($Backend) { $Backend } else { 'fake:expand' }
+    $quick = Invoke-PreviewCli eval quick --text 'Review the budget of 125 euros.' --from en --to de --backend $route
+    $results = foreach ($item in 'quarterly-plan.docx','product-deck.pptx') {
+        $original = Join-Path $inputs $item
+        $digest = (Get-FileHash -LiteralPath $original).Hash
+        $out = Join-Path $dir "translated-$item"
+        $receipt = Invoke-PreviewCli translate $original --from en --to de --out $out --backend $route --receipt
+        if ($receipt.status -ne 'partial') {throw 'An uninspected raster should be visible in the status'}
+        $rev = "rev:$($receipt.job_id)"
+        $rows = @(Invoke-PreviewCli review list $rev)
+        $replace = if ($item.EndsWith('.pptx')) { '<g1>Status</g1>' } else { 'Quartalsplan 2026' }
+        $null = Invoke-PreviewCli review approve $rev $rows[0].seg_id --text $replace --no-tm
+        $null = Invoke-PreviewCli review export-doc $rev --out (Join-Path $dir "reviewed-$item")
+        if ((Get-FileHash -LiteralPath $original).Hash -ne $digest) {throw 'Source bytes changed'}
+        [ordered]@{input=$item; status=$receipt.status; translated=$receipt.coverage.translated; warnings=$receipt.warnings.code}
+    }
+    $locked = Join-Path $dir 'occupied.pptx'
+    [IO.File]::WriteAllText($locked,'untouched')
+    $handle = [IO.File]::Open($locked,'Open','Read','None')
+    try {
+        & $bin translate $deckPath --from en --to de --backend fake --out $locked --collision overwrite --json | Out-Null
+        if ($LASTEXITCODE -ne 5) {throw 'Expected a locked destination'}
+    } finally { $handle.Dispose() }
+    $pending = @(Invoke-PreviewCli jobs list | Where-Object state -EQ 'awaiting_output_commit')
+    if ($pending.Count -ne 1) {throw 'No unique pending output'}
+    $stagedDigest = (Get-FileHash -LiteralPath $pending[0].staged_path).Hash
+    $saved = Invoke-PreviewCli jobs retry-save $pending[0].job_id --collision next-available
+    if ((Get-FileHash -LiteralPath $saved.output_path).Hash -ne $stagedDigest -or [IO.File]::ReadAllText($locked) -ne 'untouched') {
+        throw 'Retry changed the bytes or overwrote the original destination'
+    }
+} finally {
+    foreach ($key in $before.Keys) { [Environment]::SetEnvironmentVariable($key,$before[$key]) }
+}
+if ($Office) {
+    # The Office helper checks that no user session is open.
+    & (Join-Path $PSScriptRoot 'test-office.ps1') -Directory $dir
+}
+$report = [ordered]@{schema_version=1; version=$version.version; archive=$name; sha256=$actual;
+    os=[Environment]::OSVersion.VersionString; arch=$env:PROCESSOR_ARCHITECTURE; backend=$route; quick=$quick.samples;
+    documents=$results; windows_locked_save='passed'; office_reopen=$Office.IsPresent; desktop='software render'; network='not measured'; folder=$dir}
+$report | ConvertTo-Json -Depth 10 | Tee-Object -FilePath (Join-Path $dir 'qualification.json')

@@ -50,7 +50,11 @@ where
                 let core = raw_slice.trim();
                 let translated = translate_fn(core)?;
                 let replacement = format!("{leading_ws}{translated}{trailing_ws}");
-                patches.push((body_start + range.start, body_start + range.end, replacement));
+                patches.push((
+                    body_start + range.start,
+                    body_start + range.end,
+                    replacement,
+                ));
             }
             _ => {}
         }
@@ -105,7 +109,8 @@ mod tests {
     #[test]
     fn markdown_preserves_frontmatter_code_blocks_inline_code_and_urls() {
         let md = "---\ntitle: Keep\nslug: my-post\n---\n\n# Welcome Home\n\nRun `cargo test` and visit [Docs](https://example.com/docs).\n\n```rust\nlet x = \"do not translate\";\n```\n";
-        let (out, count) = translate_markdown_surgical(md, |s| Ok(format!("[de] {s}"))).expect("md");
+        let (out, count) =
+            translate_markdown_surgical(md, |s| Ok(format!("[de] {s}"))).expect("md");
         assert!(count >= 3);
         assert!(out.contains("slug: my-post"));
         assert!(out.contains("# [de] Welcome Home"));

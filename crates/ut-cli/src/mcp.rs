@@ -4,8 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{Value, json};
 use ut_core::{CancelToken, CollisionPolicy, Glossary, StyleProfile, UtError, UtResult};
 use ut_engine::{
-    TranslateJobOptions, detect_file_language, inspect_file, load_review_rows, translate_file,
-    translate_text,
+    TranslateJobOptions, inspect_file, load_review_rows, translate_file, translate_text,
 };
 use ut_ooxml::OoxmlPolicy;
 
@@ -28,19 +27,19 @@ pub fn reject_unsafe_raw_path(raw: &str) -> UtResult<()> {
         });
     }
     let bytes = raw.as_bytes();
-    let mixed_unc_or_device = (bytes.len() >= 2
-        && matches!(bytes[0], b'\\' | b'/')
-        && matches!(bytes[1], b'\\' | b'/'))
-        || raw.starts_with(r"\?\")
-        || raw.starts_with(r"\.\")
-        || (cfg!(windows) && raw.starts_with('\\'));
+    let mixed_unc_or_device =
+        (bytes.len() >= 2 && matches!(bytes[0], b'\\' | b'/') && matches!(bytes[1], b'\\' | b'/'))
+            || raw.starts_with(r"\?\")
+            || raw.starts_with(r"\.\")
+            || (cfg!(windows) && raw.starts_with('\\'));
     if mixed_unc_or_device {
         return Err(UtError::SecurityRefusal {
             code: "PATH_CONFINEMENT_DENIED".into(),
             message: format!("UNC or device path '{raw}' refused"),
         });
     }
-    let colon_scan_start = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+    let colon_scan_start = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+    {
         if !matches!(bytes.get(2), Some(b'\\' | b'/')) {
             return Err(UtError::SecurityRefusal {
                 code: "PATH_CONFINEMENT_DENIED".into(),
@@ -64,7 +63,11 @@ pub fn reject_unsafe_raw_path(raw: &str) -> UtResult<()> {
                 message: format!("Parent directory traversal ('..') refused in path '{raw}'"),
             });
         }
-        let stem = segment.split('.').next().unwrap_or("").trim_end_matches(' ');
+        let stem = segment
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(' ');
         let upper = stem.to_ascii_uppercase();
         if matches!(
             upper.as_str(),
@@ -135,7 +138,9 @@ pub fn confine_target_path(root_canon: &Path, raw: &str) -> UtResult<PathBuf> {
         if matches!(comp, Component::ParentDir) {
             return Err(UtError::SecurityRefusal {
                 code: "PATH_CONFINEMENT_DENIED".into(),
-                message: format!("Parent directory traversal ('..') refused in target path '{raw}'"),
+                message: format!(
+                    "Parent directory traversal ('..') refused in target path '{raw}'"
+                ),
             });
         }
     }
@@ -154,7 +159,10 @@ pub fn confine_target_path(root_canon: &Path, raw: &str) -> UtResult<PathBuf> {
     })?;
     let parent_canon = std::fs::canonicalize(parent).map_err(|e| UtError::SecurityRefusal {
         code: "PATH_CONFINEMENT_DENIED".into(),
-        message: format!("Parent directory for '{}' does not exist inside allow-root: {e}", raw),
+        message: format!(
+            "Parent directory for '{}' does not exist inside allow-root: {e}",
+            raw
+        ),
     })?;
     if !parent_canon.starts_with(root_canon) {
         return Err(UtError::SecurityRefusal {
@@ -403,7 +411,9 @@ fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "text": { "type": "string" },
-                    "path": { "type": "string" }
+                    "path": { "type": "string" },
+                    "from": { "type": "string" },
+                    "to": { "type": "string" }
                 }
             }
         },
@@ -481,19 +491,27 @@ fn dispatch_tool(
             Ok(serde_json::to_value(rep)?)
         }
         "ut_detect_language" => {
-            if let Some(raw_path) = args.get("path").and_then(Value::as_str) {
+            let report = if let Some(raw_path) = args.get("path").and_then(Value::as_str) {
                 let path = confine_existing_path(root_canon, raw_path)?;
-                Ok(serde_json::to_value(detect_file_language(&path)?)?)
+                ut_engine::identify_file(&path)?
             } else {
-                let text = req_str(args, "text")?;
-                Ok(serde_json::to_value(ut_core::detect_language(text))?)
-            }
+                ut_core::identify_text(req_str(args, "text")?)
+            };
+            Ok(serde_json::to_value(ut_engine::identify_route(
+                report,
+                args.get("from").and_then(Value::as_str).unwrap_or("auto"),
+                args.get("to").and_then(Value::as_str),
+                pinned_backend.unwrap_or("fake"),
+            )?)?)
         }
         "ut_translate_text" => {
             let text = req_str(args, "text")?;
             let to = req_str(args, "to")?;
             let from = args.get("from").and_then(Value::as_str).unwrap_or("auto");
-            let formality = args.get("formality").and_then(Value::as_str).unwrap_or("default");
+            let formality = args
+                .get("formality")
+                .and_then(Value::as_str)
+                .unwrap_or("default");
             ut_core::validate_lang_code(from, true)?;
             ut_core::validate_lang_code(to, false)?;
             ut_core::validate_formality(formality)?;
@@ -525,7 +543,10 @@ fn dispatch_tool(
             let raw_in = req_str(args, "path")?;
             let to = req_str(args, "to")?;
             let from = args.get("from").and_then(Value::as_str).unwrap_or("auto");
-            let formality = args.get("formality").and_then(Value::as_str).unwrap_or("default");
+            let formality = args
+                .get("formality")
+                .and_then(Value::as_str)
+                .unwrap_or("default");
             ut_core::validate_lang_code(from, true)?;
             ut_core::validate_lang_code(to, false)?;
             ut_core::validate_formality(formality)?;
@@ -542,12 +563,13 @@ fn dispatch_tool(
                 Some(raw_out) => Some(confine_target_path(root_canon, raw_out)?),
                 None => {
                     let derived = ut_store::derive_output_path(&in_path, to);
-                    let rel = derived.strip_prefix(root_canon).map_err(|_| {
-                        UtError::SecurityRefusal {
-                            code: "PATH_CONFINEMENT_DENIED".into(),
-                            message: "Derived default output path escaped --allow-root".into(),
-                        }
-                    })?;
+                    let rel =
+                        derived
+                            .strip_prefix(root_canon)
+                            .map_err(|_| UtError::SecurityRefusal {
+                                code: "PATH_CONFINEMENT_DENIED".into(),
+                                message: "Derived default output path escaped --allow-root".into(),
+                            })?;
                     Some(confine_target_path(root_canon, &rel.to_string_lossy())?)
                 }
             };

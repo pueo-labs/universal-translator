@@ -26,6 +26,19 @@ pub struct ModelPackManifest {
     pub files: Vec<ModelPackFile>,
 }
 
+impl ModelPackManifest {
+    pub fn supports_translation(&self, from: &str, to: &str) -> bool {
+        self.schema_version == ut_core::SCHEMA_VERSION
+            && self.backend == "llama_gguf"
+            && self.supported_modes.iter().any(|m| m == "text")
+            && self.qualified_pairs.iter().any(|p| {
+                parse_pair(p).is_some_and(|(a, b)| {
+                    a.eq_ignore_ascii_case(from) && b.eq_ignore_ascii_case(to)
+                })
+            })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerifyReport {
     pub pack_id: String,
@@ -33,6 +46,23 @@ pub struct VerifyReport {
     pub verified: bool,
     pub missing_files: Vec<String>,
     pub mismatched_files: Vec<String>,
+}
+
+// Regional tags can contain hyphens. Only accept the legacy separator when unambiguous.
+fn parse_pair(value: &str) -> Option<(&str, &str)> {
+    let valid = |(a, b): &(&str, &str)| {
+        ut_core::validate_lang_code(a, false).is_ok()
+            && ut_core::validate_lang_code(b, false).is_ok()
+    };
+    if let Some(pair) = value.split_once(':') {
+        return Some(pair).filter(valid);
+    }
+    let mut pairs = value
+        .match_indices('-')
+        .map(|(i, _)| (&value[..i], &value[i + 1..]))
+        .filter(valid);
+    let pair = pairs.next()?;
+    pairs.next().is_none().then_some(pair)
 }
 
 fn validate_registry_ident(field: &str, value: &str) -> UtResult<()> {
@@ -124,7 +154,20 @@ impl ModelRegistry {
     ) -> UtResult<ModelPackManifest> {
         validate_registry_ident("pack_id", pack_id)?;
         validate_registry_ident("version", version)?;
-        if !source_file.exists() {
+        if !matches!(backend, "llama_gguf" | "whisper_ggml" | "onnx_asr") {
+            return Err(UtError::Usage(
+                "Choose llama_gguf, whisper_ggml or onnx_asr.".into(),
+            ));
+        }
+        if qualified_pairs
+            .iter()
+            .any(|p| p.len() > 71 || parse_pair(p).is_none())
+        {
+            return Err(UtError::Usage(
+                "Use language pairs such as en-de or en-US:fr-CA for regional tags.".into(),
+            ));
+        }
+        if !source_file.is_file() {
             return Err(UtError::ModelNotInstalled(format!(
                 "Source weight file does not exist: {}",
                 source_file.display()
@@ -159,7 +202,11 @@ impl ModelRegistry {
             pack_id: pack_id.to_string(),
             version: version.to_string(),
             backend: backend.to_string(),
-            supported_modes: vec!["text".into()],
+            supported_modes: match backend {
+                "whisper_ggml" | "onnx_asr" => vec!["transcribe".into()],
+                "llama_gguf" => vec!["text".into()],
+                _ => vec![],
+            },
             qualified_pairs,
             min_ram_bytes,
             license_spdx: license_spdx.to_string(),
@@ -252,21 +299,44 @@ impl ModelRegistry {
 
     /// Resolve a pack's primary weights blob path ONLY after verifying its SHA-256 digest!
     pub fn resolve_verified_weights(&self, pack_id: &str) -> UtResult<(PathBuf, ContentHash)> {
-        validate_registry_ident("pack_id", pack_id)?;
-        let packs = self.list_packs()?;
-        let pack = packs
+        self.verified_weights(&self.manifest(pack_id)?)
+    }
+
+    pub fn manifest(&self, pack_id: &str) -> UtResult<ModelPackManifest> {
+        let (id, version) = match pack_id.split_once('@') {
+            Some((id, v)) => {
+                validate_registry_ident("version", v)?;
+                (id, Some(v))
+            }
+            None => (pack_id, None),
+        };
+        validate_registry_ident("pack_id", id)?;
+        let mut candidates = self
+            .list_packs()?
             .into_iter()
-            .rfind(|p| p.pack_id == pack_id)
-            .ok_or_else(|| {
-                UtError::ModelNotInstalled(format!(
-                    "Model pack '{pack_id}' is not installed. Run `translator models import ...` explicitly."
-                ))
-            })?;
+            .filter(|p| p.pack_id == id && version.is_none_or(|v| v == p.version));
+        let selected = candidates.next().ok_or_else(|| {
+            UtError::ModelNotInstalled(format!(
+                "Model pack '{pack_id}' is not installed. Run 'translator models import' explicitly."
+            ))
+        })?;
+        if candidates.next().is_some() {
+            return Err(UtError::Usage(format!(
+                "Multiple versions installed. Choose pack:{id}@<version> from 'translator models list'."
+            )));
+        }
+        Ok(selected)
+    }
+
+    pub fn verified_weights(&self, pack: &ModelPackManifest) -> UtResult<(PathBuf, ContentHash)> {
+        let pack_id = &pack.pack_id;
         let wf = pack
             .files
             .iter()
             .find(|f| f.role == "weights")
-            .ok_or_else(|| UtError::Internal(format!("Pack '{pack_id}' manifest has no weights file")))?;
+            .ok_or_else(|| {
+                UtError::Internal(format!("Pack '{pack_id}' manifest has no weights file"))
+            })?;
         let path = self.blob_path_checked(&wf.sha256)?;
         if !path.exists() {
             return Err(UtError::ModelNotInstalled(format!(
@@ -305,7 +375,9 @@ impl ModelRegistry {
             if !pack_canon.starts_with(&manifests_root) {
                 return Err(UtError::SecurityRefusal {
                     code: "INVALID_REGISTRY_IDENTIFIER".into(),
-                    message: format!("Pack directory '{pack_id}' resolves outside registry manifests"),
+                    message: format!(
+                        "Pack directory '{pack_id}' resolves outside registry manifests"
+                    ),
                 });
             }
             fs::remove_dir_all(&pack_canon)?;
@@ -356,7 +428,9 @@ mod tests {
             )
             .expect("import");
 
-        let (blob, hash) = reg.resolve_verified_weights("index-translate-9b-q4").expect("resolve");
+        let (blob, hash) = reg
+            .resolve_verified_weights("index-translate-9b-q4")
+            .expect("resolve");
         assert_eq!(hash, m.files[0].sha256);
 
         // Tamper blob -> resolve_verified_weights MUST refuse with MODEL_DIGEST_MISMATCH!
@@ -371,19 +445,37 @@ mod tests {
         assert_eq!(gc_count, 1);
 
         // Adversarial path traversal / absolute path deletion attempts MUST be refused!
-        for bad in ["../..", "..\\outside", "/etc/passwd", "C:\\Windows", "a/b", "."] {
+        for bad in [
+            "../..",
+            "..\\outside",
+            "/etc/passwd",
+            "C:\\Windows",
+            "a/b",
+            ".",
+        ] {
             let r = reg.remove_pack(bad);
             assert!(
                 matches!(r, Err(UtError::SecurityRefusal { .. })),
                 "remove_pack('{bad}') must refuse with SecurityRefusal, got {r:?}"
             );
-            let imp = reg.import_local_file(bad, "1.0.0", "llama_gguf", "Apache-2.0", vec![], 0, &fake_weights);
+            let imp = reg.import_local_file(
+                bad,
+                "1.0.0",
+                "llama_gguf",
+                "Apache-2.0",
+                vec![],
+                0,
+                &fake_weights,
+            );
             assert!(
                 matches!(imp, Err(UtError::SecurityRefusal { .. })),
                 "import_local_file('{bad}') must refuse with SecurityRefusal"
             );
         }
-        assert!(reg.blob_path_checked(&ContentHash("../../etc/passwd".into())).is_err());
+        assert!(
+            reg.blob_path_checked(&ContentHash("../../etc/passwd".into()))
+                .is_err()
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

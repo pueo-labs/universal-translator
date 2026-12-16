@@ -65,8 +65,13 @@ pub unsafe extern "C" fn ut_configure_worker_exe(path_utf8: *const c_char) -> *m
             })
             .to_string();
         }
-        let _ = CONFIGURED_WORKER_EXE.set(canon.clone());
-        let active = CONFIGURED_WORKER_EXE.get().unwrap_or(&canon);
+        let active = CONFIGURED_WORKER_EXE.get_or_init(|| canon.clone());
+        if active != &canon {
+            return error_json(
+                "ALREADY_CONFIGURED",
+                "Worker was pinned concurrently by another host call.",
+            );
+        }
         serde_json::json!({
             "ok": true,
             "worker_exe": active.display().to_string()
@@ -137,7 +142,7 @@ pub unsafe extern "C" fn ut_detect_language_json(text_utf8: *const c_char) -> *m
         let Some(text) = read_c_str(text_utf8) else {
             return error_json("USAGE", "null or invalid UTF-8 text");
         };
-        let det = ut_core::detect_language(&text);
+        let det = ut_core::identify_text(&text);
         serde_json::to_string(&det).unwrap_or_else(|e| error_json("SERIALIZE", &e.to_string()))
     });
     into_c_string(
@@ -297,7 +302,13 @@ pub unsafe extern "C" fn ut_translate_file_json(
         let collision = match req.collision.as_deref() {
             Some("next-available") => CollisionPolicy::NextAvailable,
             Some("overwrite") => CollisionPolicy::Overwrite,
-            _ => CollisionPolicy::Fail,
+            None | Some("fail") => CollisionPolicy::Fail,
+            Some(_) => {
+                return error_json(
+                    "USAGE",
+                    "Expected collision fail, next-available or overwrite.",
+                );
+            }
         };
         let glossary = match req.glossary_path.as_deref() {
             Some(gp) if !gp.trim().is_empty() => {
@@ -356,7 +367,13 @@ pub unsafe extern "C" fn ut_translate_file_json(
             bilingual_subtitles: req.bilingual_subtitles,
             subtitle_mode: match req.subtitle_mode.as_deref() {
                 Some("resegment-turns") => SubtitleMode::ResegmentTurns,
-                _ => SubtitleMode::PreserveCues,
+                None | Some("preserve-cues") => SubtitleMode::PreserveCues,
+                Some(_) => {
+                    return error_json(
+                        "USAGE",
+                        "Expected subtitle_mode preserve-cues or resegment-turns.",
+                    );
+                }
             },
             write_receipt_file: req.write_receipt_file,
             ooxml_policy: OoxmlPolicy {
@@ -381,10 +398,7 @@ pub unsafe extern "C" fn ut_translate_file_json(
 /// # Safety
 /// `db_path_utf8` must be null or a valid null-terminated UTF-8 C string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ut_list_jobs_json(
-    db_path_utf8: *const c_char,
-    limit: u32,
-) -> *mut c_char {
+pub unsafe extern "C" fn ut_list_jobs_json(db_path_utf8: *const c_char, limit: u32) -> *mut c_char {
     let result = std::panic::catch_unwind(|| {
         let db = read_c_str(db_path_utf8)
             .map(PathBuf::from)
@@ -539,16 +553,12 @@ pub unsafe extern "C" fn ut_free_string(ptr: *mut c_char) {
 fn validate_worker_exe_path(raw: &str) -> Result<PathBuf, (String, String)> {
     let trimmed = raw.trim();
     let bytes = trimmed.as_bytes();
-    let mixed_unc_or_device = (bytes.len() >= 2
-        && matches!(bytes[0], b'\\' | b'/')
-        && matches!(bytes[1], b'\\' | b'/'))
-        || trimmed.starts_with(r"\?\")
-        || trimmed.starts_with(r"\.\")
-        || (cfg!(windows) && trimmed.starts_with('\\'));
-    if trimmed.is_empty()
-        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
-        || mixed_unc_or_device
-    {
+    let mixed_unc_or_device =
+        (bytes.len() >= 2 && matches!(bytes[0], b'\\' | b'/') && matches!(bytes[1], b'\\' | b'/'))
+            || trimmed.starts_with(r"\?\")
+            || trimmed.starts_with(r"\.\")
+            || (cfg!(windows) && trimmed.starts_with('\\'));
+    if trimmed.is_empty() || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) || mixed_unc_or_device {
         return Err((
             "INVALID_WORKER_EXE".into(),
             "worker_exe must be a local file path (UNC/device/control paths refused)".into(),

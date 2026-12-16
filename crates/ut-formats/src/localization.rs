@@ -218,7 +218,11 @@ fn render_xliff_inline(ir: &SegmentIr) -> String {
 
 /// Translate GNU gettext `.po` preserving headers, comments, `msgctxt`, Windows CRLF,
 /// multiline wrapped `msgid`/`msgstr`, and expanding target CLDR plural slots.
-pub fn translate_po<F>(src: &str, target_lang: &str, mut translate_fn: F) -> UtResult<(String, usize)>
+pub fn translate_po<F>(
+    src: &str,
+    target_lang: &str,
+    mut translate_fn: F,
+) -> UtResult<(String, usize)>
 where
     F: FnMut(&str) -> UtResult<String>,
 {
@@ -608,7 +612,11 @@ where
         if key.starts_with('@') {
             continue;
         }
-        if let Some(val) = obj.get(&key).and_then(|v| v.as_str()).map(ToString::to_string) {
+        if let Some(val) = obj
+            .get(&key)
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string)
+        {
             if val.trim().is_empty() {
                 continue;
             }
@@ -659,32 +667,29 @@ where
     }
 
     let mut plain_buf = String::new();
-    let flush_plain = |buf: &mut String,
-                       out: &mut String,
-                       count: &mut usize,
-                       tfn: &mut F|
-     -> UtResult<()> {
-        if buf.is_empty() {
-            return Ok(());
-        }
-        let seg = std::mem::take(buf);
-        if seg.trim().is_empty() {
-            out.push_str(&seg);
-            return Ok(());
-        }
-        let lead_len = seg.len() - seg.trim_start().len();
-        let trail_len = seg.len() - seg.trim_end().len();
-        let lead = &seg[..lead_len];
-        let trail = &seg[seg.len() - trail_len..];
-        let core = seg.trim();
-        let masks = find_brace_placeholders(core, in_plural);
-        let tx = translate_with_masks(core, &masks, tfn)?;
-        out.push_str(lead);
-        out.push_str(&tx);
-        out.push_str(trail);
-        *count += 1;
-        Ok(())
-    };
+    let flush_plain =
+        |buf: &mut String, out: &mut String, count: &mut usize, tfn: &mut F| -> UtResult<()> {
+            if buf.is_empty() {
+                return Ok(());
+            }
+            let seg = std::mem::take(buf);
+            if seg.trim().is_empty() {
+                out.push_str(&seg);
+                return Ok(());
+            }
+            let lead_len = seg.len() - seg.trim_start().len();
+            let trail_len = seg.len() - seg.trim_end().len();
+            let lead = &seg[..lead_len];
+            let trail = &seg[seg.len() - trail_len..];
+            let core = seg.trim();
+            let masks = find_brace_placeholders(core, in_plural);
+            let tx = translate_with_masks(core, &masks, tfn)?;
+            out.push_str(lead);
+            out.push_str(&tx);
+            out.push_str(trail);
+            *count += 1;
+            Ok(())
+        };
 
     while i < bytes.len() {
         if bytes[i] == b'{' {
@@ -703,8 +708,12 @@ where
                             other_src = Some(body.clone());
                         }
                         seen_keys.push(key.clone());
-                        let (tx_body, n) =
-                            translate_icu_mf1(body, target_lang, is_plural || in_plural, translate_fn)?;
+                        let (tx_body, n) = translate_icu_mf1(
+                            body,
+                            target_lang,
+                            is_plural || in_plural,
+                            translate_fn,
+                        )?;
                         count += n;
                         rendered_branches.push((key.clone(), tx_body));
                     }
@@ -714,14 +723,19 @@ where
                         if let Some(fallback_body) = other_src {
                             for &cat in cldr_plural_categories(target_lang) {
                                 if !seen_keys.iter().any(|k| k == cat) {
-                                    let (tx_body, n) =
-                                        translate_icu_mf1(&fallback_body, target_lang, true, translate_fn)?;
+                                    let (tx_body, n) = translate_icu_mf1(
+                                        &fallback_body,
+                                        target_lang,
+                                        true,
+                                        translate_fn,
+                                    )?;
                                     count += n;
                                     let insert_pos = rendered_branches
                                         .iter()
                                         .position(|(k, _)| k == "other")
                                         .unwrap_or(rendered_branches.len());
-                                    rendered_branches.insert(insert_pos, (cat.to_string(), tx_body));
+                                    rendered_branches
+                                        .insert(insert_pos, (cat.to_string(), tx_body));
                                 }
                             }
                         }
@@ -981,7 +995,8 @@ mod tests {
         assert!(!out.contains("[de] AppName"));
 
         let android = "<resources><string name=\"app\" translatable=\"false\">UT</string><string name=\"hi\">Hello %1$s</string></resources>";
-        let (a_out, an) = translate_android_strings_xml(android, |s| Ok(format!("It's {s}"))).expect("android");
+        let (a_out, an) =
+            translate_android_strings_xml(android, |s| Ok(format!("It's {s}"))).expect("android");
         assert_eq!(an, 1);
         assert!(a_out.contains(">UT</string>"));
         assert!(a_out.contains("It\\'s Hello %1$s"));
@@ -1029,7 +1044,8 @@ mod tests {
     #[test]
     fn icu_mf1_and_mf2_protect_syntax_and_expand_cldr_plurals() {
         // ICU MF1 -> Polish must expand `few` and `many` while preserving `{count, plural, ...}` & `#`!
-        let mf1 = "{count, plural, =0 {No files} one {# file for {user}} other {# files for {user}}}";
+        let mf1 =
+            "{count, plural, =0 {No files} one {# file for {user}} other {# files for {user}}}";
         let (pl, n) = translate_icu_message(mf1, "pl", |s| Ok(format!("[pl] {s}"))).expect("mf1");
         assert!(n >= 5);
         assert!(pl.contains("{count, plural,"));

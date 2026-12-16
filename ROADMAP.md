@@ -3,13 +3,15 @@
 The [vision](VISION.md) is a local-first universal translator for real work: bring in text, an editable document, or an audio clip and leave with a faithful, usable result. Models are interchangeable infrastructure, not milestones. Each wave earns its format, language, editor, and platform claims separately — with **no false parity claims**.
 
 
+Start with the [implementation order and screen map](docs/delivery-waves.md) for all eleven open issues. The [local preview report](docs/preview-validation.md) distinguishes observations, synthetic controls and outstanding work. A successful run covers only the listed platform, model and inputs.
+
 See the [December 16 research-to-roadmap map](docs/research-to-roadmap-2026-12-16.md) for the paper's findings, issue owners, acceptance tests, and deferred research boundaries.
 
 ---
 
 ## Section A — Completed & Verified Foundations (Waves 0–5 + Security, QA & QoL Hardening)
 
-Everything in Section A is implemented in this repository, verified by `cargo deny`, Clippy (`-D warnings`), workspace unit + E2E tests, Linux `unshare -rn` offline CI runs, and local RTX 4090 / Microsoft Office 16 / `.NET 10` FFI checks ([benchmarks-rtx4090.md](docs/benchmarks-rtx4090.md)). Honest boundaries for work not yet earned are called out explicitly.
+Section A records earlier milestones. See [historical benchmarks](docs/benchmarks-rtx4090.md) for the original setup and [current checks](docs/preview-validation.md) for what was rerun on this revision.
 
 ### Wave 0 — Surgical OOXML Core & Untrusted-File Hardening (Done)
 

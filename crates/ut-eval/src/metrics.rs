@@ -237,7 +237,10 @@ mod tests {
             "Der lokale Umsatz erreichte $1.250,50 im Quartal.",
             "Der lokale Umsatz erreichte $1,250.50 im Quartal.",
         );
-        let bad = chrf_pp("Völlig falscher Satz ohne Bezug.", "Der lokale Umsatz erreichte $1,250.50 im Quartal.");
+        let bad = chrf_pp(
+            "Völlig falscher Satz ohne Bezug.",
+            "Der lokale Umsatz erreichte $1,250.50 im Quartal.",
+        );
         assert!(close > 75.0 && close < 100.0, "close={close}");
         assert!(bad < 25.0, "bad={bad}");
     }

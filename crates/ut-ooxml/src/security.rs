@@ -11,7 +11,7 @@ const OLE2_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 const ZIP_MAGIC_LOCAL: [u8; 4] = [0x50, 0x4B, 0x03, 0x04];
 const ZIP_MAGIC_EMPTY: [u8; 4] = [0x50, 0x4B, 0x05, 0x06];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct OoxmlLimits {
     pub max_archive_bytes: u64,
     pub max_entries: usize,
@@ -51,7 +51,9 @@ pub fn sniff_container(bytes: &[u8]) -> UtResult<()> {
             .encode_utf16()
             .flat_map(u16::to_le_bytes)
             .collect();
-        if bytes.windows(encrypted_marker.len()).any(|w| w == encrypted_marker)
+        if bytes
+            .windows(encrypted_marker.len())
+            .any(|w| w == encrypted_marker)
             || bytes.windows(info_marker.len()).any(|w| w == info_marker)
         {
             return Err(UtError::UnsupportedInput {
@@ -76,10 +78,7 @@ pub fn sniff_container(bytes: &[u8]) -> UtResult<()> {
 }
 
 /// Open ZIP strictly checking entry count, zip-slip path containment, symlinks, and duplicate case-insensitive OPC names.
-pub fn open_zip_strict<R: Read + Seek>(
-    reader: R,
-    limits: &OoxmlLimits,
-) -> UtResult<ZipArchive<R>> {
+pub fn open_zip_strict<R: Read + Seek>(reader: R, limits: &OoxmlLimits) -> UtResult<ZipArchive<R>> {
     let mut archive = ZipArchive::new(reader).map_err(|e| UtError::UnsupportedInput {
         code: "INVALID_ZIP".into(),
         message: format!("Failed to read ZIP container: {e}"),
@@ -148,11 +147,16 @@ pub fn open_zip_strict<R: Read + Seek>(
             });
         };
 
-        let norm_lower = enclosed.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+        let norm_lower = enclosed
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
         if !seen_lower.insert(norm_lower.clone()) {
             return Err(UtError::SecurityRefusal {
                 code: "ZIP_DUPLICATE_ENTRY".into(),
-                message: format!("Archive contains duplicate case-insensitive OPC part '{norm_lower}'"),
+                message: format!(
+                    "Archive contains duplicate case-insensitive OPC part '{norm_lower}'"
+                ),
             });
         }
 
@@ -178,10 +182,12 @@ pub fn read_part_bounded<R: Read + Seek>(
     limits: &OoxmlLimits,
     running_total: &mut u64,
 ) -> UtResult<Vec<u8>> {
-    let entry = archive.by_name(name).map_err(|e| UtError::UnsupportedInput {
-        code: "MISSING_OPC_PART".into(),
-        message: format!("Missing expected OPC part '{name}': {e}"),
-    })?;
+    let entry = archive
+        .by_name(name)
+        .map_err(|e| UtError::UnsupportedInput {
+            code: "MISSING_OPC_PART".into(),
+            message: format!("Missing expected OPC part '{name}': {e}"),
+        })?;
     let compressed = entry.compressed_size().max(1);
     let mut buf = Vec::new();
     let cap = limits.max_part_bytes.saturating_add(1);
@@ -322,7 +328,9 @@ fn prevalidate_xml_streaming(xml: &str, part_name: &str, limits: &OoxmlLimits) -
                 if total_elems > 500_000 {
                     return Err(UtError::SecurityRefusal {
                         code: "XML_NODE_LIMIT_EXCEEDED".into(),
-                        message: format!("XML element count in '{part_name}' exceeded 500,000 limit"),
+                        message: format!(
+                            "XML element count in '{part_name}' exceeded 500,000 limit"
+                        ),
                     });
                 }
                 let mut attr_count = 0usize;
@@ -345,7 +353,9 @@ fn prevalidate_xml_streaming(xml: &str, part_name: &str, limits: &OoxmlLimits) -
                     if total_attrs > 2_000_000 {
                         return Err(UtError::SecurityRefusal {
                             code: "XML_ATTR_LIMIT_EXCEEDED".into(),
-                            message: format!("Total XML attributes in '{part_name}' exceeded limit"),
+                            message: format!(
+                                "Total XML attributes in '{part_name}' exceeded limit"
+                            ),
                         });
                     }
                 }
@@ -364,7 +374,9 @@ fn prevalidate_xml_streaming(xml: &str, part_name: &str, limits: &OoxmlLimits) -
                 if total_elems > 500_000 {
                     return Err(UtError::SecurityRefusal {
                         code: "XML_NODE_LIMIT_EXCEEDED".into(),
-                        message: format!("XML element count in '{part_name}' exceeded 500,000 limit"),
+                        message: format!(
+                            "XML element count in '{part_name}' exceeded 500,000 limit"
+                        ),
                     });
                 }
                 let mut attr_count = 0usize;
@@ -534,7 +546,12 @@ pub fn scan_package_hazards<R: Read + Seek>(
     let names = list_archive_names(archive)?;
 
     // Check [Content_Types].xml via parsed XML attributes (defeats numeric character entity bypasses like &#109;acroEnabled!)
-    let ct_bytes = read_part_bounded(archive, "[Content_Types].xml", &policy.limits, &mut running_total)?;
+    let ct_bytes = read_part_bounded(
+        archive,
+        "[Content_Types].xml",
+        &policy.limits,
+        &mut running_total,
+    )?;
     let ct_xml = decode_xml_utf8(&ct_bytes, "[Content_Types].xml")?;
     let ct_doc = parse_xml_strict(&ct_xml, "[Content_Types].xml", &policy.limits)?;
     let mut macro_found = ct_doc.descendants().any(|n| {
@@ -563,7 +580,9 @@ pub fn scan_package_hazards<R: Read + Seek>(
                     Severity::Blocking
                 },
                 locator: Some(simple_locator(name)),
-                message: format!("Digital signature part '{name}' detected; modifying XML invalidates signatures"),
+                message: format!(
+                    "Digital signature part '{name}' detected; modifying XML invalidates signatures"
+                ),
                 detail: None,
             };
             if policy.allow_digital_signatures {
@@ -577,7 +596,9 @@ pub fn scan_package_hazards<R: Read + Seek>(
                 code: WarningCode::SmartArtSkipped,
                 severity: Severity::Warning,
                 locator: Some(simple_locator(name)),
-                message: format!("SmartArt diagram '{name}' skipped (dual data/drawing sync not yet enabled)"),
+                message: format!(
+                    "SmartArt diagram '{name}' skipped (dual data/drawing sync not yet enabled)"
+                ),
                 detail: None,
             });
             skipped_parts.push(name.clone());
@@ -665,7 +686,9 @@ pub fn scan_package_hazards<R: Read + Seek>(
                 Severity::Blocking
             },
             locator: Some(simple_locator("[Content_Types].xml")),
-            message: "Macro-enabled package or VBA/ActiveX content detected; refused by default policy".into(),
+            message:
+                "Macro-enabled package or VBA/ActiveX content detected; refused by default policy"
+                    .into(),
             detail: None,
         };
         if policy.allow_macros {

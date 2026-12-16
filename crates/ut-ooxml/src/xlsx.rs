@@ -83,7 +83,10 @@ fn collect_xlsx_visible_text(node: roxmltree::Node<'_, '_>) -> String {
                 }
             }
             "r" => {
-                for rch in child.children().filter(|c| c.is_element() && c.tag_name().name() == "t") {
+                for rch in child
+                    .children()
+                    .filter(|c| c.is_element() && c.tag_name().name() == "t")
+                {
                     if let Some(t) = rch.text() {
                         text.push_str(t);
                     }
@@ -104,7 +107,12 @@ fn load_shared_strings<R: Read + Seek>(
     if !archive_has_name(archive, "xl/sharedStrings.xml") {
         return Ok((None, Vec::new()));
     }
-    let bytes = read_part_bounded(archive, "xl/sharedStrings.xml", &policy.limits, running_total)?;
+    let bytes = read_part_bounded(
+        archive,
+        "xl/sharedStrings.xml",
+        &policy.limits,
+        running_total,
+    )?;
     let xml = decode_xml_utf8(&bytes, "xl/sharedStrings.xml")?;
     let doc = parse_xml_strict(&xml, "xl/sharedStrings.xml", &policy.limits)?;
 
@@ -334,7 +342,8 @@ pub fn translate_xlsx<R: Read + Seek, W: Write + Seek, T: SegmentTranslator>(
         }
 
         if !patches.is_empty() {
-            let patched = apply_byte_patches(&plan.original_xml, patches, &plan.part_path, &policy.limits)?;
+            let patched =
+                apply_byte_patches(&plan.original_xml, patches, &plan.part_path, &policy.limits)?;
             patched_parts.insert(plan.part_path, patched);
         }
     }
@@ -356,8 +365,8 @@ pub fn translate_xlsx<R: Read + Seek, W: Write + Seek, T: SegmentTranslator>(
     let names = list_archive_names(archive)?;
     for name in names {
         if let Some(new_xml) = patched_parts.remove(&name) {
-            let options = SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
+            let options =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
             zip_writer
                 .start_file(&name, options)
                 .map_err(|e| UtError::Internal(format!("zip write error: {e}")))?;
@@ -366,9 +375,9 @@ pub fn translate_xlsx<R: Read + Seek, W: Write + Seek, T: SegmentTranslator>(
             let raw_entry = archive
                 .by_name(&name)
                 .map_err(|e| UtError::Internal(format!("zip copy error for '{name}': {e}")))?;
-            zip_writer
-                .raw_copy_file(raw_entry)
-                .map_err(|e| UtError::Internal(format!("zip raw_copy_file error for '{name}': {e}")))?;
+            zip_writer.raw_copy_file(raw_entry).map_err(|e| {
+                UtError::Internal(format!("zip raw_copy_file error for '{name}': {e}"))
+            })?;
         }
     }
     zip_writer
@@ -547,12 +556,12 @@ fn append_shared_strings_xml(
         .map(|(p, _)| format!("{p}:"))
         .unwrap_or_default();
     let close_tag = format!("</{raw_tag}>");
-    let close_pos = orig_xml.rfind(&close_tag).ok_or_else(|| {
-        UtError::UnsupportedInput {
+    let close_pos = orig_xml
+        .rfind(&close_tag)
+        .ok_or_else(|| UtError::UnsupportedInput {
             code: "INVALID_SHARED_STRINGS".into(),
             message: format!("xl/sharedStrings.xml missing {close_tag}"),
-        }
-    })?;
+        })?;
 
     let new_unique = orig_len + appended.len();
     let mut additions = String::new();

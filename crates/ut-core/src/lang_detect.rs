@@ -148,16 +148,70 @@ pub fn detect_language(text: &str) -> DetectedLanguage {
     }
 
     // 2. Latin-script language profiles (stopwords + distinctive diacritics + character trigrams)
+    let scores = latin_scores(text);
+    let (best_lang, best_score) = scores[0];
+    let second_score = scores.get(1).map(|x| x.1).unwrap_or(0.0);
+
+    if best_score <= 0.1 {
+        return DetectedLanguage {
+            lang: "en".into(),
+            script: "Latin".into(),
+            confidence: 0.25,
+            low_confidence: true,
+        };
+    }
+
+    let margin = (best_score - second_score) / (best_score + 1.0);
+    let conf = (0.55 + 0.44 * margin).clamp(0.35, 0.99);
+    let low_confidence = latin < 12 || margin < 0.18 || best_score < 2.5;
+
+    DetectedLanguage {
+        lang: best_lang.into(),
+        script: "Latin".into(),
+        confidence: conf,
+        low_confidence,
+    }
+}
+
+pub(crate) fn latin_scores(text: &str) -> Vec<(&'static str, f64)> {
     let words: Vec<String> = text.unicode_words().map(|w| w.to_lowercase()).collect();
     let lower = text.to_lowercase();
 
-    type LatinProfile = (&'static str, &'static [&'static str], &'static [char], &'static [&'static str]);
+    type LatinProfile = (
+        &'static str,
+        &'static [&'static str],
+        &'static [char],
+        &'static [&'static str],
+    );
     const PROFILES: &[LatinProfile] = &[
         (
             "en",
             &[
-                "the", "and", "of", "to", "in", "is", "for", "that", "with", "this", "are", "from",
-                "your", "not", "be", "have", "will", "local", "files", "without", "review",
+                "the",
+                "and",
+                "of",
+                "to",
+                "in",
+                "is",
+                "for",
+                "that",
+                "with",
+                "this",
+                "are",
+                "from",
+                "your",
+                "not",
+                "be",
+                "have",
+                "will",
+                "local",
+                "files",
+                "without",
+                "review",
+                "welcome",
+                "hello",
+                "translate",
+                "budget",
             ],
             &[],
             &["the", "ing", "tion", "and", "tha", "ent"],
@@ -248,28 +302,7 @@ pub fn detect_language(text: &str) -> DetectedLanguage {
     }
 
     scores.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let (best_lang, best_score) = scores[0];
-    let second_score = scores.get(1).map(|x| x.1).unwrap_or(0.0);
-
-    if best_score <= 0.1 {
-        return DetectedLanguage {
-            lang: "en".into(),
-            script: "Latin".into(),
-            confidence: 0.25,
-            low_confidence: true,
-        };
-    }
-
-    let margin = (best_score - second_score) / (best_score + 1.0);
-    let conf = (0.55 + 0.44 * margin).clamp(0.35, 0.99);
-    let low_confidence = latin < 12 || margin < 0.18 || best_score < 2.5;
-
-    DetectedLanguage {
-        lang: best_lang.into(),
-        script: "Latin".into(),
-        confidence: conf,
-        low_confidence,
-    }
+    scores
 }
 
 #[cfg(test)]
@@ -278,19 +311,67 @@ mod tests {
 
     #[test]
     fn detects_non_latin_and_latin_languages_accurately() {
-        assert_eq!(detect_language("Review the quarterly budget locally without cloud upload.").lang, "en");
-        assert_eq!(detect_language("Prüfen Sie die wichtigen Zahlen für den Quartalsbericht nicht ohne Kontrolle.").lang, "de");
-        assert_eq!(detect_language("Veuillez vérifier les documents confidentiels dans votre espace local.").lang, "fr");
-        assert_eq!(detect_language("Por favor, revise los documentos confidenciales para la reunión anual.").lang, "es");
-        assert_eq!(detect_language("Połączenie z lokalnym serwerem zostało zakończone bez błędów.").lang, "pl");
-        assert_eq!(detect_language("ローカル環境で機密文書を安全に翻訳します。").lang, "ja");
-        assert_eq!(detect_language("本地离线文档翻译工具保护您的隐私。").lang, "zh");
-        assert_eq!(detect_language("로컬 환경에서 문서를 안전하게 번역합니다.").lang, "ko");
-        assert_eq!(detect_language("ترجمة المستندات محلياً بدون اتصال بالإنترنت").lang, "ar");
-        assert_eq!(detect_language("Перевод документов локально без подключения к сети.").lang, "ru");
-        assert_eq!(detect_language("Переклад документів локально без підключення до мережі.").lang, "uk");
-        assert_eq!(detect_language("स्थानीय दस्तावेज़ अनुवाद गोपनीयता की रक्षा करता है।").lang, "hi");
-        assert_eq!(detect_language("การแปลเอกสารแบบออฟไลน์ช่วยปกป้องความเป็นส่วนตัวของคุณ").lang, "th");
+        assert_eq!(
+            detect_language("Review the quarterly budget locally without cloud upload.").lang,
+            "en"
+        );
+        assert_eq!(
+            detect_language(
+                "Prüfen Sie die wichtigen Zahlen für den Quartalsbericht nicht ohne Kontrolle."
+            )
+            .lang,
+            "de"
+        );
+        assert_eq!(
+            detect_language(
+                "Veuillez vérifier les documents confidentiels dans votre espace local."
+            )
+            .lang,
+            "fr"
+        );
+        assert_eq!(
+            detect_language(
+                "Por favor, revise los documentos confidenciales para la reunión anual."
+            )
+            .lang,
+            "es"
+        );
+        assert_eq!(
+            detect_language("Połączenie z lokalnym serwerem zostało zakończone bez błędów.").lang,
+            "pl"
+        );
+        assert_eq!(
+            detect_language("ローカル環境で機密文書を安全に翻訳します。").lang,
+            "ja"
+        );
+        assert_eq!(
+            detect_language("本地离线文档翻译工具保护您的隐私。").lang,
+            "zh"
+        );
+        assert_eq!(
+            detect_language("로컬 환경에서 문서를 안전하게 번역합니다.").lang,
+            "ko"
+        );
+        assert_eq!(
+            detect_language("ترجمة المستندات محلياً بدون اتصال بالإنترنت").lang,
+            "ar"
+        );
+        assert_eq!(
+            detect_language("Перевод документов локально без подключения к сети.").lang,
+            "ru"
+        );
+        assert_eq!(
+            detect_language("Переклад документів локально без підключення до мережі.").lang,
+            "uk"
+        );
+        assert_eq!(
+            detect_language("स्थानीय दस्तावेज़ अनुवाद गोपनीयता की रक्षा करता है।").lang,
+            "hi"
+        );
+        assert_eq!(
+            detect_language("การแปลเอกสารแบบออฟไลน์ช่วยปกป้องความเป็นส่วนตัวของคุณ").lang,
+            "th"
+        );
 
         // Short ambiguous input MUST honestly report low_confidence = true!
         assert!(detect_language("OK").low_confidence);

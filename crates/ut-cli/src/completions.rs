@@ -17,7 +17,7 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
     local cur prev words cword
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    local cmds="doctor inspect detect translate batch text transcribe jobs tm models glossary preset review eval mcp-serve first-contact fixtures completions version help"
+    local cmds="doctor inspect detect translate batch text transcribe jobs tm models glossary preset review eval mcp-serve first-contact explore replay fixtures completions version help"
     if [[ ${COMP_CWORD} -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "${cmds}" -- "${cur}") )
         return 0
@@ -29,8 +29,8 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
         glossary) COMPREPLY=( $(compgen -W "convert import diff" -- "${cur}") ) ;;
         preset) COMPREPLY=( $(compgen -W "init show validate" -- "${cur}") ) ;;
         review) COMPREPLY=( $(compgen -W "revisions list approve retry polish reject-polish impact export-xliff import-xliff export-doc align" -- "${cur}") ) ;;
-        eval) COMPREPLY=( $(compgen -W "run" -- "${cur}") ) ;;
-        first-contact) COMPREPLY=( $(compgen -W "init propose observe interpret compose export benchmark contamination" -- "${cur}") ) ;;
+        eval) COMPREPLY=( $(compgen -W "run quick index-prompt" -- "${cur}") ) ;;
+        first-contact) COMPREPLY=( $(compgen -W "init propose observe confirm summary interpret compose export benchmark contamination" -- "${cur}") ) ;;
         completions) COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "${cur}") ) ;;
         *)
             if [[ "${cur}" == --* ]]; then
@@ -63,6 +63,8 @@ _translator() {
         'review:Review, approve, retry, polish, diff impact, or export reviewed documents'
         'eval:Run 7-axis offline evaluation and bootstrap comparison'
         'mcp-serve:Run path-confined, backend-pinned stdio MCP server'
+        'replay:Translate annotated visual or conversation tracks'
+        'explore:Inspect source-bound findings and local anchors'
         'first-contact:Interactive BOED/EIG workbench and synthetic proof'
         'fixtures:Generate synthetic Office, subtitle, glossary, and audio fixtures'
         'completions:Generate bash, zsh, fish, or powershell completions'
@@ -77,7 +79,7 @@ _translator "$@"
 "#;
 
 const FISH_COMPLETION: &str = r#"complete -c translator -f
-for cmd in doctor inspect detect translate batch text transcribe jobs tm models glossary preset review eval mcp-serve first-contact fixtures completions version help
+for cmd in doctor inspect detect translate batch text transcribe jobs tm models glossary preset review eval mcp-serve first-contact explore replay fixtures completions version help
     complete -c translator -n "__fish_use_subcommand" -a "$cmd"
 end
 complete -c translator -n "__fish_seen_subcommand_from jobs" -a "list resume retry-save purge"
@@ -98,7 +100,7 @@ complete -c translator -l json -d "Machine-readable JSON output"
 
 const PWSH_COMPLETION: &str = r#"Register-ArgumentCompleter -Native -CommandName translator -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
-    $cmds = @('doctor','inspect','detect','translate','batch','text','transcribe','jobs','tm','models','glossary','preset','review','eval','mcp-serve','first-contact','fixtures','completions','version','help')
+    $cmds = @('doctor','inspect','detect','translate','batch','text','transcribe','jobs','tm','models','glossary','preset','review','eval','mcp-serve','first-contact','explore','replay','fixtures','completions','version','help')
     $tokens = $commandAst.CommandElements | ForEach-Object { $_.Extent.Text }
     if ($tokens.Count -le 2) {
         $cmds | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
@@ -121,7 +123,14 @@ mod tests {
     fn generates_all_four_shell_completions_covering_subcommands() {
         for sh in ["bash", "zsh", "fish", "powershell"] {
             let script = generate_completion_script(sh).expect("gen");
-            for sub in ["doctor", "preset", "review", "mcp-serve", "first-contact", "completions"] {
+            for sub in [
+                "doctor",
+                "preset",
+                "review",
+                "mcp-serve",
+                "first-contact",
+                "completions",
+            ] {
                 assert!(script.contains(sub), "{sh} missing subcommand {sub}");
             }
         }

@@ -183,10 +183,8 @@ impl AsrBackend for WhisperCppCliBackend {
         span_offset_ms: u64,
         source_lang: Option<&str>,
     ) -> UtResult<Vec<AsrSegment>> {
-        let tmp_wav = std::env::temp_dir().join(format!(
-            "ut_asr_span_{}.wav",
-            ut_core::csprng_hex(16)
-        ));
+        let tmp_wav =
+            std::env::temp_dir().join(format!("ut_asr_span_{}.wav", ut_core::csprng_hex(16)));
         struct WavCleanup(PathBuf);
         impl Drop for WavCleanup {
             fn drop(&mut self) {
@@ -274,8 +272,8 @@ pub fn transcribe_pcm_with_guardrails<V: VadEngine + ?Sized, A: AsrBackend + ?Si
         }
 
         let start_sample = ((span.start_ms * TARGET_SAMPLE_RATE as u64) / 1000) as usize;
-        let end_sample = (((span.end_ms * TARGET_SAMPLE_RATE as u64) / 1000) as usize)
-            .min(samples_16k.len());
+        let end_sample =
+            (((span.end_ms * TARGET_SAMPLE_RATE as u64) / 1000) as usize).min(samples_16k.len());
         if end_sample <= start_sample {
             continue;
         }

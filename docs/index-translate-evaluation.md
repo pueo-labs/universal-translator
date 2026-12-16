@@ -2,6 +2,12 @@
 
 Reviewed 2026-12-15 against publisher artifacts. This is a source review, not a benchmark or a commitment to the inference stack in the research brief.
 
+## Local adapter check
+
+Run `translator eval index-prompt --file docs/index-examples.json --json` from the repository root. This emits a versioned comparison set with a digest for each rendered prompt. It does not launch an inference backend. The Rust adapter covers plain and constrained text, ordered mandatory rules, term pairs, preferences, JSON objects and thinking disabled. The fixture directions are a subset of the publisher mapping. Template tokenization and actual generated output require the corresponding local model and runtime.
+
+The [examples](index-examples.json) are synthetic development cases. Keep held-out assessment separate. The [preview report](preview-validation.md) records the available baseline. No Index-Translate quant has been promoted.
+
 ## What the evidence earns
 
 - [IndexTeam's evaluation](https://github.com/bilibili/Index-Translate/blob/614c73cba3889a62defbab6c1a816bb00f7b17b2/docs/evaluation.md) reports FLORES COMET-22 **0.8789 (9B) vs 0.8794 (35B-A3B preview)**. For the publisher's low-resource FLORES slice the gap is **0.7992 vs 0.8168**, and off-target rates are **4.0% vs 2.4%**. That makes 9B a strong first candidate, not proof of parity with DeepL, the 35B on every direction, or either exact quantized build. No matched DeepL run or quant-specific evidence behind those numbers.

@@ -4,7 +4,13 @@
 
 Our ambition is to build the best universal translator ever made: excellent for everyday work, and useful even when neither side starts with a shared language.
 
-**Status:** Active local-first Rust implementation (Waves 0–5 foundations verified, Round 1 & 2 security/QA hardening complete, panic-safe `ut-ffi` C-ABI, native Slint 1.19 desktop app, and First Contact Phase 1 offline proof). Model backends remain explicit and replaceable — no weights are bundled or downloaded automatically. Licensed under [Apache-2.0](LICENSE).
+**[Preview builds](https://github.com/pueo-labs/universal-translator/releases).** Choose the archive for your operating system and verify its SHA-256 checksum. Extract the entire archive and start `bin/ut-desktop` or `bin/ut-desktop.exe` on Windows.
+
+The desktop opens on Quick Text. Choose **Try sample** and **Run demo** to see the workflow, or use **Open file** to inspect a document without a model. The default `fake` backend produces sample output. Select an installed local model for real translation. No weights are bundled or downloaded automatically. Licensed under [Apache-2.0](LICENSE).
+
+See the [delivery waves and screen map](docs/delivery-waves.md) for all eleven open issues and the [local checks and examples](docs/preview-validation.md) for results and limits.
+
+![Quick Text in demo mode with project, language, glossary and local backend controls](docs/screenshots/quick-text.png)
 
 ## What it does
 
@@ -15,22 +21,22 @@ Our ambition is to build the best universal translator ever made: excellent for 
 
 ## How it is built
 
-1. **CLI first, minimal-dependency shared Rust core:** One 14-crate synchronous Rust workspace (`119` unique crates, zero HTTP/TLS crates, zero `tokio`, zero Python/Node/JVM) powers the document engine, audio pipeline, terminology/QA engine, resumable SQLite WAL store, MCP server, eval harness, and `translator` CLI.
+1. **CLI first, minimal-dependency shared Rust core:** One 14-crate synchronous Rust workspace (zero HTTP/TLS crates, zero `tokio`, zero Python/Node/JVM) powers the document engine, audio pipeline, terminology/QA engine, resumable SQLite WAL store, MCP server, eval harness, and `translator` CLI.
 2. **True native apps, no web wrappers:** A standalone native **Slint 1.19** desktop workspace (`apps/desktop/`, zero Electron/WebView) shares the Rust core and SQLite WAL database directly, while a panic-safe **C-ABI (`ut-ffi`, `universal_translator.h`)** with thin Swift, C#, and Kotlin wrappers (`bindings/`) enables native macOS/iOS, Windows, Linux, and Android shells.
 3. **Auditable isolation & explicit local models:** Enforced at compile time (`cargo deny check bans licenses` + `cargo tree` firewall) and out-of-process at runtime (`translator __worker` over stdio NDJSON pipes, Windows Job Objects, Linux `PR_SET_PDEATHSIG`, SHA-256 air-gapped CAS model packs). Local inference backends (`llama-cli`, managed `llama-server-gguf`, zero-crate loopback `ollama`, `whisper-cli`) are always explicit and local by default. *(OS kernel sandboxes `seccomp`/AppContainer/App Sandbox and ONNX packs are tracked in Waves 6–7.)*
 
 ## CLI usage
 
-Build and run the CLI (zero network crates, zero Python/Node/JVM):
+Build with `cargo build --release --locked -p ut-cli`. Run `translator` from the release directory or put its directory on PATH. Start with a new `demo` folder. Use `translator inspect --help` or `translator translate --help` for command syntax.
 
 ```text
-cargo build --release -p ut-cli
 translator doctor --json
 translator fixtures generate ./demo
 translator inspect "./demo/quarterly-plan.docx" --json
-translator translate "./demo/quarterly-plan.docx" --to de --formality formal --out "./demo/quarterly-plan.de.docx" --backend fake --receipt
-translator translate "./demo/quarterly-plan.docx" --to de --backend ollama:<installed-local-model>
-translator translate "./demo/quarterly-plan.docx" --to de --backend llama-server-gguf:/path/to/model.gguf
+translator detect "./demo/quarterly-plan.docx" --to de --json
+translator translate "./demo/quarterly-plan.docx" --from en --to de --formality formal --out "./demo/quarterly-plan.demo.docx" --backend fake --receipt
+translator eval quick --text "Review the budget of 125 euros." --from en --to de --backend fake --json
+translator replay ./demo/turns.json --file ./demo/interview-sample.wav --from en --to de --backend fake --json
 translator preset init "./demo/client-de.ut-preset.json" --name "Client Formal DE" --project demo --from en --to de --formality formal --glossary "./demo/glossary.csv"
 translator transcribe "./demo/interview-sample.wav" --out "./demo/interview.ut-transcript.json"
 translator translate "./demo/interview.ut-transcript.json" --to ja --out "./demo/interview.ja.vtt"
@@ -43,15 +49,15 @@ translator first-contact benchmark --seeds 50 --budget 10
 translator completions bash   # or zsh | fish | powershell
 ```
 
-Launch the native desktop workspace (separate crate in `apps/desktop`, zero WebView):
+For real text use `--backend ollama:<installed-model>` or `--backend pack:<id>@<version>` with a local GGUF and llama-cli. For actual transcription choose `--asr whisper-cli:<local-model.bin>`. The default speech recognizer is also a demo. `--from auto` returns `SOURCE_UNCERTAIN` for insufficient or mixed evidence. Inspect the spans and set `--from` to override it. A `partial` receipt means some content still needs attention, even if the command succeeded.
 
-```text
-cargo run --manifest-path apps/desktop/Cargo.toml
-```
+New outputs default to refusing collisions. `--collision next-available` keeps both copies. For a staged output run `translator jobs retry-save <job_id> --collision next-available`. Resume interrupted work with `translator jobs resume <job_id>`. The original must still match the recorded digest.
+
+Launch the native desktop with `cargo run --locked --manifest-path apps/desktop/Cargo.toml`.
 
 ## Native Desktop Workspace (Zero WebView)
 
-Built directly over the shared Rust core with Slint 1.19 (`apps/desktop/`, no Electron/Tauri/WebView). Screenshots rendered directly from the live native app using local RTX 4090 (`ollama:gemma4:e2b`) translations and shared SQLite WAL review state:
+Built directly over the shared Rust core with Slint 1.19 (`apps/desktop/`, no Electron/Tauri/WebView). Earlier workflow screenshots rendered from the native app using local RTX 4090 (`ollama:gemma4:e2b`) translations and shared SQLite WAL review state:
 
 | Files & Local OOXML Inspection | Side-by-Side Review, Provenance & Invariant Polish |
 | :---: | :---: |
@@ -64,13 +70,13 @@ Built directly over the shared Rust core with Slint 1.19 (`apps/desktop/`, no El
 
 </details>
 
-Plain output for people; versioned JSON (`schema_version: 1`) and deterministic exit codes (`0, 1, 2, 3, 4, 5, 6, 130`) for scripts and harnesses. Missing models (`3`) or unsupported/blocked content (`4`) return actionable diagnostics — never an interactive prompt, implicit download, silent pivot, or cloud fallback in unattended mode. Prebuilt unsigned preview archives and `SHA256SUMS.txt` are published on GitHub Releases via `.github/workflows/release.yml` (signed installers are Wave 7).
+Use `--json` for machine-readable results. Exit codes are `0` success, `1` runtime error, `2` usage, `3` missing model, `4` unsupported or blocked input, `5` collision or lock, `6` blocking QA, and `130` cancellation. [Windows preview instructions](docs/preview-validation.md) cover a local unsigned build and checksum verification. Signed installers are planned for Wave 7.
 
 ## Hard boundaries
 
 - **Minimal dependencies:** Small, audited Rust core (`cargo deny`); no bundled browser, Python, Node, or JVM; no LGPL/GPL C codecs statically linked into the core.
-- **Offline by construction:** Zero accounts, telemetry, background updaters, API spend, or outbound network during translation. Model installation is always an explicit separate action.
-- **Non-destructive & honest:** Originals never move; atomic outputs never silently overwrite; text never silently shrinks; every warning points to an exact slide, paragraph, or timestamp.
+- **Local processing.** The translator has no account requirement or automatic model downloads. External runtimes are separate programs with their own settings. A policy field in a receipt does not prove OS isolation. See the [Linux namespace checks](scripts/test-offline.sh).
+- **Originals and coverage.** Translate to a separate copy and read the warnings. A raster inside Office may still contain untranslated text. Automated checks cannot certify meaning or layout.
 - **No false parity claims:** Valid XML does not guarantee good visual layout, and a local workflow earns each format, language pair, editor, and platform separately.
 
 ## Documentation

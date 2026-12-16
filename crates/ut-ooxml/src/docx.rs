@@ -9,9 +9,7 @@ use ut_core::{
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
-use crate::patch::{
-    BytePatch, apply_byte_patches, format_text_element, patch_opening_tag_attr,
-};
+use crate::patch::{BytePatch, apply_byte_patches, format_text_element, patch_opening_tag_attr};
 use crate::security::{
     archive_has_name, decode_xml_utf8, list_archive_names, parse_xml_strict, read_part_bounded,
     scan_package_hazards, simple_locator,
@@ -81,7 +79,12 @@ pub fn inspect_docx<R: Read + Seek>(
 
     // Check settings.xml for write protection
     if archive_has_name(archive, "word/settings.xml") {
-        let bytes = read_part_bounded(archive, "word/settings.xml", &policy.limits, &mut running_total)?;
+        let bytes = read_part_bounded(
+            archive,
+            "word/settings.xml",
+            &policy.limits,
+            &mut running_total,
+        )?;
         let xml = decode_xml_utf8(&bytes, "word/settings.xml")?;
         let doc = parse_xml_strict(&xml, "word/settings.xml", &policy.limits)?;
         if doc
@@ -221,12 +224,7 @@ pub fn translate_docx<R: Read + Seek, W: Write + Seek, T: SegmentTranslator>(
                 suspicious += 1;
             }
             if let Some(target_ir) = maybe_target {
-                let rebuilt = rebuild_docx_paragraph(
-                    p_plan,
-                    &target_ir,
-                    target_lang,
-                    rtl,
-                );
+                let rebuilt = rebuild_docx_paragraph(p_plan, &target_ir, target_lang, rtl);
                 patches.push(BytePatch {
                     start: p_plan.xml_range.start,
                     end: p_plan.xml_range.end,
@@ -306,8 +304,8 @@ pub fn translate_docx<R: Read + Seek, W: Write + Seek, T: SegmentTranslator>(
     let names = list_archive_names(archive)?;
     for name in names {
         if let Some(new_xml) = patched_parts.remove(&name) {
-            let options = SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
+            let options =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
             zip_writer
                 .start_file(&name, options)
                 .map_err(|e| UtError::Internal(format!("zip write error: {e}")))?;
@@ -316,9 +314,9 @@ pub fn translate_docx<R: Read + Seek, W: Write + Seek, T: SegmentTranslator>(
             let raw_entry = archive
                 .by_name(&name)
                 .map_err(|e| UtError::Internal(format!("zip copy error for '{name}': {e}")))?;
-            zip_writer
-                .raw_copy_file(raw_entry)
-                .map_err(|e| UtError::Internal(format!("zip raw_copy_file error for '{name}': {e}")))?;
+            zip_writer.raw_copy_file(raw_entry).map_err(|e| {
+                UtError::Internal(format!("zip raw_copy_file error for '{name}': {e}"))
+            })?;
         }
     }
     zip_writer
@@ -369,7 +367,9 @@ fn plan_docx_part<R: Read + Seek>(
                 Severity::Blocking
             },
             locator: Some(simple_locator(part_path)),
-            message: format!("Active tracked changes (w:ins/w:del) found in '{part_path}'; accept or reject changes first"),
+            message: format!(
+                "Active tracked changes (w:ins/w:del) found in '{part_path}'; accept or reject changes first"
+            ),
             detail: None,
         };
         if policy.allow_tracked_changes {
@@ -424,7 +424,10 @@ fn plan_docx_part<R: Read + Seek>(
 
     // Walk paragraphs in document order (skipping mc:Fallback, footnote separators, and locked/data-bound SDTs!)
     let mut para_idx = 0u32;
-    for node in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "p") {
+    for node in doc
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "p")
+    {
         // Never double-translate mc:Fallback VML duplicates
         if has_ancestor_named(node, "Fallback") {
             continue;
@@ -439,8 +442,8 @@ fn plan_docx_part<R: Read + Seek>(
             continue;
         }
         // Skip footnote/endnote separator nodes (w:type="separator" or "continuationSeparator")
-        if let Some(fn_anc) = find_ancestor_named(node, "footnote")
-            .or_else(|| find_ancestor_named(node, "endnote"))
+        if let Some(fn_anc) =
+            find_ancestor_named(node, "footnote").or_else(|| find_ancestor_named(node, "endnote"))
         {
             if let Some(t) = attr_by_local(fn_anc, "type") {
                 if t == "separator" || t == "continuationSeparator" {
@@ -566,7 +569,10 @@ fn extract_docx_paragraph(
     // Determine dominant (most frequent by char count, deterministic tie-break by first-seen order) visual rPr!
     let mut rpr_counts: BTreeMap<String, (usize, usize, String)> = BTreeMap::new();
     let mut seen_order = 0usize;
-    for child in p.children().filter(|c| c.is_element() && c.tag_name().name() == "r") {
+    for child in p
+        .children()
+        .filter(|c| c.is_element() && c.tag_name().name() == "r")
+    {
         if run_is_hidden_vanish(child) {
             continue;
         }
@@ -1065,7 +1071,10 @@ fn decode_link_data(raw: &str) -> Option<(String, String)> {
         let (len_str, payload) = rest.split_once(':')?;
         let open_len: usize = len_str.parse().ok()?;
         if open_len <= payload.len() && payload.is_char_boundary(open_len) {
-            return Some((payload[..open_len].to_string(), payload[open_len..].to_string()));
+            return Some((
+                payload[..open_len].to_string(),
+                payload[open_len..].to_string(),
+            ));
         }
         None
     } else if let Some(rest) = raw.strip_prefix("LINK|") {
@@ -1284,16 +1293,15 @@ fn find_ancestor_named<'a, 'b>(node: Node<'a, 'b>, name: &str) -> Option<Node<'a
 fn is_vmerge_continuation(tc: Node<'_, '_>) -> bool {
     tc.children()
         .find(|c| c.is_element() && c.tag_name().name() == "tcPr")
-        .and_then(|pr| pr.children().find(|c| c.is_element() && c.tag_name().name() == "vMerge"))
+        .and_then(|pr| {
+            pr.children()
+                .find(|c| c.is_element() && c.tag_name().name() == "vMerge")
+        })
         .map(|vm| attr_by_local(vm, "val").is_none())
         .unwrap_or(false)
 }
 
-fn infer_docx_role(
-    part_path: &str,
-    p: Node<'_, '_>,
-    p_pr: Option<Node<'_, '_>>,
-) -> ContainerRole {
+fn infer_docx_role(part_path: &str, p: Node<'_, '_>, p_pr: Option<Node<'_, '_>>) -> ContainerRole {
     if part_path.contains("header") {
         return ContainerRole::Header;
     }

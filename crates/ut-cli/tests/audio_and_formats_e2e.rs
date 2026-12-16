@@ -43,14 +43,20 @@ fn editable_transcript_json_roundtrip_and_fluent_file_translation() {
     let (tr, written) = transcribe_audio_file(&wav, &transcript_json, "en", "fake", false)
         .expect("transcribe to json");
     assert_eq!(written, transcript_json);
-    assert!(tr.units.iter().any(|u| u.text.contains("Universal Translator")));
+    assert!(
+        tr.units
+            .iter()
+            .any(|u| u.text.contains("Universal Translator"))
+    );
 
     // 2. Human fixes a misheard proper noun ONCE in `.ut-transcript.json`
     let mut editable: Transcript =
         serde_json::from_str(&fs::read_to_string(&transcript_json).expect("read json"))
             .expect("parse json");
     for u in &mut editable.units {
-        u.text = u.text.replace("Universal Translator", "Akira-San Translator");
+        u.text = u
+            .text
+            .replace("Universal Translator", "Akira-San Translator");
     }
     fs::write(
         &transcript_json,
@@ -184,7 +190,11 @@ fn multicodec_tier1_symphonia_vs_tier2_opt_in_ffmpeg_opus() {
                 .arg(out)
                 .status()
                 .expect("run ffmpeg transcode");
-            assert!(status.success(), "ffmpeg transcode to {} failed", out.display());
+            assert!(
+                status.success(),
+                "ffmpeg transcode to {} failed",
+                out.display()
+            );
         }
 
         // Pure-Rust Tier 1 Symphonia MUST decode FLAC, MP3, and M4A (AAC) natively without ffmpeg!
@@ -197,7 +207,8 @@ fn multicodec_tier1_symphonia_vs_tier2_opt_in_ffmpeg_opus() {
         }
 
         // Pure-Rust Tier 1 MUST cleanly refuse OGG Opus with UNSUPPORTED_AUDIO_CODEC (never silent ffmpeg!)
-        let err = decode_audio_file(&opus, false).expect_err("Opus must refuse without --allow-ffmpeg");
+        let err =
+            decode_audio_file(&opus, false).expect_err("Opus must refuse without --allow-ffmpeg");
         assert!(
             matches!(err, UtError::UnsupportedInput { ref code, .. } if code == "UNSUPPORTED_AUDIO_CODEC"),
             "unexpected error for opus without ffmpeg: {err:?}"

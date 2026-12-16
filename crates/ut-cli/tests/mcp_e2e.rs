@@ -11,7 +11,11 @@ fn translator_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_translator"))
 }
 
-fn send_rpc(stdin: &mut impl Write, stdout: &mut BufReader<impl std::io::Read>, msg: Value) -> Value {
+fn send_rpc(
+    stdin: &mut impl Write,
+    stdout: &mut BufReader<impl std::io::Read>,
+    msg: Value,
+) -> Value {
     let line = serde_json::to_string(&msg).expect("ser");
     stdin.write_all(line.as_bytes()).expect("write");
     stdin.write_all(b"\n").expect("nl");
@@ -50,7 +54,10 @@ fn mcp_stdio_server_enforces_path_confinement_and_runs_local_tools() {
         &mut stdout,
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
     );
-    assert_eq!(init["result"]["serverInfo"]["name"], "universal-translator-mcp");
+    assert_eq!(
+        init["result"]["serverInfo"]["name"],
+        "universal-translator-mcp"
+    );
 
     // 2. Tools list
     let list = send_rpc(
@@ -77,7 +84,9 @@ fn mcp_stdio_server_enforces_path_confinement_and_runs_local_tools() {
         }),
     );
     assert_eq!(inspect["result"]["isError"], false);
-    let inspect_text = inspect["result"]["content"][0]["text"].as_str().expect("text");
+    let inspect_text = inspect["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
     assert!(inspect_text.contains("\"format\": \"docx\""));
 
     // 4. Path escape attack (`../outside-secret.txt` AND absolute outside path) -> MUST BE REFUSED!
@@ -95,8 +104,13 @@ fn mcp_stdio_server_enforces_path_confinement_and_runs_local_tools() {
         }),
     );
     assert_eq!(escape_rel["result"]["isError"], true);
-    let err_txt = escape_rel["result"]["content"][0]["text"].as_str().expect("err text");
-    assert!(err_txt.contains("PATH_CONFINEMENT_DENIED"), "got: {err_txt}");
+    let err_txt = escape_rel["result"]["content"][0]["text"]
+        .as_str()
+        .expect("err text");
+    assert!(
+        err_txt.contains("PATH_CONFINEMENT_DENIED"),
+        "got: {err_txt}"
+    );
 
     let escape_abs = send_rpc(
         &mut stdin,
@@ -287,9 +301,87 @@ fn mcp_stdio_server_enforces_path_confinement_and_runs_local_tools() {
             }
         }),
     );
-    assert_eq!(tx_default_out["result"]["isError"], false, "default out_path failed: {tx_default_out}");
+    assert_eq!(
+        tx_default_out["result"]["isError"], false,
+        "default out_path failed: {tx_default_out}"
+    );
     assert!(jail.join("plan.fr.docx").exists());
 
+    let mut call = |id: u32, name: &str, args: Value, failed: bool| {
+        let msg = send_rpc(
+            &mut stdin,
+            &mut stdout,
+            json!({
+                "jsonrpc":"2.0", "id":id,"method":"tools/call",
+                "params":{"name":name,"arguments":args}
+            }),
+        );
+        assert_eq!(msg["result"]["isError"], failed, "{msg}");
+        let value = msg["result"]["content"][0]["text"].as_str().expect("text");
+        if failed {
+            return Value::String(value.into());
+        }
+        serde_json::from_str(value).expect("structured response")
+    };
+    let short = call(
+        14,
+        "ut_detect_language",
+        json!({"text":"OK","to":"de"}),
+        false,
+    );
+    assert_eq!(short["lang"], "und");
+    assert_eq!(short["status"], "insufficient");
+    let file = call(
+        15,
+        "ut_detect_language",
+        json!({"path":"plan.docx","to":"de"}),
+        false,
+    );
+    assert_eq!(file["lang"], "en");
+    assert_eq!(file["pair_support"], "demo_only");
+    let error = call(
+        16,
+        "ut_translate_text",
+        json!({"text":"OK","to":"de"}),
+        true,
+    );
+    assert!(error.as_str().expect("reason").contains("SOURCE_UNCERTAIN"));
+    let text = call(
+        17,
+        "ut_translate_text",
+        json!({"text":"OK","from":"en","to":"de"}),
+        false,
+    );
+    assert_eq!(text["translation"], "[de] OK");
+    let receipt: Value = serde_json::from_str(
+        tx_default_out["result"]["content"][0]["text"]
+            .as_str()
+            .expect("receipt"),
+    )
+    .expect("json");
+    let rev = format!("rev:{}", receipt["job_id"].as_str().expect("id"));
+    let rows = call(
+        18,
+        "ut_review_list",
+        json!({"db_path":".ut-mcp-jobs.utdb","doc_rev_id":rev}),
+        false,
+    );
+    assert!(!rows.as_array().expect("rows").is_empty());
+    call(19, "ut_translate_text", json!({"to":"de"}), true);
+    call(
+        20,
+        "ut_translate_text",
+        json!({"text":"Read the files","from":"en","to":"de","formality":"unknown"}),
+        true,
+    );
+    call(
+        21,
+        "ut_detect_language",
+        json!({"path":"missing.txt"}),
+        true,
+    );
+    let eval = call(22, "ut_eval_run", json!({}), false);
+    assert!(eval.is_object());
     drop(stdin);
     let status = child.wait().expect("wait mcp");
     assert!(status.success());

@@ -1,5 +1,7 @@
 mod completions;
+mod explore;
 mod mcp;
+mod replay;
 
 use std::collections::HashSet;
 use std::fs;
@@ -13,10 +15,10 @@ use ut_core::{
 };
 use ut_engine::{
     BatchJobOptions, SubtitleMode, TranslateJobOptions, approve_review_segment, default_db_path,
-    detect_file_language, export_review_xliff, export_reviewed_document, import_review_xliff,
-    inspect_file, load_review_rows, polish_review_segment, preview_revision_impact,
-    reject_polish_segment, resume_job, retry_review_segment, retry_save_job, run_doctor,
-    transcribe_audio_file, translate_batch_directory, translate_file, translate_text,
+    export_review_xliff, export_reviewed_document, import_review_xliff, inspect_file,
+    load_review_rows, polish_review_segment, preview_revision_impact, reject_polish_segment,
+    resume_job, retry_review_segment, retry_save_job, run_doctor, transcribe_audio_file,
+    translate_batch_directory, translate_file, translate_text,
 };
 use ut_ooxml::{OoxmlPolicy, extract_segments_stream, fixtures};
 use ut_registry::ModelRegistry;
@@ -36,7 +38,7 @@ fn main() -> StdExitCode {
         return StdExitCode::from(code as u8);
     }
 
-    let json_mode = has_flag(&args, "--json");
+    let json_mode = has_flag(args.get(1..).unwrap_or_default(), "--json");
     match run_cli(&args, json_mode) {
         Ok(()) => StdExitCode::from(ExitCode::OK as u8),
         Err(err) => {
@@ -50,10 +52,16 @@ fn main() -> StdExitCode {
                         "exit_code": code,
                         "error": err.to_string(),
                     });
-                    println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&payload).unwrap_or_default()
+                    );
                 }
             } else {
-                eprintln!("error: {}", ut_core::sanitize_terminal_text(&err.to_string()));
+                eprintln!(
+                    "error: {}",
+                    ut_core::sanitize_terminal_text(&err.to_string())
+                );
             }
             StdExitCode::from(code as u8)
         }
@@ -65,7 +73,9 @@ fn run_cli(args: &[String], json_mode: bool) -> UtResult<()> {
         print_help();
         return Ok(());
     };
-    if matches!(cmd, "-h" | "--help" | "help") {
+    if matches!(cmd, "-h" | "--help" | "help")
+        || matches!(args.get(1).map(String::as_str), Some("-h" | "--help"))
+    {
         print_help();
         return Ok(());
     }
@@ -86,7 +96,10 @@ fn run_cli(args: &[String], json_mode: bool) -> UtResult<()> {
         return Ok(());
     }
 
-    if !matches!(cmd, "help" | "-h" | "--help" | "version" | "-V" | "--version") {
+    if !matches!(
+        cmd,
+        "help" | "-h" | "--help" | "version" | "-V" | "--version"
+    ) {
         validate_value_flags(&args[1..])?;
     }
 
@@ -106,6 +119,8 @@ fn run_cli(args: &[String], json_mode: bool) -> UtResult<()> {
         "review" => cmd_review(&args[1..], json_mode),
         "eval" => cmd_eval(&args[1..], json_mode),
         "mcp-serve" => cmd_mcp_serve(&args[1..]),
+        "replay" => replay::run(&args[1..], json_mode),
+        "explore" => explore::run(&args[1..], json_mode),
         "first-contact" => cmd_first_contact(&args[1..], json_mode),
         "fixtures" => cmd_fixtures(&args[1..]),
         "completions" => cmd_completions(&args[1..]),
@@ -147,11 +162,7 @@ fn cmd_doctor(args: &[String], json_mode: bool) -> UtResult<()> {
     } else {
         println!(
             "Universal Translator Device Doctor ({}/{} · {} threads · {:.1} GiB RAM · network={})",
-            report.os,
-            report.arch,
-            report.cpu_threads,
-            report.total_ram_gib,
-            report.network_egress
+            report.os, report.arch, report.cpu_threads, report.total_ram_gib, report.network_egress
         );
         println!("  Recommended tier: {}", report.recommended_tier);
         println!(
@@ -182,7 +193,12 @@ fn cmd_doctor(args: &[String], json_mode: bool) -> UtResult<()> {
         for p in &report.installed_packs {
             println!(
                 "    - {} v{} [{}] pairs={:?} fits_ram={} verified={:?}",
-                p.pack_id, p.version, p.backend, p.qualified_pairs, p.fits_device_ram, p.sha256_verified
+                p.pack_id,
+                p.version,
+                p.backend,
+                p.qualified_pairs,
+                p.fits_device_ram,
+                p.sha256_verified
             );
         }
         println!("  Built-in formats: {}", report.builtin_formats.join(", "));
@@ -198,18 +214,26 @@ fn cmd_doctor(args: &[String], json_mode: bool) -> UtResult<()> {
     Ok(())
 }
 
+fn write_copy(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> UtResult<()> {
+    let staged = StagedOutput::write_bytes(path.as_ref(), &ut_core::JobId::new(), bytes.as_ref())?;
+    commit_staged_file(&staged.staged_path, path.as_ref(), CollisionPolicy::Fail)?;
+    Ok(())
+}
+
 fn cmd_preset(args: &[String], json_mode: bool) -> UtResult<()> {
     let sub = args.first().map(String::as_str).unwrap_or("");
     match sub {
         "init" => {
-            let out_file = positional(&args[1..], 0)
-                .ok_or_else(|| UtError::Usage("preset init requires <file.ut-preset.json>".into()))?;
+            let out_file = positional(&args[1..], 0).ok_or_else(|| {
+                UtError::Usage("preset init requires <file.ut-preset.json>".into())
+            })?;
             let name = flag_value(args, "--name").unwrap_or_else(|| "Default Local Preset".into());
             let project_id = flag_value(args, "--project").unwrap_or_else(|| "default".into());
             let source_lang = flag_value(args, "--from").unwrap_or_else(|| "auto".into());
             let target_lang = flag_value(args, "--to").unwrap_or_else(|| "de".into());
             let formality = flag_value(args, "--formality").unwrap_or_else(|| "default".into());
-            let mut preset = ProjectPreset::new(name, project_id, source_lang, target_lang, formality);
+            let mut preset =
+                ProjectPreset::new(name, project_id, source_lang, target_lang, formality);
             preset.backend_spec = flag_value(args, "--backend");
             if let Some(gp) = flag_value(args, "--glossary") {
                 if has_flag(args, "--embed-glossary") {
@@ -219,12 +243,21 @@ fn cmd_preset(args: &[String], json_mode: bool) -> UtResult<()> {
                         &preset.target_lang,
                     )?);
                 } else {
-                    preset.glossary_path = Some(gp);
+                    // Resolve the CLI argument from the caller's directory once. On load,
+                    // relative references are resolved from the saved preset instead.
+                    let glossary = std::path::absolute(&gp)?;
+                    if !glossary.is_file() {
+                        return Err(UtError::Usage(format!("Glossary file not found: {gp}")));
+                    }
+                    let output = std::path::absolute(&out_file)?;
+                    let base = output.parent().unwrap_or_else(|| Path::new("."));
+                    let reference = glossary.strip_prefix(base).unwrap_or(&glossary);
+                    preset.glossary_path = Some(reference.to_string_lossy().into_owned());
                 }
             }
             preset.validate()?;
             let json = serde_json::to_string_pretty(&preset)?;
-            fs::write(&out_file, json)?;
+            write_copy(&out_file, json)?;
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&preset)?);
             } else {
@@ -236,8 +269,9 @@ fn cmd_preset(args: &[String], json_mode: bool) -> UtResult<()> {
             Ok(())
         }
         "show" | "validate" => {
-            let file = positional(&args[1..], 0)
-                .ok_or_else(|| UtError::Usage(format!("preset {sub} requires <file.ut-preset.json>")))?;
+            let file = positional(&args[1..], 0).ok_or_else(|| {
+                UtError::Usage(format!("preset {sub} requires <file.ut-preset.json>"))
+            })?;
             let (preset, gloss) = load_preset_file(&file)?;
             if json_mode {
                 println!(
@@ -280,7 +314,11 @@ fn cmd_completions(args: &[String]) -> UtResult<()> {
 fn load_glossary_file(path: &str, src_lang: &str, tgt_lang: &str) -> UtResult<Glossary> {
     let raw = fs::read_to_string(path)?;
     let lower = path.to_ascii_lowercase();
-    if lower.ends_with(".tbx") || lower.ends_with(".xml") || raw.trim_start().starts_with("<?xml") || raw.contains("<tbx") {
+    if lower.ends_with(".tbx")
+        || lower.ends_with(".xml")
+        || raw.trim_start().starts_with("<?xml")
+        || raw.contains("<tbx")
+    {
         Ok(Glossary::from_tbx(path, &raw))
     } else {
         Ok(Glossary::from_delimited(path, &raw, src_lang, tgt_lang))
@@ -333,7 +371,10 @@ fn cmd_inspect(args: &[String], json_mode: bool) -> UtResult<()> {
     if !report.supported {
         return Err(UtError::UnsupportedInput {
             code: "INSPECT_BLOCKERS".into(),
-            message: format!("{} blocking issue(s) prevent safe translation", report.blockers.len()),
+            message: format!(
+                "{} blocking issue(s) prevent safe translation",
+                report.blockers.len()
+            ),
         });
     }
     Ok(())
@@ -353,7 +394,9 @@ fn cmd_translate(args: &[String], json_mode: bool) -> UtResult<()> {
 
     let target_lang = flag_value(args, "--to")
         .or_else(|| preset_opt.as_ref().map(|p| p.target_lang.clone()))
-        .ok_or_else(|| UtError::Usage("translate requires --to <lang> (or --preset <file>)".into()))?;
+        .ok_or_else(|| {
+            UtError::Usage("translate requires --to <lang> (or --preset <file>)".into())
+        })?;
     let source_lang = flag_value(args, "--from")
         .or_else(|| preset_opt.as_ref().map(|p| p.source_lang.clone()))
         .unwrap_or_else(|| "en".into());
@@ -437,29 +480,51 @@ fn cmd_translate(args: &[String], json_mode: bool) -> UtResult<()> {
 fn cmd_detect(args: &[String], json_mode: bool) -> UtResult<()> {
     let target = positional(args, 0)
         .ok_or_else(|| UtError::Usage("detect requires a file path or text string".into()))?;
-    let p = Path::new(&target);
-    let det = if p.is_file() {
-        detect_file_language(p)?
+    let report = if has_flag(args, "--preview-base64") {
+        let decoded = ut_core::identify::preview_base64(&target)?;
+        if json_mode {
+            println!(
+                "{}",
+                serde_json::json!({"schema_version":1,"format":"base64","preview":decoded})
+            );
+        } else {
+            println!(
+                "Preview only: {}",
+                ut_core::sanitize_terminal_text(&decoded)
+            );
+        }
+        return Ok(());
+    } else if Path::new(&target).is_file() {
+        ut_engine::identify_file(Path::new(&target))?
     } else {
-        ut_core::detect_language(&target)
+        ut_core::identify_text(&target)
     };
+    let report = ut_engine::identify_route(
+        report,
+        flag_value(args, "--from").as_deref().unwrap_or("auto"),
+        flag_value(args, "--to").as_deref(),
+        flag_value(args, "--backend").as_deref().unwrap_or_default(),
+    )?;
     if json_mode {
-        println!("{}", serde_json::to_string_pretty(&det)?);
+        println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         println!(
-            "lang={} script={} confidence={:.0}% low_confidence={}",
-            det.lang,
-            det.script,
-            det.confidence * 100.0,
-            det.low_confidence
+            "lang={} script={} status={:?} pair={}\n{} {}",
+            report.detection.lang,
+            report.detection.script,
+            report.status,
+            report.pair_support,
+            report.evidence,
+            ut_core::sanitize_terminal_text(&report.action)
         );
     }
     Ok(())
 }
 
 fn cmd_batch(args: &[String], json_mode: bool) -> UtResult<()> {
-    let input_dir = positional(args, 0)
-        .ok_or_else(|| UtError::Usage("batch requires <input_dir> --to <lang> --out-dir <dir>".into()))?;
+    let input_dir = positional(args, 0).ok_or_else(|| {
+        UtError::Usage("batch requires <input_dir> --to <lang> --out-dir <dir>".into())
+    })?;
     let loaded_preset = match flag_value(args, "--preset") {
         Some(p) => Some(load_preset_file(&p)?),
         None => None,
@@ -532,7 +597,11 @@ fn cmd_batch(args: &[String], json_mode: bool) -> UtResult<()> {
     } else {
         println!(
             "Batch finished: {}/{} succeeded, {} failed ({} ms) -> {}",
-            report.succeeded, report.total_files, report.failed, report.elapsed_ms, report.output_dir
+            report.succeeded,
+            report.total_files,
+            report.failed,
+            report.elapsed_ms,
+            report.output_dir
         );
         for f in &report.files {
             println!("  [{}] {}", f.status, f.source_path);
@@ -654,7 +723,8 @@ fn cmd_text(args: &[String], json_mode: bool) -> UtResult<()> {
     let written_out = if let Some(out_path_str) = flag_value(args, "--out") {
         let collision = parse_collision(args)?;
         let out_path = PathBuf::from(&out_path_str);
-        let staged = StagedOutput::write_bytes(&out_path, &ut_core::JobId::new(), translated.as_bytes())?;
+        let staged =
+            StagedOutput::write_bytes(&out_path, &ut_core::JobId::new(), translated.as_bytes())?;
         let final_path = commit_staged_file(&staged.staged_path, &out_path, collision)?;
         Some(final_path.display().to_string())
     } else {
@@ -694,7 +764,9 @@ fn cmd_transcribe(args: &[String], json_mode: bool) -> UtResult<()> {
     let input = positional(args, 0)
         .ok_or_else(|| UtError::Usage("transcribe requires an audio file path".into()))?;
     let out = flag_value(args, "--out").ok_or_else(|| {
-        UtError::Usage("transcribe requires --out <file.srt|file.vtt|file.ut-transcript.json>".into())
+        UtError::Usage(
+            "transcribe requires --out <file.srt|file.vtt|file.ut-transcript.json>".into(),
+        )
     })?;
     let source_lang = flag_value(args, "--from").unwrap_or_else(|| "en".into());
     let asr_spec = flag_value(args, "--asr").unwrap_or_else(|| "fake".into());
@@ -768,7 +840,7 @@ fn cmd_jobs(args: &[String], json_mode: bool) -> UtResult<()> {
         "retry-save" => {
             let job_id = positional(&args[1..], 0)
                 .ok_or_else(|| UtError::Usage("jobs retry-save requires <job_id>".into()))?;
-            let path = retry_save_job(&job_id, &db_path, CollisionPolicy::Overwrite)?;
+            let path = retry_save_job(&job_id, &db_path, parse_collision(args)?)?;
             if json_mode {
                 println!(
                     "{}",
@@ -785,7 +857,10 @@ fn cmd_jobs(args: &[String], json_mode: bool) -> UtResult<()> {
             let mut store = UtStore::open(&db_path)?;
             store.purge_project(&project_id)?;
             if json_mode {
-                println!("{}", serde_json::json!({"ok": true, "purged_project": project_id}));
+                println!(
+                    "{}",
+                    serde_json::json!({"ok": true, "purged_project": project_id})
+                );
             } else {
                 println!("Purged project '{project_id}' from {}", db_path.display());
             }
@@ -820,7 +895,9 @@ fn cmd_tm(args: &[String], json_mode: bool) -> UtResult<()> {
                     serde_json::json!({"ok": true, "project": project_id, "imported_units": n, "provenance": "ImportedExternal"})
                 );
             } else {
-                println!("Imported {n} TMX unit(s) into project '{project_id}' as ImportedExternal");
+                println!(
+                    "Imported {n} TMX unit(s) into project '{project_id}' as ImportedExternal"
+                );
             }
             Ok(())
         }
@@ -830,7 +907,7 @@ fn cmd_tm(args: &[String], json_mode: bool) -> UtResult<()> {
             let store = UtStore::open(&db_path)?;
             let tmx = store.export_tmx_14b(&project_id, &src, &tgt)?;
             if let Some(out) = flag_value(args, "--out") {
-                fs::write(&out, &tmx)?;
+                write_copy(&out, &tmx)?;
                 println!("Exported TMX 1.4b for project '{project_id}' -> {out}");
             } else {
                 print!("{tmx}");
@@ -872,10 +949,15 @@ fn cmd_models(args: &[String], json_mode: bool) -> UtResult<()> {
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&packs)?);
             } else if packs.is_empty() {
-                println!("No local model packs installed. Use `translator models import <pack_id> <file>` explicitly.");
+                println!(
+                    "No local model packs installed. Use `translator models import <pack_id> <file>` explicitly."
+                );
             } else {
                 for p in packs {
-                    println!("{} v{} [{}] ({})", p.pack_id, p.version, p.backend, p.license_spdx);
+                    println!(
+                        "{} v{} [{}] ({})",
+                        p.pack_id, p.version, p.backend, p.license_spdx
+                    );
                 }
             }
             Ok(())
@@ -886,7 +968,7 @@ fn cmd_models(args: &[String], json_mode: bool) -> UtResult<()> {
             let file = positional(&args[1..], 1)
                 .ok_or_else(|| UtError::Usage("models import requires <pack_id> <file>".into()))?;
             let version = flag_value(args, "--version").unwrap_or_else(|| "1.0.0".into());
-            let license = flag_value(args, "--license").unwrap_or_else(|| "Apache-2.0".into());
+            let license = flag_value(args, "--license").unwrap_or_else(|| "NOASSERTION".into());
             let backend = flag_value(args, "--backend").unwrap_or_else(|| "llama_gguf".into());
             let pairs: Vec<String> = flag_value(args, "--pairs")
                 .map(|s| {
@@ -896,12 +978,14 @@ fn cmd_models(args: &[String], json_mode: bool) -> UtResult<()> {
                         .collect()
                 })
                 .filter(|v: &Vec<String>| !v.is_empty())
-                .unwrap_or_else(|| vec!["en-de".into(), "en-ja".into()]);
+                .unwrap_or_default();
             let min_ram_gb: u64 = match flag_value(args, "--min-ram-gb") {
                 Some(raw) => raw.parse::<u64>().map_err(|_| {
-                    UtError::Usage(format!("invalid --min-ram-gb '{raw}' (expected integer GiB)"))
+                    UtError::Usage(format!(
+                        "invalid --min-ram-gb '{raw}' (expected integer GiB)"
+                    ))
                 })?,
-                None => 8,
+                None => 0,
             };
             let m = reg.import_local_file(
                 &pack_id,
@@ -955,7 +1039,9 @@ fn cmd_models(args: &[String], json_mode: bool) -> UtResult<()> {
             }
             Ok(())
         }
-        other => Err(UtError::Usage(format!("unknown models subcommand '{other}'"))),
+        other => Err(UtError::Usage(format!(
+            "unknown models subcommand '{other}'"
+        ))),
     }
 }
 
@@ -1035,6 +1121,19 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
     let db_path = flag_value(args, "--db")
         .map(PathBuf::from)
         .unwrap_or_else(default_db_path);
+    let review_backend = |revision: &str| -> UtResult<String> {
+        if let Some(backend) = flag_value(args, "--backend") {
+            return Ok(backend);
+        }
+        if let Some(id) = revision.strip_prefix("rev:")
+            && let Some(job) = UtStore::open(&db_path)?.get_job(id)?
+        {
+            return Ok(job.model_id);
+        }
+        Err(UtError::Usage(
+            "Select a --backend for this imported revision.".into(),
+        ))
+    };
     match sub {
         "revisions" => {
             let store = UtStore::open(&db_path)?;
@@ -1069,14 +1168,21 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
             Ok(())
         }
         "approve" => {
-            let doc_rev_id = positional(&args[1..], 0)
-                .ok_or_else(|| UtError::Usage("review approve requires <doc_rev_id> <seg_id>".into()))?;
-            let seg_id = positional(&args[1..], 1)
-                .ok_or_else(|| UtError::Usage("review approve requires <doc_rev_id> <seg_id>".into()))?;
+            let doc_rev_id = positional(&args[1..], 0).ok_or_else(|| {
+                UtError::Usage("review approve requires <doc_rev_id> <seg_id>".into())
+            })?;
+            let seg_id = positional(&args[1..], 1).ok_or_else(|| {
+                UtError::Usage("review approve requires <doc_rev_id> <seg_id>".into())
+            })?;
             let edited = flag_value(args, "--text");
             let commit_tm = !has_flag(args, "--no-tm");
-            let (rev_id, tm_id) =
-                approve_review_segment(&db_path, &doc_rev_id, &seg_id, edited.as_deref(), commit_tm)?;
+            let (rev_id, tm_id) = approve_review_segment(
+                &db_path,
+                &doc_rev_id,
+                &seg_id,
+                edited.as_deref(),
+                commit_tm,
+            )?;
             if json_mode {
                 println!(
                     "{}",
@@ -1091,11 +1197,13 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
             Ok(())
         }
         "retry" => {
-            let doc_rev_id = positional(&args[1..], 0)
-                .ok_or_else(|| UtError::Usage("review retry requires <doc_rev_id> <seg_id>".into()))?;
-            let seg_id = positional(&args[1..], 1)
-                .ok_or_else(|| UtError::Usage("review retry requires <doc_rev_id> <seg_id>".into()))?;
-            let backend = flag_value(args, "--backend").unwrap_or_else(|| "fake".into());
+            let doc_rev_id = positional(&args[1..], 0).ok_or_else(|| {
+                UtError::Usage("review retry requires <doc_rev_id> <seg_id>".into())
+            })?;
+            let seg_id = positional(&args[1..], 1).ok_or_else(|| {
+                UtError::Usage("review retry requires <doc_rev_id> <seg_id>".into())
+            })?;
+            let backend = review_backend(&doc_rev_id)?;
             let feedback = flag_value(args, "--feedback");
             let (wire, warns) = retry_review_segment(
                 &db_path,
@@ -1118,11 +1226,13 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
             Ok(())
         }
         "polish" => {
-            let doc_rev_id = positional(&args[1..], 0)
-                .ok_or_else(|| UtError::Usage("review polish requires <doc_rev_id> <seg_id>".into()))?;
-            let seg_id = positional(&args[1..], 1)
-                .ok_or_else(|| UtError::Usage("review polish requires <doc_rev_id> <seg_id>".into()))?;
-            let backend = flag_value(args, "--backend").unwrap_or_else(|| "fake".into());
+            let doc_rev_id = positional(&args[1..], 0).ok_or_else(|| {
+                UtError::Usage("review polish requires <doc_rev_id> <seg_id>".into())
+            })?;
+            let seg_id = positional(&args[1..], 1).ok_or_else(|| {
+                UtError::Usage("review polish requires <doc_rev_id> <seg_id>".into())
+            })?;
+            let backend = review_backend(&doc_rev_id)?;
             let (pol_id, warns) = polish_review_segment(
                 &db_path,
                 &doc_rev_id,
@@ -1138,17 +1248,24 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
                     serde_json::json!({"ok": pol_id.is_some(), "polish_rev_id": pol_id, "warnings": warns})
                 );
             } else if let Some(id) = pol_id {
-                println!("Polished '{seg_id}' -> {id} (base preserved; use `review approve` or `review reject-polish`)");
+                println!(
+                    "Polished '{seg_id}' -> {id} (base preserved; use `review approve` or `review reject-polish`)"
+                );
             } else {
-                println!("Polish rejected by InvariantManifest ({} warning(s))", warns.len());
+                println!(
+                    "Polish rejected by InvariantManifest ({} warning(s))",
+                    warns.len()
+                );
             }
             Ok(())
         }
         "reject-polish" => {
-            let doc_rev_id = positional(&args[1..], 0)
-                .ok_or_else(|| UtError::Usage("review reject-polish requires <doc_rev_id> <seg_id>".into()))?;
-            let seg_id = positional(&args[1..], 1)
-                .ok_or_else(|| UtError::Usage("review reject-polish requires <doc_rev_id> <seg_id>".into()))?;
+            let doc_rev_id = positional(&args[1..], 0).ok_or_else(|| {
+                UtError::Usage("review reject-polish requires <doc_rev_id> <seg_id>".into())
+            })?;
+            let seg_id = positional(&args[1..], 1).ok_or_else(|| {
+                UtError::Usage("review reject-polish requires <doc_rev_id> <seg_id>".into())
+            })?;
             reject_polish_segment(&db_path, &doc_rev_id, &seg_id)?;
             if json_mode {
                 println!("{}", serde_json::json!({"ok": true, "reverted": seg_id}));
@@ -1158,11 +1275,12 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
             Ok(())
         }
         "export-xliff" => {
-            let doc_rev_id = positional(&args[1..], 0)
-                .ok_or_else(|| UtError::Usage("review export-xliff requires <doc_rev_id>".into()))?;
+            let doc_rev_id = positional(&args[1..], 0).ok_or_else(|| {
+                UtError::Usage("review export-xliff requires <doc_rev_id>".into())
+            })?;
             let xml = export_review_xliff(&db_path, &doc_rev_id)?;
             if let Some(out) = flag_value(args, "--out") {
-                fs::write(&out, &xml)?;
+                write_copy(&out, &xml)?;
                 println!("Exported XLIFF 2.2 -> {out}");
             } else {
                 print!("{xml}");
@@ -1170,12 +1288,19 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
             Ok(())
         }
         "import-xliff" => {
-            let doc_rev_id = positional(&args[1..], 0)
-                .ok_or_else(|| UtError::Usage("review import-xliff requires <doc_rev_id> <file.xlf>".into()))?;
-            let file = positional(&args[1..], 1)
-                .ok_or_else(|| UtError::Usage("review import-xliff requires <doc_rev_id> <file.xlf>".into()))?;
+            let doc_rev_id = positional(&args[1..], 0).ok_or_else(|| {
+                UtError::Usage("review import-xliff requires <doc_rev_id> <file.xlf>".into())
+            })?;
+            let file = positional(&args[1..], 1).ok_or_else(|| {
+                UtError::Usage("review import-xliff requires <doc_rev_id> <file.xlf>".into())
+            })?;
             let xml = fs::read_to_string(&file)?;
-            let n = import_review_xliff(&db_path, &doc_rev_id, &xml, has_flag(args, "--approve-final"))?;
+            let n = import_review_xliff(
+                &db_path,
+                &doc_rev_id,
+                &xml,
+                has_flag(args, "--approve-final"),
+            )?;
             if json_mode {
                 println!("{}", serde_json::json!({"ok": true, "updated_segments": n}));
             } else {
@@ -1184,12 +1309,14 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
             Ok(())
         }
         "export-doc" => {
-            let doc_rev_id = positional(&args[1..], 0)
-                .ok_or_else(|| UtError::Usage("review export-doc requires <doc_rev_id> --out <path>".into()))?;
+            let doc_rev_id = positional(&args[1..], 0).ok_or_else(|| {
+                UtError::Usage("review export-doc requires <doc_rev_id> --out <path>".into())
+            })?;
             let out = flag_value(args, "--out")
                 .ok_or_else(|| UtError::Usage("review export-doc requires --out <path>".into()))?;
             let collision = parse_collision(args)?;
-            let written = export_reviewed_document(&db_path, &doc_rev_id, Path::new(&out), collision)?;
+            let written =
+                export_reviewed_document(&db_path, &doc_rev_id, Path::new(&out), collision)?;
             if json_mode {
                 println!(
                     "{}",
@@ -1201,10 +1328,12 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
             Ok(())
         }
         "align" => {
-            let old_path = positional(&args[1..], 0)
-                .ok_or_else(|| UtError::Usage("review align requires <old_file> <new_file>".into()))?;
-            let new_path = positional(&args[1..], 1)
-                .ok_or_else(|| UtError::Usage("review align requires <old_file> <new_file>".into()))?;
+            let old_path = positional(&args[1..], 0).ok_or_else(|| {
+                UtError::Usage("review align requires <old_file> <new_file>".into())
+            })?;
+            let new_path = positional(&args[1..], 1).ok_or_else(|| {
+                UtError::Usage("review align requires <old_file> <new_file>".into())
+            })?;
             let src_lang = flag_value(args, "--from").unwrap_or_else(|| "en".into());
             let tgt_lang = flag_value(args, "--to").unwrap_or_else(|| "de".into());
             let style = StyleProfile::default_for(&tgt_lang);
@@ -1269,12 +1398,12 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
                 UtError::Usage("review impact requires <doc_rev_id> [--file <v2>] [--glossary <v2>] [--formality <f>] [--preset <p>] [--mark-stale]".into())
             })?;
             let store = UtStore::open(&db_path)?;
-            let doc_rev = store
-                .get_doc_revision(&doc_rev_id)?
-                .ok_or_else(|| UtError::Usage(format!("Document revision '{doc_rev_id}' not found")))?;
-            let project = store
-                .get_project(&doc_rev.project_id)?
-                .ok_or_else(|| UtError::Usage(format!("Project '{}' not found", doc_rev.project_id)))?;
+            let doc_rev = store.get_doc_revision(&doc_rev_id)?.ok_or_else(|| {
+                UtError::Usage(format!("Document revision '{doc_rev_id}' not found"))
+            })?;
+            let project = store.get_project(&doc_rev.project_id)?.ok_or_else(|| {
+                UtError::Usage(format!("Project '{}' not found", doc_rev.project_id))
+            })?;
             drop(store);
 
             let loaded_preset = match flag_value(args, "--preset") {
@@ -1349,9 +1478,81 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
 
 fn cmd_eval(args: &[String], json_mode: bool) -> UtResult<()> {
     let sub = args.first().map(String::as_str).unwrap_or("run");
+    if sub == "index-prompt" {
+        let path = flag_value(args, "--file")
+            .ok_or_else(|| UtError::Usage("Supply an evaluation set with --file.".into()))?;
+        let mut bytes = Vec::new();
+        fs::File::open(path)?
+            .take(1024 * 1024 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > 1024 * 1024 {
+            return Err(UtError::Usage("Prompt set exceeds 1 MiB.".into()));
+        }
+        let report = ut_eval::index::render_set(&bytes)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    if sub == "quick" {
+        let text = flag_value(args, "--text")
+            .ok_or_else(|| UtError::Usage("eval quick requires --text".into()))?;
+        let from = flag_value(args, "--from").unwrap_or_else(|| "auto".into());
+        let to = flag_value(args, "--to")
+            .ok_or_else(|| UtError::Usage("eval quick requires --to".into()))?;
+        let backend = flag_value(args, "--backend")
+            .ok_or_else(|| UtError::Usage("Select a local --backend explicitly.".into()))?;
+        let style = StyleProfile::default_for(&to);
+        let glossary = flag_value(args, "--glossary")
+            .map(|path| load_glossary_file(&path, &from, &to))
+            .transpose()?;
+        let mut session = ut_engine::QuickSession::default();
+        let mut samples = Vec::new();
+        let mut previous = None;
+        for phase in ["first", "reuse", "restart"] {
+            if phase == "restart" {
+                session.clear();
+            }
+            let result = session.translate(
+                "quick-eval",
+                &text,
+                &from,
+                &to,
+                &backend,
+                &TranslateJobOptions::default_worker_exe(),
+                glossary.as_ref(),
+                &style,
+                &CancelToken::new(),
+            )?;
+            let same = previous.as_ref().map(|s| s == &result.translation);
+            if previous.is_none() {
+                previous = Some(result.translation);
+            }
+            samples.push(
+                serde_json::json!({"phase":phase,"timing":result.timing,"model":result.model,
+                "matches_first":same,"warning_count":result.warnings.len()}),
+            );
+        }
+        if json_mode {
+            println!(
+                "{}",
+                serde_json::json!({"schema_version":1,"samples":samples,"from":from,"to":to})
+            );
+        } else {
+            for sample in samples {
+                println!(
+                    "{} | startup {} ms | compute {} ms | validated {} ms | matches first {}",
+                    sample["phase"],
+                    sample["timing"]["startup_ms"],
+                    sample["timing"]["compute_ms"],
+                    sample["timing"]["total_ms"],
+                    sample["matches_first"]
+                );
+            }
+        }
+        return Ok(());
+    }
     if sub != "run" {
         return Err(UtError::Usage(
-            "eval supports: run --backend <spec> [--compare <spec_b>] [--cesa-out <file.jsonl>] [--json]".into(),
+            "eval supports index-prompt, quick, or run --backend <spec> [--compare <spec_b>] [--cesa-out <file.jsonl>] [--json]".into(),
         ));
     }
     let backend = flag_value(args, "--backend").unwrap_or_else(|| "fake:glossary".into());
@@ -1363,9 +1564,9 @@ fn cmd_eval(args: &[String], json_mode: bool) -> UtResult<()> {
         let (cmp, jsonl, key_json) =
             ut_eval::compare_backends(&backend, &backend_b, &worker_exe, &CancelToken::new())?;
         if let Some(out_path) = cesa_out {
-            fs::write(&out_path, &jsonl)?;
+            write_copy(&out_path, &jsonl)?;
             let key_path = format!("{out_path}.unblind-key.json");
-            fs::write(&key_path, &key_json)?;
+            write_copy(&key_path, &key_json)?;
         }
         if json_mode {
             println!("{}", serde_json::to_string_pretty(&cmp)?);
@@ -1439,7 +1640,8 @@ fn cmd_eval(args: &[String], json_mode: bool) -> UtResult<()> {
 fn cmd_mcp_serve(args: &[String]) -> UtResult<()> {
     let root = flag_value(args, "--allow-root").ok_or_else(|| {
         UtError::Usage(
-            "mcp-serve requires explicit --allow-root <dir> (refuses unconfined filesystem access)".into(),
+            "mcp-serve requires explicit --allow-root <dir> (refuses unconfined filesystem access)"
+                .into(),
         )
     })?;
     let pinned_backend = flag_value(args, "--backend");
@@ -1452,13 +1654,63 @@ struct FirstContactSessionFile {
     bundle: ut_first_contact::SessionBundle,
 }
 
-fn load_fc_file(path: &str) -> UtResult<FirstContactSessionFile> {
-    let raw = fs::read_to_string(path)?;
-    Ok(serde_json::from_str(&raw)?)
+impl FirstContactSessionFile {
+    fn validate(&self) -> UtResult<()> {
+        let b = &self.bundle;
+        let valid_labels = |labels: &[String]| {
+            !labels.is_empty()
+                && labels.len() <= 32
+                && labels
+                    .iter()
+                    .all(|s| !s.trim().is_empty() && s.len() <= 128)
+                && labels.iter().collect::<HashSet<_>>().len() == labels.len()
+        };
+        if b.schema_version != "first-contact.v1"
+            || !valid_labels(&self.ontology.actions)
+            || !valid_labels(&self.ontology.objects)
+            || b.events.len() > 4096
+            || b.commitments.len() > 4096
+            || b.events.iter().enumerate().any(|(i, e)| {
+                e.event_id != i as u64 + 1
+                    || e.signal.tokens().len() != 2
+                    || e.signal
+                        .tokens()
+                        .iter()
+                        .any(|s| s.is_empty() || s.len() > 128)
+            })
+        {
+            return Err(UtError::Usage("Invalid session. Use 1 to 32 distinct labels per inventory and two tokens per observation.".into()));
+        }
+        Ok(())
+    }
 }
 
-fn save_fc_file(path: &str, data: &FirstContactSessionFile) -> UtResult<()> {
-    fs::write(path, serde_json::to_string_pretty(data)?)?;
+fn load_fc_file(path: &str) -> UtResult<FirstContactSessionFile> {
+    let mut raw = Vec::new();
+    fs::File::open(path)?
+        .take(8 * 1024 * 1024 + 1)
+        .read_to_end(&mut raw)?;
+    if raw.len() > 8 * 1024 * 1024 {
+        return Err(UtError::Usage("Session exceeds 8 MiB.".into()));
+    }
+    let session: FirstContactSessionFile = serde_json::from_slice(&raw)?;
+    session.validate()?;
+    Ok(session)
+}
+
+fn save_fc_file(
+    path: &str,
+    data: &FirstContactSessionFile,
+    collision: CollisionPolicy,
+) -> UtResult<()> {
+    data.validate()?;
+    let bytes = serde_json::to_vec_pretty(data)?;
+    if bytes.len() > 8 * 1024 * 1024 {
+        return Err(UtError::Usage("Session exceeds 8 MiB.".into()));
+    }
+    let path = Path::new(path);
+    let staged = StagedOutput::write_bytes(path, &ut_core::JobId::new(), &bytes)?;
+    commit_staged_file(&staged.staged_path, path, collision)?;
     Ok(())
 }
 
@@ -1472,8 +1724,9 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
     let sub = args.first().map(String::as_str).unwrap_or("benchmark");
     match sub {
         "init" => {
-            let file = positional(&args[1..], 0)
-                .ok_or_else(|| UtError::Usage("first-contact init requires <session.json>".into()))?;
+            let file = positional(&args[1..], 0).ok_or_else(|| {
+                UtError::Usage("first-contact init requires <session.json>".into())
+            })?;
             let actions: Vec<String> = flag_value(args, "--actions")
                 .unwrap_or_else(|| "give,take,open,close".into())
                 .split(',')
@@ -1487,19 +1740,20 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
                 .filter(|s| !s.is_empty())
                 .collect();
             let partner = flag_value(args, "--partner").unwrap_or_else(|| "partner_1".into());
-            let notes = flag_value(args, "--notes")
-                .unwrap_or_else(|| "Explicit local-only First Contact session; consent required for export.".into());
+            let notes = flag_value(args, "--notes").unwrap_or_else(|| {
+                "Explicit local-only First Contact session; consent required for export.".into()
+            });
             let consent = ConsentManifest {
                 participants: vec!["local_user".into(), partner],
                 local_only: true,
-                allow_export: true,
+                allow_export: !has_flag(args, "--no-export"),
                 notes,
             };
             let ws = FirstContactSessionFile {
                 ontology: WorldOntology { actions, objects },
                 bundle: SessionBundle::new(format!("fc-{}", ut_core::JobId::new()), consent),
             };
-            save_fc_file(&file, &ws)?;
+            save_fc_file(&file, &ws, CollisionPolicy::Fail)?;
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&ws)?);
             } else {
@@ -1512,15 +1766,93 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
             }
             Ok(())
         }
-        "propose" => {
+        "summary" | "confirm" => {
             let file = positional(&args[1..], 0)
-                .ok_or_else(|| UtError::Usage("first-contact propose requires <session.json>".into()))?;
+                .ok_or_else(|| UtError::Usage("Choose a session.".into()))?;
+            let mut ws = load_fc_file(&file)?;
+            if sub == "confirm" {
+                let id = flag_value(args, "--event")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .ok_or_else(|| UtError::Usage("Choose an observation with --event.".into()))?;
+                let token = flag_value(args, "--signal")
+                    .ok_or_else(|| UtError::Usage("Choose one --signal token.".into()))?;
+                let meaning = flag_value(args, "--meaning")
+                    .ok_or_else(|| UtError::Usage("Provide the agreed --meaning.".into()))?;
+                let grounded = ws.bundle.events.iter().any(|e| {
+                    e.event_id == id
+                        && e.superseded_by.is_none()
+                        && e.signal.tokens().contains(&token)
+                        && e.world_context.task_succeeded == Some(true)
+                        && e.world_context
+                            .demonstrated_pair
+                            .as_ref()
+                            .is_some_and(|(a, o)| &meaning == a || &meaning == o)
+                });
+                if !grounded {
+                    return Err(UtError::Usage(
+                        "The selected observation does not support this agreement.".into(),
+                    ));
+                }
+                for c in &mut ws.bundle.commitments {
+                    if c.signal_token == token {
+                        c.active = false;
+                    }
+                }
+                ws.bundle
+                    .commitments
+                    .push(ut_first_contact::PartnerCommitment {
+                        commitment_id: ut_core::JobId::new().0,
+                        signal_token: token,
+                        meaning,
+                        confirmed_by_event_id: id,
+                        active: true,
+                    });
+                ws.bundle.inference_snapshot = None;
+                save_fc_file(&file, &ws, CollisionPolicy::Overwrite)?;
+            }
+            let agreements = ws
+                .bundle
+                .commitments
+                .iter()
+                .filter(|c| c.active)
+                .collect::<Vec<_>>();
+            let state = ExactBoedAdapter::default().infer(&ws.bundle, &ws.ontology);
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::json!({"session":ws.bundle.session_id,"participants":ws.bundle.consent.participants,
+                    "observations":ws.bundle.events,"possible_meanings":state.hypotheses,"agreements":agreements,
+                    "next":state.next_proposals,"unresolved":state.equivalence_classes})
+                );
+            } else {
+                println!(
+                    "Observations {} | Possible meanings {} | Agreements in this encounter {}",
+                    ws.bundle.events.len(),
+                    state.hypotheses.len(),
+                    agreements.len()
+                );
+                for a in agreements {
+                    println!(
+                        "We agreed on {:?} for {:?} at observation {}.",
+                        a.signal_token, a.meaning, a.confirmed_by_event_id
+                    );
+                }
+                if let Some(p) = state.next_proposals.first() {
+                    println!("Try {:?} with {:?}. {}", p.action, p.object, p.rationale);
+                }
+            }
+            Ok(())
+        }
+        "propose" => {
+            let file = positional(&args[1..], 0).ok_or_else(|| {
+                UtError::Usage("first-contact propose requires <session.json>".into())
+            })?;
             let mut ws = load_fc_file(&file)?;
             let adapter = ExactBoedAdapter::default();
             let state = adapter.infer(&ws.bundle, &ws.ontology);
             let proposal = adapter.propose_next_experiment(&ws.bundle, &ws.ontology);
             ws.bundle.inference_snapshot = Some(state);
-            save_fc_file(&file, &ws)?;
+            save_fc_file(&file, &ws, CollisionPolicy::Overwrite)?;
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&proposal)?);
             } else if let Some(p) = proposal {
@@ -1534,17 +1866,32 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
             Ok(())
         }
         "observe" => {
-            let file = positional(&args[1..], 0)
-                .ok_or_else(|| UtError::Usage("first-contact observe requires <session.json>".into()))?;
-            let sig_str = flag_value(args, "--signal")
-                .ok_or_else(|| UtError::Usage("first-contact observe requires --signal \"tok1 tok2\"".into()))?;
-            let action = flag_value(args, "--action")
-                .ok_or_else(|| UtError::Usage("first-contact observe requires --action <act>".into()))?;
-            let object = flag_value(args, "--object")
-                .ok_or_else(|| UtError::Usage("first-contact observe requires --object <obj>".into()))?;
-            let tokens: Vec<String> = sig_str.split_whitespace().map(ToString::to_string).collect();
+            let file = positional(&args[1..], 0).ok_or_else(|| {
+                UtError::Usage("first-contact observe requires <session.json>".into())
+            })?;
+            let sig_str = flag_value(args, "--signal").ok_or_else(|| {
+                UtError::Usage("first-contact observe requires --signal \"tok1 tok2\"".into())
+            })?;
+            let action = flag_value(args, "--action").ok_or_else(|| {
+                UtError::Usage("first-contact observe requires --action <act>".into())
+            })?;
+            let object = flag_value(args, "--object").ok_or_else(|| {
+                UtError::Usage("first-contact observe requires --object <obj>".into())
+            })?;
+            let tokens: Vec<String> = sig_str
+                .split_whitespace()
+                .map(ToString::to_string)
+                .collect();
             let mut ws = load_fc_file(&file)?;
 
+            if !ws.ontology.actions.contains(&action)
+                || !ws.ontology.objects.contains(&object)
+                || tokens.len() != 2
+            {
+                return Err(UtError::Usage(
+                    "Select a known action and object and supply two signal tokens.".into(),
+                ));
+            }
             let signal = if let Some(range) = flag_value(args, "--audio-range") {
                 let (s_raw, e_raw) = range.split_once(':').ok_or_else(|| {
                     UtError::Usage(format!(
@@ -1557,8 +1904,15 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
                 let end_ms: u64 = e_raw.parse().map_err(|_| {
                     UtError::Usage(format!("invalid --audio-range end_ms '{e_raw}'"))
                 })?;
+                if end_ms <= start_ms {
+                    return Err(UtError::Usage("Audio end must follow the start.".into()));
+                }
+                let asset_sha256 = match flag_value(args, "--file") {
+                    Some(asset) => ut_core::sha256_file(Path::new(&asset))?,
+                    None => ut_core::sha256_str(&sig_str),
+                };
                 SignalAnchor::AudioRange {
-                    asset_sha256: ut_core::sha256_str(&sig_str),
+                    asset_sha256,
                     start_ms,
                     end_ms,
                     tokens,
@@ -1573,6 +1927,16 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
                         "invalid --correct-event '{raw_corr}' (expected positive integer event id)"
                     ))
                 })?;
+                if !ws
+                    .bundle
+                    .events
+                    .iter()
+                    .any(|e| e.event_id == corr_id && e.superseded_by.is_none())
+                {
+                    return Err(UtError::Usage(
+                        "Choose an active observation to correct.".into(),
+                    ));
+                }
                 Some(PartnerFeedback::Corrected {
                     replaces_event_id: corr_id,
                     corrected_action: action.clone(),
@@ -1581,7 +1945,16 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
             } else {
                 match flag_value(args, "--feedback").as_deref() {
                     Some("rejected") => Some(PartnerFeedback::Rejected),
-                    _ => Some(PartnerFeedback::Accepted),
+                    Some("skip") => {
+                        if json_mode {
+                            println!("{}", serde_json::json!({"skipped":true}));
+                        } else {
+                            println!("Skipped. No evidence recorded.");
+                        }
+                        return Ok(());
+                    }
+                    None | Some("accepted") => Some(PartnerFeedback::Accepted),
+                    _ => return Err(UtError::Usage("Choose accepted, rejected or skip.".into())),
                 }
             };
 
@@ -1605,7 +1978,7 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
             let active_hyp = state.hypotheses.len();
             let abstentions = state.equivalence_classes.len();
             ws.bundle.inference_snapshot = Some(state);
-            save_fc_file(&file, &ws)?;
+            save_fc_file(&file, &ws, CollisionPolicy::Overwrite)?;
             if json_mode {
                 println!(
                     "{}",
@@ -1624,11 +1997,16 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
             Ok(())
         }
         "interpret" => {
-            let file = positional(&args[1..], 0)
-                .ok_or_else(|| UtError::Usage("first-contact interpret requires <session.json>".into()))?;
-            let sig_str = flag_value(args, "--signal")
-                .ok_or_else(|| UtError::Usage("first-contact interpret requires --signal \"tok1 tok2\"".into()))?;
-            let tokens: Vec<String> = sig_str.split_whitespace().map(ToString::to_string).collect();
+            let file = positional(&args[1..], 0).ok_or_else(|| {
+                UtError::Usage("first-contact interpret requires <session.json>".into())
+            })?;
+            let sig_str = flag_value(args, "--signal").ok_or_else(|| {
+                UtError::Usage("first-contact interpret requires --signal \"tok1 tok2\"".into())
+            })?;
+            let tokens: Vec<String> = sig_str
+                .split_whitespace()
+                .map(ToString::to_string)
+                .collect();
             let ws = load_fc_file(&file)?;
             let adapter = ExactBoedAdapter::default();
             let outcome = adapter.interpret_inbound(&ws.bundle, &ws.ontology, &tokens);
@@ -1636,8 +2014,14 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
                 println!("{}", serde_json::to_string_pretty(&outcome)?);
             } else {
                 match outcome {
-                    PredictionOutcome::Confident { prediction, posterior } => {
-                        println!("CONFIDENT: {prediction} (posterior={:.1}%)", posterior * 100.0);
+                    PredictionOutcome::Confident {
+                        prediction,
+                        posterior,
+                    } => {
+                        println!(
+                            "CONFIDENT: {prediction} (posterior={:.1}%)",
+                            posterior * 100.0
+                        );
                     }
                     PredictionOutcome::Abstain { equivalence_class } => {
                         println!(
@@ -1650,12 +2034,15 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
             Ok(())
         }
         "compose" => {
-            let file = positional(&args[1..], 0)
-                .ok_or_else(|| UtError::Usage("first-contact compose requires <session.json>".into()))?;
-            let action = flag_value(args, "--action")
-                .ok_or_else(|| UtError::Usage("first-contact compose requires --action <act>".into()))?;
-            let object = flag_value(args, "--object")
-                .ok_or_else(|| UtError::Usage("first-contact compose requires --object <obj>".into()))?;
+            let file = positional(&args[1..], 0).ok_or_else(|| {
+                UtError::Usage("first-contact compose requires <session.json>".into())
+            })?;
+            let action = flag_value(args, "--action").ok_or_else(|| {
+                UtError::Usage("first-contact compose requires --action <act>".into())
+            })?;
+            let object = flag_value(args, "--object").ok_or_else(|| {
+                UtError::Usage("first-contact compose requires --object <obj>".into())
+            })?;
             let ws = load_fc_file(&file)?;
             let adapter = ExactBoedAdapter::default();
             let outcome = adapter.compose_outbound(&ws.bundle, &ws.ontology, &action, &object);
@@ -1663,8 +2050,14 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
                 println!("{}", serde_json::to_string_pretty(&outcome)?);
             } else {
                 match outcome {
-                    PredictionOutcome::Confident { prediction, posterior } => {
-                        println!("OUTBOUND: {prediction} (posterior={:.1}%)", posterior * 100.0);
+                    PredictionOutcome::Confident {
+                        prediction,
+                        posterior,
+                    } => {
+                        println!(
+                            "OUTBOUND: {prediction} (posterior={:.1}%)",
+                            posterior * 100.0
+                        );
                     }
                     PredictionOutcome::Abstain { equivalence_class } => {
                         println!(
@@ -1677,11 +2070,13 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
             Ok(())
         }
         "export" => {
-            let file = positional(&args[1..], 0)
-                .ok_or_else(|| UtError::Usage("first-contact export requires <session.json>".into()))?;
+            let file = positional(&args[1..], 0).ok_or_else(|| {
+                UtError::Usage("first-contact export requires <session.json>".into())
+            })?;
             let fmt = flag_value(args, "--format").unwrap_or_else(|| "cldf".into());
-            let out = flag_value(args, "--out")
-                .ok_or_else(|| UtError::Usage("first-contact export requires --out <path>".into()))?;
+            let out = flag_value(args, "--out").ok_or_else(|| {
+                UtError::Usage("first-contact export requires --out <path>".into())
+            })?;
             let ws = load_fc_file(&file)?;
             if !ws.bundle.consent.allow_export {
                 return Err(UtError::SecurityRefusal {
@@ -1694,13 +2089,16 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
                     let dir = PathBuf::from(&out);
                     fs::create_dir_all(&dir)?;
                     let (csv, meta) = ws.bundle.export_cldf_examples_csv();
-                    fs::write(dir.join("examples.csv"), csv)?;
-                    fs::write(dir.join("cldf-metadata.json"), meta)?;
-                    println!("Exported CLDF package (examples.csv + cldf-metadata.json) -> {}", dir.display());
+                    write_copy(dir.join("examples.csv"), csv)?;
+                    write_copy(dir.join("cldf-metadata.json"), meta)?;
+                    println!(
+                        "Exported CLDF package (examples.csv + cldf-metadata.json) -> {}",
+                        dir.display()
+                    );
                 }
                 "elan" => {
                     let eaf = ws.bundle.export_elan_eaf();
-                    fs::write(&out, eaf)?;
+                    write_copy(&out, eaf)?;
                     println!("Exported ELAN 3.0 XML -> {out}");
                 }
                 other => {
@@ -1714,14 +2112,18 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
         "benchmark" => {
             let seeds: usize = match flag_value(args, "--seeds") {
                 Some(raw) => raw.parse::<usize>().map_err(|_| {
-                    UtError::Usage(format!("invalid --seeds '{raw}' (expected integer 1..=5000)"))
+                    UtError::Usage(format!(
+                        "invalid --seeds '{raw}' (expected integer 1..=5000)"
+                    ))
                 })?,
                 None => 50,
             }
             .clamp(1, 5_000);
             let budget: usize = match flag_value(args, "--budget") {
                 Some(raw) => raw.parse::<usize>().map_err(|_| {
-                    UtError::Usage(format!("invalid --budget '{raw}' (expected integer 1..=500)"))
+                    UtError::Usage(format!(
+                        "invalid --budget '{raw}' (expected integer 1..=500)"
+                    ))
                 })?,
                 None => 10,
             }
@@ -1776,35 +2178,64 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
 fn cmd_fixtures(args: &[String]) -> UtResult<()> {
     let sub = args.first().map(String::as_str).unwrap_or("");
     if sub != "generate" {
-        return Err(UtError::Usage("fixtures supports: generate <out_dir>".into()));
+        return Err(UtError::Usage(
+            "fixtures supports: generate <out_dir>".into(),
+        ));
     }
-    let dir = PathBuf::from(
-        positional(&args[1..], 0).unwrap_or_else(|| "target/fixtures".into()),
-    );
+    let dir = PathBuf::from(positional(&args[1..], 0).unwrap_or_else(|| "target/fixtures".into()));
     fs::create_dir_all(&dir)?;
-    fs::write(dir.join("quarterly-plan.docx"), fixtures::synthetic_rich_docx())?;
-    fs::write(dir.join("torture-bookmarks.docx"), fixtures::synthetic_torture_docx(false))?;
-    fs::write(dir.join("product-deck.pptx"), fixtures::synthetic_rich_pptx())?;
-    fs::write(dir.join("sales-q1.xlsx"), fixtures::synthetic_formula_xlsx())?;
-    fs::write(dir.join("summary-multisheet.xlsx"), fixtures::synthetic_multisheet_xlsx())?;
-    fs::write(
+    write_copy(
+        dir.join("quarterly-plan.docx"),
+        fixtures::synthetic_rich_docx(),
+    )?;
+    write_copy(
+        dir.join("torture-bookmarks.docx"),
+        fixtures::synthetic_torture_docx(false),
+    )?;
+    write_copy(
+        dir.join("product-deck.pptx"),
+        fixtures::synthetic_rich_pptx(),
+    )?;
+    write_copy(
+        dir.join("sales-q1.xlsx"),
+        fixtures::synthetic_formula_xlsx(),
+    )?;
+    write_copy(
+        dir.join("summary-multisheet.xlsx"),
+        fixtures::synthetic_multisheet_xlsx(),
+    )?;
+    write_copy(
         dir.join("captions.vtt"),
         "WEBVTT\n\n00:00:00.000 --> 00:00:02.400\n<v Speaker 1>Welcome to Universal Translator.\n\n00:00:02.500 --> 00:00:05.000\n<v Speaker 1>All files stay completely offline.\n",
     )?;
-    fs::write(
+    write_copy(
         dir.join("glossary.csv"),
         "source,target,forbidden,dnt,domain\nworkspace,Arbeitsbereich,Workspace,false,product\nUniversal Translator,Universal Translator,,true,brand\n",
     )?;
-    fs::write(
+    write_copy(
         dir.join("messages.mf2"),
         ".input {$count :number}\n.match $count\none {{Saved {$count} local file.}}\n* {{Saved {$count} local files.}}\n",
     )?;
-    ut_first_contact::synthesize_tone_tap_wav(
-        &dir.join("interview-sample.wav"),
+    let audio = dir.join("interview-sample.wav");
+    let (stage, f) = StagedOutput::open_writer(&audio, &ut_core::JobId::new())?;
+    drop(f);
+    let digest = ut_first_contact::synthesize_tone_tap_wav(
+        &stage.staged_path,
         &[320.0, 440.0, 520.0, 380.0],
         350,
     )?;
-    println!("Generated synthetic DOCX (rich + torture), PPTX, XLSX (single + multisheet), VTT, glossary CSV, ICU MF2, and WAV fixtures in {}", dir.display());
+    commit_staged_file(&stage.staged_path, &audio, CollisionPolicy::Fail)?;
+    let turns = serde_json::json!({"schema_version":1,"mode":"conversation","source_sha256":digest,"recognizer":"Scripted annotations for synthetic tones. No speech recognition.",
+        "blocks":[
+            {"id":"one","speaker":"A","start_ms":0,"end_ms":350,"text":"Mara pays 12 euros."},
+            {"id":"two","speaker":"B","start_ms":430,"end_ms":780,"text":"Nicht 20 Euro."},
+            {"id":"three","speaker":"A","start_ms":860,"end_ms":1210,"text":null},
+            {"id":"four","speaker":"B","start_ms":1290,"end_ms":1640,"text":"Es sind 12 Euro."}]});
+    write_copy(dir.join("turns.json"), serde_json::to_vec_pretty(&turns)?)?;
+    println!(
+        "Generated synthetic DOCX (rich + torture), PPTX, XLSX (single + multisheet), VTT, glossary CSV, ICU MF2, and WAV fixtures in {}",
+        dir.display()
+    );
     Ok(())
 }
 
@@ -1845,6 +2276,13 @@ const VALUE_FLAGS: &[&str] = &[
     "--signal",
     "--action",
     "--object",
+    "--meaning",
+    "--kind",
+    "--document",
+    "--line",
+    "--event",
+    "--block",
+    "--at-ms",
     "--correct-event",
     "--audio-range",
     "--subtitle-mode",
@@ -1949,27 +2387,35 @@ fn print_help() {
 USAGE:
   translator doctor [--verify-models] [--json]
   translator inspect <file> [--json]
-  translator detect <file|text> [--json]
+  translator detect <file|text> [--from auto|<lang>] [--to <lang>] [--backend pack:<id>] [--preview-base64] [--json]
   translator translate <file> --to <lang> [--from auto|<lang>] [--out <path>] [--preset <file.ut-preset.json>]
                        [--revise-from <doc_rev_id>]
-                       [--backend fake|fake:expand|pack:<id>|llama-cli:<gguf>|llama-server-gguf:<gguf>|ollama:<model>]
+                       [--backend fake|fake:expand|pack:<id>@<version>|llama-cli:<gguf>|llama-server-gguf:<gguf>|ollama:<model>]
                        [--glossary <csv|tbx>] [--formality default|formal|informal|polite]
                        [--collision fail|next-available|overwrite] [--mirror-vml-fallback] [--translate-comments] [--no-translate-notes]
                        [--subtitle-mode preserve-cues|resegment-turns] [--bilingual] [--receipt] [--project <id>] [--db <path>] [--json]
   translator batch <input_dir> --to <lang> --out-dir <dir> [--from auto|<lang>] [--preset <file>] [--formality <f>] [--recursive] [--ext docx,pptx,md] [--backend <spec>] [--json]
   translator text [<string>|-] --to <lang> [--from <lang>] [--preset <file>] [--formality <f>] [--backend <spec>] [--glossary <csv|tbx>] [--out <path>] [--json]
   translator transcribe <audio> --out <file.srt|file.vtt|file.ut-transcript.json> [--from <lang>] [--asr fake|whisper-cli:<model.bin>] [--allow-ffmpeg] [--json]
-  translator jobs list|resume|retry-save|purge [--db <path>] [--json]
+  translator jobs list|resume|purge [--db <path>] [--json]
+  translator jobs retry-save <job_id> [--collision fail|next-available|overwrite] [--db <path>] [--json]
   translator tm import|export|stats [--project <id>] [--from <lang>] [--to <lang>] [--out <file.tmx>] [--db <path>] [--json]
-  translator models list|import|verify|remove [--pairs en-de,en-ja] [--min-ram-gb 8] [--backend llama_gguf] [--json]
+  translator models list|verify [--json]
+  translator models import <id> <file> [--version 1.0.0] [--license <SPDX>] [--pairs en-de,en-US:fr-CA] [--min-ram-gb 8] [--backend llama_gguf] [--json]
+  translator models remove <id> [--json]
   translator glossary convert|import|diff <file> [<file2>] --from <src> --to <tgt> [--format tbx|csv] [--project <id>] [--db <path>]
   translator preset init|show|validate <file.ut-preset.json> [--name <n>] [--project <id>] [--from <l>] [--to <l>] [--formality <f>] [--glossary <g>] [--embed-glossary] [--json]
   translator review revisions|list|approve|retry|polish|reject-polish|impact|export-xliff|import-xliff|export-doc|align [--db <path>] [--json]
-  translator eval run --backend <spec> [--compare <spec_b>] [--cesa-out <file.jsonl>] [--json]
+  translator eval index-prompt --file <examples.json> [--json]
+  translator eval quick --text <sample> --to <lang> --backend <spec> [--from <lang>] [--glossary <file>] [--json]\n  translator eval run --backend <spec> [--compare <spec_b>] [--cesa-out <file.jsonl>] [--json]
   translator mcp-serve --allow-root <dir> [--backend <spec>]
   translator completions bash|zsh|fish|powershell
   translator --version | -V
-  translator first-contact init|propose|observe|interpret|compose|export <session.json> [--json]
+  translator replay <track.json> --file <media> --from <lang> --to <lang> --backend <spec> [--glossary <file>] [--block <id> --text <correction>] [--at-ms <ms>] [--out <track.vtt>] [--json]
+  translator explore new|add <packet.json> --file <transcription.txt> [--no-export]
+  translator explore anchor <packet.json> --document 1 --line 1 --signal <token> --meaning <reading> --kind name|parallel|glossary|grammar
+  translator explore undo|report <packet.json> [--out <findings.json>] [--json]
+  translator first-contact init|propose|observe|confirm|summary|interpret|compose|export <session.json> [--json]
   translator first-contact benchmark|contamination [--seeds N] [--budget N] [--json]
   translator fixtures generate <out_dir>"
     );

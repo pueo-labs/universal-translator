@@ -1,0 +1,76 @@
+[
+  {
+    "id": "quick-budget",
+    "from": "en",
+    "to": "de",
+    "text": "Review the budget of 125 euros."
+  },
+  {
+    "id": "ambiguous-plant",
+    "from": "en",
+    "to": "de",
+    "text": "The plant will reopen on Friday.",
+    "prefer": [
+      "The subject is a factory.",
+      "Use a formal register."
+    ]
+  },
+  {
+    "id": "glossary-paragraph",
+    "from": "en",
+    "to": "de",
+    "text": "Please review the operating budget. The reserve must not exceed 1,250.50 euros. See https://example.org/plan.",
+    "require": [
+      "Keep the URL and preserve the amount and prohibition."
+    ],
+    "terms": [
+      [
+        "operating budget",
+        "Betriebshaushalt"
+      ],
+      [
+        "reserve",
+        "Rücklage"
+      ]
+    ],
+    "prefer": [
+      "Use formal address."
+    ]
+  },
+  {
+    "id": "slide",
+    "from": "en",
+    "to": "de",
+    "text": "<g1>Gate 7</g1> closes at <g2>16:30</g2>.",
+    "require": [
+      "Keep both inline spans on their original concepts."
+    ],
+    "prefer": [
+      "Use a short slide title."
+    ]
+  },
+  {
+    "id": "placeholder",
+    "from": "de",
+    "to": "en",
+    "text": "{\"title\":\"Willkommen, {name}!\"}",
+    "require": [
+      "Keep JSON keys and placeholders."
+    ]
+  },
+  {
+    "id": "mixed-name",
+    "from": "en",
+    "to": "ja",
+    "text": "Mina checks in at 京都, platform 4.",
+    "require": [
+      "Keep the name Mina."
+    ]
+  },
+  {
+    "id": "thai-amount",
+    "from": "en",
+    "to": "th",
+    "text": "Do not pay more than 15 baht."
+  }
+]

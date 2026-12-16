@@ -281,9 +281,9 @@ impl LocalOllamaCliBackend {
             )));
         }
         let present = stdout.lines().skip(1).any(|line| {
-            line.split_whitespace()
-                .next()
-                .is_some_and(|name| name == model_name || name.strip_suffix(":latest") == Some(&model_name))
+            line.split_whitespace().next().is_some_and(|name| {
+                name == model_name || name.strip_suffix(":latest") == Some(&model_name)
+            })
         });
         if !present {
             return Err(UtError::ModelNotInstalled(format!(
@@ -478,7 +478,9 @@ fn loopback_http_json(
     bearer_token: Option<&str>,
 ) -> UtResult<(u16, String)> {
     let valid_token = |s: &str| {
-        !s.is_empty() && s.bytes().all(|b| b > 0x20 && b < 0x7F && b != b'\r' && b != b'\n')
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b > 0x20 && b < 0x7F && b != b'\r' && b != b'\n')
     };
     if !valid_token(method) || !valid_token(path) || !path.starts_with('/') {
         return Err(UtError::SecurityRefusal {
@@ -505,9 +507,8 @@ fn loopback_http_json(
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
 
     let payload = body.unwrap_or("");
-    let mut req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n"
-    );
+    let mut req =
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
     if let Some(tok) = bearer_token {
         req.push_str(&format!("Authorization: Bearer {tok}\r\n"));
     }
@@ -564,13 +565,26 @@ fn loopback_http_json(
             let kl = k.trim().to_ascii_lowercase();
             let vl = v.trim();
             if kl == "content-length" {
-                content_length = vl.parse::<usize>().ok();
-            } else if kl == "transfer-encoding" && vl.to_ascii_lowercase().contains("chunked") {
+                let len = vl
+                    .parse::<usize>()
+                    .map_err(|_| UtError::Worker("Invalid HTTP Content-Length".into()))?;
+                if content_length.replace(len).is_some() {
+                    return Err(UtError::Worker("Duplicate HTTP Content-Length".into()));
+                }
+            } else if kl == "transfer-encoding" {
+                if is_chunked || !vl.eq_ignore_ascii_case("chunked") {
+                    return Err(UtError::Worker("Unsupported HTTP transfer coding".into()));
+                }
                 is_chunked = true;
             }
         }
     }
 
+    if is_chunked && content_length.is_some() {
+        return Err(UtError::Worker(
+            "Conflicting local HTTP response lengths".into(),
+        ));
+    }
     let body_bytes = if is_chunked {
         read_http_chunked_bounded(&mut reader, MAX_LOOPBACK_HTTP_BODY)?
     } else if let Some(len) = content_length {
@@ -597,13 +611,14 @@ fn loopback_http_json(
         buf
     };
 
-    Ok((status_code, String::from_utf8_lossy(&body_bytes).into_owned()))
+    Ok((
+        status_code,
+        String::from_utf8(body_bytes)
+            .map_err(|_| UtError::Worker("Non-UTF-8 model response".into()))?,
+    ))
 }
 
-fn read_http_chunked_bounded(
-    reader: &mut impl BufRead,
-    max_body: usize,
-) -> UtResult<Vec<u8>> {
+fn read_http_chunked_bounded(reader: &mut impl BufRead, max_body: usize) -> UtResult<Vec<u8>> {
     let mut out = Vec::new();
     let mut line = String::new();
     loop {
@@ -612,17 +627,26 @@ fn read_http_chunked_bounded(
         if n == 0 {
             return Err(UtError::Worker("Truncated chunked HTTP response".into()));
         }
+        if !line.ends_with("\r\n") {
+            return Err(UtError::Worker("Invalid HTTP chunk header".into()));
+        }
         let hex = line.trim().split(';').next().unwrap_or("").trim();
         let chunk_len = usize::from_str_radix(hex, 16)
             .map_err(|_| UtError::Worker(format!("Malformed HTTP chunk size '{hex}'")))?;
         if chunk_len == 0 {
-            // Consume optional trailer lines until empty CRLF
+            let mut remaining = MAX_LOOPBACK_HTTP_HEADERS as u64;
             loop {
                 line.clear();
-                let tn = reader.by_ref().take(4096).read_line(&mut line)?;
-                if tn == 0 || line == "\r\n" || line == "\n" {
+                let tn = reader.by_ref().take(remaining).read_line(&mut line)?;
+                if tn == 0 || !line.ends_with("\r\n") {
+                    return Err(UtError::Worker(
+                        "Incomplete or oversized HTTP trailers".into(),
+                    ));
+                }
+                if line == "\r\n" {
                     break;
                 }
+                remaining -= tn as u64;
             }
             break;
         }
@@ -637,7 +661,10 @@ fn read_http_chunked_bounded(
         reader.read_exact(&mut out[start..])?;
         // Consume trailing CRLF after chunk payload
         let mut crlf = [0u8; 2];
-        let _ = reader.read_exact(&mut crlf);
+        reader.read_exact(&mut crlf)?;
+        if crlf != *b"\r\n" {
+            return Err(UtError::Worker("Invalid HTTP chunk terminator".into()));
+        }
     }
     Ok(out)
 }
@@ -659,19 +686,10 @@ impl LocalOllamaLoopbackBackend {
             .ok()
             .and_then(|s| s.parse::<u16>().ok())
             .unwrap_or(11434);
-        let num_ctx = std::env::var("UT_OLLAMA_CTX")
-            .ok()
-            .and_then(|s| s.parse::<u32>().ok())
-            .unwrap_or(4096);
+        let num_ctx = parse_bounded_env_u32("UT_OLLAMA_CTX", 4096, 512, 131_072);
 
-        let (code, body) = loopback_http_json(
-            port,
-            "GET",
-            "/api/tags",
-            None,
-            Duration::from_secs(5),
-            None,
-        )?;
+        let (code, body) =
+            loopback_http_json(port, "GET", "/api/tags", None, Duration::from_secs(5), None)?;
         if code != 200 {
             return Err(UtError::ModelNotInstalled(format!(
                 "Local Ollama tags endpoint returned HTTP {code}"
@@ -774,7 +792,8 @@ impl WorkerBackend for LocalOllamaLoopbackBackend {
             parsed
                 .get("response")
                 .and_then(|r| r.as_str())
-                .unwrap_or(""),
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| UtError::Worker("Missing Ollama translation".into()))?,
         );
         let extracted = env
             .extract_output(&raw)
@@ -792,14 +811,8 @@ pub struct LlamaServerLoopbackBackend {
 
 impl LlamaServerLoopbackBackend {
     pub fn new(port: u16) -> UtResult<Self> {
-        let (code, body) = loopback_http_json(
-            port,
-            "GET",
-            "/health",
-            None,
-            Duration::from_secs(3),
-            None,
-        )?;
+        let (code, body) =
+            loopback_http_json(port, "GET", "/health", None, Duration::from_secs(3), None)?;
         if code != 200 {
             return Err(UtError::ModelNotInstalled(format!(
                 "Local llama-server on 127.0.0.1:{port} unhealthy (HTTP {code}): {}",
@@ -859,7 +872,8 @@ impl WorkerBackend for LlamaServerLoopbackBackend {
             parsed
                 .get("content")
                 .and_then(|r| r.as_str())
-                .unwrap_or(""),
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| UtError::Worker("Missing llama-server translation".into()))?,
         );
         let extracted = env
             .extract_output(&raw)
@@ -1039,13 +1053,7 @@ pub fn build_backend(
         return Ok(Box::new(LocalOllamaCliBackend::new(model)?));
     }
     if let Some(model) = spec.strip_prefix("ollama:") {
-        // Prefer zero-spawn persistent 127.0.0.1 loopback (enforces num_ctx=4096 & think=false);
-        // fall back cleanly to CLI adapter only if loopback daemon wasn't reachable.
-        match LocalOllamaLoopbackBackend::try_connect(model) {
-            Ok(b) => return Ok(Box::new(b)),
-            Err(UtError::ModelNotInstalled(m)) => return Err(UtError::ModelNotInstalled(m)),
-            Err(_) => return Ok(Box::new(LocalOllamaCliBackend::new(model)?)),
-        }
+        return Ok(Box::new(LocalOllamaLoopbackBackend::try_connect(model)?));
     }
     Err(UtError::ModelNotInstalled(format!(
         "Unknown backend spec '{spec}'. Use 'fake', 'fake:expand', 'fake:glossary', 'llama-cli:<path.gguf>', 'llama-server:<port>', or 'ollama:<installed-model>'."

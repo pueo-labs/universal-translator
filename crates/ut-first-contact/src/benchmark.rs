@@ -62,7 +62,9 @@ impl SealedScriptedLanguage {
         };
         let mut pool: Vec<String> = (1..=32).map(|i| format!("G{i:02}")).collect();
         // Deterministic Fisher-Yates shuffle from seed
-        let mut state = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let mut state = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         for i in (1..pool.len()).rev() {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
             let j = ((state >> 32) as usize) % (i + 1);
@@ -95,7 +97,11 @@ impl SealedScriptedLanguage {
 }
 
 /// Pure-Rust WAV synthesizer for original tone/tap clips (modality 2 in `docs/first-contact.md`).
-pub fn synthesize_tone_tap_wav(path: &Path, freqs_hz: &[f32], dur_ms_each: u32) -> UtResult<ut_core::ContentHash> {
+pub fn synthesize_tone_tap_wav(
+    path: &Path,
+    freqs_hz: &[f32],
+    dur_ms_each: u32,
+) -> UtResult<ut_core::ContentHash> {
     let sr = 16_000u32;
     let spec = hound::WavSpec {
         channels: 1,
@@ -111,7 +117,8 @@ pub fn synthesize_tone_tap_wav(path: &Path, freqs_hz: &[f32], dur_ms_each: u32) 
     for &f in freqs_hz {
         for i in 0..samples_per_tone {
             let t = i as f32 / sr as f32;
-            let env = (i as f32 / 200.0).min(1.0) * (((samples_per_tone - i) as f32) / 200.0).min(1.0);
+            let env =
+                (i as f32 / 200.0).min(1.0) * (((samples_per_tone - i) as f32) / 200.0).min(1.0);
             let s = 0.45 * env * (2.0 * std::f32::consts::PI * f * t).sin();
             writer
                 .write_sample((s * i16::MAX as f32) as i16)
@@ -182,7 +189,8 @@ pub fn run_synthetic_benchmark(num_seeds: usize, interaction_budget: usize) -> B
 
         for seed in 0..num_seeds as u64 {
             let lang = SealedScriptedLanguage::from_seed(seed + 101, &ontology);
-            let mut session = SessionBundle::new(format!("seed-{seed}"), ConsentManifest::default());
+            let mut session =
+                SessionBundle::new(format!("seed-{seed}"), ConsentManifest::default());
             let boed = ExactBoedAdapter::default();
             let lookup = LookupAdapter;
 
@@ -195,16 +203,16 @@ pub fn run_synthetic_benchmark(num_seeds: usize, interaction_budget: usize) -> B
                         let mut filtered = ontology.clone();
                         let _ = &mut filtered;
                         let mut prop = boed.propose_next_experiment(&session, &ontology);
-                        if prop
-                            .as_ref()
-                            .is_some_and(|p| held_out.contains(&(p.action.as_str(), p.object.as_str())))
-                        {
+                        if prop.as_ref().is_some_and(|p| {
+                            held_out.contains(&(p.action.as_str(), p.object.as_str()))
+                        }) {
                             // Fall back to highest-EIG trainable pair if top proposal landed in held-out split
                             prop = trainable_ontology_pairs
                                 .iter()
                                 .find(|(a, o)| {
                                     !session.events.iter().any(|e| {
-                                        e.world_context.demonstrated_pair.as_ref() == Some(&(a.clone(), o.clone()))
+                                        e.world_context.demonstrated_pair.as_ref()
+                                            == Some(&(a.clone(), o.clone()))
                                     })
                                 })
                                 .map(|(a, o)| crate::schema::ExperimentProposal {
@@ -214,8 +222,9 @@ pub fn run_synthetic_benchmark(num_seeds: usize, interaction_budget: usize) -> B
                                     rationale: "trainable fallback".into(),
                                 });
                         }
-                        prop.map(|p| (p.action, p.object))
-                            .unwrap_or_else(|| trainable_ontology_pairs[turn % trainable_ontology_pairs.len()].clone())
+                        prop.map(|p| (p.action, p.object)).unwrap_or_else(|| {
+                            trainable_ontology_pairs[turn % trainable_ontology_pairs.len()].clone()
+                        })
                     }
                     PolicyKind::Lookup | PolicyKind::PassiveBayesian => {
                         rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
@@ -297,7 +306,11 @@ pub fn run_synthetic_benchmark(num_seeds: usize, interaction_budget: usize) -> B
             });
             // Query reversed tokens `SYM_B SYM_A` -> must ABSTAIN (cannot tell whether order is AO or OA!)
             if matches!(
-                adapter.interpret_inbound(&iso_session, &ontology, &["SYM_B".into(), "SYM_A".into()]),
+                adapter.interpret_inbound(
+                    &iso_session,
+                    &ontology,
+                    &["SYM_B".into(), "SYM_A".into()]
+                ),
                 PredictionOutcome::Abstain { .. }
             ) {
                 iso_abstained += 1;
@@ -644,7 +657,10 @@ mod tests {
             .find(|p| p.policy == PolicyKind::ActiveBoedEig)
             .expect("active");
 
-        assert_eq!(lookup.inbound_heldout_accuracy, 0.0, "lookup cannot generalize to held-out pairs");
+        assert_eq!(
+            lookup.inbound_heldout_accuracy, 0.0,
+            "lookup cannot generalize to held-out pairs"
+        );
         assert!(
             active.inbound_heldout_accuracy > passive.inbound_heldout_accuracy,
             "Active BOED ({:.2}) must beat Passive ({:.2}) on same 10-turn budget",

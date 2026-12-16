@@ -1,5 +1,5 @@
-use ut_core::glossary::primary_lang;
 use ut_core::UtResult;
+use ut_core::glossary::primary_lang;
 
 /// Zero-extra-dependency surgical HTML5 translator.
 /// - Preserves untouched formatting, tags, scripts, styles, code, pre, svg, comments
@@ -31,7 +31,10 @@ where
         if bytes[i] == b'<' {
             // HTML comment
             if src[i..].starts_with("<!--") {
-                let end = src[i..].find("-->").map(|p| i + p + 3).unwrap_or(bytes.len());
+                let end = src[i..]
+                    .find("-->")
+                    .map(|p| i + p + 3)
+                    .unwrap_or(bytes.len());
                 out.push_str(&src[i..end]);
                 i = end;
                 continue;
@@ -90,7 +93,10 @@ where
                 while let Some(close_rel) = lower_rest[scan..].find(&close_needle) {
                     let pos = scan + close_rel;
                     let after = lower_rest.as_bytes().get(pos + close_needle.len()).copied();
-                    if matches!(after, Some(b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | 0x0C)) {
+                    if matches!(
+                        after,
+                        Some(b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | 0x0C)
+                    ) {
                         let close_start = i + pos;
                         let close_end = src[close_start..]
                             .find('>')
@@ -114,7 +120,8 @@ where
             let is_non_translatable = matches!(
                 tag_name.as_str(),
                 "script" | "style" | "code" | "pre" | "kbd" | "samp" | "var" | "svg"
-            ) || extract_html_attr_lower(tag_str, "translate").as_deref() == Some("no")
+            ) || extract_html_attr_lower(tag_str, "translate").as_deref()
+                == Some("no")
                 || has_notranslate_class(tag_str);
 
             if !self_closing {
@@ -143,7 +150,8 @@ where
                 }
             } else if skip_depth == 0 && !is_non_translatable {
                 for attr in ["alt", "title", "placeholder", "aria-label"] {
-                    let (next_tag, did_tx) = translate_html_attr(&rewritten_tag, attr, &mut translate_fn)?;
+                    let (next_tag, did_tx) =
+                        translate_html_attr(&rewritten_tag, attr, &mut translate_fn)?;
                     if did_tx {
                         translated_count += 1;
                         rewritten_tag = next_tag;
@@ -324,11 +332,7 @@ fn extract_html_attr_lower(tag: &str, attr: &str) -> Option<String> {
     Some(tag[start..end].trim().to_ascii_lowercase())
 }
 
-fn translate_html_attr<F>(
-    tag: &str,
-    attr: &str,
-    translate_fn: &mut F,
-) -> UtResult<(String, bool)>
+fn translate_html_attr<F>(tag: &str, attr: &str, translate_fn: &mut F) -> UtResult<(String, bool)>
 where
     F: FnMut(&str) -> UtResult<String>,
 {
@@ -392,7 +396,8 @@ mod tests {
     #[test]
     fn html_respects_translate_no_code_and_updates_lang_dir() {
         let html = "<html lang=\"en\"><body><h1>Hello</h1><p translate=\"no\">BrandX</p><code>let x = 1;</code><img src=\"a.png\" alt=\"Revenue chart\"/></body></html>";
-        let (out, count) = translate_html_surgical(html, "ar", |s| Ok(format!("[ar] {s}"))).expect("html");
+        let (out, count) =
+            translate_html_surgical(html, "ar", |s| Ok(format!("[ar] {s}"))).expect("html");
         assert_eq!(count, 2);
         assert!(out.contains("lang=\"ar\""));
         assert!(out.contains("dir=\"rtl\""));
@@ -418,7 +423,8 @@ mod tests {
             "<img data-alt=\"keep-internal\" alt=\"Quarterly chart\"/>",
             "</body></html>"
         );
-        let (out, count) = translate_html_surgical(html, "de", |s| Ok(format!("[de] {s}"))).expect("html");
+        let (out, count) =
+            translate_html_surgical(html, "de", |s| Ok(format!("[de] {s}"))).expect("html");
         assert_eq!(count, 4);
         assert!(out.contains("content=\"width=device-width, initial-scale=1\""));
         assert!(out.contains("content=\"index,follow\""));
@@ -438,10 +444,17 @@ mod tests {
             "<body><div translate=\"no\"><div>Inner</div>Must stay literal</div>",
             "<p>R&amp;D Report</p></body></html>"
         );
-        let (out, count) = translate_html_surgical(html, "de", |s| Ok(format!("[de] {s}"))).expect("html");
-        assert_eq!(count, 1, "only <p>R&amp;D Report</p> should translate:\n{out}");
+        let (out, count) =
+            translate_html_surgical(html, "de", |s| Ok(format!("[de] {s}"))).expect("html");
+        assert_eq!(
+            count, 1,
+            "only <p>R&amp;D Report</p> should translate:\n{out}"
+        );
         assert!(out.contains("if (x < 10 && y > 2)"));
         assert!(out.contains("Must stay literal"));
-        assert!(out.contains("<p>[de] R&amp;D Report</p>"), "must not double-escape &amp;: {out}");
+        assert!(
+            out.contains("<p>[de] R&amp;D Report</p>"),
+            "must not double-escape &amp;: {out}"
+        );
     }
 }

@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+BIN=$(realpath "$1")
+WORKDIR=$(mktemp -d)
+trap 'rm -rf "$WORKDIR"' EXIT
+export UT_DB_PATH="$WORKDIR/jobs.utdb" UT_MODEL_DIR="$WORKDIR/models"
+CASES=$(realpath "$(dirname "$0")/../docs/index-examples.json")
+export BIN WORKDIR CASES
+unshare -rn bash -euo pipefail <<'OFFLINE'
+"$BIN" --version
+"$BIN" doctor --json > "$WORKDIR/doctor.json"
+"$BIN" fixtures generate "$WORKDIR"
+"$BIN" preset init "$WORKDIR/demo.ut-preset.json" --from en --to de --formality formal --glossary "$WORKDIR/glossary.csv" --json > /dev/null
+"$BIN" preset validate "$WORKDIR/demo.ut-preset.json" --json > /dev/null
+"$BIN" completions bash > /dev/null
+"$BIN" inspect "$WORKDIR/quarterly-plan.docx" --json > "$WORKDIR/inspect.json"
+"$BIN" translate "$WORKDIR/quarterly-plan.docx" --from auto --to de --backend fake --db "$WORKDIR/jobs.utdb" --receipt --json > "$WORKDIR/receipt.json"
+"$BIN" eval index-prompt --file "$CASES" --json > "$WORKDIR/index.json"
+"$BIN" eval run --backend fake:glossary --compare fake --json > "$WORKDIR/eval.json"
+"$BIN" first-contact benchmark --seeds 20 --budget 10 --json > "$WORKDIR/fc.json"
+grep -q '"network_egress": "denied"' "$WORKDIR/doctor.json"
+grep -q '"network_egress": "denied"' "$WORKDIR/receipt.json"
+"$BIN" eval quick --text "Review the files." --backend fake --to de --json > "$WORKDIR/quick.json"
+"$BIN" replay "$WORKDIR/turns.json" --file "$WORKDIR/interview-sample.wav" --from en --to de --backend fake --json > "$WORKDIR/replay.json"
+python3 - "$WORKDIR" <<'PY'
+import json, pathlib, sys
+root=pathlib.Path(sys.argv[1])
+def read(file):
+    return json.loads((root/file).read_text())
+assert read("receipt.json")["status"] == "partial"
+assert [s["timing"]["reused"] for s in read("quick.json")["samples"]] == [False, True, False]
+assert read("replay.json")["blocks"][2]["status"] == "inaudible"
+PY
+echo "Network namespace denied external routes during the synthetic CLI checks."
+OFFLINE

@@ -96,9 +96,7 @@ fn contains_pdf_text_operator(bytes: &[u8]) -> bool {
         if let Some(rel) = find_subslice(&bytes[i..], b"BT") {
             let pos = i + rel;
             let before_ok = pos == 0 || bytes[pos - 1].is_ascii_whitespace();
-            let after_ok = bytes
-                .get(pos + 2)
-                .is_none_or(|b| b.is_ascii_whitespace());
+            let after_ok = bytes.get(pos + 2).is_none_or(|b| b.is_ascii_whitespace());
             if before_ok && after_ok {
                 return true;
             }

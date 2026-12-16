@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{ContentHash, Glossary, SCHEMA_VERSION, StyleProfile, UtError, UtResult, sha256_str, validate_lang_code};
+use crate::{
+    ContentHash, Glossary, SCHEMA_VERSION, StyleProfile, UtError, UtResult, sha256_str,
+    validate_lang_code,
+};
 
 /// Named, portable project translation preset (`*.ut-preset.json`) capturing locale pair,
 /// register/formality profile, backend preference, and optional glossary path or inline concepts.
@@ -76,7 +79,9 @@ impl ProjectPreset {
             return Err(UtError::Usage("Preset 'name' must not be empty".into()));
         }
         if self.project_id.trim().is_empty() {
-            return Err(UtError::Usage("Preset 'project_id' must not be empty".into()));
+            return Err(UtError::Usage(
+                "Preset 'project_id' must not be empty".into(),
+            ));
         }
         validate_lang_code(&self.source_lang, true)?;
         validate_lang_code(&self.target_lang, false)?;

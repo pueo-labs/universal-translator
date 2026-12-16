@@ -10,7 +10,7 @@ pub use boed::{
     ExactBoedAdapter, InferenceAdapter, LookupAdapter, PredictionOutcome, WorldOntology,
 };
 pub use schema::{
-    AbstentionReason, ConsentManifest, Contradiction, Direction, EpistemicStatus,
-    EquivalenceClass, ExchangeEvent, ExperimentProposal, GroundedContext, Hypothesis,
-    InferenceState, PartnerCommitment, PartnerFeedback, Provenance, SessionBundle, SignalAnchor,
+    AbstentionReason, ConsentManifest, Contradiction, Direction, EpistemicStatus, EquivalenceClass,
+    ExchangeEvent, ExperimentProposal, GroundedContext, Hypothesis, InferenceState,
+    PartnerCommitment, PartnerFeedback, Provenance, SessionBundle, SignalAnchor,
 };

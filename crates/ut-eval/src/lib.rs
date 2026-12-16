@@ -1,4 +1,5 @@
 pub mod cesa;
+pub mod index;
 pub mod metrics;
 pub mod suite;
 

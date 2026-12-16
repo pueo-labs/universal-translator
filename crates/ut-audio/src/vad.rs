@@ -59,7 +59,8 @@ impl VadEngine for EnergySpectralVad {
         if samples_16k.is_empty() {
             return Vec::new();
         }
-        let frame_samples = ((TARGET_SAMPLE_RATE as u64 * self.config.frame_ms) / 1000).max(1) as usize;
+        let frame_samples =
+            ((TARGET_SAMPLE_RATE as u64 * self.config.frame_ms) / 1000).max(1) as usize;
         let frames: Vec<(f32, f32)> = samples_16k
             .chunks(frame_samples)
             .map(|chunk| {

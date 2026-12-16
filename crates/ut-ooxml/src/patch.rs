@@ -124,7 +124,11 @@ pub fn patch_opening_tag_attr(
             break;
         }
         let name_start = i;
-        while i < open_end_rel && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b'/' {
+        while i < open_end_rel
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'/'
+        {
             i += 1;
         }
         let name = &open_tag[name_start..i];

@@ -7,7 +7,9 @@ pub use asr::{
     AsrBackend, AsrSegment, AsrWord, DiarizationSpan, FakeAsrBackend, Transcript, TranscriptUnit,
     WhisperCppCliBackend, assign_speakers_by_word_overlap, transcribe_pcm_with_guardrails,
 };
-pub use ingest::{DecodedAudio, decode_audio_file, decode_audio_via_ffmpeg, resample_mono_16k, write_wav_16k_mono};
+pub use ingest::{
+    DecodedAudio, decode_audio_file, decode_audio_via_ffmpeg, resample_mono_16k, write_wav_16k_mono,
+};
 pub use subtitles::{
     SubtitleCue, SubtitleFormat, SubtitleMode, SubtitleProfile, compute_suber,
     emit_bilingual_subtitles, emit_srt, emit_webvtt, merge_cues_to_turns, parse_srt, parse_webvtt,

@@ -114,21 +114,31 @@ pub fn commit_staged_file(
     dest_path: &Path,
     policy: CollisionPolicy,
 ) -> UtResult<PathBuf> {
+    let result = commit_recoverable(staged_path, dest_path, policy);
+    if result.is_err() && !matches!(result, Err(UtError::OutputFileLocked { .. })) {
+        let _ = fs::remove_file(staged_path);
+    }
+    result
+}
+
+/// File jobs retain validated bytes on collision so a different destination can be picked.
+pub fn commit_recoverable(
+    staged_path: &Path,
+    dest_path: &Path,
+    policy: CollisionPolicy,
+) -> UtResult<PathBuf> {
     match policy {
-        CollisionPolicy::Fail => {
-            match atomic_move_no_replace(staged_path, dest_path) {
-                Ok(()) => Ok(dest_path.to_path_buf()),
-                Err(e) if is_already_exists(&e) => {
-                    let _ = fs::remove_file(staged_path);
-                    Err(UtError::OutputCollision(dest_path.display().to_string()))
-                }
-                Err(e) if is_windows_lock_error(&e) => Err(UtError::OutputFileLocked {
-                    path: dest_path.display().to_string(),
-                    staged_path: staged_path.display().to_string(),
-                }),
-                Err(e) => Err(UtError::Io(e)),
+        CollisionPolicy::Fail => match atomic_move_no_replace(staged_path, dest_path) {
+            Ok(()) => Ok(dest_path.to_path_buf()),
+            Err(e) if is_already_exists(&e) => {
+                Err(UtError::OutputCollision(dest_path.display().to_string()))
             }
-        }
+            Err(e) if is_windows_lock_error(&e) => Err(UtError::OutputFileLocked {
+                path: dest_path.display().to_string(),
+                staged_path: staged_path.display().to_string(),
+            }),
+            Err(e) => Err(UtError::Io(e)),
+        },
         CollisionPolicy::NextAvailable => {
             for attempt in 0..10_000u32 {
                 let candidate = next_available_path(dest_path, attempt);
@@ -289,7 +299,8 @@ mod tests {
             .open(&dest)
             .expect("open exclusive");
 
-        let staged = StagedOutput::write_bytes(&dest, &JobId::new(), b"translated-ok").expect("stage");
+        let staged =
+            StagedOutput::write_bytes(&dest, &JobId::new(), b"translated-ok").expect("stage");
         let res = commit_staged_file(&staged.staged_path, &dest, CollisionPolicy::Overwrite);
         assert!(
             matches!(res, Err(UtError::OutputFileLocked { ref staged_path, .. }) if Path::new(staged_path).exists()),
@@ -298,8 +309,8 @@ mod tests {
 
         // User closes Word -> retry-save succeeds without re-translating!
         drop(lock_handle);
-        let final_path =
-            commit_staged_file(&staged.staged_path, &dest, CollisionPolicy::Overwrite).expect("retry");
+        let final_path = commit_staged_file(&staged.staged_path, &dest, CollisionPolicy::Overwrite)
+            .expect("retry");
         assert_eq!(fs::read(&final_path).expect("read"), b"translated-ok");
         let _ = fs::remove_dir_all(&dir);
     }

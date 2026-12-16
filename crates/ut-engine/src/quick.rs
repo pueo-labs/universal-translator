@@ -1,0 +1,175 @@
+use super::*;
+use std::time::Duration;
+
+#[derive(PartialEq, Eq)]
+struct SessionKey {
+    config: WorkerConfig,
+    backend: String,
+    project: String,
+    source: String,
+    target: String,
+    settings: ut_core::ContentHash,
+    runtime: [Option<std::ffi::OsString>; 6],
+}
+
+/// One synchronous request at a time. No input, translation, KV or output cache.
+#[derive(Default)]
+pub struct QuickSession {
+    active: Option<(SessionKey, WorkerSupervisor, Instant)>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct QuickTiming {
+    pub reused: bool,
+    pub startup_ms: u64,
+    pub compute_ms: u64,
+    pub total_ms: u64,
+}
+
+#[derive(Debug)]
+pub struct QuickResult {
+    pub translation: String,
+    pub model: ModelExecutionInfo,
+    pub warnings: Vec<Warning>,
+    pub timing: QuickTiming,
+}
+
+impl QuickSession {
+    pub fn clear(&mut self) {
+        self.active = None;
+    }
+
+    /// The desktop also calls this on an idle timer, without queuing behind active work.
+    pub fn expire(&mut self) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|(_, _, at)| at.elapsed() >= Duration::from_secs(30))
+        {
+            self.clear();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn translate(
+        &mut self,
+        project: &str,
+        text: &str,
+        source_lang: &str,
+        target_lang: &str,
+        backend_spec: &str,
+        worker_exe: &Path,
+        glossary: Option<&Glossary>,
+        style: &StyleProfile,
+        cancel: &CancelToken,
+    ) -> UtResult<QuickResult> {
+        ut_core::validate_lang_code(source_lang, true)?;
+        ut_core::validate_lang_code(target_lang, false)?;
+        if cancel.is_cancelled() {
+            self.clear();
+            return Err(UtError::Cancelled);
+        }
+        let start = Instant::now();
+        if text.trim().is_empty() || text.len() > 4 * 1024 * 1024 {
+            return Err(UtError::Usage("Enter text up to 4 MiB.".into()));
+        }
+        let job_id = JobId::new();
+        let report = ut_core::identify_text(text).with_source(source_lang)?;
+        let effective_src = report.source()?;
+        let cfg = resolve_worker_config(worker_exe, backend_spec, effective_src, target_lang)?;
+        let key = SessionKey {
+            config: cfg,
+            backend: backend_spec.into(),
+            project: project.into(),
+            source: effective_src.into(),
+            target: target_lang.into(),
+            settings: sha256_bytes(&serde_json::to_vec(&(glossary, style))?),
+            runtime: [
+                "UT_OLLAMA_PORT",
+                "UT_OLLAMA_CTX",
+                "UT_LLAMA_SERVER",
+                "UT_LLAMA_CLI",
+                "UT_LLAMA_CTX_SIZE",
+                "UT_LLAMA_CACHE_RAM",
+            ]
+            .map(std::env::var_os),
+        };
+        self.expire();
+        let previous = self.active.take().filter(|(old, _, _)| old == &key);
+        let reused = previous.is_some();
+        let worker_start = Instant::now();
+        let mut sup = match previous {
+            Some((_, worker, _)) => worker,
+            None => WorkerSupervisor::spawn_cancellable(&key.config, cancel)?,
+        };
+        let startup_ms = worker_start.elapsed().as_millis() as u64;
+        let model = sup.model_info.clone();
+        let bound_glossary = if source_lang.eq_ignore_ascii_case("auto") {
+            glossary.map(|g| {
+                let mut cloned = g.clone();
+                cloned.bind_auto_source_locale(effective_src);
+                cloned
+            })
+        } else {
+            None
+        };
+        let effective_glossary = bound_glossary.as_ref().or(glossary);
+
+        let matched = effective_glossary
+            .map(|g| g.match_source(text, effective_src, target_lang))
+            .unwrap_or_default();
+        let req = TranslationRequest {
+            job_id,
+            segment_id: "text:0".into(),
+            source_lang: effective_src.to_string(),
+            target_lang: target_lang.to_string(),
+            source_wire: text.to_string(),
+            matched_terms: matched,
+            style: style.clone(),
+            past_context: vec![],
+            fuzzy_examples: vec![],
+            retry_feedback: None,
+        };
+        // Taking the worker out of the slot makes every error and cancellation discard it.
+        let (out, _, compute_ms) = sup.translate(req, PromptConfig::default(), cancel)?;
+        sup.flush_state()?;
+        if cancel.is_cancelled() {
+            return Err(UtError::Cancelled);
+        }
+        let src_ir = SegmentIr::plain(text);
+        let tgt_ir = SegmentIr::plain(out.clone());
+        let qa = ut_core::check_segment_qa(
+            &src_ir,
+            &tgt_ir,
+            effective_glossary,
+            None,
+            &QaConfig::new(effective_src, target_lang),
+        );
+        if qa.has_blocking() || out.trim().is_empty() {
+            let messages = qa
+                .warnings
+                .iter()
+                .map(|w| w.message.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            return Err(UtError::QaThresholdTripped(format!(
+                "No safe translation was produced. {messages}"
+            )));
+        }
+        if cancel.is_cancelled() {
+            return Err(UtError::Cancelled);
+        }
+        self.active = Some((key, sup, Instant::now()));
+        Ok(QuickResult {
+            translation: out,
+            warnings: qa.warnings,
+            model,
+            timing: QuickTiming {
+                reused,
+                startup_ms,
+                compute_ms,
+                total_ms: start.elapsed().as_millis() as u64,
+            },
+        })
+    }
+}

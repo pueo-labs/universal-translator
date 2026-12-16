@@ -85,9 +85,7 @@ fn decode_via_symphonia(path: &Path) -> Result<DecodedAudio, String> {
     loop {
         let packet = match format.next_packet() {
             Ok(p) => p,
-            Err(SymphoniaError::IoError(e))
-                if e.kind() == std::io::ErrorKind::UnexpectedEof =>
-            {
+            Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                 break;
             }
             Err(SymphoniaError::ResetRequired) => {
@@ -167,7 +165,11 @@ pub fn decode_audio_via_ffmpeg(path: &Path) -> UtResult<DecodedAudio> {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(UtError::UnsupportedInput {
             code: "FFMPEG_DECODE_FAILED".into(),
-            message: format!("ffmpeg failed to decode '{}': {}", path.display(), stderr.trim()),
+            message: format!(
+                "ffmpeg failed to decode '{}': {}",
+                path.display(),
+                stderr.trim()
+            ),
         });
     }
 
@@ -197,7 +199,11 @@ pub fn resample_mono_16k(samples: &[f32], src_rate: u32) -> Vec<f32> {
     let mut out = Vec::with_capacity(out_len);
 
     // Anti-aliasing box-average when downsampling significantly + linear interpolation
-    let half_win = if ratio > 1.5 { (ratio * 0.5).floor() as isize } else { 0 };
+    let half_win = if ratio > 1.5 {
+        (ratio * 0.5).floor() as isize
+    } else {
+        0
+    };
     for i in 0..out_len {
         let pos = i as f64 * ratio;
         if half_win > 0 {

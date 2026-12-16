@@ -57,10 +57,9 @@ impl GlossaryConcept {
 
     pub fn variants_for_locale<'a>(&'a self, locale: &str) -> Vec<&'a TermVariant> {
         let lang_prefix = primary_lang(locale);
-        let has_exact_locale = self
-            .variants
-            .iter()
-            .any(|v| v.status != TermStatus::DoNotTranslate && v.locale.eq_ignore_ascii_case(locale));
+        let has_exact_locale = self.variants.iter().any(|v| {
+            v.status != TermStatus::DoNotTranslate && v.locale.eq_ignore_ascii_case(locale)
+        });
         self.variants
             .iter()
             .filter(|v| {
@@ -121,7 +120,12 @@ impl Glossary {
     }
 
     /// Match only concepts actually present in `source_text` (per WMT25 Terminology: never bloat prompts with unmatched terms).
-    pub fn match_source(&self, source_text: &str, src_locale: &str, tgt_locale: &str) -> Vec<MatchedConcept> {
+    pub fn match_source(
+        &self,
+        source_text: &str,
+        src_locale: &str,
+        tgt_locale: &str,
+    ) -> Vec<MatchedConcept> {
         let mut matched = Vec::new();
         for concept in &self.concepts {
             let src_variants = concept.variants_for_locale(src_locale);
@@ -189,17 +193,22 @@ impl Glossary {
         let variants = concept.variants_for_locale(tgt_locale);
 
         // Forbidden terms take highest priority
-        for v in variants.iter().filter(|v| v.status == TermStatus::Forbidden) {
+        for v in variants
+            .iter()
+            .filter(|v| v.status == TermStatus::Forbidden)
+        {
             if let Some(hit) = match_term_in_text(v, target_text, tgt_locale) {
                 return TermMatchOutcome::ForbiddenTermHit(hit);
             }
         }
 
         // Exact preferred/DNT/admitted match first (word-boundary & Exact case-sensitivity aware!)
-        for v in variants
-            .iter()
-            .filter(|v| matches!(v.status, TermStatus::Preferred | TermStatus::DoNotTranslate | TermStatus::Admitted))
-        {
+        for v in variants.iter().filter(|v| {
+            matches!(
+                v.status,
+                TermStatus::Preferred | TermStatus::DoNotTranslate | TermStatus::Admitted
+            )
+        }) {
             let plain = v.text.replace('|', "");
             if plain.trim().is_empty() {
                 continue;
@@ -212,10 +221,12 @@ impl Glossary {
         }
 
         // Morphological / stem-pipe / alias match
-        for v in variants
-            .iter()
-            .filter(|v| matches!(v.status, TermStatus::Preferred | TermStatus::DoNotTranslate | TermStatus::Admitted))
-        {
+        for v in variants.iter().filter(|v| {
+            matches!(
+                v.status,
+                TermStatus::Preferred | TermStatus::DoNotTranslate | TermStatus::Admitted
+            )
+        }) {
             if let Some(hit) = match_term_in_text(v, target_text, tgt_locale) {
                 return TermMatchOutcome::InflectedMatch(hit);
             }
@@ -254,7 +265,10 @@ impl Glossary {
                 seen_first_row = true;
                 if cols
                     .first()
-                    .map(|s| s.trim_start_matches('\u{FEFF}').eq_ignore_ascii_case("source"))
+                    .map(|s| {
+                        s.trim_start_matches('\u{FEFF}')
+                            .eq_ignore_ascii_case("source")
+                    })
                     .unwrap_or(false)
                 {
                     continue;
@@ -271,7 +285,12 @@ impl Glossary {
             let forbidden = cols.get(2).map(|s| s.trim()).unwrap_or("");
             let is_dnt = cols
                 .get(3)
-                .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "dnt"))
+                .map(|s| {
+                    matches!(
+                        s.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes" | "dnt"
+                    )
+                })
                 .unwrap_or(false);
             let domain = cols
                 .get(4)
@@ -317,7 +336,11 @@ impl Glossary {
                         surface_aliases: Vec::new(),
                     });
                 }
-                for f in forbidden.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+                for f in forbidden
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     variants.push(TermVariant {
                         locale: tgt_locale.to_string(),
                         text: f.to_string(),
@@ -379,7 +402,10 @@ impl Glossary {
                 locales.insert(v.locale.as_str());
             }
             for loc in locales {
-                out.push_str(&format!("      <langSec xml:lang=\"{}\">\n", xml_escape_attr(loc)));
+                out.push_str(&format!(
+                    "      <langSec xml:lang=\"{}\">\n",
+                    xml_escape_attr(loc)
+                ));
                 for v in concept.variants.iter().filter(|v| v.locale == loc) {
                     let admin_status = match v.status {
                         TermStatus::Preferred => "preferredTerm-admn-sts",
@@ -388,7 +414,10 @@ impl Glossary {
                         TermStatus::DoNotTranslate => "doNotTranslate-admn-sts",
                     };
                     out.push_str("        <termSec>\n");
-                    out.push_str(&format!("          <term>{}</term>\n", xml_escape_text(&v.text)));
+                    out.push_str(&format!(
+                        "          <term>{}</term>\n",
+                        xml_escape_text(&v.text)
+                    ));
                     out.push_str(&format!(
                         "          <termNote type=\"administrativeStatus\">{admin_status}</termNote>\n"
                     ));
@@ -405,7 +434,10 @@ impl Glossary {
     /// Parse TBX-Basic v3 (DCA `<conceptEntry>/<langSec>/<termSec>`) or TBX v2 (`<termEntry>/<langSet>/<tig>`).
     pub fn from_tbx(name: impl Into<String>, xml: &str) -> Self {
         let mut concepts = Vec::new();
-        let entry_tags = [("conceptEntry", "</conceptEntry>"), ("termEntry", "</termEntry>")];
+        let entry_tags = [
+            ("conceptEntry", "</conceptEntry>"),
+            ("termEntry", "</termEntry>"),
+        ];
         for (open_tag, close_tag) in entry_tags {
             let mut cursor = 0usize;
             while let Some(rel) = xml[cursor..].find(&format!("<{open_tag}")) {
@@ -421,7 +453,9 @@ impl Glossary {
                 let domain = extract_tag_text(block, "descrip");
 
                 let mut variants = Vec::new();
-                for (lang_open, lang_close) in [("langSec", "</langSec>"), ("langSet", "</langSet>")] {
+                for (lang_open, lang_close) in
+                    [("langSec", "</langSec>"), ("langSet", "</langSet>")]
+                {
                     let mut lcur = 0usize;
                     while let Some(lrel) = block[lcur..].find(&format!("<{lang_open}")) {
                         let ls = lcur + lrel;
@@ -434,7 +468,9 @@ impl Glossary {
                             .or_else(|| extract_xml_attr(lblock, "lang"))
                             .unwrap_or_else(|| "en".into());
 
-                        for (term_open, term_close) in [("termSec", "</termSec>"), ("tig", "</tig>")] {
+                        for (term_open, term_close) in
+                            [("termSec", "</termSec>"), ("tig", "</tig>")]
+                        {
                             let mut tcur = 0usize;
                             while let Some(trel) = lblock[tcur..].find(&format!("<{term_open}")) {
                                 let ts = tcur + trel;
@@ -447,7 +483,9 @@ impl Glossary {
                                     let note = extract_admin_status_note(tblock)
                                         .or_else(|| extract_tag_text(tblock, "termNote"))
                                         .unwrap_or_default();
-                                    let status = if note.contains("deprecated") || note.contains("forbidden") {
+                                    let status = if note.contains("deprecated")
+                                        || note.contains("forbidden")
+                                    {
                                         TermStatus::Forbidden
                                     } else if note.contains("doNotTranslate") {
                                         TermStatus::DoNotTranslate
@@ -468,7 +506,8 @@ impl Glossary {
                                         text: raw_term,
                                         status,
                                         match_mode,
-                                        allow_suffix_inflection: status != TermStatus::DoNotTranslate,
+                                        allow_suffix_inflection: status
+                                            != TermStatus::DoNotTranslate,
                                         surface_aliases: Vec::new(),
                                     });
                                 }
@@ -499,7 +538,9 @@ impl Glossary {
         for concept in &self.concepts {
             let src_vs = concept.variants_for_locale(src_locale);
             let tgt_vs = concept.variants_for_locale(tgt_locale);
-            let is_dnt = src_vs.iter().any(|v| v.status == TermStatus::DoNotTranslate);
+            let is_dnt = src_vs
+                .iter()
+                .any(|v| v.status == TermStatus::DoNotTranslate);
             let src = src_vs
                 .iter()
                 .find(|v| matches!(v.status, TermStatus::Preferred | TermStatus::DoNotTranslate))
@@ -608,7 +649,11 @@ pub fn match_term_in_text(variant: &TermVariant, text: &str, locale: &str) -> Op
                         .zip(term_words.iter())
                         .all(|((_, tw), kw)| morph_tokens_match(kw, tw, lang))
                     {
-                        let matched = win.iter().map(|(raw, _)| *raw).collect::<Vec<_>>().join(" ");
+                        let matched = win
+                            .iter()
+                            .map(|(raw, _)| *raw)
+                            .collect::<Vec<_>>()
+                            .join(" ");
                         return Some(matched);
                     }
                 }
@@ -682,7 +727,9 @@ fn normalize_for_lang(token: &str, lang: &str) -> String {
                 other => other,
             })
             .collect();
-        for proclitic in ["وال", "فال", "بال", "كال", "لل", "ال", "و", "ف", "ب", "ك", "ل"] {
+        for proclitic in [
+            "وال", "فال", "بال", "كال", "لل", "ال", "و", "ف", "ب", "ك", "ل",
+        ] {
             if let Some(stripped) = s.strip_prefix(proclitic) {
                 if stripped.chars().count() >= 3 {
                     s = stripped.to_string();
@@ -727,8 +774,13 @@ fn light_stem(word: &str, lang: &str) -> String {
         "de" => &["ungen", "ern", "en", "er", "es", "em", "n", "s", "e"],
         "en" => &["ies", "ing", "ed", "es", "s"],
         "fr" | "es" | "pt" | "it" => &["es", "s", "e", "a", "o", "i"],
-        "fi" => &["issa", "issä", "illa", "illä", "sta", "stä", "lla", "llä", "in", "en", "n"],
-        "pl" | "ru" | "cs" => &["ami", "ach", "ów", "om", "ze", "ie", "ов", "ам", "ах", "а", "у", "е", "ы", "и", "a", "u", "y", "i"],
+        "fi" => &[
+            "issa", "issä", "illa", "illä", "sta", "stä", "lla", "llä", "in", "en", "n",
+        ],
+        "pl" | "ru" | "cs" => &[
+            "ami", "ach", "ów", "om", "ze", "ie", "ов", "ам", "ах", "а", "у", "е", "ы", "и", "a",
+            "u", "y", "i",
+        ],
         _ => &["es", "en", "s"],
     };
     let len = word.chars().count();
@@ -771,10 +823,7 @@ pub fn is_cjk_char(c: char) -> bool {
 }
 
 pub fn primary_lang(locale: &str) -> &str {
-    locale
-        .split(['-', '_'])
-        .next()
-        .unwrap_or(locale)
+    locale.split(['-', '_']).next().unwrap_or(locale)
 }
 
 fn parse_csv_line(line: &str, delimiter: char) -> Vec<String> {
@@ -983,7 +1032,11 @@ mod tests {
         assert_eq!(reimported.concepts.len(), 2);
         let hits = reimported.match_source("Open your workspace now.", "en", "de");
         assert_eq!(hits.len(), 1);
-        assert!(hits[0].preferred_targets.contains(&"Arbeitsbereich".to_string()));
+        assert!(
+            hits[0]
+                .preferred_targets
+                .contains(&"Arbeitsbereich".to_string())
+        );
         assert!(hits[0].forbidden_targets.contains(&"Workspace".to_string()));
     }
 }

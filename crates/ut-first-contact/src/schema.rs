@@ -15,7 +15,8 @@ impl Default for ConsentManifest {
             participants: vec!["local_user".into()],
             local_only: true,
             allow_export: true,
-            notes: "Explicit local-only session; no redistribution without participant consent.".into(),
+            notes: "Explicit local-only session; no redistribution without participant consent."
+                .into(),
         }
     }
 }
@@ -227,7 +228,9 @@ impl SessionBundle {
 
     /// Export grounded session evidence to standard CLDF (Cross-Linguistic Data Formats) CSV + JSON-LD descriptor.
     pub fn export_cldf_examples_csv(&self) -> (String, String) {
-        let mut csv = String::from("ID,Direction,Tokens,CandidateActions,CandidateObjects,DemonstratedPair,Provenance,SupersededBy\n");
+        let mut csv = String::from(
+            "ID,Direction,Tokens,CandidateActions,CandidateObjects,DemonstratedPair,Provenance,SupersededBy\n",
+        );
         for ev in &self.events {
             let toks = ev.signal.tokens().join(" ");
             let acts = ev.world_context.candidate_actions.join(";");

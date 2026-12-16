@@ -29,7 +29,7 @@ impl OoxmlKind {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct OoxmlPolicy {
     pub translate_notes: bool,
     pub translate_comments: bool,
@@ -232,7 +232,9 @@ pub(crate) fn translate_with_validation<T: SegmentTranslator>(
                 code: WarningCode::IllegalXmlCharsStripped,
                 severity: ut_core::Severity::Warning,
                 locator: Some(seg.locator.clone()),
-                message: format!("Stripped {stripped} illegal XML 1.0 control character(s) from model output"),
+                message: format!(
+                    "Stripped {stripped} illegal XML 1.0 control character(s) from model output"
+                ),
                 detail: None,
             });
         }
@@ -308,7 +310,9 @@ pub(crate) fn translate_with_validation<T: SegmentTranslator>(
                         code: WarningCode::DegradedFormatting,
                         severity: ut_core::Severity::Warning,
                         locator: Some(seg.locator.clone()),
-                        message: "Degraded formatting fallback applied (plain text in base run style)".into(),
+                        message:
+                            "Degraded formatting fallback applied (plain text in base run style)"
+                                .into(),
                         detail: None,
                     });
                     translator.on_segment_accepted(seg, &degraded);
@@ -356,7 +360,9 @@ fn strip_wire_tags_best_effort(s: &str) -> String {
 
 pub fn is_rtl_language(lang: &str) -> bool {
     matches!(
-        ut_core::glossary::primary_lang(lang).to_ascii_lowercase().as_str(),
+        ut_core::glossary::primary_lang(lang)
+            .to_ascii_lowercase()
+            .as_str(),
         "ar" | "he" | "fa" | "ur" | "ps" | "yi"
     )
 }

@@ -120,7 +120,7 @@ pub fn align_document_revision(
                     && ni + 1 < new_hashes.len()
                     && old_hashes[oi + 1] == new_hashes[ni + 1]);
             let is_short_ambiguous = new_seg.source_plain.unicode_words().count() < 3;
-            if (neighbor_matches && same_role) || (same_role && !is_short_ambiguous) {
+            if same_role && (neighbor_matches || !is_short_ambiguous) {
                 (AlignmentTier::LockedIceMovedOrExact, 10100)
             } else {
                 (AlignmentTier::ExactContextChanged, 10000)
@@ -140,7 +140,9 @@ pub fn align_document_revision(
                 .iter()
                 .copied()
                 .filter(|idx| !used_old.contains(idx))
-                .max_by_key(|&idx| old_segments[idx].0.segment.container_role == new_seg.container_role);
+                .max_by_key(|&idx| {
+                    old_segments[idx].0.segment.container_role == new_seg.container_role
+                });
             if let Some(oi) = best_ice {
                 let same_role = old_segments[oi].0.segment.container_role == new_seg.container_role;
                 let (tier, score) = if same_role {
@@ -160,22 +162,27 @@ pub fn align_document_revision(
                 .copied()
                 .filter(|idx| !used_old.contains(idx))
                 .max_by_key(|&oi| {
-                    let same_role = old_segments[oi].0.segment.container_role == new_seg.container_role;
-                    let neighbor_matches = (oi > 0 && ni > 0 && old_hashes[oi - 1] == new_hashes[ni - 1])
-                        || (oi + 1 < old_hashes.len()
-                            && ni + 1 < new_hashes.len()
-                            && old_hashes[oi + 1] == new_hashes[ni + 1]);
-                    (u8::from(neighbor_matches && same_role), u8::from(neighbor_matches), u8::from(same_role))
+                    let same_role =
+                        old_segments[oi].0.segment.container_role == new_seg.container_role;
+                    let neighbor_matches =
+                        (oi > 0 && ni > 0 && old_hashes[oi - 1] == new_hashes[ni - 1])
+                            || (oi + 1 < old_hashes.len()
+                                && ni + 1 < new_hashes.len()
+                                && old_hashes[oi + 1] == new_hashes[ni + 1]);
+                    (
+                        u8::from(neighbor_matches && same_role),
+                        u8::from(neighbor_matches),
+                        u8::from(same_role),
+                    )
                 });
             if let Some(oi) = best_cand {
                 let old_seg = &old_segments[oi].0.segment;
                 let same_role = old_seg.container_role == new_seg.container_role;
-                let neighbor_matches = (oi > 0
-                    && ni > 0
-                    && old_hashes[oi - 1] == new_hashes[ni - 1])
-                    || (oi + 1 < old_hashes.len()
-                        && ni + 1 < new_hashes.len()
-                        && old_hashes[oi + 1] == new_hashes[ni + 1]);
+                let neighbor_matches =
+                    (oi > 0 && ni > 0 && old_hashes[oi - 1] == new_hashes[ni - 1])
+                        || (oi + 1 < old_hashes.len()
+                            && ni + 1 < new_hashes.len()
+                            && old_hashes[oi + 1] == new_hashes[ni + 1]);
                 let is_short_ambiguous = new_seg.source_plain.unicode_words().count() < 3;
 
                 let (tier, score) = if neighbor_matches || (same_role && !is_short_ambiguous) {
@@ -638,8 +645,12 @@ fn extract_digit_tokens(s: &str) -> BTreeSet<String> {
 }
 
 fn has_simple_negation(s: &str) -> bool {
-    s.unicode_words()
-        .any(|w| matches!(w, "not" | "no" | "never" | "nicht" | "kein" | "keine" | "pas"))
+    s.unicode_words().any(|w| {
+        matches!(
+            w,
+            "not" | "no" | "never" | "nicht" | "kein" | "keine" | "pas"
+        )
+    })
 }
 
 fn char_ngram_jaccard(a: &str, b: &str, n: usize) -> f64 {
@@ -733,8 +744,18 @@ mod tests {
 
         // Deck v1: 4 approved segments
         let mut v1_segs = vec![
-            mk_seg("s1", 1, "2", "Approved intro passage that moves to slide 4."),
-            mk_seg("s2", 1, "3", "Second sentence of the moved approved passage."),
+            mk_seg(
+                "s1",
+                1,
+                "2",
+                "Approved intro passage that moves to slide 4.",
+            ),
+            mk_seg(
+                "s2",
+                1,
+                "3",
+                "Second sentence of the moved approved passage.",
+            ),
             mk_seg("s3", 2, "4", "Open your private workspace locally."),
             mk_seg("s4", 3, "5", "Tight executive box that later overflows."),
         ];
@@ -779,8 +800,18 @@ mod tests {
         let mut v2_segs = vec![
             mk_seg("s3_v2", 1, "4", "Open your private workspace locally."),
             mk_seg("s4_v2", 2, "5", "Tight executive box that later overflows."),
-            mk_seg("s1_v2", 4, "2", "Approved intro passage that moves to slide 4."),
-            mk_seg("s2_v2", 4, "3", "Second sentence of the moved approved passage."),
+            mk_seg(
+                "s1_v2",
+                4,
+                "2",
+                "Approved intro passage that moves to slide 4.",
+            ),
+            mk_seg(
+                "s2_v2",
+                4,
+                "3",
+                "Second sentence of the moved approved passage.",
+            ),
         ];
         Segment::compute_context_hashes(&mut v2_segs);
 
@@ -802,25 +833,51 @@ mod tests {
         // - Moved approved passage (s1_v2, s2_v2): 0 segments reopened!
         // - Glossary term changed (s3_v2): reopened with GlossaryTermChanged!
         // - Overflowing box (s4_v2): reopened with LayoutOverflowDetected!
-        assert_eq!(summary.locked_reused, 2, "moved passage must stay locked: {summary:?}");
-        assert_eq!(summary.reopened_count, 2, "only term-affected and overflow box may reopen: {summary:?}");
+        assert_eq!(
+            summary.locked_reused, 2,
+            "moved passage must stay locked: {summary:?}"
+        );
+        assert_eq!(
+            summary.reopened_count, 2,
+            "only term-affected and overflow box may reopen: {summary:?}"
+        );
 
-        let p_term = summary.plans.iter().find(|p| p.new_seg_id == "s3_v2").expect("s3");
+        let p_term = summary
+            .plans
+            .iter()
+            .find(|p| p.new_seg_id == "s3_v2")
+            .expect("s3");
         assert!(p_term.reopened);
-        assert!(p_term
-            .reopen_reasons
-            .iter()
-            .any(|r| matches!(r, ReopenReason::GlossaryTermChanged { .. })));
+        assert!(
+            p_term
+                .reopen_reasons
+                .iter()
+                .any(|r| matches!(r, ReopenReason::GlossaryTermChanged { .. }))
+        );
 
-        let p_box = summary.plans.iter().find(|p| p.new_seg_id == "s4_v2").expect("s4");
+        let p_box = summary
+            .plans
+            .iter()
+            .find(|p| p.new_seg_id == "s4_v2")
+            .expect("s4");
         assert!(p_box.reopened);
-        assert!(p_box
-            .reopen_reasons
-            .iter()
-            .any(|r| matches!(r, ReopenReason::LayoutOverflowDetected { .. })));
+        assert!(
+            p_box
+                .reopen_reasons
+                .iter()
+                .any(|r| matches!(r, ReopenReason::LayoutOverflowDetected { .. }))
+        );
 
-        let p_moved1 = summary.plans.iter().find(|p| p.new_seg_id == "s1_v2").expect("s1");
-        let p_moved2 = summary.plans.iter().find(|p| p.new_seg_id == "s2_v2").expect("s2");
+        let p_moved1 = summary
+            .plans
+            .iter()
+            .find(|p| p.new_seg_id == "s1_v2")
+            .expect("s1");
+        let p_moved2 = summary
+            .plans
+            .iter()
+            .find(|p| p.new_seg_id == "s2_v2")
+            .expect("s2");
         assert!(!p_moved1.reopened);
         assert!(!p_moved2.reopened);
     }

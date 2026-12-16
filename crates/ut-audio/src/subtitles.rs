@@ -317,28 +317,41 @@ pub fn resegment_utterances_to_cues(
         let total_w: f64 = weights.iter().sum::<f64>().max(1.0);
         let n_chunks = chunks.len();
         let raw_span = unit.end_ms.saturating_sub(unit.start_ms);
-        let total_gaps = profile.min_gap_ms.saturating_mul(n_chunks.saturating_sub(1) as u64);
+        let total_gaps = profile
+            .min_gap_ms
+            .saturating_mul(n_chunks.saturating_sub(1) as u64);
         let eff_gap = if total_gaps * 2 < raw_span {
             profile.min_gap_ms
         } else {
             0
         };
-        let usable_ms = raw_span.saturating_sub(eff_gap * n_chunks.saturating_sub(1) as u64).max(n_chunks as u64 * 100);
-        let unit_end_bound = unit.start_ms.saturating_add(raw_span.max(n_chunks as u64 * 100));
+        let usable_ms = raw_span
+            .saturating_sub(eff_gap * n_chunks.saturating_sub(1) as u64)
+            .max(n_chunks as u64 * 100);
+        let unit_end_bound = unit
+            .start_ms
+            .saturating_add(raw_span.max(n_chunks as u64 * 100));
 
         let mut cursor_ms = unit.start_ms;
         for (i, chunk) in chunks.into_iter().enumerate() {
-            let share = ((usable_ms as f64) * (weights[i] / total_w)).round().max(100.0) as u64;
+            let share = ((usable_ms as f64) * (weights[i] / total_w))
+                .round()
+                .max(100.0) as u64;
             let remaining_min = ((n_chunks - 1 - i) as u64).saturating_mul(100 + eff_gap);
             let end_ms = if i + 1 == n_chunks {
                 unit_end_bound.max(cursor_ms + 100)
             } else {
-                let max_end = unit_end_bound.saturating_sub(remaining_min).max(cursor_ms + 100);
+                let max_end = unit_end_bound
+                    .saturating_sub(remaining_min)
+                    .max(cursor_ms + 100);
                 (cursor_ms + share).min(max_end)
             };
             let mut lines = wrap_balanced_two_lines(&chunk, &profile);
             if profile.is_rtl {
-                lines = lines.into_iter().map(|l| apply_rtl_bidi_isolates(&l)).collect();
+                lines = lines
+                    .into_iter()
+                    .map(|l| apply_rtl_bidi_isolates(&l))
+                    .collect();
             }
             cues.push(SubtitleCue {
                 index: cues.len() + 1,
@@ -347,7 +360,9 @@ pub fn resegment_utterances_to_cues(
                 speaker: unit.speaker.clone(),
                 lines,
             });
-            cursor_ms = end_ms.saturating_add(eff_gap).min(unit_end_bound.saturating_sub(100));
+            cursor_ms = end_ms
+                .saturating_add(eff_gap)
+                .min(unit_end_bound.saturating_sub(100));
         }
     }
 
@@ -390,7 +405,11 @@ fn cjk_breakable_units(text: &str) -> Vec<&str> {
     units
 }
 
-fn split_text_to_cue_chunks(text: &str, profile: &SubtitleProfile, max_cue_chars: f64) -> Vec<String> {
+fn split_text_to_cue_chunks(
+    text: &str,
+    profile: &SubtitleProfile,
+    max_cue_chars: f64,
+) -> Vec<String> {
     if subtitle_char_units(text, profile) <= max_cue_chars {
         return vec![text.to_string()];
     }
@@ -459,7 +478,11 @@ fn wrap_balanced_two_lines(text: &str, profile: &SubtitleProfile) -> Vec<String>
             let w2 = subtitle_char_units(l2_t, profile);
             let overflow_pen =
                 (w1 - profile.max_cpl).max(0.0) * 10.0 + (w2 - profile.max_cpl).max(0.0) * 10.0;
-            let shape_pen = if w1 > w2 { (w1 - w2) * 1.3 } else { (w2 - w1) * 0.7 };
+            let shape_pen = if w1 > w2 {
+                (w1 - w2) * 1.3
+            } else {
+                (w2 - w1) * 0.7
+            };
             let score = overflow_pen + shape_pen;
             if score < best_score {
                 best_score = score;
@@ -482,9 +505,14 @@ fn wrap_balanced_two_lines(text: &str, profile: &SubtitleProfile) -> Vec<String>
         let l2 = words[i..].join(" ");
         let w1 = subtitle_char_units(&l1, profile);
         let w2 = subtitle_char_units(&l2, profile);
-        let overflow_pen = (w1 - profile.max_cpl).max(0.0) * 10.0 + (w2 - profile.max_cpl).max(0.0) * 10.0;
+        let overflow_pen =
+            (w1 - profile.max_cpl).max(0.0) * 10.0 + (w2 - profile.max_cpl).max(0.0) * 10.0;
         // Prefer slightly bottom-heavy (w2 >= w1)
-        let shape_pen = if w1 > w2 { (w1 - w2) * 1.3 } else { (w2 - w1) * 0.7 };
+        let shape_pen = if w1 > w2 {
+            (w1 - w2) * 1.3
+        } else {
+            (w2 - w1) * 0.7
+        };
         let score = overflow_pen + shape_pen;
         if score < best_score {
             best_score = score;
@@ -566,9 +594,27 @@ pub fn emit_srt(cues: &[SubtitleCue], include_speaker_prefix: bool) -> String {
 }
 
 pub fn emit_webvtt(cues: &[SubtitleCue], include_voice_tags: bool) -> String {
+    emit_webvtt_with_ids(cues, include_voice_tags, &[])
+}
+
+/// Source locators are optional and must not introduce WebVTT structure.
+pub fn emit_webvtt_with_ids(
+    cues: &[SubtitleCue],
+    include_voice_tags: bool,
+    ids: &[&str],
+) -> String {
     let mut out = String::from("WEBVTT\n\n");
     for (i, cue) in cues.iter().enumerate() {
-        out.push_str(&format!("{}\n", i + 1));
+        if let Some(id) = ids.get(i).filter(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        }) {
+            out.push_str(id);
+            out.push('\n');
+        } else {
+            out.push_str(&format!("{}\n", i + 1));
+        }
         out.push_str(&format!(
             "{} --> {}\n",
             format_ts(cue.start_ms, '.'),
@@ -656,7 +702,11 @@ fn parse_timed_blocks(input: &str, is_vtt: bool) -> Vec<SubtitleCue> {
         if lines.is_empty() {
             continue;
         }
-        if is_vtt && (lines[0].starts_with("WEBVTT") || lines[0].starts_with("NOTE") || lines[0].starts_with("STYLE")) {
+        if is_vtt
+            && (lines[0].starts_with("WEBVTT")
+                || lines[0].starts_with("NOTE")
+                || lines[0].starts_with("STYLE"))
+        {
             continue;
         }
         let Some(ts_idx) = lines.iter().position(|l| l.contains("-->")) else {
@@ -670,7 +720,10 @@ fn parse_timed_blocks(input: &str, is_vtt: bool) -> Vec<SubtitleCue> {
         let (Some(start_ms), Some(end_ms)) = (parse_ts(left.trim()), parse_ts(right_ts)) else {
             continue;
         };
-        let mut text_lines: Vec<String> = lines[ts_idx + 1..].iter().map(|s| (*s).to_string()).collect();
+        let mut text_lines: Vec<String> = lines[ts_idx + 1..]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
         if text_lines.is_empty() {
             continue;
         }
@@ -721,7 +774,11 @@ fn parse_ts(s: &str) -> Option<u64> {
             parts[1].parse::<u64>().ok()?,
             parts[2].parse::<u64>().ok()?,
         ),
-        2 => (0, parts[0].parse::<u64>().ok()?, parts[1].parse::<u64>().ok()?),
+        2 => (
+            0,
+            parts[0].parse::<u64>().ok()?,
+            parts[1].parse::<u64>().ok()?,
+        ),
         _ => return None,
     };
     // Right-pad fractional ms (e.g. ".5" -> "500", ".25" -> "250")!
@@ -815,11 +872,28 @@ mod tests {
         let mut hallucinating_asr = FakeAsrBackend::new(vec![]);
         hallucinating_asr.simulate_whisper_hallucination = true;
 
-        let tr = transcribe_pcm_with_guardrails(&pcm, "en", &vad, &mut hallucinating_asr).expect("tr");
-        assert!(tr.units.iter().any(|u| u.kind == TranscriptUnitKind::Silence));
-        assert!(tr.units.iter().any(|u| u.kind == TranscriptUnitKind::Inaudible && u.text == "[inaudible]"));
-        assert!(!tr.units.iter().any(|u| u.text.contains("Thank you for watching")));
-        assert!(tr.warnings.iter().any(|w| w.code == WarningCode::InaudibleSpan));
+        let tr =
+            transcribe_pcm_with_guardrails(&pcm, "en", &vad, &mut hallucinating_asr).expect("tr");
+        assert!(
+            tr.units
+                .iter()
+                .any(|u| u.kind == TranscriptUnitKind::Silence)
+        );
+        assert!(
+            tr.units
+                .iter()
+                .any(|u| u.kind == TranscriptUnitKind::Inaudible && u.text == "[inaudible]")
+        );
+        assert!(
+            !tr.units
+                .iter()
+                .any(|u| u.text.contains("Thank you for watching"))
+        );
+        assert!(
+            tr.warnings
+                .iter()
+                .any(|w| w.code == WarningCode::InaudibleSpan)
+        );
     }
 
     #[test]
@@ -842,7 +916,11 @@ mod tests {
             "ja",
         );
         assert!(!ja_cues.is_empty());
-        assert!(ja_warns.iter().any(|w| w.code == WarningCode::ReadingSpeedExceeded));
+        assert!(
+            ja_warns
+                .iter()
+                .any(|w| w.code == WarningCode::ReadingSpeedExceeded)
+        );
 
         let (ar_cues, _) = resegment_utterances_to_cues(&[unit], &["تقرير Q4 2026".into()], "ar");
         assert!(ar_cues[0].lines[0].contains('\u{2067}'));
@@ -873,10 +951,34 @@ mod tests {
                     has_overlap: false,
                     confidence: 0.96,
                     words: vec![
-                        AsrWord { text: "Let".into(), start_ms: 0, end_ms: 400, confidence: 0.96, speaker: None },
-                        AsrWord { text: "us".into(), start_ms: 400, end_ms: 700, confidence: 0.96, speaker: None },
-                        AsrWord { text: "review".into(), start_ms: 700, end_ms: 1_200, confidence: 0.96, speaker: None },
-                        AsrWord { text: "numbers".into(), start_ms: 1_200, end_ms: 2_000, confidence: 0.96, speaker: None },
+                        AsrWord {
+                            text: "Let".into(),
+                            start_ms: 0,
+                            end_ms: 400,
+                            confidence: 0.96,
+                            speaker: None,
+                        },
+                        AsrWord {
+                            text: "us".into(),
+                            start_ms: 400,
+                            end_ms: 700,
+                            confidence: 0.96,
+                            speaker: None,
+                        },
+                        AsrWord {
+                            text: "review".into(),
+                            start_ms: 700,
+                            end_ms: 1_200,
+                            confidence: 0.96,
+                            speaker: None,
+                        },
+                        AsrWord {
+                            text: "numbers".into(),
+                            start_ms: 1_200,
+                            end_ms: 2_000,
+                            confidence: 0.96,
+                            speaker: None,
+                        },
                     ],
                 },
                 TranscriptUnit {
@@ -895,13 +997,28 @@ mod tests {
         };
 
         let spans = vec![
-            DiarizationSpan { speaker: "Speaker A".into(), start_ms: 0, end_ms: 1_800 },
-            DiarizationSpan { speaker: "Speaker B".into(), start_ms: 1_100, end_ms: 2_200 },
+            DiarizationSpan {
+                speaker: "Speaker A".into(),
+                start_ms: 0,
+                end_ms: 1_800,
+            },
+            DiarizationSpan {
+                speaker: "Speaker B".into(),
+                start_ms: 1_100,
+                end_ms: 2_200,
+            },
         ];
         assign_speakers_by_word_overlap(&mut tr, &spans);
         assert_eq!(tr.units[0].speaker.as_deref(), Some("Speaker A"));
-        assert!(tr.units[0].has_overlap, "overlapping speaker span must be flagged");
-        assert!(tr.warnings.iter().any(|w| w.code == WarningCode::SpeakerOverlap));
+        assert!(
+            tr.units[0].has_overlap,
+            "overlapping speaker span must be flagged"
+        );
+        assert!(
+            tr.warnings
+                .iter()
+                .any(|w| w.code == WarningCode::SpeakerOverlap)
+        );
 
         let (src_cues, _) = resegment_utterances_to_cues(
             &tr.units,
@@ -910,7 +1027,10 @@ mod tests {
         );
         let (tgt_cues, _) = resegment_utterances_to_cues(
             &tr.units,
-            &["Lassen Sie uns die Zahlen prüfen.".into(), "[inaudible]".into()],
+            &[
+                "Lassen Sie uns die Zahlen prüfen.".into(),
+                "[inaudible]".into(),
+            ],
             "de",
         );
         let (bilingual_vtt, _) =
@@ -947,7 +1067,11 @@ mod tests {
         ];
 
         let turns = merge_cues_to_turns(&fragmented);
-        assert_eq!(turns.len(), 2, "first two incomplete cues should merge into 1 sentence turn");
+        assert_eq!(
+            turns.len(),
+            2,
+            "first two incomplete cues should merge into 1 sentence turn"
+        );
         assert_eq!(turns[0].start_ms, 0);
         assert_eq!(turns[0].end_ms, 3_600);
         assert_eq!(

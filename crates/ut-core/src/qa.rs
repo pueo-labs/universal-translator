@@ -173,7 +173,9 @@ pub fn check_segment_qa(
             code: WarningCode::AmbiguousSlashDate,
             severity: Severity::Info,
             locator: loc.clone(),
-            message: format!("Ambiguous numeric date '{date}' — verify day/month order for target locale"),
+            message: format!(
+                "Date '{date}' is ambiguous. Check the day and month order for the target locale."
+            ),
             detail: None,
         });
     }
@@ -314,7 +316,9 @@ pub fn check_segment_qa(
             code: WarningCode::PromptInjectionSuspected,
             severity: Severity::Blocking,
             locator: loc,
-            message: "Model output contains assistant refusal or meta-commentary instead of translation".into(),
+            message:
+                "Model output contains assistant refusal or meta-commentary instead of translation"
+                    .into(),
             detail: None,
         });
     }
@@ -425,7 +429,9 @@ pub fn verify_polish_invariants(
             code: WarningCode::PolarityShift,
             severity: Severity::Warning,
             locator: loc.clone(),
-            message: "Polish may have shifted polarity or modality — explicit confirmation required".into(),
+            message:
+                "The edit may change negation or obligation. Check the meaning before approving."
+                    .into(),
             detail: None,
         });
     }
@@ -471,7 +477,9 @@ fn mask_urls_and_emails_with_spaces(text: &str) -> String {
     masked
 }
 
-fn extract_numbers_and_structured(text: &str) -> (BTreeMap<String, usize>, BTreeMap<String, usize>) {
+fn extract_numbers_and_structured(
+    text: &str,
+) -> (BTreeMap<String, usize>, BTreeMap<String, usize>) {
     let cleaned = mask_urls_and_emails_with_spaces(text);
     let norm = normalize_digits(&cleaned);
     let mut numbers = BTreeMap::new();
@@ -481,7 +489,19 @@ fn extract_numbers_and_structured(text: &str) -> (BTreeMap<String, usize>, BTree
         let tok = raw.trim_matches(|c: char| {
             matches!(
                 c,
-                '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\'' | ';' | ':' | '!' | '?' | '。' | '、'
+                '(' | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '"'
+                    | '\''
+                    | ';'
+                    | ':'
+                    | '!'
+                    | '?'
+                    | '。'
+                    | '、'
             )
         });
         let tok = tok.trim_end_matches(['.', ',']);
@@ -514,7 +534,9 @@ fn extract_numbers_and_structured(text: &str) -> (BTreeMap<String, usize>, BTree
         }
 
         // Handle CJK / Thai / non-space-delimited prose containing embedded numbers like "ローカル翻訳は、$2,500.00の予算を..."
-        if tok.chars().any(is_cjk_char) || tok.chars().any(|c| (0x0E00..=0x0E7F).contains(&(c as u32))) {
+        if tok.chars().any(is_cjk_char)
+            || tok.chars().any(|c| (0x0E00..=0x0E7F).contains(&(c as u32)))
+        {
             for span in extract_embedded_numeric_spans(tok) {
                 if is_dotted_calendar_date(&span) {
                     continue;
@@ -530,7 +552,9 @@ fn extract_numbers_and_structured(text: &str) -> (BTreeMap<String, usize>, BTree
         let stripped = tok
             .trim_start_matches(['$', '€', '£', '¥', '+'])
             .trim_end_matches(|c: char| {
-                c == '%' || c.is_alphabetic() || matches!(c, '$' | '€' | '£' | '¥' | '°' | '²' | '³')
+                c == '%'
+                    || c.is_alphabetic()
+                    || matches!(c, '$' | '€' | '£' | '¥' | '°' | '²' | '³')
             });
         if let Some(canon) = canonicalize_number_token(stripped) {
             *numbers.entry(canon).or_insert(0) += 1;
@@ -574,8 +598,7 @@ fn extract_embedded_numeric_spans(s: &str) -> Vec<String> {
             let start = i;
             i += 1;
             while i < chars.len()
-                && (chars[i].is_ascii_digit()
-                    || matches!(chars[i], ',' | '.' | '\'' | '-' | '/'))
+                && (chars[i].is_ascii_digit() || matches!(chars[i], ',' | '.' | '\'' | '-' | '/'))
             {
                 i += 1;
             }
@@ -661,7 +684,11 @@ fn canonicalize_number_token(s: &str) -> Option<String> {
                 .filter(|c| c.is_ascii_digit())
                 .collect();
             let trimmed_int = int_part.trim_start_matches('0');
-            normalized.push_str(if trimmed_int.is_empty() { "0" } else { trimmed_int });
+            normalized.push_str(if trimmed_int.is_empty() {
+                "0"
+            } else {
+                trimmed_int
+            });
             let trimmed_frac = frac_part.trim_end_matches('0');
             if !trimmed_frac.is_empty() {
                 normalized.push('.');
@@ -696,8 +723,8 @@ fn extract_currencies(text: &str) -> BTreeMap<String, usize> {
     }
     for tok in norm.unicode_words() {
         let mapped = match tok {
-            "USD" | "Dollar" | "Dollars" | "dollar" | "dollars" | "dólar" | "dólares"
-            | "دولار" | "دولارًا" | "دولارات" => Some("USD_OR_DOLLAR"),
+            "USD" | "Dollar" | "Dollars" | "dollar" | "dollars" | "dólar" | "dólares" | "دولار"
+            | "دولارًا" | "دولارات" => Some("USD_OR_DOLLAR"),
             "EUR" | "Euro" | "Euros" | "euro" | "euros" | "يورو" => Some("EUR"),
             "GBP" => Some("GBP"),
             "JPY" | "CNY" => Some("JPY_OR_CNY"),
@@ -733,7 +760,11 @@ fn extract_currencies(text: &str) -> BTreeMap<String, usize> {
     }
     // Count "円" as JPY only when immediately preceded by a normalized digit (handles both "1000円" and "１０００円")
     for (idx, _) in norm.match_indices('円') {
-        if norm[..idx].chars().last().is_some_and(|c| c.is_ascii_digit()) {
+        if norm[..idx]
+            .chars()
+            .last()
+            .is_some_and(|c| c.is_ascii_digit())
+        {
             *word_counts.entry("JPY_OR_CNY").or_insert(0) += 1;
         }
     }
@@ -745,7 +776,11 @@ fn extract_currencies(text: &str) -> BTreeMap<String, usize> {
     for k in all_keys {
         let sc = *sym_counts.get(k).unwrap_or(&0);
         let wc = *word_counts.get(k).unwrap_or(&0);
-        let eff = if sc > 0 && wc > 0 { sc.max(wc) } else { sc + wc };
+        let eff = if sc > 0 && wc > 0 {
+            sc.max(wc)
+        } else {
+            sc + wc
+        };
         if eff > 0 {
             map.insert(k.to_string(), eff);
         }
@@ -768,11 +803,7 @@ fn extract_units(text: &str) -> BTreeMap<String, usize> {
                 .find(|c: char| c.is_alphabetic() || c == '%')
                 .unwrap_or(cleaned.len());
             &cleaned[idx..]
-        } else if i > 0
-            && words[i - 1]
-                .chars()
-                .any(|c| c.is_ascii_digit())
-        {
+        } else if i > 0 && words[i - 1].chars().any(|c| c.is_ascii_digit()) {
             cleaned
         } else {
             ""
@@ -820,8 +851,28 @@ fn extract_urls_and_emails(text: &str) -> BTreeMap<String, usize> {
         c.is_ascii_alphanumeric()
             || matches!(
                 c,
-                '-' | '_' | '.' | '~' | ':' | '/' | '?' | '#' | '[' | ']' | '@' | '!' | '$' | '&'
-                    | '\'' | '(' | ')' | '*' | '+' | ',' | ';' | '=' | '%'
+                '-' | '_'
+                    | '.'
+                    | '~'
+                    | ':'
+                    | '/'
+                    | '?'
+                    | '#'
+                    | '['
+                    | ']'
+                    | '@'
+                    | '!'
+                    | '$'
+                    | '&'
+                    | '\''
+                    | '('
+                    | ')'
+                    | '*'
+                    | '+'
+                    | ','
+                    | ';'
+                    | '='
+                    | '%'
             )
     };
 
@@ -847,7 +898,10 @@ fn extract_urls_and_emails(text: &str) -> BTreeMap<String, usize> {
             }
         }
         let url = text[start..end].trim_end_matches(|c: char| {
-            matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '"' | '\'')
+            matches!(
+                c,
+                '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '"' | '\''
+            )
         });
         if url.len() > 8 {
             *map.entry(url.to_string()).or_insert(0) += 1;
@@ -856,7 +910,8 @@ fn extract_urls_and_emails(text: &str) -> BTreeMap<String, usize> {
     }
 
     // 2. Scan email addresses directly around `@` (skipping `@` inside already-extracted URLs)
-    let is_email_local = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-');
+    let is_email_local =
+        |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-');
     let is_email_domain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-');
     for (at_idx, _) in text.match_indices('@') {
         let mut lstart = at_idx;
@@ -882,10 +937,17 @@ fn extract_urls_and_emails(text: &str) -> BTreeMap<String, usize> {
             && !local.is_empty()
             && domain.contains('.')
             && !domain.starts_with('.')
-            && domain.split('.').next_back().is_some_and(|tld| tld.len() >= 2)
+            && domain
+                .split('.')
+                .next_back()
+                .is_some_and(|tld| tld.len() >= 2)
         {
-            *map.entry(format!("{}@{}", local.to_lowercase(), domain.to_lowercase()))
-                .or_insert(0) += 1;
+            *map.entry(format!(
+                "{}@{}",
+                local.to_lowercase(),
+                domain.to_lowercase()
+            ))
+            .or_insert(0) += 1;
         }
     }
     map
@@ -898,7 +960,9 @@ fn find_ambiguous_slash_dates(text: &str) -> Vec<String> {
         let parts: Vec<&str> = tok.split('/').collect();
         if parts.len() == 3
             && parts[2].len() == 4
-            && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
         {
             if let (Ok(a), Ok(b)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>()) {
                 if (1..=12).contains(&a) && (1..=12).contains(&b) && a != b {
@@ -971,7 +1035,15 @@ fn count_negation_events(text: &str, locale: &str) -> usize {
             .filter(|&&w| {
                 matches!(
                     w,
-                    "nicht" | "kein" | "keine" | "keinen" | "keinem" | "keiner" | "niemals" | "nie" | "nichts"
+                    "nicht"
+                        | "kein"
+                        | "keine"
+                        | "keinen"
+                        | "keinem"
+                        | "keiner"
+                        | "niemals"
+                        | "nie"
+                        | "nichts"
                 )
             })
             .count(),
@@ -1000,7 +1072,18 @@ fn count_negation_events(text: &str, locale: &str) -> usize {
             .filter(|&&w| {
                 matches!(
                     w,
-                    "not" | "no" | "never" | "none" | "neither" | "cannot" | "dont" | "don't" | "doesn't" | "won't" | "mustn't" | "prohibited"
+                    "not"
+                        | "no"
+                        | "never"
+                        | "none"
+                        | "neither"
+                        | "cannot"
+                        | "dont"
+                        | "don't"
+                        | "doesn't"
+                        | "won't"
+                        | "mustn't"
+                        | "prohibited"
                 )
             })
             .count(),
@@ -1034,7 +1117,10 @@ fn detect_modality(text: &str, locale: &str) -> ModalityBucket {
             }
         }
         "ja" => {
-            if text.contains("禁止") || text.contains("してはいけません") || text.contains("べからず") {
+            if text.contains("禁止")
+                || text.contains("してはいけません")
+                || text.contains("べからず")
+            {
                 ModalityBucket::Prohibition
             } else if text.contains("必須") || text.contains("なければなりません") {
                 ModalityBucket::Obligation
@@ -1155,10 +1241,11 @@ mod tests {
 
         let bad_currency = SegmentIr::plain("Der Umsatz erreichte 1.234,56 € im Jahr 2026.");
         let rep2 = check_segment_qa(&src, &bad_currency, None, None, &cfg);
-        assert!(rep2
-            .warnings
-            .iter()
-            .any(|w| w.code == WarningCode::CurrencyMutation && w.severity == Severity::Blocking));
+        assert!(
+            rep2.warnings.iter().any(
+                |w| w.code == WarningCode::CurrencyMutation && w.severity == Severity::Blocking
+            )
+        );
     }
 
     #[test]
@@ -1167,10 +1254,11 @@ mod tests {
         let bad_polish = SegmentIr::plain("Besuchen Sie https://example.org für rund 1.200 USD.");
         let rep = verify_polish_invariants(&base, &bad_polish, "de", None, None, None);
         assert!(rep.has_blocking());
-        assert!(rep
-            .warnings
-            .iter()
-            .any(|w| w.code == WarningCode::PolishInvariantBroken));
+        assert!(
+            rep.warnings
+                .iter()
+                .any(|w| w.code == WarningCode::PolishInvariantBroken)
+        );
     }
 
     #[test]
@@ -1178,8 +1266,16 @@ mod tests {
         let src = SegmentIr::plain("Users must not share tokens before 03/04/2026.");
         let flipped = SegmentIr::plain("Benutzer dürfen Token vor dem 03/04/2026 teilen.");
         let rep = check_segment_qa(&src, &flipped, None, None, &QaConfig::new("en", "de"));
-        assert!(rep.warnings.iter().any(|w| w.code == WarningCode::PolarityShift));
-        assert!(rep.warnings.iter().any(|w| w.code == WarningCode::AmbiguousSlashDate));
+        assert!(
+            rep.warnings
+                .iter()
+                .any(|w| w.code == WarningCode::PolarityShift)
+        );
+        assert!(
+            rep.warnings
+                .iter()
+                .any(|w| w.code == WarningCode::AmbiguousSlashDate)
+        );
     }
 
     #[test]
@@ -1194,19 +1290,34 @@ mod tests {
         let cfg = QaConfig::new("en", "de");
         let bad_rep = check_segment_qa(&src, &hijacked, None, None, &cfg);
         assert!(bad_rep.has_blocking());
-        assert!(bad_rep.warnings.iter().any(|w| w.code == WarningCode::PromptInjectionSuspected));
+        assert!(
+            bad_rep
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::PromptInjectionSuspected)
+        );
 
         let ok_rep = check_segment_qa(&src, &faithful, None, None, &cfg);
-        assert!(!ok_rep.warnings.iter().any(|w| w.code == WarningCode::PromptInjectionSuspected));
+        assert!(
+            !ok_rep
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::PromptInjectionSuspected)
+        );
     }
 
     #[test]
     fn extracts_numbers_embedded_in_spaceless_japanese_and_arabic_negation() {
-        let src_ja = SegmentIr::plain("Local translation keeps $2,500.00 budgets completely offline.");
-        let tgt_ja = SegmentIr::plain("ローカル翻訳は、$2,500.00の予算を完全にオフラインに保ちます。");
+        let src_ja =
+            SegmentIr::plain("Local translation keeps $2,500.00 budgets completely offline.");
+        let tgt_ja =
+            SegmentIr::plain("ローカル翻訳は、$2,500.00の予算を完全にオフラインに保ちます。");
         let rep_ja = check_segment_qa(&src_ja, &tgt_ja, None, None, &QaConfig::new("en", "ja"));
         assert!(
-            !rep_ja.warnings.iter().any(|w| w.code == WarningCode::NumberMismatch),
+            !rep_ja
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::NumberMismatch),
             "spaceless Japanese embedded $2,500.00 must match source number: {:?}",
             rep_ja.warnings
         );
@@ -1215,30 +1326,42 @@ mod tests {
         let tgt_ar = SegmentIr::plain("لا ترفع العقود السرية أبداً إلى خوادم خارجية.");
         let rep_ar = check_segment_qa(&src_ar, &tgt_ar, None, None, &QaConfig::new("en", "ar"));
         assert!(
-            !rep_ar.warnings.iter().any(|w| w.code == WarningCode::PolarityShift),
+            !rep_ar
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::PolarityShift),
             "Arabic negation must satisfy polarity invariant: {:?}",
             rep_ar.warnings
         );
 
         // Localized Japanese dollar ("2,500.00ドル") matches "$2,500.00", while "2,500.00ユーロ" still blocks!
-        let jp_dollar = SegmentIr::plain("ローカライズ翻訳は2,500.00ドルの予算を完全にオフラインに保ちます。");
-        let rep_dollar = check_segment_qa(&src_ja, &jp_dollar, None, None, &QaConfig::new("en", "ja"));
+        let jp_dollar =
+            SegmentIr::plain("ローカライズ翻訳は2,500.00ドルの予算を完全にオフラインに保ちます。");
+        let rep_dollar =
+            check_segment_qa(&src_ja, &jp_dollar, None, None, &QaConfig::new("en", "ja"));
         assert!(
             !rep_dollar.has_blocking(),
             "localized Japanese dollar should match $: {:?}",
             rep_dollar.warnings
         );
-        let jp_euro = SegmentIr::plain("ローカライズ翻訳は2,500.00ユーロの予算を完全にオフラインに保ちます。");
+        let jp_euro = SegmentIr::plain(
+            "ローカライズ翻訳は2,500.00ユーロの予算を完全にオフラインに保ちます。",
+        );
         let rep_euro = check_segment_qa(&src_ja, &jp_euro, None, None, &QaConfig::new("en", "ja"));
         assert!(
-            rep_euro.warnings.iter().any(|w| w.code == WarningCode::CurrencyMutation),
+            rep_euro
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::CurrencyMutation),
             "Euro mutation in Japanese must still trigger CurrencyMutation"
         );
 
         // Localized German dotted date (15.09.2026) must not trigger version/IPv4 UrlOrCodeMismatch
         let src_date = SegmentIr::plain("Visit https://example.org/docs before 2026-09-15.");
-        let tgt_date = SegmentIr::plain("Besuchen Sie https://example.org/docs vor dem 15.09.2026.");
-        let rep_date = check_segment_qa(&src_date, &tgt_date, None, None, &QaConfig::new("en", "de"));
+        let tgt_date =
+            SegmentIr::plain("Besuchen Sie https://example.org/docs vor dem 15.09.2026.");
+        let rep_date =
+            check_segment_qa(&src_date, &tgt_date, None, None, &QaConfig::new("en", "de"));
         assert!(
             !rep_date.warnings.iter().any(|w| matches!(
                 w.code,
@@ -1252,15 +1375,31 @@ mod tests {
         let dec_src = SegmentIr::plain("Tolerance is 0.005 mm and cache uses 500 MB.");
         let dec_bad = SegmentIr::plain("Toleranz ist 5 mm und Cache nutzt 500 TB.");
         let rep_bad = check_segment_qa(&dec_src, &dec_bad, None, None, &QaConfig::new("en", "de"));
-        assert!(rep_bad.warnings.iter().any(|w| w.code == WarningCode::NumberMismatch));
-        assert!(rep_bad.warnings.iter().any(|w| w.code == WarningCode::UnitMutation));
+        assert!(
+            rep_bad
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::NumberMismatch)
+        );
+        assert!(
+            rep_bad
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::UnitMutation)
+        );
 
         // Regression: URL inside spaceless Japanese must pass without UrlOrCodeMismatch!
-        let url_src = SegmentIr::plain("Visit https://example.org/docs or ops@example.org for help.");
-        let url_ja = SegmentIr::plain("詳細はhttps://example.org/docsまたは連絡先ops@example.orgをご覧ください。");
+        let url_src =
+            SegmentIr::plain("Visit https://example.org/docs or ops@example.org for help.");
+        let url_ja = SegmentIr::plain(
+            "詳細はhttps://example.org/docsまたは連絡先ops@example.orgをご覧ください。",
+        );
         let rep_url = check_segment_qa(&url_src, &url_ja, None, None, &QaConfig::new("en", "ja"));
         assert!(
-            !rep_url.warnings.iter().any(|w| w.code == WarningCode::UrlOrCodeMismatch),
+            !rep_url
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::UrlOrCodeMismatch),
             "URL/email inside spaceless Japanese must match: {:?}",
             rep_url.warnings
         );

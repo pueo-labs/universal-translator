@@ -88,7 +88,10 @@ pub fn run_doctor(verify_models: bool) -> UtResult<DeviceDoctorReport> {
         available: !ollama_local_models.is_empty() || probe_binary("ollama", None).available,
         path_or_endpoint: Some(format!("127.0.0.1:{ollama_port}")),
         detail: if !ollama_local_models.is_empty() {
-            format!("{} local model(s) ready on loopback", ollama_local_models.len())
+            format!(
+                "{} local model(s) ready on loopback",
+                ollama_local_models.len()
+            )
         } else {
             "Loopback daemon not responding or no local models pulled".into()
         },
@@ -159,8 +162,23 @@ pub fn run_doctor(verify_models: bool) -> UtResult<DeviceDoctorReport> {
         db_path: db_path.display().to_string(),
         db_writable,
         builtin_formats: vec![
-            "docx", "pptx", "xlsx", "md", "html", "txt", "srt", "vtt", "po", "xcstrings",
-            "android-xml", "ftl", "mf2", "arb", "xliff-2.2", "ut-transcript", "pdf (inspect-only)",
+            "docx",
+            "pptx",
+            "xlsx",
+            "md",
+            "html",
+            "txt",
+            "srt",
+            "vtt",
+            "po",
+            "xcstrings",
+            "android-xml",
+            "ftl",
+            "mf2",
+            "arb",
+            "xliff-2.2",
+            "ut-transcript",
+            "pdf (inspect-only)",
         ]
         .into_iter()
         .map(ToString::to_string)
@@ -238,9 +256,8 @@ fn probe_loopback_ollama_models(port: u16) -> Vec<String> {
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
-    let req = format!(
-        "GET /api/tags HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-    );
+    let req =
+        format!("GET /api/tags HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     if stream.write_all(req.as_bytes()).is_err() {
         return Vec::new();
     }
@@ -263,7 +280,11 @@ fn probe_loopback_ollama_models(port: u16) -> Vec<String> {
         .and_then(|m| m.as_array())
         .map(|arr| {
             arr.iter()
-                .filter_map(|item| item.get("name").and_then(|n| n.as_str()).map(ToString::to_string))
+                .filter_map(|item| {
+                    item.get("name")
+                        .and_then(|n| n.as_str())
+                        .map(ToString::to_string)
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -310,7 +331,11 @@ fn detect_total_ram_bytes() -> u64 {
     };
     for line in meminfo.lines() {
         if let Some(rest) = line.strip_prefix("MemTotal:") {
-            if let Some(kb) = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
+            if let Some(kb) = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<u64>().ok())
+            {
                 return kb.saturating_mul(1024);
             }
         }
@@ -325,7 +350,12 @@ fn detect_total_ram_bytes() -> u64 {
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok())
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
         .unwrap_or(0)
 }
 

@@ -101,7 +101,11 @@ impl ContentHash {
     }
 
     pub fn is_valid_sha256_hex(&self) -> bool {
-        self.0.len() == 64 && self.0.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        self.0.len() == 64
+            && self
+                .0
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     }
 }
 
@@ -217,7 +221,9 @@ pub fn validate_lang_code(lang: &str, allow_auto: bool) -> crate::UtResult<()> {
     }
     let mut subtags = lang.split('-');
     let Some(primary) = subtags.next() else {
-        return Err(crate::UtError::Usage(format!("Invalid language code '{lang}'")));
+        return Err(crate::UtError::Usage(format!(
+            "Invalid language code '{lang}'"
+        )));
     };
     if !(2..=3).contains(&primary.len()) || !primary.bytes().all(|b| b.is_ascii_alphabetic()) {
         return Err(crate::UtError::Usage(format!(

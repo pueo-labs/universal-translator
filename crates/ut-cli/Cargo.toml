@@ -24,6 +24,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+ut-ffi = { path = "../ut-ffi" }
 ut-model-ipc = { path = "../ut-model-ipc" }
 
 [lints]

@@ -22,13 +22,8 @@ pub struct WorldOntology {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum PredictionOutcome {
-    Confident {
-        prediction: String,
-        posterior: f64,
-    },
-    Abstain {
-        equivalence_class: EquivalenceClass,
-    },
+    Confident { prediction: String, posterior: f64 },
+    Abstain { equivalence_class: EquivalenceClass },
 }
 
 /// Replaceable cognitive inference adapter trait — pure Rust BOED runs offline with 0 LLM dependency;
@@ -843,7 +838,10 @@ fn collision_penalty(seen_by_concept: &HashMap<String, Vec<String>>, eps: f64) -
     let mut tok_owners: HashMap<&str, BTreeSet<&str>> = HashMap::new();
     for (concept, toks) in seen_by_concept {
         for t in toks {
-            tok_owners.entry(t.as_str()).or_default().insert(concept.as_str());
+            tok_owners
+                .entry(t.as_str())
+                .or_default()
+                .insert(concept.as_str());
         }
     }
     let mut penalty = 0.0;
@@ -856,10 +854,7 @@ fn collision_penalty(seen_by_concept: &HashMap<String, Vec<String>>, eps: f64) -
 }
 
 fn softmax_map(log_map: &BTreeMap<String, f64>) -> BTreeMap<String, f64> {
-    let max_v = log_map
-        .values()
-        .copied()
-        .fold(f64::NEG_INFINITY, f64::max);
+    let max_v = log_map.values().copied().fold(f64::NEG_INFINITY, f64::max);
     let mut out = BTreeMap::new();
     let mut sum = 0.0;
     for (k, &v) in log_map {

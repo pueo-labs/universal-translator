@@ -11,11 +11,11 @@ use slint::{Model, ModelRc, PhysicalSize, Rgb8Pixel, SharedString, VecModel};
 use ut_audio::Transcript;
 use ut_core::{CancelToken, CollisionPolicy, Glossary, ProjectPreset, StyleProfile};
 use ut_engine::{
-    DeviceDoctorReport, ReviewRow, SubtitleMode, TranslateJobOptions, approve_review_segment,
-    default_db_path, export_review_xliff, export_reviewed_document, inspect_file, load_review_rows,
-    polish_review_segment, preview_revision_impact, reject_polish_segment, resume_job,
-    retry_review_segment, retry_save_job, run_doctor, transcribe_audio_file, translate_file,
-    translate_text,
+    DeviceDoctorReport, QuickSession, ReviewRow, SubtitleMode, TranslateJobOptions,
+    approve_review_segment, default_db_path, export_review_xliff, export_reviewed_document,
+    inspect_file, load_review_rows, polish_review_segment, preview_revision_impact,
+    reject_polish_segment, resume_job, retry_review_segment, retry_save_job, run_doctor,
+    transcribe_audio_file, translate_file,
 };
 use ut_ooxml::OoxmlPolicy;
 use ut_registry::ModelRegistry;
@@ -23,10 +23,25 @@ use ut_store::{SegmentProvenance, UtStore};
 
 slint::include_modules!();
 
+fn confirm_removal(description: String) -> bool {
+    rfd::MessageDialog::new()
+        .set_title("Confirm removal")
+        .set_description(description)
+        .set_level(rfd::MessageLevel::Warning)
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show()
+        == rfd::MessageDialogResult::Yes
+}
+
+fn save_new_file(path: &Path, data: &[u8]) -> ut_core::UtResult<PathBuf> {
+    let staged = ut_store::StagedOutput::write_bytes(path, &ut_core::JobId::new(), data)?;
+    ut_store::commit_staged_file(&staged.staged_path, path, CollisionPolicy::Fail)
+}
+
 fn provenance_badge(p: &SegmentProvenance) -> &'static str {
     match p {
         SegmentProvenance::LockedIce => "[LOCKED · ICE]",
-        SegmentProvenance::HumanApproved => "[APPROVED TM]",
+        SegmentProvenance::HumanApproved => "[APPROVED]",
         SegmentProvenance::HumanEdited => "[HUMAN EDITED]",
         SegmentProvenance::PolishedDraft => "[POLISH DIFF]",
         SegmentProvenance::FuzzyRepaired => "[FUZZY REPAIR]",
@@ -42,6 +57,11 @@ fn load_glossary_auto(path: &str, src_lang: &str, tgt_lang: &str) -> Option<Glos
     }
     let raw = std::fs::read_to_string(path).ok()?;
     let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".json") {
+        return serde_json::from_str::<ProjectPreset>(&raw)
+            .ok()?
+            .inline_glossary;
+    }
     if lower.ends_with(".tbx")
         || lower.ends_with(".xml")
         || raw.trim_start().starts_with("<?xml")
@@ -220,12 +240,23 @@ fn populate_review_ui(
             )));
         }
         Err(e) => {
+            if let Ok(mut guard) = cache.lock() {
+                guard.clear();
+            }
+            ui.set_review_rows(ModelRc::new(VecModel::from(Vec::new())));
+            ui.set_selected_seg_id(SharedString::default());
+            ui.set_selected_seg_source(SharedString::default());
+            ui.set_selected_seg_target(SharedString::default());
+            ui.set_selected_seg_base(SharedString::default());
+            ui.set_selected_seg_badge(SharedString::default());
             ui.set_review_status(SharedString::from(format!("Failed to load revision: {e}")));
         }
     }
 }
 
 fn apply_inspect_result(ui: &MainWindow, res: ut_core::UtResult<ut_core::InspectReport>) {
+    ui.set_warning_revision(SharedString::default());
+    ui.set_warnings(ModelRc::new(VecModel::from(Vec::new())));
     match res {
         Ok(rep) => {
             ui.set_inspect_summary(SharedString::from(format!(
@@ -307,10 +338,7 @@ fn populate_models_ui(ui: &MainWindow) {
                         backend: SharedString::from(p.backend),
                         license: SharedString::from(p.license_spdx),
                         sha_short: SharedString::from(
-                            p.files
-                                .first()
-                                .map(|f| f.sha256.short())
-                                .unwrap_or("none"),
+                            p.files.first().map(|f| f.sha256.short()).unwrap_or("none"),
                         ),
                     })
                     .collect();
@@ -453,12 +481,11 @@ fn main() {
         actions: vec!["give".into(), "take".into(), "open".into(), "close".into()],
         objects: vec!["water".into(), "stone".into(), "door".into(), "food".into()],
     };
-    let fc_session: Arc<Mutex<ut_first_contact::SessionBundle>> = Arc::new(Mutex::new(
-        ut_first_contact::SessionBundle::new(
+    let fc_session: Arc<Mutex<ut_first_contact::SessionBundle>> =
+        Arc::new(Mutex::new(ut_first_contact::SessionBundle::new(
             format!("desktop-fc-{}", ut_core::JobId::new()),
             ut_first_contact::ConsentManifest::default(),
-        ),
-    ));
+        )));
 
     // Initial populate of installed local CAS models
     populate_models_ui(&ui);
@@ -471,9 +498,28 @@ fn main() {
                 .add_filter(
                     "Translatable Files",
                     &[
-                        "docx", "pptx", "xlsx", "md", "html", "htm", "txt", "ftl", "mf2", "arb",
-                        "srt", "vtt", "po", "xcstrings", "xml", "wav", "flac", "mp3", "ogg",
-                        "m4a", "json", "pdf",
+                        "docx",
+                        "pptx",
+                        "xlsx",
+                        "md",
+                        "html",
+                        "htm",
+                        "txt",
+                        "ftl",
+                        "mf2",
+                        "arb",
+                        "srt",
+                        "vtt",
+                        "po",
+                        "xcstrings",
+                        "xml",
+                        "wav",
+                        "flac",
+                        "mp3",
+                        "ogg",
+                        "m4a",
+                        "json",
+                        "pdf",
                     ],
                 )
                 .pick_file()
@@ -525,7 +571,11 @@ fn main() {
                     if let Some(b) = &preset.backend_spec {
                         ui.set_backend_spec(SharedString::from(b.clone()));
                     }
-                    if let Some(gp) = &preset.glossary_path {
+                    ui.set_revise_from_rev(SharedString::default());
+                    ui.set_glossary_file(SharedString::default());
+                    if preset.inline_glossary.is_some() {
+                        ui.set_glossary_file(path.display().to_string().into());
+                    } else if let Some(gp) = &preset.glossary_path {
                         let resolved = if Path::new(gp).is_absolute() {
                             PathBuf::from(gp)
                         } else {
@@ -554,7 +604,11 @@ fn main() {
             let project_id = ui.get_project_id().trim().to_string();
             let default_name = format!(
                 "{}.ut-preset.json",
-                if project_id.is_empty() { "desktop" } else { project_id.as_str() }
+                if project_id.is_empty() {
+                    "desktop"
+                } else {
+                    project_id.as_str()
+                }
             );
             let Some(save_path) = rfd::FileDialog::new()
                 .add_filter("Project Preset JSON", &["json"])
@@ -570,7 +624,11 @@ fn main() {
                 .to_string();
             let mut preset = ProjectPreset::new(
                 name.clone(),
-                if project_id.is_empty() { "desktop".into() } else { project_id },
+                if project_id.is_empty() {
+                    "desktop".into()
+                } else {
+                    project_id
+                },
                 ui.get_source_lang().to_string(),
                 ui.get_target_lang().to_string(),
                 ui.get_formality().to_string(),
@@ -580,7 +638,16 @@ fn main() {
                 preset.backend_spec = Some(backend);
             }
             let gloss = ui.get_glossary_file().trim().to_string();
-            if !gloss.is_empty() {
+            if gloss.to_ascii_lowercase().ends_with(".json") {
+                let Some(g) = load_glossary_auto(&gloss, &preset.source_lang, &preset.target_lang)
+                else {
+                    ui.set_status_line(
+                        "Can't read the embedded glossary. Choose a glossary or clear it.".into(),
+                    );
+                    return;
+                };
+                preset.inline_glossary = Some(g);
+            } else if !gloss.is_empty() {
                 preset.glossary_path = Some(gloss);
             }
             match preset
@@ -651,7 +718,7 @@ fn main() {
 
             ui.set_is_busy(true);
             ui.set_status_line(SharedString::from(format!(
-                "Running isolated worker ({backend_spec}, network=denied)…"
+                "Running local worker ({backend_spec})…"
             )));
 
             let ui_cb = ui_weak.clone();
@@ -692,7 +759,9 @@ fn main() {
                     ooxml_policy,
                     revise_from_doc_rev_id,
                 };
-                let res = translate_file(&opts, &cancel);
+                let res = if !glossary_path.is_empty() && opts.glossary.is_none() {
+                    Err(ut_core::UtError::Usage("Cannot read the selected glossary. Choose a glossary or clear it.".into()))
+                } else { translate_file(&opts, &cancel) };
                 if let Ok(mut guard) = cancel_done.lock() {
                     *guard = None;
                 }
@@ -741,6 +810,7 @@ fn main() {
                                     message: SharedString::from(w.message.clone()),
                                 })
                                 .collect();
+                            ui.set_warning_revision(SharedString::from(rev_id.clone()));
                             ui.set_warnings(ModelRc::new(VecModel::from(rows)));
                             populate_review_ui(&ui, &rev_id, &cache_cb);
                             ui.invoke_refresh_jobs();
@@ -806,29 +876,28 @@ fn main() {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
-            let rev_id = ui.get_review_doc_rev_id().to_string();
-            if !rev_id.is_empty() && cache.lock().map(|g| g.is_empty()).unwrap_or(true) {
-                populate_review_ui(&ui, &rev_id, &cache);
-            }
-            ui.set_review_filter_badge(SharedString::from("All"));
-            ui.set_review_filter_query(locator.clone());
-            if let Ok(guard) = cache.lock() {
-                apply_filter_to_review_ui(&ui, &guard);
-                let loc_l = locator.as_str().to_lowercase();
-                if let Some(m) = guard
-                    .iter()
-                    .find(|r| r.locator.as_str().to_lowercase().contains(&loc_l))
+            let rev_id = ui.get_warning_revision();
+            if !rev_id.is_empty() && !locator.is_empty() {
+                ui.set_review_doc_rev_id(rev_id.clone());
+                populate_review_ui(&ui, rev_id.as_str(), &cache);
+                if let Ok(guard) = cache.lock()
+                    && let Some(m) = guard.iter().find(|r| r.locator == locator)
                 {
+                    ui.set_review_filter_badge(SharedString::from("All"));
+                    ui.set_review_filter_query(locator.clone());
+                    apply_filter_to_review_ui(&ui, &guard);
                     ui.set_selected_seg_id(m.seg_id.clone());
                     ui.set_selected_seg_source(m.source_wire.clone());
                     ui.set_selected_seg_target(m.target_wire.clone());
                     ui.set_selected_seg_badge(m.badge.clone());
                     ui.set_selected_seg_base(m.base_target_wire.clone());
+                    ui.set_active_tab(1);
+                    ui.set_status_line(SharedString::from(format!("Reviewing {locator}.")));
+                    return;
                 }
             }
-            ui.set_active_tab(1);
             ui.set_status_line(SharedString::from(format!(
-                "Jumped to Review segment matching locator '{locator}'."
+                "No editable segment at {locator}. Check the original file at this location."
             )));
         });
     }
@@ -892,7 +961,7 @@ fn main() {
                     "Prüfen Sie die <g1>Quartalszahlen</g1> ($1.250,50)<x2/>.",
                 ),
                 (
-                    "[APPROVED TM]",
+                    "[APPROVED]",
                     "Open your local workspace without cloud upload.",
                     "ترجمة المستندات محلياً (RTL BiDi $1,250.50) بدون إنترنت.",
                 ),
@@ -998,14 +1067,16 @@ fn main() {
             thread::spawn(move || {
                 let glossary = load_glossary_auto(&glossary_path, &src_lang, &tgt_lang);
                 let style = style_from_ui(&tgt_lang, &formality);
-                let res = preview_revision_impact(
+                let res = if !glossary_path.is_empty() && glossary.is_none() {
+                    Err(ut_core::UtError::Usage("Cannot read the selected glossary.".into()))
+                } else {preview_revision_impact(
                     &default_db_path(),
                     &rev_id,
                     None,
                     glossary.as_ref(),
                     Some(&style),
                     false,
-                );
+                )};
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_cb.upgrade() {
                         ui.set_is_busy(false);
@@ -1039,22 +1110,28 @@ fn main() {
     {
         let ui_weak = ui.as_weak();
         let cache = Arc::clone(&review_cache);
-        ui.on_approve_segment_clicked(move || {
+        ui.on_approve_segment_clicked(move |save_for_project| {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
             let rev_id = ui.get_review_doc_rev_id().to_string();
             let seg_id = ui.get_selected_seg_id().to_string();
             let edited = ui.get_selected_seg_target().to_string();
-            match approve_review_segment(&default_db_path(), &rev_id, &seg_id, Some(&edited), true)
-            {
+            match approve_review_segment(
+                &default_db_path(),
+                &rev_id,
+                &seg_id,
+                Some(&edited),
+                save_for_project,
+            ) {
                 Ok((_, tm_id)) => {
-                    ui.set_review_status(SharedString::from(format!(
-                        "Approved '{seg_id}' -> HumanApproved & committed to Project TM ({})",
-                        tm_id.unwrap_or_default()
-                    )));
-                    ui.set_selected_seg_badge(SharedString::from("[APPROVED TM]"));
                     populate_review_ui(&ui, &rev_id, &cache);
+                    let message = if tm_id.is_some() {
+                        "Approved and saved to this project's translation memory."
+                    } else {
+                        "Approved for this document only."
+                    };
+                    ui.set_review_status(message.into());
                 }
                 Err(e) => {
                     ui.set_review_status(SharedString::from(format!("Approve error: {e}")));
@@ -1073,18 +1150,20 @@ fn main() {
             };
             let rev_id = ui.get_review_doc_rev_id().to_string();
             let seg_id = ui.get_selected_seg_id().to_string();
-            let backend = ui.get_backend_spec().to_string();
-            let glossary_path = ui.get_glossary_file().to_string();
-            let src_lang = ui.get_source_lang().to_string();
-            let tgt_lang = ui.get_target_lang().to_string();
             let feedback = ui.get_retry_feedback().trim().to_string();
+            let Ok(Some(job)) = UtStore::open(&default_db_path())
+                .and_then(|store| store.get_job(rev_id.strip_prefix("rev:").unwrap_or_default()))
+            else {
+                ui.set_review_status("No saved backend. Select a translated job in Jobs.".into());
+                return;
+            };
+            let backend = job.model_id;
             let cancel = register_cancel_token(&cancel_slot);
             ui.set_is_busy(true);
             let ui_cb = ui_weak.clone();
             let cache_cb = Arc::clone(&cache);
             let cancel_done = Arc::clone(&cancel_slot);
             thread::spawn(move || {
-                let glossary = load_glossary_auto(&glossary_path, &src_lang, &tgt_lang);
                 let fb_opt = if feedback.is_empty() {
                     None
                 } else {
@@ -1096,7 +1175,7 @@ fn main() {
                     &seg_id,
                     &backend,
                     &TranslateJobOptions::default_worker_exe(),
-                    glossary.as_ref(),
+                    None,
                     fb_opt,
                     &cancel,
                 );
@@ -1116,7 +1195,9 @@ fn main() {
                             )));
                             populate_review_ui(&ui, &rev_id, &cache_cb);
                         }
-                        Err(e) => ui.set_review_status(SharedString::from(format!("Retry failed: {e}"))),
+                        Err(e) => {
+                            ui.set_review_status(SharedString::from(format!("Retry failed: {e}")))
+                        }
                     }
                 });
             });
@@ -1133,24 +1214,26 @@ fn main() {
             };
             let rev_id = ui.get_review_doc_rev_id().to_string();
             let seg_id = ui.get_selected_seg_id().to_string();
-            let backend = ui.get_backend_spec().to_string();
-            let glossary_path = ui.get_glossary_file().to_string();
-            let src_lang = ui.get_source_lang().to_string();
-            let tgt_lang = ui.get_target_lang().to_string();
+            let Ok(Some(job)) = UtStore::open(&default_db_path())
+                .and_then(|store| store.get_job(rev_id.strip_prefix("rev:").unwrap_or_default()))
+            else {
+                ui.set_review_status("No saved backend. Select a translated job in Jobs.".into());
+                return;
+            };
+            let backend = job.model_id;
             let cancel = register_cancel_token(&cancel_slot);
             ui.set_is_busy(true);
             let ui_cb = ui_weak.clone();
             let cache_cb = Arc::clone(&cache);
             let cancel_done = Arc::clone(&cancel_slot);
             thread::spawn(move || {
-                let glossary = load_glossary_auto(&glossary_path, &src_lang, &tgt_lang);
                 let res = polish_review_segment(
                     &default_db_path(),
                     &rev_id,
                     &seg_id,
                     &backend,
                     &TranslateJobOptions::default_worker_exe(),
-                    glossary.as_ref(),
+                    None,
                     &cancel,
                 );
                 clear_cancel_token(&cancel_done);
@@ -1177,7 +1260,9 @@ fn main() {
                                 "Polish REJECTED by InvariantManifest: {summary}"
                             )));
                         }
-                        Err(e) => ui.set_review_status(SharedString::from(format!("Polish error: {e}"))),
+                        Err(e) => {
+                            ui.set_review_status(SharedString::from(format!("Polish error: {e}")))
+                        }
                     }
                 });
             });
@@ -1224,7 +1309,9 @@ fn main() {
                         "Exported XLIFF 2.2 -> {}",
                         save_path.display()
                     ))),
-                    Err(e) => ui.set_review_status(SharedString::from(format!("XLIFF export error: {e}"))),
+                    Err(e) => {
+                        ui.set_review_status(SharedString::from(format!("XLIFF export error: {e}")))
+                    }
                 }
             }
         });
@@ -1284,7 +1371,10 @@ fn main() {
         let ui_weak = ui.as_weak();
         ui.on_choose_audio_file(move || {
             if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Audio/Media", &["wav", "flac", "mp3", "m4a", "ogg", "mp4", "mkv"])
+                .add_filter(
+                    "Audio/Media",
+                    &["wav", "flac", "mp3", "m4a", "ogg", "mp4", "mkv"],
+                )
                 .pick_file()
                 && let Some(ui) = ui_weak.upgrade()
             {
@@ -1416,9 +1506,9 @@ fn main() {
                         path.display()
                     )));
                 }
-                Err(e) => ui.set_audio_status(SharedString::from(format!(
-                    "Transcript load error: {e}"
-                ))),
+                Err(e) => {
+                    ui.set_audio_status(SharedString::from(format!("Transcript load error: {e}")))
+                }
             }
         });
     }
@@ -1480,6 +1570,11 @@ fn main() {
                     .map_err(ut_core::UtError::from)
                     .and_then(|json| Ok(std::fs::write(&tmp_tr, json)?))
                     .and_then(|()| {
+                        if !glossary_path.is_empty() && glossary.is_none() {
+                            return Err(ut_core::UtError::Usage(
+                                "Cannot read the selected glossary.".into(),
+                            ));
+                        }
                         let opts = TranslateJobOptions {
                             input_path: tmp_tr.clone(),
                             output_path: Some(save_path),
@@ -1519,7 +1614,9 @@ fn main() {
                             receipt.output_path.unwrap_or_default(),
                             receipt.warnings.len()
                         ))),
-                        Err(e) => ui.set_audio_status(SharedString::from(format!("Subtitle export error: {e}"))),
+                        Err(e) => ui.set_audio_status(SharedString::from(format!(
+                            "Subtitle export error: {e}"
+                        ))),
                     }
                 });
             });
@@ -1536,12 +1633,12 @@ fn main() {
             let old_src = ui.get_source_lang().to_string();
             let old_tgt = ui.get_target_lang().to_string();
             let next_tgt = if old_src == "auto" {
-                let det = ut_core::detect_language(ui.get_quick_source().as_str());
-                if det.lang != old_tgt && det.lang != "und" {
-                    det.lang
-                } else {
-                    "en".into()
-                }
+                let report = ut_core::identify_text(ui.get_quick_source().as_str());
+                let Ok(lang) = report.source() else {
+                    ui.set_quick_status(report.action.into());
+                    return;
+                };
+                lang.to_owned()
             } else {
                 old_src
             };
@@ -1588,17 +1685,52 @@ fn main() {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
-            let det = ut_core::detect_language(ui.get_quick_source().as_str());
-            ui.set_quick_status(SharedString::from(format!(
-                "Detected: {} ({}, {:.0}%{})",
-                det.lang,
-                det.script,
-                det.confidence * 100.0,
-                if det.low_confidence { ", low confidence" } else { "" }
-            )));
+            let message = match ut_engine::identify_route(
+                ut_core::identify_text(ui.get_quick_source().as_str()),
+                "auto",
+                Some(ui.get_target_lang().as_str()),
+                ui.get_backend_spec().as_str(),
+            ) {
+                Ok(r) => {
+                    let spans = r
+                        .spans
+                        .iter()
+                        .take(8)
+                        .map(|s| format!("{} {}..{}", s.script, s.start, s.end))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(
+                        "{} {} {} {}",
+                        r.candidates.join(" / "),
+                        r.evidence,
+                        r.action,
+                        if r.spans.len() > 1 {
+                            format!("UTF-8 bytes: {spans}")
+                        } else {
+                            String::new()
+                        }
+                    )
+                }
+                Err(e) => e.to_string(),
+            };
+            ui.set_quick_status(message.into());
         });
     }
 
+    let quick_session = Arc::new(Mutex::new(QuickSession::default()));
+    let idle_timer = slint::Timer::default();
+    {
+        let session = Arc::clone(&quick_session);
+        idle_timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(5),
+            move || {
+                if let Ok(mut session) = session.try_lock() {
+                    session.expire();
+                }
+            },
+        );
+    }
     {
         let ui_weak = ui.as_weak();
         let cancel_slot = Arc::clone(&active_cancel);
@@ -1612,34 +1744,83 @@ fn main() {
             let formality = ui.get_formality().to_string();
             let backend = ui.get_backend_spec().to_string();
             let gloss_path = ui.get_glossary_file().to_string();
+            if ui.get_is_busy() || src.trim().is_empty() {
+                return;
+            }
+            let project = ui.get_project_id().to_string();
+            let session = Arc::clone(&quick_session);
             let cancel = register_cancel_token(&cancel_slot);
+            ui.set_quick_status("Working locally. The previous result stays visible.".into());
             ui.set_is_busy(true);
             let ui_cb = ui_weak.clone();
             let cancel_done = Arc::clone(&cancel_slot);
             thread::spawn(move || {
                 let glossary = load_glossary_auto(&gloss_path, &src_lang, &tgt_lang);
                 let style = style_from_ui(&tgt_lang, &formality);
-                let res = translate_text(
-                    &src,
-                    &src_lang,
-                    &tgt_lang,
-                    &backend,
-                    &TranslateJobOptions::default_worker_exe(),
-                    glossary.as_ref(),
-                    &style,
-                    &cancel,
-                );
-                clear_cancel_token(&cancel_done);
+                let res = if !gloss_path.is_empty() && glossary.is_none() {
+                    Err(ut_core::UtError::Usage(
+                        "Cannot read the selected glossary. Check the file in Files.".into(),
+                    ))
+                } else {
+                    session
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .translate(
+                            &project,
+                            &src,
+                            &src_lang,
+                            &tgt_lang,
+                            &backend,
+                            &TranslateJobOptions::default_worker_exe(),
+                            glossary.as_ref(),
+                            &style,
+                            &cancel,
+                        )
+                };
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = ui_cb.upgrade() else {
                         return;
                     };
+                    clear_cancel_token(&cancel_done);
                     ui.set_is_busy(false);
+                    if cancel.is_cancelled()
+                        || ui.get_quick_source().as_str() != src
+                        || ui.get_source_lang().as_str() != src_lang
+                        || ui.get_target_lang().as_str() != tgt_lang
+                        || ui.get_formality().as_str() != formality
+                        || ui.get_backend_spec().as_str() != backend
+                        || ui.get_project_id().as_str() != project
+                        || ui.get_glossary_file().as_str() != gloss_path
+                    {
+                        ui.set_quick_status(
+                            "Canceled or input changed. Previous result kept.".into(),
+                        );
+                        return;
+                    }
                     match res {
-                        Ok((tx, warns, model)) => {
+                        Ok(ut_engine::QuickResult {
+                            translation: tx,
+                            warnings: warns,
+                            model,
+                            timing,
+                        }) => {
                             ui.set_quick_target(SharedString::from(tx));
+                            ui.set_quick_result_label(
+                                format!(
+                                    "{} · {} to {}",
+                                    if backend == "fake" || backend.starts_with("fake:") {
+                                        "Demo result"
+                                    } else {
+                                        "Translation"
+                                    },
+                                    src_lang,
+                                    tgt_lang
+                                )
+                                .into(),
+                            );
                             ui.set_quick_status(SharedString::from(format!(
-                                "Model: {} · {} QA warning(s)",
+                                "{} ms · {} · {} QA warning(s)",
+                                timing.total_ms,
                                 model.model_id,
                                 warns.len()
                             )));
@@ -1676,6 +1857,9 @@ fn main() {
             if proj.is_empty() {
                 return;
             }
+            if !confirm_removal(format!("Delete all local jobs, revisions, and translation memory for project '{proj}'?")) {
+                return;
+            }
             match UtStore::open(&default_db_path()).and_then(|mut s| s.purge_project(&proj)) {
                 Ok(()) => {
                     if let Ok(mut guard) = cache.lock() {
@@ -1684,6 +1868,11 @@ fn main() {
                     ui.set_review_rows(ModelRc::new(VecModel::from(Vec::new())));
                     ui.set_selected_seg_id(SharedString::default());
                     ui.set_selected_seg_base(SharedString::default());
+                    ui.set_selected_seg_source(SharedString::default());
+                    ui.set_selected_seg_target(SharedString::default());
+                    ui.set_selected_seg_badge(SharedString::default());
+                    ui.set_review_doc_rev_id(SharedString::default());
+                    ui.set_warning_revision(SharedString::default());
                     ui.invoke_refresh_jobs();
                     ui.set_status_line(SharedString::from(format!(
                         "Purged all local jobs, revisions, FTS rows, and TM entries for project '{proj}'."
@@ -1743,7 +1932,6 @@ fn main() {
                 return;
             };
             let jid = job_id.to_string();
-            let backend = ui.get_backend_spec().to_string();
             let cancel = register_cancel_token(&cancel_slot);
             ui.set_is_busy(true);
             let ui_cb = ui_weak.clone();
@@ -1753,7 +1941,7 @@ fn main() {
                     &jid,
                     &default_db_path(),
                     &TranslateJobOptions::default_worker_exe(),
-                    Some(&backend),
+                    None,
                     None,
                     CollisionPolicy::NextAvailable,
                     &cancel,
@@ -1789,7 +1977,13 @@ fn main() {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
-            match retry_save_job(job_id.as_str(), &default_db_path(), CollisionPolicy::Overwrite) {
+            let result = retry_save_job(
+                job_id.as_str(),
+                &default_db_path(),
+                CollisionPolicy::NextAvailable,
+            );
+            ui.invoke_refresh_jobs();
+            match result {
                 Ok(p) => ui.set_status_line(SharedString::from(format!(
                     "Committed staged file -> {}",
                     p.display()
@@ -1816,14 +2010,29 @@ fn main() {
                 return;
             };
             let pack_id = ui.get_import_pack_id().to_string();
+            let pairs = ui
+                .get_import_pairs()
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            if pairs.is_empty() {
+                ui.set_models_status(
+                    "Enter the language pairs declared by this pack, such as en-de.".into(),
+                );
+                return;
+            }
             let Some(file) = rfd::FileDialog::new()
-                .add_filter("Local Model Weights", &["gguf", "bin", "safetensors"])
+                .add_filter("Local Model Weights", &["gguf"])
                 .pick_file()
             else {
                 return;
             };
             ui.set_is_busy(true);
-            ui.set_models_status(SharedString::from("Hashing & importing local model into CAS…"));
+            ui.set_models_status(SharedString::from(
+                "Hashing & importing local model into CAS…",
+            ));
             let ui_cb = ui_weak.clone();
             thread::spawn(move || {
                 let res = ModelRegistry::open(ModelRegistry::default_root()).and_then(|reg| {
@@ -1835,9 +2044,9 @@ fn main() {
                         },
                         "1.0.0",
                         "llama_gguf",
-                        "Apache-2.0",
-                        vec!["en-de".into(), "en-ja".into()],
-                        8 * 1024 * 1024 * 1024,
+                        "NOASSERTION",
+                        pairs,
+                        0,
                         &file,
                     )
                 });
@@ -1855,7 +2064,9 @@ fn main() {
                                 m.files[0].sha256.short()
                             )));
                         }
-                        Err(e) => ui.set_models_status(SharedString::from(format!("Import error: {e}"))),
+                        Err(e) => {
+                            ui.set_models_status(SharedString::from(format!("Import error: {e}")))
+                        }
                     }
                 });
             });
@@ -1917,14 +2128,18 @@ fn main() {
                         ui.set_is_busy(false);
                         match res {
                             Ok(rep) => {
-                                ui.set_doctor_output(SharedString::from(format_doctor_report(&rep)));
+                                ui.set_doctor_output(SharedString::from(format_doctor_report(
+                                    &rep,
+                                )));
                                 ui.set_models_status(SharedString::from(format!(
                                     "Device Doctor complete: {} ({:.1} GiB RAM, {} threads)",
                                     rep.recommended_tier, rep.total_ram_gib, rep.cpu_threads
                                 )));
                             }
                             Err(e) => {
-                                ui.set_doctor_output(SharedString::from(format!("Doctor error: {e}")));
+                                ui.set_doctor_output(SharedString::from(format!(
+                                    "Doctor error: {e}"
+                                )));
                             }
                         }
                     }
@@ -1953,6 +2168,9 @@ fn main() {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
+            if !confirm_removal(format!("Remove all versions of local model pack '{pack_id}' and its unused weights?")) {
+                return;
+            }
             match ModelRegistry::open(ModelRegistry::default_root())
                 .and_then(|reg| reg.remove_pack(pack_id.as_str()))
             {
@@ -2122,14 +2340,16 @@ fn main() {
                 && let Ok(guard) = sess.lock()
             {
                 let (csv, meta) = guard.export_cldf_examples_csv();
-                let res = std::fs::write(dir.join("examples.csv"), csv)
-                    .and_then(|()| std::fs::write(dir.join("cldf-metadata.json"), meta));
+                let res = save_new_file(&dir.join("examples.csv"), csv.as_bytes())
+                    .and_then(|_| save_new_file(&dir.join("cldf-metadata.json"), meta.as_bytes()));
                 match res {
-                    Ok(()) => ui.set_fc_output(SharedString::from(format!(
+                    Ok(_) => ui.set_fc_output(SharedString::from(format!(
                         "Exported CLDF package (examples.csv + cldf-metadata.json) -> {}",
                         dir.display()
                     ))),
-                    Err(e) => ui.set_fc_output(SharedString::from(format!("CLDF export error: {e}"))),
+                    Err(e) => {
+                        ui.set_fc_output(SharedString::from(format!("CLDF export error: {e}")))
+                    }
                 }
             }
         });
@@ -2154,7 +2374,9 @@ fn main() {
                         "Exported ELAN 3.0 XML -> {}",
                         file.display()
                     ))),
-                    Err(e) => ui.set_fc_output(SharedString::from(format!("ELAN export error: {e}"))),
+                    Err(e) => {
+                        ui.set_fc_output(SharedString::from(format!("ELAN export error: {e}")))
+                    }
                 }
             }
         });
@@ -2183,9 +2405,7 @@ fn main() {
 
     // Standard startup CLI flags: `--tab <name>`, `--open <file>`, `--rev <doc_rev_id>`, `--backend <spec>`, `--fc-proof`
     let arg_val = |flag: &str| -> Option<String> {
-        args.windows(2)
-            .find(|w| w[0] == flag)
-            .map(|w| w[1].clone())
+        args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
     };
     if let Some(backend) = arg_val("--backend") {
         ui.set_backend_spec(SharedString::from(backend));
@@ -2205,6 +2425,9 @@ fn main() {
         ui.set_active_tab(idx);
     }
     if let Some(open_path) = arg_val("--open") {
+        if arg_val("--tab").is_none() {
+            ui.set_active_tab(0);
+        }
         let p = PathBuf::from(&open_path);
         ui.set_selected_file(SharedString::from(open_path));
         if headless_window.is_some() {
@@ -2214,6 +2437,9 @@ fn main() {
         }
     }
     if let Some(rev_id) = arg_val("--rev") {
+        if arg_val("--tab").is_none() {
+            ui.set_active_tab(1);
+        }
         ui.set_review_doc_rev_id(SharedString::from(rev_id.clone()));
         populate_review_ui(&ui, &rev_id, &review_cache);
         if let Ok(guard) = review_cache.lock()

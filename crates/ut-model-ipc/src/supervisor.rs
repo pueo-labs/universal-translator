@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ut_core::{CancelToken, ModelExecutionInfo, PromptConfig, TranslationRequest, UtError, UtResult};
+use ut_core::{
+    CancelToken, ModelExecutionInfo, PromptConfig, TranslationRequest, UtError, UtResult,
+};
 
 use crate::protocol::{WorkerRequest, WorkerResponse};
 
@@ -32,7 +34,7 @@ fn read_bounded_line(reader: &mut impl BufRead, max_bytes: usize) -> UtResult<Op
         .map_err(|e| UtError::Worker(format!("non-UTF-8 worker IPC response: {e}")))
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerConfig {
     pub worker_exe: PathBuf,
     pub backend_spec: String,
@@ -55,6 +57,13 @@ pub struct WorkerSupervisor {
 
 impl WorkerSupervisor {
     pub fn spawn(cfg: &WorkerConfig) -> UtResult<Self> {
+        Self::spawn_cancellable(cfg, &CancelToken::new())
+    }
+
+    pub fn spawn_cancellable(cfg: &WorkerConfig, cancel: &CancelToken) -> UtResult<Self> {
+        if cancel.is_cancelled() {
+            return Err(UtError::Cancelled);
+        }
         let mut cmd = Command::new(&cfg.worker_exe);
         cmd.arg("__worker")
             .arg("--backend")
@@ -138,7 +147,7 @@ impl WorkerSupervisor {
         };
 
         // Handshake
-        match sup.roundtrip(&WorkerRequest::Ping)? {
+        match sup.roundtrip_cancellable(&WorkerRequest::Ping, cancel)? {
             WorkerResponse::Pong {
                 backend_id,
                 model_id,
@@ -150,7 +159,9 @@ impl WorkerSupervisor {
                 Ok(sup)
             }
             WorkerResponse::Error { code, message } => map_worker_error(code, message),
-            other => Err(UtError::Worker(format!("unexpected handshake response: {other:?}"))),
+            other => Err(UtError::Worker(format!(
+                "unexpected handshake response: {other:?}"
+            ))),
         }
     }
 
@@ -183,7 +194,9 @@ impl WorkerSupervisor {
                 Ok((output_wire, prompt_hash, elapsed_ms))
             }
             WorkerResponse::Error { code, message } => map_worker_error(code, message),
-            other => Err(UtError::Worker(format!("unexpected translate response: {other:?}"))),
+            other => Err(UtError::Worker(format!(
+                "unexpected translate response: {other:?}"
+            ))),
         }
     }
 
@@ -193,13 +206,15 @@ impl WorkerSupervisor {
             WorkerResponse::Error { code, message } => {
                 Err(UtError::Worker(format!("flush failed ({code}): {message}")))
             }
-            other => Err(UtError::Worker(format!("unexpected flush response: {other:?}"))),
+            other => Err(UtError::Worker(format!(
+                "unexpected flush response: {other:?}"
+            ))),
         }
     }
 
-    pub fn shutdown(mut self) {
-        let _ = self.send_raw(&WorkerRequest::Shutdown);
-        let _ = self.child.wait();
+    pub fn shutdown(self) {
+        // Drop has a bounded wait before it terminates an unresponsive worker.
+        drop(self);
     }
 
     pub fn kill_now(&mut self) {
@@ -222,9 +237,9 @@ impl WorkerSupervisor {
     fn send_raw(&mut self, req: &WorkerRequest) -> UtResult<()> {
         let mut line = serde_json::to_string(req)?;
         line.push('\n');
-        self.stdin
-            .write_all(line.as_bytes())
-            .map_err(|e| UtError::Worker(format!("worker pipe write failed (worker crashed?): {e}")))?;
+        self.stdin.write_all(line.as_bytes()).map_err(|e| {
+            UtError::Worker(format!("worker pipe write failed (worker crashed?): {e}"))
+        })?;
         self.stdin
             .flush()
             .map_err(|e| UtError::Worker(format!("worker pipe flush failed: {e}")))?;
@@ -288,12 +303,13 @@ impl WorkerSupervisor {
                     }
                     break;
                 }
-                thread::sleep(Duration::from_millis(15));
+                thread::park_timeout(Duration::from_millis(15));
             }
         });
 
         let read_res = read_bounded_line(&mut self.stdout, MAX_IPC_LINE_BYTES);
         done.store(true, Ordering::Release);
+        watcher.thread().unpark();
         let _ = watcher.join();
 
         if cancel.is_cancelled() {
@@ -321,7 +337,9 @@ impl WorkerSupervisor {
 fn map_worker_error<T>(code: String, message: String) -> UtResult<T> {
     match code.as_str() {
         "MODEL_NOT_INSTALLED" => Err(UtError::ModelNotInstalled(message)),
-        "MODEL_DIGEST_MISMATCH" | "INVALID_REGISTRY_IDENTIFIER" | "INVALID_BLOB_DIGEST"
+        "MODEL_DIGEST_MISMATCH"
+        | "INVALID_REGISTRY_IDENTIFIER"
+        | "INVALID_BLOB_DIGEST"
         | "IPC_LINE_TOO_LARGE" => Err(UtError::SecurityRefusal { code, message }),
         _ => Err(UtError::Worker(format!("{code}: {message}"))),
     }

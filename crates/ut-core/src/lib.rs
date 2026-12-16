@@ -1,7 +1,9 @@
 pub mod error;
 pub mod glossary;
+pub mod identify;
 pub mod ids;
 pub mod ir;
+pub use identify::{Identification, IdentificationStatus, identify_text};
 pub mod lang_detect;
 pub mod preset;
 pub mod prompt;

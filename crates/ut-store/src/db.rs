@@ -371,6 +371,23 @@ impl UtStore {
         Ok(())
     }
 
+    pub fn mark_resumed(&mut self, job_id: &JobId, backend: &str) -> UtResult<()> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE jobs SET state='running', model_id=?1, updated_at=?2 WHERE job_id=?3
+             AND staged_path IS NULL AND state IN ('running','failed','interrupted','cancelled')",
+                params![backend, unix_now(), job_id.as_str()],
+            )
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        if changed != 1 {
+            return Err(UtError::Usage(
+                "This job changed. Refresh the jobs list before resuming.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn update_job_state(
         &mut self,
         job_id: &JobId,
@@ -416,6 +433,13 @@ impl UtStore {
         .map_err(|e| UtError::Storage(e.to_string()))?;
         tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
         Ok(())
+    }
+
+    pub fn latest_job_event(&self, id: &str, kind: &str) -> UtResult<Option<String>> {
+        self.conn.query_row(
+            "SELECT payload_json FROM job_events WHERE job_id = ?1 AND event_type = ?2 ORDER BY seq DESC LIMIT 1",
+            params![id, kind], |row| row.get(0)
+        ).optional().map_err(|e| UtError::Storage(e.to_string()))
     }
 
     pub fn list_jobs(&self, limit: usize) -> UtResult<Vec<JobRecord>> {
@@ -939,24 +963,44 @@ impl UtStore {
             params![tm_id],
         )
         .map_err(|e| UtError::Storage(e.to_string()))?;
-        tx.execute("DELETE FROM jobs WHERE project_id = ?1", params![project_id])
-            .map_err(|e| UtError::Storage(e.to_string()))?;
-        tx.execute("DELETE FROM doc_revisions WHERE project_id = ?1", params![project_id])
-            .map_err(|e| UtError::Storage(e.to_string()))?;
-        tx.execute("DELETE FROM glossaries WHERE project_id = ?1", params![project_id])
-            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "DELETE FROM jobs WHERE project_id = ?1",
+            params![project_id],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "DELETE FROM doc_revisions WHERE project_id = ?1",
+            params![project_id],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "DELETE FROM glossaries WHERE project_id = ?1",
+            params![project_id],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
         tx.execute("DELETE FROM tm_stores WHERE tm_id = ?1", params![tm_id])
             .map_err(|e| UtError::Storage(e.to_string()))?;
-        tx.execute("DELETE FROM qa_suppressions WHERE project_id = ?1", params![project_id])
-            .map_err(|e| UtError::Storage(e.to_string()))?;
-        tx.execute("DELETE FROM projects WHERE project_id = ?1", params![project_id])
-            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "DELETE FROM qa_suppressions WHERE project_id = ?1",
+            params![project_id],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "DELETE FROM projects WHERE project_id = ?1",
+            params![project_id],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
         tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
         Ok(())
     }
 
     /// Export project TM as standard TMX 1.4b XML (preserving context & provenance properties).
-    pub fn export_tmx_14b(&self, project_id: &str, src_lang: &str, tgt_lang: &str) -> UtResult<String> {
+    pub fn export_tmx_14b(
+        &self,
+        project_id: &str,
+        src_lang: &str,
+        tgt_lang: &str,
+    ) -> UtResult<String> {
         let entries = self.list_project_tm(project_id)?;
         let src_esc = xml_esc(src_lang);
         let tgt_esc = xml_esc(tgt_lang);
@@ -964,7 +1008,8 @@ impl UtStore {
         out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
         out.push_str("<tmx version=\"1.4\">\n");
         out.push_str(&format!(
-            "  <header creationtool=\"UniversalTranslator\" creationtoolversion=\"0.1.0\" datatype=\"PlainText\" segtype=\"sentence\" adminlang=\"en\" srclang=\"{src_esc}\" o-tmf=\"ut-ir\"/>\n"
+            "  <header creationtool=\"UniversalTranslator\" creationtoolversion=\"{}\" datatype=\"PlainText\" segtype=\"sentence\" adminlang=\"en\" srclang=\"{src_esc}\" o-tmf=\"ut-ir\"/>\n",
+            env!("CARGO_PKG_VERSION")
         ));
         out.push_str("  <body>\n");
         for e in entries {
@@ -1042,7 +1087,9 @@ impl UtStore {
                 let tuv = &tu_block[ts..ts + te_rel + 6];
                 tcur = ts + te_rel + 6;
 
-                let lang = extract_tmx_lang(tuv).unwrap_or_default().to_ascii_lowercase();
+                let lang = extract_tmx_lang(tuv)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
                 let seg_text = extract_tmx_seg_plain(tuv).unwrap_or_default();
                 if seg_text.is_empty() {
                     continue;
@@ -1219,7 +1266,12 @@ impl UtStore {
         Ok(out)
     }
 
-    pub fn suppress_qa_warning(&mut self, project_id: &str, warning: &Warning, reason: &str) -> UtResult<()> {
+    pub fn suppress_qa_warning(
+        &mut self,
+        project_id: &str,
+        warning: &Warning,
+        reason: &str,
+    ) -> UtResult<()> {
         let key = sha256_str(&format!("{:?}|{}", warning.code, warning.message)).0;
         let now = unix_now();
         let tx = self
@@ -1370,42 +1422,73 @@ mod tests {
     fn tm_write_gate_rejects_unapproved_mt_and_isolates_projects() {
         let mut store = UtStore::open_in_memory().expect("db");
         let style = StyleProfile::default_for("de");
-        store.ensure_project("proj-a", "Alpha", "en", "de", &style).expect("pA");
-        store.ensure_project("proj-b", "Beta", "en", "de", &style).expect("pB");
+        store
+            .ensure_project("proj-a", "Alpha", "en", "de", &style)
+            .expect("pA");
+        store
+            .ensure_project("proj-b", "Beta", "en", "de", &style)
+            .expect("pB");
 
         let seg = sample_seg("Secret CANARY_9F3A clause.");
         let tgt = SegmentIr::plain("Geheime CANARY_9F3A Klausel.");
 
         // Unapproved MT MUST be refused by TM write gate
-        let err = store.commit_tm_entry("proj-a", &seg, &tgt, &style.hash().0, SegmentProvenance::FreshMt);
+        let err = store.commit_tm_entry(
+            "proj-a",
+            &seg,
+            &tgt,
+            &style.hash().0,
+            SegmentProvenance::FreshMt,
+        );
         assert!(err.is_err());
 
         // HumanApproved succeeds in proj-a and NEVER leaks to proj-b
         store
-            .commit_tm_entry("proj-a", &seg, &tgt, &style.hash().0, SegmentProvenance::HumanApproved)
+            .commit_tm_entry(
+                "proj-a",
+                &seg,
+                &tgt,
+                &style.hash().0,
+                SegmentProvenance::HumanApproved,
+            )
             .expect("commit");
         assert_eq!(store.list_project_tm("proj-a").expect("listA").len(), 1);
         assert_eq!(store.list_project_tm("proj-b").expect("listB").len(), 0);
 
         // Purge completely removes proj-a data
         store.purge_project("proj-a").expect("purge");
-        assert_eq!(store.list_project_tm("proj-a").expect("listA after").len(), 0);
+        assert_eq!(
+            store.list_project_tm("proj-a").expect("listA after").len(),
+            0
+        );
     }
 
     #[test]
     fn tmx_14b_export_and_import_tags_external_provenance() {
         let mut store = UtStore::open_in_memory().expect("db");
         let style = StyleProfile::default_for("de");
-        store.ensure_project("src-proj", "Src", "en", "de", &style).expect("p1");
-        store.ensure_project("dst-proj", "Dst", "en", "de", &style).expect("p2");
+        store
+            .ensure_project("src-proj", "Src", "en", "de", &style)
+            .expect("p1");
+        store
+            .ensure_project("dst-proj", "Dst", "en", "de", &style)
+            .expect("p2");
 
         let seg = sample_seg("Private offline workspace ready.");
         let tgt = SegmentIr::plain("Privater Offline-Arbeitsbereich bereit.");
         store
-            .commit_tm_entry("src-proj", &seg, &tgt, &style.hash().0, SegmentProvenance::HumanApproved)
+            .commit_tm_entry(
+                "src-proj",
+                &seg,
+                &tgt,
+                &style.hash().0,
+                SegmentProvenance::HumanApproved,
+            )
             .expect("commit");
 
-        let tmx = store.export_tmx_14b("src-proj", "en", "de").expect("export");
+        let tmx = store
+            .export_tmx_14b("src-proj", "en", "de")
+            .expect("export");
         assert!(tmx.contains("<tmx version=\"1.4\">"));
         let n = store
             .import_tmx_14b("dst-proj", &tmx, "en", "de", &style.hash().0)
@@ -1415,6 +1498,9 @@ mod tests {
         let dst_entries = store.list_project_tm("dst-proj").expect("list");
         assert_eq!(dst_entries.len(), 1);
         assert_eq!(dst_entries[0].approval_provenance, "ImportedExternal");
-        assert_eq!(dst_entries[0].target_plain, "Privater Offline-Arbeitsbereich bereit.");
+        assert_eq!(
+            dst_entries[0].target_plain,
+            "Privater Offline-Arbeitsbereich bereit."
+        );
     }
 }

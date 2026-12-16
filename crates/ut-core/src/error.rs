@@ -16,7 +16,9 @@ pub enum UtError {
     #[error("output collision: destination already exists at {0}")]
     OutputCollision(String),
 
-    #[error("output file locked by another process: {path} (staged copy preserved at {staged_path})")]
+    #[error(
+        "output file locked by another process: {path} (staged copy preserved at {staged_path})"
+    )]
     OutputFileLocked { path: String, staged_path: String },
 
     #[error("security policy refusal ({code}): {message}")]
@@ -55,9 +57,11 @@ impl UtError {
             }
             Self::QaThresholdTripped(_) => ExitCode::QA_THRESHOLD,
             Self::Cancelled => ExitCode::CANCELLED,
-            Self::Worker(_) | Self::Storage(_) | Self::Io(_) | Self::Serialization(_) | Self::Internal(_) => {
-                ExitCode::INTERNAL
-            }
+            Self::Worker(_)
+            | Self::Storage(_)
+            | Self::Io(_)
+            | Self::Serialization(_)
+            | Self::Internal(_) => ExitCode::INTERNAL,
         }
     }
 }

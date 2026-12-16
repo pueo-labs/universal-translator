@@ -1,0 +1,8 @@
+crates/ut-ffi/include/universal_translator.h
+crates/ut-core/src/prompt.rs
+crates/ut-core/src/qa.rs
+crates/ut-worker/src/lib.rs
+crates/ut-cli/tests/user_journeys.rs
+crates/ut-cli/tests/local_runtime.rs
+apps/desktop/src/main.rs
+apps/desktop/ui/app.slint

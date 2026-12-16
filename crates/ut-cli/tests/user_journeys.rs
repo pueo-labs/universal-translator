@@ -1,0 +1,1140 @@
+use serde_json::Value;
+use std::{fs, path::PathBuf, process::Command};
+use ut_core::JobId;
+
+struct Profile(PathBuf);
+impl Profile {
+    fn new() -> Self {
+        let this = Self(std::env::temp_dir().join(format!("ut journeys {}", JobId::new())));
+        fs::create_dir_all(&this.0).expect("create profile");
+        this.ok(&["fixtures", "generate", "inputs"]);
+        this
+    }
+    fn run(&self, args: &[&str], code: i32) -> String {
+        let result = Command::new(env!("CARGO_BIN_EXE_translator"))
+            .current_dir(&self.0)
+            .env("UT_DB_PATH", self.0.join("jobs.utdb"))
+            .env("UT_MODEL_DIR", self.0.join("packs"))
+            .args(args)
+            .output()
+            .expect("launch");
+        let text = String::from_utf8(result.stdout).expect("utf8");
+        assert_eq!(
+            result.status.code(),
+            Some(code),
+            "{args:?} {text} {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        text
+    }
+    fn ok(&self, args: &[&str]) -> String {
+        self.run(args, 0)
+    }
+    fn json(&self, args: &[&str]) -> Value {
+        let mut flags = args.to_vec();
+        flags.push("--json");
+        let text = self.ok(&flags);
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{args:?}: {e} {text}"))
+    }
+    fn jobs(&self) -> Value {
+        self.json(&["jobs", "list"])
+    }
+}
+impl Drop for Profile {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+const DECK: &str = "inputs/product-deck.pptx";
+const WORD: &str = "inputs/quarterly-plan.docx";
+
+#[test]
+fn collision_retries_the_same_bytes_and_retains_the_partial_receipt() {
+    let p = Profile::new();
+    let src = fs::read(p.0.join(DECK)).expect("deck");
+    p.run(
+        &[
+            "translate",
+            DECK,
+            "--to",
+            "de",
+            "--out",
+            DECK,
+            "--collision",
+            "overwrite",
+        ],
+        2,
+    );
+    fs::write(p.0.join("copy.pptx"), b"existing document").expect("occupied");
+    p.run(
+        &[
+            "translate",
+            DECK,
+            "--to",
+            "de",
+            "--backend",
+            "fake:expand",
+            "--out",
+            "copy.pptx",
+            "--receipt",
+        ],
+        5,
+    );
+    let jobs = p.jobs();
+    let job = &jobs[0];
+    let id = job["job_id"].as_str().expect("id");
+    assert_eq!(job["state"], "awaiting_output_commit");
+    let staged = PathBuf::from(job["staged_path"].as_str().expect("staged"));
+    let bytes = fs::read(&staged).expect("pending");
+    p.run(&["jobs", "resume", id], 2);
+    p.run(&["jobs", "retry-save", id], 5);
+    fs::write(&staged, b"incomplete").expect("simulate changed copy");
+    assert!(
+        p.run(&["jobs", "retry-save", id, "--json"], 4)
+            .contains("STAGED_OUTPUT_CHANGED")
+    );
+    fs::write(&staged, &bytes).expect("restore");
+    let result = p.json(&["jobs", "retry-save", id, "--collision", "next-available"]);
+    let dest = result["output_path"].as_str().expect("saved path");
+    assert_eq!(fs::read(dest).expect("saved"), bytes);
+    assert_eq!(
+        fs::read(p.0.join("copy.pptx")).expect("other output"),
+        b"existing document"
+    );
+    assert_eq!(fs::read(p.0.join(DECK)).expect("original"), src);
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(format!("{dest}.ut-receipt.json")).expect("receipt"))
+            .expect("json");
+    assert_eq!(receipt["job_id"], id);
+    assert_eq!(receipt["output_path"], dest);
+    assert!(
+        receipt["warnings"]
+            .as_array()
+            .expect("warnings")
+            .iter()
+            .any(|w| w["code"] == "OVERFLOW_RISK" && w["locator"].is_object())
+    );
+    assert_eq!(receipt["status"], "partial");
+    assert!(p.jobs()[0]["staged_path"].is_null());
+    p.run(&["jobs", "retry-save", id], 2);
+}
+
+#[test]
+fn resume_review_and_export_keep_original_scope_after_another_job() {
+    let p = Profile::new();
+    p.run(
+        &[
+            "translate",
+            WORD,
+            "--to",
+            "de",
+            "--formality",
+            "formal",
+            "--backend",
+            "fake:crash-after:2",
+            "--out",
+            "de.docx",
+            "--receipt",
+        ],
+        1,
+    );
+    let jobs = p.jobs();
+    let id = jobs[0]["job_id"].as_str().expect("id");
+    let rev = format!("rev:{id}");
+    p.ok(&["translate", WORD, "--to", "fr", "--out", "fr.docx"]);
+    let source = p.0.join(WORD);
+    let original = fs::read(&source).expect("read");
+    fs::write(&source, b"edited").expect("edit");
+    assert!(
+        p.run(&["jobs", "resume", id, "--json"], 4)
+            .contains("SOURCE_CHANGED")
+    );
+    fs::write(&source, &original).expect("restore");
+    let receipt = p.json(&["jobs", "resume", id, "--backend", "fake"]);
+    assert_eq!(receipt["target_lang"], "de");
+    assert!(
+        p.jobs()
+            .as_array()
+            .expect("jobs")
+            .iter()
+            .any(|j| j["job_id"] == id && j["model_id"] == "fake")
+    );
+    assert!(p.0.join("de.docx.ut-receipt.json").is_file());
+    p.run(&["jobs", "resume", id], 2);
+    assert!(p.ok(&["review", "revisions"]).contains(&rev));
+    for (project, lang) in [("other", "de"), ("default", "fr")] {
+        let err = p.run(
+            &[
+                "translate",
+                WORD,
+                "--project",
+                project,
+                "--to",
+                lang,
+                "--revise-from",
+                &rev,
+                "--out",
+                "wrong.docx",
+                "--json",
+            ],
+            2,
+        );
+        assert!(err.contains("same project and language pair"));
+    }
+    assert!(!p.0.join("wrong.docx").exists());
+    let rows = p.json(&["review", "list", &rev]);
+    let row = rows
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|r| r["source_plain"] == r["source_wire"])
+        .expect("plain row");
+    let seg = row["seg_id"].as_str().expect("segment");
+    p.json(&[
+        "review",
+        "retry",
+        &rev,
+        seg,
+        "--feedback",
+        "Use the approved term",
+    ]);
+    p.json(&["review", "approve", &rev, seg, "--text", "Budgetprüfung"]);
+    p.ok(&["review", "list", &rev]);
+    p.ok(&["review", "export-xliff", &rev, "--out", "review.xlf"]);
+    let xml = fs::read_to_string(p.0.join("review.xlf")).expect("xliff");
+    assert!(xml.contains("Budgetprüfung") && xml.contains("trgLang=\"de\""));
+    p.json(&["review", "import-xliff", &rev, "review.xlf"]);
+    p.json(&["review", "align", WORD, WORD]);
+    p.json(&[
+        "review",
+        "impact",
+        &rev,
+        "--file",
+        WORD,
+        "--glossary",
+        "inputs/glossary.csv",
+        "--formality",
+        "informal",
+        "--mark-stale",
+    ]);
+    p.json(&["review", "export-doc", &rev, "--out", "edited.docx"]);
+    assert!(
+        p.json(&["inspect", "edited.docx"])["supported"]
+            .as_bool()
+            .expect("inspect")
+    );
+    p.run(
+        &[
+            "review",
+            "export-doc",
+            &rev,
+            "--out",
+            WORD,
+            "--collision",
+            "overwrite",
+        ],
+        2,
+    );
+    assert_eq!(fs::read(&source).expect("original"), original);
+    fs::write(&source, b"edit").expect("change");
+    p.run(&["review", "export-doc", &rev, "--out", "new.docx"], 4);
+    assert!(!p.0.join("new.docx").exists());
+    p.ok(&["tm", "export", "--out", "review.tmx"]);
+    p.json(&["tm", "import", "review.tmx", "--project", "second"]);
+    p.json(&["tm", "stats", "--project", "second"]);
+    p.json(&["jobs", "purge", "second"]);
+    assert_eq!(p.jobs().as_array().expect("jobs").len(), 2);
+}
+
+#[test]
+fn clean_profile_and_offline_controls() {
+    let p = Profile::new();
+    for command in ["inspect", "translate"] {
+        assert!(
+            p.ok(&[command, "--help"])
+                .contains(&format!("translator {command} <file>"))
+        );
+    }
+    let cases = p.json(&[
+        "eval",
+        "index-prompt",
+        "--file",
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/index-examples.json"
+        ),
+    ]);
+    assert_eq!(cases["cases"].as_array().expect("cases").len(), 7);
+    assert_eq!(cases["temperature"], 0);
+    assert_eq!(cases["cases"][0]["messages"][0]["role"], "user");
+    p.ok(&["--help"]);
+    p.json(&["--version"]);
+    p.ok(&["doctor", "--verify-models"]);
+    p.ok(&["inspect", WORD]);
+    p.ok(&["detect", DECK]);
+    p.ok(&["detect", "Review the files without uploading them."]);
+    p.ok(&["models", "list"]);
+    p.run(
+        &[
+            "text",
+            "Read the files",
+            "--to",
+            "de",
+            "--backend",
+            "pack:absent",
+        ],
+        3,
+    );
+    p.json(&[
+        "models",
+        "import",
+        "demo",
+        "inputs/glossary.csv",
+        "--pairs",
+        "en-de",
+        "--min-ram-gb",
+        "1",
+    ]);
+    assert_eq!(p.json(&["models", "verify"])[0]["verified"], true);
+    p.ok(&["models", "list"]);
+    p.json(&["models", "remove", "demo"]);
+    p.ok(&[
+        "glossary",
+        "convert",
+        "inputs/glossary.csv",
+        "--format",
+        "tbx",
+    ]);
+    p.json(&["glossary", "import", "inputs/glossary.csv"]);
+    p.ok(&[
+        "glossary",
+        "diff",
+        "inputs/glossary.csv",
+        "inputs/glossary.csv",
+    ]);
+    p.ok(&[
+        "preset",
+        "init",
+        "local.json",
+        "--glossary",
+        "inputs/glossary.csv",
+        "--to",
+        "de",
+    ]);
+    p.ok(&["preset", "show", "local.json"]);
+    p.ok(&["preset", "validate", "local.json"]);
+    let nested = p.json(&[
+        "preset",
+        "init",
+        "./inputs/example.json",
+        "--glossary",
+        "./inputs/glossary.csv",
+    ]);
+    assert_eq!(nested["glossary_path"], "glossary.csv");
+    assert_eq!(
+        p.json(&["preset", "validate", "inputs/example.json"])["glossary_concepts"],
+        2
+    );
+    p.run(
+        &["preset", "init", "absent.json", "--glossary", "missing.csv"],
+        2,
+    );
+    assert!(!p.0.join("absent.json").exists());
+    p.ok(&[
+        "text",
+        "Review the budget",
+        "--preset",
+        "local.json",
+        "--out",
+        "text.txt",
+    ]);
+    p.run(&["text", "Other", "--to", "de", "--out", "text.txt"], 5);
+    p.ok(&[
+        "transcribe",
+        "inputs/interview-sample.wav",
+        "--out",
+        "clip.ut-transcript.json",
+    ]);
+    p.json(&[
+        "transcribe",
+        "inputs/interview-sample.wav",
+        "--out",
+        "clip.srt",
+    ]);
+    p.ok(&[
+        "translate",
+        "clip.ut-transcript.json",
+        "--to",
+        "ja",
+        "--bilingual",
+        "--out",
+        "ja.vtt",
+    ]);
+    p.json(&[
+        "batch",
+        "inputs",
+        "--out-dir",
+        "translated",
+        "--to",
+        "de",
+        "--ext",
+        "pptx,docx,xlsx",
+        "--preset",
+        "local.json",
+    ]);
+    p.ok(&["jobs", "list"]);
+    p.ok(&["eval", "run", "--backend", "fake:glossary"]);
+    let cmp = p.json(&[
+        "eval",
+        "run",
+        "--backend",
+        "fake:glossary",
+        "--compare",
+        "fake",
+        "--cesa-out",
+        "blind.jsonl",
+    ]);
+    assert!(
+        cmp["scorecard_a"]["cases_evaluated"]
+            .as_u64()
+            .expect("case count")
+            >= 14
+    );
+    assert!(p.0.join("blind.jsonl.unblind-key.json").is_file());
+}
+
+#[test]
+fn identification_and_model_readiness_do_not_guess() {
+    let p = Profile::new();
+    assert_eq!(p.json(&["detect", "OK"])["lang"], "und");
+    assert_eq!(
+        p.json(&["detect", "SGVsbG8=", "--preview-base64"])["preview"],
+        "Hello"
+    );
+    fs::write(p.0.join("opaque.bin"), [0xff, 0, 1, 7]).expect("binary");
+    assert_eq!(p.json(&["detect", "opaque.bin"])["format"], "opaque_bytes");
+    assert_eq!(
+        p.json(&["detect", "Read the files. اقرأ الملفات"])["status"],
+        "mixed"
+    );
+    assert!(
+        p.run(
+            &[
+                "text",
+                "OK",
+                "--from",
+                "auto",
+                "--to",
+                "de",
+                "--out",
+                "ambiguous.txt",
+                "--json"
+            ],
+            4
+        )
+        .contains("SOURCE_UNCERTAIN")
+    );
+    assert!(!p.0.join("ambiguous.txt").exists());
+    let pack = p.json(&[
+        "models",
+        "import",
+        "one",
+        "inputs/glossary.csv",
+        "--pairs",
+        "en-de",
+    ]);
+    assert_eq!(pack["license_spdx"], "NOASSERTION");
+    for (to, expected) in [("de", "declared"), ("fr", "unsupported")] {
+        let r = p.json(&[
+            "detect",
+            "OK",
+            "--from",
+            "en",
+            "--to",
+            to,
+            "--backend",
+            "pack:one",
+        ]);
+        assert_eq!(r["pair_support"], expected);
+        assert_eq!(r["target"], to);
+        assert_eq!(r["lang"], "en");
+    }
+    assert!(
+        p.run(
+            &[
+                "text",
+                "OK",
+                "--from",
+                "en",
+                "--to",
+                "fr",
+                "--backend",
+                "pack:one",
+                "--json"
+            ],
+            4
+        )
+        .contains("UNSUPPORTED_MODEL_PAIR")
+    );
+    p.run(
+        &[
+            "models",
+            "import",
+            "other",
+            "inputs/glossary.csv",
+            "--pairs",
+            "not-a-language",
+        ],
+        2,
+    );
+    p.json(&[
+        "models",
+        "import",
+        "one",
+        "inputs/glossary.csv",
+        "--version",
+        "2.0.0",
+        "--pairs",
+        "en-US:fr-CA",
+    ]);
+    p.run(
+        &[
+            "detect",
+            "OK",
+            "--from",
+            "en",
+            "--to",
+            "de",
+            "--backend",
+            "pack:one",
+        ],
+        2,
+    );
+    let pinned = p.json(&[
+        "detect",
+        "OK",
+        "--from",
+        "en-US",
+        "--to",
+        "fr-CA",
+        "--backend",
+        "pack:one@2.0.0",
+    ]);
+    assert_eq!(pinned["pair_support"], "declared");
+    let result = p.json(&[
+        "eval",
+        "quick",
+        "--text",
+        "Review the budget",
+        "--to",
+        "de",
+        "--backend",
+        "fake:glossary",
+        "--glossary",
+        "inputs/glossary.csv",
+    ]);
+    let runs = &result["samples"];
+    assert_eq!(runs[0]["timing"]["reused"], false);
+    assert_eq!(runs[1]["timing"]["reused"], true);
+    assert_eq!(runs[2]["timing"]["reused"], false);
+    assert_eq!(runs[2]["matches_first"], true);
+    assert!(!result.to_string().contains("Review the budget"));
+}
+
+#[test]
+fn quick_worker_flushes_and_never_reuses_failed_or_canceled_streams() {
+    use ut_core::{CancelToken, StyleProfile, UtError};
+    use ut_engine::QuickSession;
+    let mut session = QuickSession::default();
+    let run =
+        |s: &mut QuickSession, project: &str, text: &str, backend: &str, token: &CancelToken| {
+            s.translate(
+                project,
+                text,
+                "en",
+                "de",
+                backend,
+                std::path::Path::new(env!("CARGO_BIN_EXE_translator")),
+                None,
+                &StyleProfile::default_for("de"),
+                token,
+            )
+        };
+    let token = CancelToken::new();
+    let backend = "fake:stateful-canary";
+    assert!(
+        !run(&mut session, "A", "CANARY_9F3A", backend, &token)
+            .expect("cold")
+            .timing
+            .reused
+    );
+    let b = run(&mut session, "A", "Review the files", backend, &token).expect("warm");
+    assert!(b.timing.reused && !b.translation.contains("CANARY_9F3A"));
+    assert!(
+        !run(&mut session, "B", "Second project", backend, &token)
+            .expect("isolated")
+            .timing
+            .reused
+    );
+    let crash = "fake:crash-after:1";
+    run(&mut session, "B", "before", crash, &token).expect("good");
+    assert!(run(&mut session, "B", "lost", crash, &token).is_err());
+    assert!(
+        !run(&mut session, "B", "after", crash, &token)
+            .expect("recovered")
+            .timing
+            .reused
+    );
+    let stop = CancelToken::new();
+    let other = stop.clone();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        other.cancel();
+    });
+    assert!(matches!(
+        run(&mut session, "B", "stale", "fake:slow:4000", &stop),
+        Err(UtError::Cancelled)
+    ));
+    t.join().expect("stop");
+    let fresh = run(&mut session, "B", "new", backend, &token).expect("post cancel");
+    assert!(!fresh.timing.reused && !fresh.translation.contains("stale"));
+}
+
+#[test]
+fn native_binding_and_cli_share_one_job() {
+    use std::ffi::{CStr, CString, c_char};
+    use std::ptr::null;
+    use ut_ffi::*;
+    let p = Profile::new();
+    let cpath = |name: &str| CString::new(p.0.join(name).to_str().expect("path")).expect("string");
+    let db = cpath("jobs.utdb");
+    let worker = CString::new(env!("CARGO_BIN_EXE_translator")).expect("worker path");
+    // SAFETY: all arguments live through the calls. Each library result is freed exactly once.
+    unsafe {
+        let read = |ptr: *mut c_char| {
+            assert!(!ptr.is_null());
+            let json: Value =
+                serde_json::from_slice(CStr::from_ptr(ptr).to_bytes()).expect("JSON result");
+            ut_free_string(ptr);
+            json
+        };
+        assert!(read(ut_configure_worker_exe(null()))["error"].is_object());
+        assert_eq!(read(ut_configure_worker_exe(worker.as_ptr()))["ok"], true);
+        assert_eq!(read(ut_configure_worker_exe(worker.as_ptr()))["ok"], true);
+        assert_eq!(
+            read(ut_configure_worker_exe(cpath(WORD).as_ptr()))["error"]["code"],
+            "ALREADY_CONFIGURED"
+        );
+        assert!(read(ut_doctor_json(0))["cpu_threads"].is_number());
+        assert_eq!(
+            read(ut_detect_language_json(c"OK".as_ptr()))["status"],
+            "insufficient"
+        );
+        assert!(read(ut_first_contact_benchmark_json(1, 2)).is_object());
+        assert_eq!(
+            read(ut_inspect_file_json(cpath(WORD).as_ptr()))["supported"],
+            true
+        );
+        assert!(read(ut_translate_text_json(null(), null(), null(), null()))["error"].is_object());
+        assert!(
+            read(ut_translate_text_json(
+                c"Hello".as_ptr(),
+                c"en".as_ptr(),
+                c"de".as_ptr(),
+                c"fake".as_ptr()
+            ))["translation"]
+                .is_string()
+        );
+        let base = serde_json::json!({"input_path":p.0.join(WORD),"output_path":p.0.join("native.docx"),
+            "target_lang":"de","formality":"formal","db_path":p.0.join("jobs.utdb"),
+            "glossary_path":p.0.join("inputs/glossary.csv")});
+        let submit = |req: &Value| {
+            let raw = CString::new(req.to_string()).expect("request");
+            read(ut_translate_file_json(raw.as_ptr(), null()))
+        };
+        for (key, value) in [
+            ("formality", "bad"),
+            ("collision", "bad"),
+            ("target_lang", "?"),
+            ("source_lang", "!"),
+            ("subtitle_mode", "bad"),
+        ] {
+            let mut bad = base.clone();
+            bad[key] = value.into();
+            assert_eq!(submit(&bad)["error"]["code"], "USAGE", "{key}");
+        }
+        let mut bad = base.clone();
+        bad["worker_exe"] = p.0.join(WORD).display().to_string().into();
+        assert_eq!(submit(&bad)["error"]["code"], "WORKER_OVERRIDE_DENIED");
+        let receipt = submit(&base);
+        let id = receipt["job_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{receipt}"));
+        assert_eq!(p.jobs()[0]["job_id"], id);
+        assert_eq!(read(ut_list_jobs_json(db.as_ptr(), 1))[0]["job_id"], id);
+        let rev = CString::new(format!("rev:{id}")).expect("rev");
+        let rows = read(ut_load_review_rows_json(db.as_ptr(), rev.as_ptr()));
+        let seg = CString::new(rows[0]["seg_id"].as_str().expect("id")).expect("seg");
+        assert_eq!(
+            read(ut_approve_segment_json(
+                db.as_ptr(),
+                rev.as_ptr(),
+                seg.as_ptr(),
+                null(),
+                1
+            ))["ok"],
+            true
+        );
+        assert_eq!(
+            read(ut_export_reviewed_doc_json(
+                db.as_ptr(),
+                rev.as_ptr(),
+                cpath("revised.docx").as_ptr()
+            ))["ok"],
+            true
+        );
+        assert_eq!(p.json(&["inspect", "revised.docx"])["supported"], true);
+    }
+}
+
+#[test]
+fn archival_evidence_is_source_bound_and_reversible() {
+    let p = Profile::new();
+    let source = "ŋa ku\r\nŋa ku □\r\n";
+    fs::write(p.0.join("a.txt"), source).expect("text");
+    fs::write(p.0.join("copy.txt"), source).expect("copy");
+    fs::write(p.0.join("b.txt"), "ma ku\n").expect("contrast");
+    let file = "findings.json";
+    let first = p.json(&["explore", "new", file, "--file", "a.txt"]);
+    assert_eq!(first["documents"][0]["text"], source);
+    assert_eq!(
+        first["repeated_sequences"][0]["tokens"],
+        serde_json::json!(["ŋa", "ku"])
+    );
+    assert_eq!(
+        p.json(&["explore", "add", file, "--file", "copy.txt"]),
+        first
+    );
+    p.json(&["explore", "add", file, "--file", "b.txt"]);
+    let anchor = |doc: &str, signal: &str, reading: &str, kind: &str| {
+        p.json(&[
+            "explore",
+            "anchor",
+            file,
+            "--document",
+            doc,
+            "--line",
+            "1",
+            "--signal",
+            signal,
+            "--meaning",
+            reading,
+            "--kind",
+            kind,
+        ])
+    };
+    let grammar = anchor("1", "ŋa", "possible prefix", "grammar");
+    assert_eq!(grammar["findings"][0]["status"], "unexamined");
+    let agreed = anchor("1", "ku", "cup", "parallel");
+    assert_eq!(agreed["findings"][0]["status"], "provisional");
+    let disputed = anchor("2", "ku", "tray", "name");
+    assert_eq!(disputed["findings"][0]["status"], "contradicted");
+    assert_eq!(disputed["findings"][1], agreed["findings"][1]);
+    let after = p.json(&["explore", "undo", file]);
+    assert_eq!(after["findings"], agreed["findings"]);
+    assert_eq!(after["history"][2]["active"], false);
+    fs::rename(p.0.join(file), p.0.join("moved.json")).expect("move packet");
+    assert_eq!(
+        p.json(&["explore", "report", "moved.json", "--out", "report.json"]),
+        after
+    );
+    fs::rename(p.0.join("report.json"), p.0.join("reopened.json")).expect("move report");
+    assert_eq!(p.json(&["explore", "report", "reopened.json"]), after);
+    let retracted = p.json(&["explore", "undo", "reopened.json"]);
+    assert_eq!(retracted["findings"][0]["status"], "unexamined");
+    assert_eq!(p.json(&["explore", "report", "moved.json"]), after);
+    p.ok(&["explore", "new", file, "--file", "a.txt", "--no-export"]);
+    p.run(&["explore", "report", file, "--out", "blocked.json"], 4);
+    assert!(!p.0.join("blocked.json").exists());
+}
+
+#[test]
+fn encounter_agreements_do_not_transfer_to_another_partner() {
+    let p = Profile::new();
+    for (name, object) in [("A", "cup"), ("B", "lamp")] {
+        p.json(&[
+            "first-contact",
+            "init",
+            name,
+            "--partner",
+            name,
+            "--objects",
+            "cup,lamp,tray",
+            "--no-export",
+        ]);
+        p.json(&[
+            "first-contact",
+            "observe",
+            name,
+            "--signal",
+            "ka lu",
+            "--action",
+            "give",
+            "--object",
+            object,
+        ]);
+        let result = p.json(&[
+            "first-contact",
+            "confirm",
+            name,
+            "--event",
+            "1",
+            "--signal",
+            "lu",
+            "--meaning",
+            object,
+        ]);
+        assert_eq!(result["agreements"][0]["meaning"], object);
+        p.run(
+            &[
+                "first-contact",
+                "export",
+                name,
+                "--format",
+                "elan",
+                "--out",
+                "not-allowed.eaf",
+            ],
+            4,
+        );
+    }
+    p.json(&[
+        "first-contact",
+        "observe",
+        "A",
+        "--signal",
+        "ka lu",
+        "--action",
+        "give",
+        "--object",
+        "tray",
+        "--correct-event",
+        "1",
+    ]);
+    let corrected = p.json(&["first-contact", "summary", "A"]);
+    assert_eq!(corrected["agreements"], serde_json::json!([]));
+    assert_eq!(corrected["observations"][0]["superseded_by"], 2);
+    assert_eq!(
+        p.json(&[
+            "first-contact",
+            "confirm",
+            "A",
+            "--event",
+            "2",
+            "--signal",
+            "lu",
+            "--meaning",
+            "tray"
+        ])["agreements"][0]["meaning"],
+        "tray"
+    );
+    assert_eq!(
+        p.json(&["first-contact", "summary", "B"])["agreements"][0]["meaning"],
+        "lamp"
+    );
+    p.run(
+        &[
+            "first-contact",
+            "confirm",
+            "A",
+            "--event",
+            "1",
+            "--signal",
+            "lu",
+            "--meaning",
+            "cup",
+        ],
+        2,
+    );
+    p.run(&["first-contact", "init", "A"], 5);
+}
+
+#[test]
+fn no_capture_replay_keeps_visual_and_speech_separate() {
+    let p = Profile::new();
+    let wav = "inputs/interview-sample.wav";
+    let calls = [
+        "replay",
+        "inputs/turns.json",
+        "--file",
+        wav,
+        "--from",
+        "en",
+        "--to",
+        "de",
+        "--backend",
+        "fake",
+    ];
+    let turns = p.json(&calls);
+    assert_eq!(turns["blocks"][0]["to"], "de");
+    assert_eq!(turns["blocks"][1]["to"], "en");
+    assert_eq!(turns["blocks"][2]["status"], "inaudible");
+    assert!(turns["blocks"][2]["translation"].is_null());
+    assert!(!p.0.join("jobs.utdb").exists());
+    let mut edit = calls.to_vec();
+    edit.extend(["--block", "one", "--text", "Maria pays 12 euros."]);
+    let edited = p.json(&edit);
+    assert_eq!(edited["blocks"].as_array().expect("blocks").len(), 1);
+    assert_eq!(
+        edited["blocks"][0]["original"]["text"],
+        "Mara pays 12 euros."
+    );
+    assert_eq!(
+        edited["blocks"][0]["translation"],
+        "[de] Maria pays 12 euros."
+    );
+    assert_eq!(
+        p.json(&calls)["blocks"][0]["original"]["text"],
+        "Mara pays 12 euros."
+    );
+
+    // A synthetic annotation source. Repeated words survive separate panels and a cut.
+    let bytes = b"manual annotation fixture 01";
+    fs::write(p.0.join("frames"), bytes).expect("source");
+    let mut packet = serde_json::json!({"schema_version":1,"recognizer":"manual","mode":"clip",
+    "width":800,"height":600,"source_sha256":ut_core::sha256_bytes(bytes),
+    "blocks":[
+        {"id":"left","rect":[0,0,120,40],"text":"Gate 7","start_ms":0,"end_ms":500},
+        {"id":"right","rect":[600,0,120,40],"text":"Gate 7","start_ms":0,"end_ms":500},
+        {"id":"moved","rect":[100,0,120,40],"text":"Gate 7","start_ms":800,"end_ms":1200},
+        {"id":"after-cut","rect":[100,0,120,40],"text":"Gate 8","start_ms":1200,"end_ms":2000}
+    ]});
+    let save = |v: &Value| fs::write(p.0.join("track.json"), v.to_string()).expect("track");
+    save(&packet);
+    let base = [
+        "replay",
+        "track.json",
+        "--file",
+        "frames",
+        "--from",
+        "en",
+        "--to",
+        "de",
+        "--backend",
+        "fake",
+    ];
+    let seek = |t: &str| p.json(&[base.as_slice(), &["--at-ms", t]].concat());
+    assert_eq!(seek("500")["blocks"], serde_json::json!([]));
+    assert_eq!(seek("1200")["blocks"][0]["original"]["id"], "after-cut");
+    let export = [base.as_slice(), &["--out", "visual.vtt"]].concat();
+    p.ok(&export);
+    let text = fs::read_to_string(p.0.join("visual.vtt")).expect("vtt");
+    assert!(text.contains("after-cut\n00:00:01.200") && !text.contains("12 euros"));
+    assert_eq!(ut_audio::parse_webvtt(&text).len(), 4);
+    p.run(&export, 5);
+    packet["mode"] = "still".into();
+    for b in packet["blocks"].as_array_mut().expect("array") {
+        b["start_ms"] = Value::Null;
+        b["end_ms"] = Value::Null;
+    }
+    packet["blocks"][2]["text"] = Value::Null;
+    save(&packet);
+    let still = p.json(&base);
+    assert_eq!(still["blocks"][2]["status"], "unreadable");
+    let change = [base.as_slice(), &["--block", "right", "--text", "Gate 9"]].concat();
+    let right = p.json(&change);
+    assert_eq!(
+        right["blocks"][0]["original"]["rect"],
+        serde_json::json!([600, 0, 120, 40])
+    );
+    assert_eq!(right["blocks"][0]["translation"], "[de] Gate 9");
+    packet["blocks"][0]["rect"][0] = u32::MAX.into();
+    save(&packet);
+    p.run(&base, 2);
+    packet["blocks"][0]["rect"][0] = 0.into();
+    save(&packet);
+    fs::write(p.0.join("frames"), b"unrelated").expect("different file");
+    p.run(&base, 4);
+}
+
+#[test]
+fn cancelling_quick_does_not_disturb_a_batch() {
+    use std::time::{Duration, Instant};
+    use ut_core::{CancelToken, StyleProfile, UtError};
+    let p = Profile::new();
+    let executable = std::path::Path::new(env!("CARGO_BIN_EXE_translator"));
+    fs::create_dir(p.0.join("batch")).expect("directory");
+    for name in ["one", "two", "three"] {
+        fs::write(
+            p.0.join(format!("batch/{name}.txt")),
+            format!("Review the files in group {name}."),
+        )
+        .expect("source");
+    }
+    let mut child = Command::new(executable)
+        .current_dir(&p.0)
+        .env("UT_DB_PATH", p.0.join("jobs.utdb"))
+        .env("UT_MODEL_DIR", p.0.join("packs"))
+        .args([
+            "batch",
+            "batch",
+            "--ext",
+            "txt",
+            "--out-dir",
+            "outputs",
+            "--from",
+            "en",
+            "--to",
+            "de",
+            "--backend",
+            "fake:slow:450",
+            "--json",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("batch");
+    let begin = Instant::now();
+    while !p.0.join("outputs/one.de.txt").is_file() && begin.elapsed() < Duration::from_secs(20) {
+        if child.try_wait().expect("poll").is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(p.0.join("outputs/one.de.txt").is_file());
+    assert!(child.try_wait().expect("in flight").is_none());
+    let stop = CancelToken::new();
+    let token = stop.clone();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(75));
+        token.cancel();
+    });
+    let start = Instant::now();
+    let mut session = ut_engine::QuickSession::default();
+    let run = session.translate(
+        "separate",
+        "Review the list.",
+        "en",
+        "de",
+        "fake:slow:4000",
+        executable,
+        None,
+        &StyleProfile::default_for("de"),
+        &stop,
+    );
+    let elapsed = start.elapsed();
+    canceller.join().expect("cancel");
+    let output = child.wait_with_output().expect("batch complete");
+    assert!(matches!(run, Err(UtError::Cancelled)));
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "cancellation took {elapsed:?}"
+    );
+    assert!(output.status.success());
+    let report: Value = serde_json::from_slice(&output.stdout).expect("report");
+    assert_eq!(report["succeeded"], 3);
+    assert_eq!(report["failed"], 0);
+    assert_eq!(p.jobs().as_array().expect("jobs").len(), 3);
+    eprintln!(
+        "Independent Quick Text cancelled after {elapsed:?}, batch completed in {} ms",
+        report["elapsed_ms"]
+    );
+}
+
+#[test]
+fn localized_copies_preserve_structure_and_non_translatable_content() {
+    let p = Profile::new();
+    let sources = [
+        (
+            "README.md",
+            "# Review the files\n\n[Open the report](https://example.org/guide)",
+            "https://example.org/guide",
+        ),
+        (
+            "home.html",
+            "<html><body><p>Check the files</p><script>let x = 10;</script></body></html>",
+            "<script>let x = 10;</script>",
+        ),
+        (
+            "app.po",
+            "msgid \"Open the files\"\nmsgstr \"\"\n",
+            "msgid \"Open the files\"",
+        ),
+        (
+            "Local.xcstrings",
+            r#"{"sourceLanguage":"en","version":"1.0","strings":{"Read the report":{},"Acme":{"shouldTranslate":false}}}"#,
+            "Acme",
+        ),
+        (
+            "strings.xml",
+            r#"<resources><string name="title">Check the files</string><string name="brand" translatable="false">Acme</string></resources>"#,
+            "Acme",
+        ),
+        (
+            "clip.srt",
+            "1\n00:00:00,000 --> 00:00:04,000\nOpen the files\n\n",
+            "00:00:04,000",
+        ),
+    ];
+    for (name, source, protected) in sources {
+        fs::write(p.0.join(name), source).expect("create sample");
+        let copy = format!("copy-{name}");
+        assert_eq!(p.json(&["inspect", name])["supported"], true);
+        let receipt = p.json(&[
+            "translate",
+            name,
+            "--from",
+            "en",
+            "--to",
+            "de",
+            "--backend",
+            "fake",
+            "--out",
+            &copy,
+        ]);
+        let result = fs::read_to_string(p.0.join(&copy)).expect("read copy");
+        assert!(
+            result.contains(protected) && result.contains("[de]"),
+            "{name} {result}"
+        );
+        assert_eq!(
+            fs::read_to_string(p.0.join(name)).expect("original"),
+            source
+        );
+        assert!(
+            receipt["coverage"]["translated"].as_u64().unwrap_or(0) > 0,
+            "{name}: {receipt}"
+        );
+        if name.ends_with("xcstrings") {
+            let doc: Value = serde_json::from_str(&result).expect("apple catalog");
+            assert_eq!(
+                doc["strings"]["Acme"],
+                serde_json::json!({"shouldTranslate":false})
+            );
+        }
+    }
+    let audio = "inputs/interview-sample.wav";
+    let receipt = p.json(&[
+        "translate",
+        audio,
+        "--from",
+        "en",
+        "--to",
+        "de",
+        "--backend",
+        "fake",
+        "--asr",
+        "fake",
+        "--out",
+        "clip.vtt",
+        "--bilingual",
+    ]);
+    assert!(
+        receipt["output_path"]
+            .as_str()
+            .expect("out")
+            .ends_with("clip.vtt")
+    );
+    assert!(
+        !ut_audio::parse_webvtt(&fs::read_to_string(p.0.join("clip.vtt")).expect("vtt")).is_empty()
+    );
+}

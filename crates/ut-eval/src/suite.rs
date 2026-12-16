@@ -97,14 +97,8 @@ pub fn default_stress_suite() -> (Vec<EvalCase>, Glossary) {
         "de",
     );
 
-    let c_workspace = glossary
-        .concepts
-        .first()
-        .map(|c| c.concept_id.clone());
-    let c_account = glossary
-        .concepts
-        .get(1)
-        .map(|c| c.concept_id.clone());
+    let c_workspace = glossary.concepts.first().map(|c| c.concept_id.clone());
+    let c_account = glossary.concepts.get(1).map(|c| c.concept_id.clone());
 
     let cases = vec![
         // 1. Numeric, currency, and percentage fidelity
@@ -351,7 +345,9 @@ impl SegmentTranslator for EvalPptxBridge<'_> {
             fuzzy_examples: vec![],
             retry_feedback: retry_feedback.map(ToString::to_string),
         };
-        let (out, _, _) = self.sup.translate(req, PromptConfig::default(), &self.cancel)?;
+        let (out, _, _) = self
+            .sup
+            .translate(req, PromptConfig::default(), &self.cancel)?;
         Ok(out)
     }
 }
@@ -388,7 +384,8 @@ pub fn run_eval_suite(
     for (idx, case) in cases.iter().enumerate() {
         let seg_start = Instant::now();
         let src_ir = build_source_ir(case);
-        let matched = glossary.match_source(&src_ir.plain_text(), &case.source_lang, &case.target_lang);
+        let matched =
+            glossary.match_source(&src_ir.plain_text(), &case.source_lang, &case.target_lang);
         // Production-parity 1-retry deterministic QA guardrail (matches `ut-ooxml::translate_with_validation`)
         let mut retry_feedback: Option<String> = None;
         let mut final_out_wire = String::new();
@@ -575,7 +572,12 @@ pub fn run_eval_suite(
     ];
     let sub_sources = [
         ("sub:1", 0u64, 2500u64, "Welcome to Universal Translator."),
-        ("sub:2", 2600u64, 5200u64, "All files stay completely local."),
+        (
+            "sub:2",
+            2600u64,
+            5200u64,
+            "All files stay completely local.",
+        ),
     ];
     let mut hyp_cues = Vec::with_capacity(sub_sources.len());
     for (idx, (sid, st, en, text)) in sub_sources.iter().enumerate() {
@@ -715,7 +717,8 @@ mod tests {
                 glossary.concepts.iter().any(|c| &c.concept_id == cid),
                 "expected concept '{cid}' not found in glossary"
             );
-            let outcome = glossary.verify_target_concept(cid, &case.reference_target, &case.target_lang);
+            let outcome =
+                glossary.verify_target_concept(cid, &case.reference_target, &case.target_lang);
             assert!(
                 matches!(
                     outcome,

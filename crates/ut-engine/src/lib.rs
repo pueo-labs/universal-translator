@@ -1,4 +1,8 @@
 pub mod doctor;
+mod quick;
+pub use quick::{QuickResult, QuickSession, QuickTiming};
+mod recovery;
+use recovery::*;
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -8,12 +12,12 @@ use std::time::Instant;
 
 pub use doctor::{DeviceDoctorReport, InstalledPackStatus, RuntimeProbe, run_doctor};
 use serde::{Deserialize, Serialize};
+pub use ut_audio::SubtitleMode;
 use ut_audio::{
     AsrBackend, EnergySpectralVad, FakeAsrBackend, SubtitleFormat, WhisperCppCliBackend,
     decode_audio_file, emit_bilingual_subtitles, emit_srt, emit_webvtt, merge_cues_to_turns,
     parse_srt, parse_webvtt, resegment_utterances_to_cues, transcribe_pcm_with_guardrails,
 };
-pub use ut_audio::SubtitleMode;
 use ut_core::prompt::ContextPair;
 use ut_core::{
     CancelToken, CollisionPolicy, Coverage, DetectedLanguage, Glossary, InspectReport, JobId,
@@ -28,7 +32,9 @@ use ut_formats::{
     translate_xcstrings,
 };
 use ut_model_ipc::{WorkerConfig, WorkerSupervisor};
-use ut_ooxml::{OoxmlPolicy, SegmentTranslator, extract_segments_stream, inspect_stream, translate_stream};
+use ut_ooxml::{
+    OoxmlPolicy, SegmentTranslator, extract_segments_stream, inspect_stream, translate_stream,
+};
 use ut_registry::ModelRegistry;
 use ut_store::{
     SegmentProvenance, StagedOutput, StoredSegment, StoredSegmentRevision, TmEntry, UtStore,
@@ -126,6 +132,10 @@ pub struct ReviewRow {
 
 /// Detect dominant source language of a file locally with zero network or model calls.
 pub fn detect_file_language(path: &Path) -> UtResult<DetectedLanguage> {
+    Ok(identify_file(path)?.detection)
+}
+
+pub fn identify_file(path: &Path) -> UtResult<ut_core::Identification> {
     if !path.exists() {
         return Err(UtError::UnsupportedInput {
             code: "FILE_NOT_FOUND".into(),
@@ -133,6 +143,7 @@ pub fn detect_file_language(path: &Path) -> UtResult<DetectedLanguage> {
         });
     }
     let ext = ext_lower(path);
+    let mut truncated = false;
     let sample = match ext.as_str() {
         "docx" | "pptx" | "xlsx" => {
             let (_, segs, _) = extract_segments_stream(File::open(path)?, &OoxmlPolicy::default())?;
@@ -147,7 +158,16 @@ pub fn detect_file_language(path: &Path) -> UtResult<DetectedLanguage> {
             s
         }
         "json" if path.to_string_lossy().ends_with(".ut-transcript.json") => {
-            let raw = fs::read_to_string(path)?;
+            let mut raw = String::new();
+            File::open(path)?
+                .take(16 * 1024 * 1024 + 1)
+                .read_to_string(&mut raw)?;
+            if raw.len() > 16 * 1024 * 1024 {
+                return Err(UtError::UnsupportedInput {
+                    code: "TRANSCRIPT_TOO_LARGE".into(),
+                    message: "Transcript exceeds 16 MiB.".into(),
+                });
+            }
             let tr: ut_audio::Transcript = serde_json::from_str(&raw)?;
             tr.units
                 .into_iter()
@@ -155,16 +175,68 @@ pub fn detect_file_language(path: &Path) -> UtResult<DetectedLanguage> {
                 .collect::<Vec<_>>()
                 .join("\n")
         }
-        "html" | "htm" | "xml" | "srt" | "vtt" => {
-            let raw = fs::read_to_string(path).unwrap_or_default();
-            strip_markup_for_lang_detect(&raw, 4096)
-        }
         _ => {
-            let raw = fs::read_to_string(path).unwrap_or_default();
-            raw.chars().take(4096).collect()
+            let mut bytes = Vec::new();
+            File::open(path)?.take(65537).read_to_end(&mut bytes)?;
+            truncated = bytes.len() > 65536;
+            bytes.truncate(65536);
+            let text = match std::str::from_utf8(&bytes) {
+                Ok(text) if !text.contains('\0') => text,
+                Err(err) if truncated && err.error_len().is_none() && !bytes.contains(&0) => {
+                    std::str::from_utf8(&bytes[..err.valid_up_to()]).unwrap_or_default()
+                }
+                _ => {
+                    let mut report = ut_core::identify_text("");
+                    report.format = "opaque_bytes".into();
+                    report.status = ut_core::IdentificationStatus::Unknown;
+                    report.evidence = "No readable UTF-8 sample.".into();
+                    report.action =
+                        "Inspect the file format before choosing a local reader.".into();
+                    report.truncated = truncated;
+                    return Ok(report);
+                }
+            };
+            if matches!(ext.as_str(), "html" | "htm" | "xml" | "srt" | "vtt") {
+                strip_markup_for_lang_detect(text, 4096)
+            } else {
+                text.to_owned()
+            }
         }
     };
-    Ok(detect_language(&sample))
+    let mut report = ut_core::identify_text(&sample);
+    report.format = ext;
+    report.truncated |= truncated;
+    Ok(report)
+}
+
+/// Report only support declared in a selected pack. Other backends have no local pair inventory.
+pub fn identify_route(
+    mut report: ut_core::Identification,
+    source: &str,
+    target: Option<&str>,
+    backend: &str,
+) -> UtResult<ut_core::Identification> {
+    report = report.with_source(source)?;
+    if let Some(target) = target {
+        ut_core::validate_lang_code(target, false)?;
+        report.target = Some(target.into());
+        if let Some(pack) = backend.strip_prefix("pack:")
+            && let Ok(from) = report.source()
+        {
+            let manifest = ModelRegistry::open(ModelRegistry::default_root())?.manifest(pack)?;
+            if manifest.supports_translation(from, target) {
+                report.pair_support = "declared";
+            } else {
+                report.action = format!(
+                    "Pack {pack} does not declare text translation for {from} to {target}. Select another installed pack."
+                );
+                report.pair_support = "unsupported";
+            }
+        } else if backend == "fake" || backend.starts_with("fake:") {
+            report.pair_support = "demo_only";
+        }
+    }
+    Ok(report)
 }
 
 fn strip_markup_for_lang_detect(raw: &str, max_chars: usize) -> String {
@@ -310,7 +382,9 @@ pub fn inspect_file(path: &Path, policy: &OoxmlPolicy) -> UtResult<InspectReport
                     code: WarningCode::WriteProtected,
                     severity: Severity::Blocking,
                     locator: None,
-                    message: "PDF contains an /Encrypt dictionary (password-protected/encrypted PDF)".into(),
+                    message:
+                        "PDF contains an /Encrypt dictionary (password-protected/encrypted PDF)"
+                            .into(),
                     detail: None,
                 });
             }
@@ -434,10 +508,10 @@ impl<'a> WorkerSegmentBridge<'a> {
             {
                 continue;
             }
-            let prev_match = entry.prev_seg_hash.as_deref()
-                == canon.prev_seg_hash.as_ref().map(|h| h.as_str());
-            let next_match = entry.next_seg_hash.as_deref()
-                == canon.next_seg_hash.as_ref().map(|h| h.as_str());
+            let prev_match =
+                entry.prev_seg_hash.as_deref() == canon.prev_seg_hash.as_ref().map(|h| h.as_str());
+            let next_match =
+                entry.next_seg_hash.as_deref() == canon.next_seg_hash.as_ref().map(|h| h.as_str());
             if prev_match && next_match {
                 let wire = entry.target_ir.to_wire_string();
                 if canon.ir.parse_wire_output(&wire).is_ok()
@@ -489,11 +563,7 @@ impl<'a> WorkerSegmentBridge<'a> {
             .filter(|e| e.style_profile_hash == self.style_hash)
             .filter_map(|e| {
                 let s = ut_review::fuzzy_score_with_penalties(&e.source_plain, source_plain);
-                if s >= 4500 {
-                    Some((s, e))
-                } else {
-                    None
-                }
+                if s >= 4500 { Some((s, e)) } else { None }
             })
             .collect();
         scored.sort_by_key(|a| std::cmp::Reverse(a.0));
@@ -585,8 +655,7 @@ impl SegmentTranslator for WorkerSegmentBridge<'_> {
 
         // 1. SQLite segment-level checkpoint recovery (on resumed jobs)
         if retry_feedback.is_none() {
-            if let (Some(store), Some(rev_id)) =
-                (self.store.as_deref(), self.doc_rev_id.as_deref())
+            if let (Some(store), Some(rev_id)) = (self.store.as_deref(), self.doc_rev_id.as_deref())
             {
                 let db_seg_id = format!("{rev_id}::{}", segment.id);
                 if let Ok(Some(existing)) = store.load_active_revision(&db_seg_id) {
@@ -730,10 +799,24 @@ impl SegmentTranslator for StoredRevisionTranslator {
 }
 
 /// Resolve pack:<id> via SHA-256 verified CAS registry or pass explicit backend spec directly.
-fn resolve_worker_config(worker_exe: &Path, backend_spec: &str) -> UtResult<WorkerConfig> {
+fn resolve_worker_config(
+    worker_exe: &Path,
+    backend_spec: &str,
+    from: &str,
+    to: &str,
+) -> UtResult<WorkerConfig> {
     if let Some(pack_id) = backend_spec.strip_prefix("pack:") {
         let reg = ModelRegistry::open(ModelRegistry::default_root())?;
-        let (weights_path, sha) = reg.resolve_verified_weights(pack_id)?;
+        let manifest = reg.manifest(pack_id)?;
+        if !manifest.supports_translation(from, to) {
+            return Err(UtError::UnsupportedInput {
+                code: "UNSUPPORTED_MODEL_PAIR".into(),
+                message: format!(
+                    "Pack {pack_id} does not declare text translation for {from} to {to}. Select another installed pack."
+                ),
+            });
+        }
+        let (weights_path, sha) = reg.verified_weights(&manifest)?;
         return Ok(WorkerConfig {
             worker_exe: worker_exe.to_path_buf(),
             backend_spec: format!("llama-cli:{}", weights_path.display()),
@@ -761,84 +844,18 @@ pub fn translate_text(
     style: &StyleProfile,
     cancel: &CancelToken,
 ) -> UtResult<(String, Vec<Warning>, ModelExecutionInfo)> {
-    ut_core::validate_lang_code(source_lang, true)?;
-    ut_core::validate_lang_code(target_lang, false)?;
-    let job_id = JobId::new();
-    let cfg = resolve_worker_config(worker_exe, backend_spec)?;
-    let mut sup = WorkerSupervisor::spawn(&cfg)?;
-    let model_info = sup.model_info.clone();
-
-    let mut extra_warnings = Vec::new();
-    let effective_src_owned;
-    let effective_src = if source_lang.eq_ignore_ascii_case("auto") {
-        let det = detect_language(text);
-        if det.low_confidence {
-            extra_warnings.push(Warning {
-                code: WarningCode::LowConfidenceLanguageDetection,
-                severity: Severity::Warning,
-                locator: None,
-                message: format!(
-                    "Auto-detected source language '{}' ({}, confidence {:.0}%) with low confidence; pass --from explicitly if incorrect",
-                    det.lang,
-                    det.script,
-                    det.confidence * 100.0
-                ),
-                detail: None,
-            });
-        }
-        effective_src_owned = det.lang;
-        effective_src_owned.as_str()
-    } else {
-        source_lang
-    };
-
-    let bound_glossary = if source_lang.eq_ignore_ascii_case("auto") {
-        glossary.map(|g| {
-            let mut cloned = g.clone();
-            cloned.bind_auto_source_locale(effective_src);
-            cloned
-        })
-    } else {
-        None
-    };
-    let effective_glossary = bound_glossary.as_ref().or(glossary);
-
-    let matched = effective_glossary
-        .map(|g| g.match_source(text, effective_src, target_lang))
-        .unwrap_or_default();
-    let req = TranslationRequest {
-        job_id,
-        segment_id: "text:0".into(),
-        source_lang: effective_src.to_string(),
-        target_lang: target_lang.to_string(),
-        source_wire: text.to_string(),
-        matched_terms: matched,
-        style: style.clone(),
-        past_context: vec![],
-        fuzzy_examples: vec![],
-        retry_feedback: None,
-    };
-    let (out, _, _) = match sup.translate(req, PromptConfig::default(), cancel) {
-        Ok(v) => v,
-        Err(e) => {
-            sup.shutdown();
-            return Err(e);
-        }
-    };
-    let _ = sup.flush_state();
-    sup.shutdown();
-
-    let src_ir = SegmentIr::plain(text);
-    let tgt_ir = SegmentIr::plain(out.clone());
-    let mut qa = ut_core::check_segment_qa(
-        &src_ir,
-        &tgt_ir,
-        effective_glossary,
-        None,
-        &QaConfig::new(effective_src, target_lang),
-    );
-    extra_warnings.append(&mut qa.warnings);
-    Ok((out, extra_warnings, model_info))
+    let result = QuickSession::default().translate(
+        "",
+        text,
+        source_lang,
+        target_lang,
+        backend_spec,
+        worker_exe,
+        glossary,
+        style,
+        cancel,
+    )?;
+    Ok((result.translation, result.warnings, result.model))
 }
 
 /// Unified end-to-end file translation engine shared by CLI, Desktop, and FFI.
@@ -863,12 +880,21 @@ pub fn resume_job(
     let job = store
         .get_job(job_id_str)?
         .ok_or_else(|| UtError::Usage(format!("Job '{job_id_str}' not found")))?;
-    let project = store.get_project(&job.project_id)?;
-    let style = project
-        .map(|p| p.style_profile)
-        .unwrap_or_else(|| StyleProfile::default_for(&job.target_lang));
-    let effective_glossary = glossary.or_else(|| store.load_project_glossary(&job.project_id).ok().flatten());
-
+    if job.staged_path.is_some() {
+        return Err(UtError::Usage(
+            "Validated output is ready. Use jobs retry-save instead.".into(),
+        ));
+    }
+    if matches!(
+        job.state.as_str(),
+        "completed" | "completed_with_warnings" | "partial"
+    ) {
+        return Err(UtError::Usage(
+            "This job already produced an output. Open review or start a new job.".into(),
+        ));
+    }
+    check_source(Path::new(&job.source_path), &job.source_sha256)?;
+    let settings = saved_settings(&store, &job)?;
     let opts = TranslateJobOptions {
         input_path: PathBuf::from(&job.source_path),
         output_path: job.output_path.map(PathBuf::from),
@@ -877,19 +903,19 @@ pub fn resume_job(
         backend_spec: backend_override
             .map(ToString::to_string)
             .unwrap_or(job.model_id),
-        asr_spec: "fake".into(),
+        asr_spec: settings.asr_spec,
         worker_exe: worker_exe.to_path_buf(),
         project_id: job.project_id,
         db_path: Some(db_path.to_path_buf()),
-        glossary: effective_glossary,
-        style,
+        glossary: glossary.or(settings.glossary),
+        style: settings.style,
         collision,
-        allow_ffmpeg: false,
-        bilingual_subtitles: false,
-        subtitle_mode: SubtitleMode::PreserveCues,
-        write_receipt_file: false,
-        ooxml_policy: OoxmlPolicy::default(),
-        revise_from_doc_rev_id: None,
+        allow_ffmpeg: settings.allow_ffmpeg,
+        bilingual_subtitles: settings.bilingual_subtitles,
+        subtitle_mode: settings.subtitle_mode,
+        write_receipt_file: settings.write_receipt_file,
+        ooxml_policy: settings.ooxml_policy,
+        revise_from_doc_rev_id: settings.revise_from_doc_rev_id,
     };
     drop(store);
     translate_file_internal(&opts, Some(job.job_id), cancel)
@@ -907,7 +933,10 @@ pub fn translate_batch_directory(
     if !opts.input_dir.is_dir() {
         return Err(UtError::UnsupportedInput {
             code: "NOT_A_DIRECTORY".into(),
-            message: format!("Batch input is not a directory: {}", opts.input_dir.display()),
+            message: format!(
+                "Batch input is not a directory: {}",
+                opts.input_dir.display()
+            ),
         });
     }
     fs::create_dir_all(&opts.output_dir)?;
@@ -915,8 +944,26 @@ pub fn translate_batch_directory(
 
     let allowed_exts: HashSet<String> = if opts.extensions.is_empty() {
         [
-            "docx", "pptx", "xlsx", "md", "markdown", "html", "htm", "txt", "ftl", "mf2", "arb",
-            "srt", "vtt", "po", "xcstrings", "xml", "wav", "flac", "mp3", "m4a",
+            "docx",
+            "pptx",
+            "xlsx",
+            "md",
+            "markdown",
+            "html",
+            "htm",
+            "txt",
+            "ftl",
+            "mf2",
+            "arb",
+            "srt",
+            "vtt",
+            "po",
+            "xcstrings",
+            "xml",
+            "wav",
+            "flac",
+            "mp3",
+            "m4a",
         ]
         .into_iter()
         .map(ToString::to_string)
@@ -1011,7 +1058,16 @@ pub fn translate_batch_directory(
         files,
     };
     let manifest_path = opts.output_dir.join("batch-summary.json");
-    fs::write(&manifest_path, serde_json::to_string_pretty(&report)?)?;
+    let summary = StagedOutput::write_bytes(
+        &manifest_path,
+        &JobId::new(),
+        &serde_json::to_vec_pretty(&report)?,
+    )?;
+    commit_staged_file(
+        &summary.staged_path,
+        &manifest_path,
+        CollisionPolicy::NextAvailable,
+    )?;
     Ok(report)
 }
 
@@ -1067,25 +1123,16 @@ fn translate_file_internal(
     }
 
     // Resolve `--from auto` locally via Unicode script + Latin trigram detection before starting worker
-    let mut pre_warnings: Vec<Warning> = Vec::new();
     let mut effective_opts = opts.clone();
+    effective_opts.input_path = std::path::absolute(&opts.input_path)?;
+    effective_opts.output_path = opts
+        .output_path
+        .as_ref()
+        .map(std::path::absolute)
+        .transpose()?;
     if effective_opts.source_lang.eq_ignore_ascii_case("auto") {
-        let det = detect_file_language(&effective_opts.input_path)?;
-        if det.low_confidence {
-            pre_warnings.push(Warning {
-                code: WarningCode::LowConfidenceLanguageDetection,
-                severity: Severity::Warning,
-                locator: None,
-                message: format!(
-                    "Auto-detected source language '{}' ({}, confidence {:.0}%) with low confidence; pass --from explicitly if incorrect",
-                    det.lang,
-                    det.script,
-                    det.confidence * 100.0
-                ),
-                detail: None,
-            });
-        }
-        effective_opts.source_lang = det.lang;
+        let report = identify_file(&effective_opts.input_path)?;
+        effective_opts.source_lang = report.source()?.to_owned();
         if let Some(g) = effective_opts.glossary.as_mut() {
             g.bind_auto_source_locale(&effective_opts.source_lang);
         }
@@ -1102,24 +1149,41 @@ fn translate_file_internal(
         .clone()
         .unwrap_or_else(|| derive_output_path(&opts.input_path, &opts.target_lang));
 
+    protect_original(&opts.input_path, &target_output)?;
     let db_path = opts.db_path.clone().unwrap_or_else(default_db_path);
     let mut store = UtStore::open(&db_path)?;
     // Capture prior glossary BEFORE saving new glossary so `--revise-from` can diff glossary deltas!
-    let previous_project_glossary = store.load_project_glossary(&opts.project_id)?;
-    store.ensure_project(
-        &opts.project_id,
-        &opts.project_id,
-        &opts.source_lang,
-        &opts.target_lang,
-        &opts.style,
-    )?;
-    if let Some(g) = &opts.glossary {
-        store.save_glossary(&opts.project_id, g)?;
-    }
-
-    if is_resume {
-        store.update_job_state(&job_id, "running", None, None, None)?;
+    let previous_project_glossary = if let Some(id) = &opts.revise_from_doc_rev_id {
+        let rev = store
+            .get_doc_revision(id)?
+            .ok_or_else(|| UtError::Usage(format!("Revision '{id}' not found")))?;
+        let context = revision_project(&store, &rev)?;
+        if rev.project_id != opts.project_id
+            || context.source_locale != opts.source_lang
+            || context.target_locale != opts.target_lang
+        {
+            return Err(UtError::Usage(
+                "Choose a previous revision in the same project and language pair.".into(),
+            ));
+        }
+        revision_glossary(&store, &rev)?
     } else {
+        None
+    };
+    if is_resume {
+        store.mark_resumed(&job_id, &opts.backend_spec)?;
+    } else {
+        store.ensure_project(
+            &opts.project_id,
+            &opts.project_id,
+            &opts.source_lang,
+            &opts.target_lang,
+            &opts.style,
+        )?;
+        if let Some(g) = &opts.glossary {
+            store.save_glossary(&opts.project_id, g)?;
+        }
+
         store.create_job(
             &job_id,
             &opts.project_id,
@@ -1133,20 +1197,35 @@ fn translate_file_internal(
         )?;
     }
 
+    store.append_job_event(
+        &job_id,
+        "settings_v1",
+        &serde_json::to_value(SavedSettings::from(opts))?,
+    )?;
     let project_tm = store.list_project_tm(&opts.project_id)?;
     let style_hash = opts.style.hash().0;
 
-    let worker_cfg = match resolve_worker_config(&opts.worker_exe, &opts.backend_spec) {
+    let worker_cfg = match resolve_worker_config(
+        &opts.worker_exe,
+        &opts.backend_spec,
+        &opts.source_lang,
+        &opts.target_lang,
+    ) {
         Ok(c) => c,
         Err(e) => {
             let _ = store.update_job_state(&job_id, "failed", None, None, None);
             return Err(e);
         }
     };
-    let mut supervisor = match WorkerSupervisor::spawn(&worker_cfg) {
+    let mut supervisor = match WorkerSupervisor::spawn_cancellable(&worker_cfg, cancel) {
         Ok(s) => s,
         Err(e) => {
-            let _ = store.update_job_state(&job_id, "failed", None, None, None);
+            let state = if matches!(e, UtError::Cancelled) {
+                "cancelled"
+            } else {
+                "failed"
+            };
+            let _ = store.update_job_state(&job_id, state, None, None, None);
             return Err(e);
         }
     };
@@ -1502,7 +1581,11 @@ fn translate_file_internal(
             "srt" | "vtt" => {
                 let src = fs::read_to_string(&opts.input_path)?;
                 let is_vtt = ext == "vtt";
-                let cues = if is_vtt { parse_webvtt(&src) } else { parse_srt(&src) };
+                let cues = if is_vtt {
+                    parse_webvtt(&src)
+                } else {
+                    parse_srt(&src)
+                };
                 let mut bridge = make_plain_bridge(
                     &mut supervisor,
                     project_tm,
@@ -1547,8 +1630,11 @@ fn translate_file_internal(
                             )?;
                             translated_turns.push(tx);
                         }
-                        let (tgt_cues, warns) =
-                            resegment_utterances_to_cues(&turns, &translated_turns, &opts.target_lang);
+                        let (tgt_cues, warns) = resegment_utterances_to_cues(
+                            &turns,
+                            &translated_turns,
+                            &opts.target_lang,
+                        );
                         let (src_reseg, _) =
                             resegment_utterances_to_cues(&turns, &src_texts, &opts.source_lang);
                         (src_reseg, tgt_cues, warns)
@@ -1631,7 +1717,12 @@ fn translate_file_internal(
                 };
                 Ok((out_lines.join("\n").into_bytes(), cov, vec![], "txt".into()))
             }
-            "json" if opts.input_path.to_string_lossy().ends_with(".ut-transcript.json") => {
+            "json"
+                if opts
+                    .input_path
+                    .to_string_lossy()
+                    .ends_with(".ut-transcript.json") =>
+            {
                 let raw = fs::read_to_string(&opts.input_path)?;
                 let transcript: ut_audio::Transcript = serde_json::from_str(&raw)?;
                 let mut bridge = make_plain_bridge(
@@ -1681,7 +1772,12 @@ fn translate_file_internal(
                     opts,
                     &mut bridge,
                 )?;
-                Ok((rendered.into_bytes(), cov, warns, format!("audio->{out_ext}")))
+                Ok((
+                    rendered.into_bytes(),
+                    cov,
+                    warns,
+                    format!("audio->{out_ext}"),
+                ))
             }
             other => Err(UtError::UnsupportedInput {
                 code: "UNSUPPORTED_FORMAT".into(),
@@ -1690,7 +1786,7 @@ fn translate_file_internal(
         }
     })();
 
-    let (staged_bytes, coverage, mut warnings, format_label) = match format_res {
+    let (staged_bytes, coverage, warnings, format_label) = match format_res {
         Ok(v) => v,
         Err(e) => {
             let state = if matches!(e, UtError::Cancelled) {
@@ -1708,33 +1804,21 @@ fn translate_file_internal(
     let _ = supervisor.flush_state();
     supervisor.shutdown();
 
-    // Atomic same-directory staging + collision policy + Windows lock preservation
-    let staged = StagedOutput::write_bytes(&target_output, &job_id, &staged_bytes)?;
-    let final_path = match commit_staged_file(&staged.staged_path, &target_output, opts.collision) {
-        Ok(p) => p,
-        Err(UtError::OutputFileLocked { path, staged_path }) => {
-            store.update_job_state(
-                &job_id,
-                "awaiting_output_commit",
-                Some(&path),
-                Some(&staged_path),
-                None,
-            )?;
-            return Err(UtError::OutputFileLocked { path, staged_path });
-        }
-        Err(e) => {
-            store.update_job_state(&job_id, "failed", None, None, None)?;
-            return Err(e);
-        }
-    };
-
-    if !pre_warnings.is_empty() {
-        pre_warnings.append(&mut warnings);
-        warnings = pre_warnings;
+    if cancel.is_cancelled() {
+        store.update_job_state(&job_id, "cancelled", None, None, None)?;
+        return Err(UtError::Cancelled);
     }
-
     let output_sha256 = sha256_bytes(&staged_bytes);
-    let status = if warnings.iter().any(|w| w.severity == Severity::Blocking) {
+    let status = if coverage.inaccessible > 0
+        || warnings.iter().any(|w| {
+            w.severity == Severity::Blocking
+                || matches!(
+                    w.code,
+                    WarningCode::ImageTextUnhandled
+                        | WarningCode::SmartArtSkipped
+                        | WarningCode::ChartSkipped
+                )
+        }) {
         "partial"
     } else if !warnings.is_empty() {
         "completed_with_warnings"
@@ -1748,7 +1832,7 @@ fn translate_file_internal(
         status: status.into(),
         source_path: opts.input_path.display().to_string(),
         source_sha256,
-        output_path: Some(final_path.display().to_string()),
+        output_path: Some(target_output.display().to_string()),
         output_sha256: Some(output_sha256),
         source_lang: opts.source_lang.clone(),
         target_lang: opts.target_lang.clone(),
@@ -1759,21 +1843,21 @@ fn translate_file_internal(
         elapsed_ms: started.elapsed().as_millis() as u64,
     };
 
-    store.update_job_state(
-        &job_id,
-        status,
-        Some(&final_path.display().to_string()),
-        None,
-        Some(&receipt),
-    )?;
-    store.append_job_event(&job_id, "completed", &serde_json::to_value(&receipt)?)?;
-
-    if opts.write_receipt_file {
-        let receipt_path = PathBuf::from(format!("{}.ut-receipt.json", final_path.display()));
-        fs::write(&receipt_path, serde_json::to_string_pretty(&receipt)?)?;
-    }
-
-    Ok(receipt)
+    let staged = match StagedOutput::write_bytes(&target_output, &job_id, &staged_bytes) {
+        Ok(staged) => staged,
+        Err(err) => {
+            store.update_job_state(&job_id, "failed", None, None, None)?;
+            return Err(err);
+        }
+    };
+    publish_job(
+        &mut store,
+        &staged.staged_path,
+        &target_output,
+        receipt,
+        opts.collision,
+        opts.write_receipt_file,
+    )
 }
 
 fn make_plain_bridge<'a>(
@@ -1903,10 +1987,8 @@ pub fn preview_revision_impact(
     let doc_rev = store
         .get_doc_revision(doc_rev_id)?
         .ok_or_else(|| UtError::Usage(format!("Document revision '{doc_rev_id}' not found")))?;
-    let project = store
-        .get_project(&doc_rev.project_id)?
-        .ok_or_else(|| UtError::Usage(format!("Project '{}' not found", doc_rev.project_id)))?;
-    let old_glossary = store.load_project_glossary(&doc_rev.project_id)?;
+    let project = revision_project(&store, &doc_rev)?;
+    let old_glossary = revision_glossary(&store, &doc_rev)?;
     let old_segs = store.load_doc_segments(doc_rev_id)?;
 
     let mut old_pairs = Vec::with_capacity(old_segs.len());
@@ -1927,7 +2009,8 @@ pub fn preview_revision_impact(
 
     let effective_style = new_style.unwrap_or(&project.style_profile);
     let effective_glossary = new_glossary.or(old_glossary.as_ref());
-    let gloss_diff = new_glossary.map(|ng| ut_review::diff_glossaries(old_glossary.as_ref(), Some(ng)));
+    let gloss_diff =
+        new_glossary.map(|ng| ut_review::diff_glossaries(old_glossary.as_ref(), Some(ng)));
 
     let summary = ut_review::align_document_revision(
         &old_pairs,
@@ -1942,7 +2025,12 @@ pub fn preview_revision_impact(
 
     let seg_meta: HashMap<&str, (&str, &str)> = new_segments
         .iter()
-        .map(|s| (s.id.as_str(), (s.locator.display.as_str(), s.source_plain.as_str())))
+        .map(|s| {
+            (
+                s.id.as_str(),
+                (s.locator.display.as_str(), s.source_plain.as_str()),
+            )
+        })
         .collect();
 
     let mut items = Vec::with_capacity(summary.plans.len());
@@ -1999,15 +2087,31 @@ pub fn retry_save_job(job_id: &str, db_path: &Path, policy: CollisionPolicy) -> 
         .output_path
         .ok_or_else(|| UtError::Usage(format!("Job '{job_id}' has no target output path")))?;
 
-    let committed = commit_staged_file(Path::new(&staged_str), Path::new(&dest_str), policy)?;
-    store.update_job_state(
-        &job.job_id,
-        "completed",
-        Some(&committed.display().to_string()),
-        None,
-        None,
-    )?;
-    Ok(committed)
+    let staged = Path::new(&staged_str);
+    let dest = Path::new(&dest_str);
+    protect_original(Path::new(&job.source_path), dest)?;
+    let receipt: TranslationReceipt =
+        serde_json::from_str(job.receipt_json.as_deref().ok_or_else(|| {
+            UtError::Usage(
+                "This older staged job has no verification receipt. Start a new job.".into(),
+            )
+        })?)?;
+    if job.state != "awaiting_output_commit"
+        || receipt.job_id != job.job_id
+        || staged.parent() != dest.parent()
+        || !fs::symlink_metadata(staged)?.is_file()
+        || receipt.output_sha256.as_ref() != Some(&sha256_file(staged)?)
+    {
+        return Err(UtError::SecurityRefusal {
+            code: "STAGED_OUTPUT_CHANGED".into(),
+            message: "The staged copy no longer matches the validated job. Start a new job.".into(),
+        });
+    }
+    let write_receipt = load_settings(&store, job_id)?.is_some_and(|s| s.write_receipt_file);
+    let result = publish_job(&mut store, staged, dest, receipt, policy, write_receipt)?;
+    Ok(PathBuf::from(result.output_path.ok_or_else(|| {
+        UtError::Internal("Missing committed path".into())
+    })?))
 }
 
 /// Load all reviewable segments and their active target revisions for a document revision in SQLite.
@@ -2098,9 +2202,7 @@ pub fn approve_review_segment(
     let doc_rev = store
         .get_doc_revision(doc_rev_id)?
         .ok_or_else(|| UtError::Usage(format!("Document revision '{doc_rev_id}' not found")))?;
-    let project = store
-        .get_project(&doc_rev.project_id)?
-        .ok_or_else(|| UtError::Usage(format!("Project '{}' not found", doc_rev.project_id)))?;
+    let project = revision_project(&store, &doc_rev)?;
     let stored = find_stored_segment(&store, doc_rev_id, seg_id)?;
     let active = store.load_active_revision(&stored.seg_id)?;
 
@@ -2162,14 +2264,19 @@ pub fn retry_review_segment(
     let doc_rev = store
         .get_doc_revision(doc_rev_id)?
         .ok_or_else(|| UtError::Usage(format!("Document revision '{doc_rev_id}' not found")))?;
-    let project = store
-        .get_project(&doc_rev.project_id)?
-        .ok_or_else(|| UtError::Usage(format!("Project '{}' not found", doc_rev.project_id)))?;
+    let project = revision_project(&store, &doc_rev)?;
+    let saved = revision_glossary(&store, &doc_rev)?;
+    let glossary = glossary.or(saved.as_ref());
     let stored = find_stored_segment(&store, doc_rev_id, seg_id)?;
     let prev = store.load_active_revision(&stored.seg_id)?;
 
-    let cfg = resolve_worker_config(worker_exe, backend_spec)?;
-    let mut sup = WorkerSupervisor::spawn(&cfg)?;
+    let cfg = resolve_worker_config(
+        worker_exe,
+        backend_spec,
+        &project.source_locale,
+        &project.target_locale,
+    )?;
+    let mut sup = WorkerSupervisor::spawn_cancellable(&cfg, cancel)?;
     let matched = glossary
         .map(|g| {
             g.match_source(
@@ -2203,12 +2310,19 @@ pub fn retry_review_segment(
     let _ = sup.flush_state();
     sup.shutdown();
 
-    let target_ir = stored.segment.ir.parse_wire_output(&raw_out).map_err(|errs| {
-        UtError::Usage(format!(
-            "Retry output corrupted tags: {}",
-            errs.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
-        ))
-    })?;
+    let target_ir = stored
+        .segment
+        .ir
+        .parse_wire_output(&raw_out)
+        .map_err(|errs| {
+            UtError::Usage(format!(
+                "Retry output corrupted tags: {}",
+                errs.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ))
+        })?;
     let qa = ut_core::check_segment_qa(
         &stored.segment.ir,
         &target_ir,
@@ -2245,16 +2359,22 @@ pub fn polish_review_segment(
     let doc_rev = store
         .get_doc_revision(doc_rev_id)?
         .ok_or_else(|| UtError::Usage(format!("Document revision '{doc_rev_id}' not found")))?;
-    let project = store
-        .get_project(&doc_rev.project_id)?
-        .ok_or_else(|| UtError::Usage(format!("Project '{}' not found", doc_rev.project_id)))?;
+    let project = revision_project(&store, &doc_rev)?;
+    let saved = revision_glossary(&store, &doc_rev)?;
+    let glossary = glossary.or(saved.as_ref());
     let stored = find_stored_segment(&store, doc_rev_id, seg_id)?;
-    let base_rev: StoredSegmentRevision = store
-        .load_active_revision(&stored.seg_id)?
-        .ok_or_else(|| UtError::Usage("Segment has no translated base revision to polish".into()))?;
+    let base_rev: StoredSegmentRevision =
+        store.load_active_revision(&stored.seg_id)?.ok_or_else(|| {
+            UtError::Usage("Segment has no translated base revision to polish".into())
+        })?;
 
-    let cfg = resolve_worker_config(worker_exe, backend_spec)?;
-    let mut sup = WorkerSupervisor::spawn(&cfg)?;
+    let cfg = resolve_worker_config(
+        worker_exe,
+        backend_spec,
+        &project.source_locale,
+        &project.target_locale,
+    )?;
+    let mut sup = WorkerSupervisor::spawn_cancellable(&cfg, cancel)?;
     let style = project.style_profile.clone();
     let target_locale = project.target_locale.clone();
     let source_locale = project.source_locale.clone();
@@ -2316,9 +2436,7 @@ pub fn export_review_xliff(db_path: &Path, doc_rev_id: &str) -> UtResult<String>
     let doc_rev = store
         .get_doc_revision(doc_rev_id)?
         .ok_or_else(|| UtError::Usage(format!("Document revision '{doc_rev_id}' not found")))?;
-    let project = store
-        .get_project(&doc_rev.project_id)?
-        .ok_or_else(|| UtError::Usage(format!("Project '{}' not found", doc_rev.project_id)))?;
+    let project = revision_project(&store, &doc_rev)?;
     let segs = store.load_doc_segments(doc_rev_id)?;
     let mut revs: Vec<(Segment, Option<SegmentIr>, &'static str)> = Vec::with_capacity(segs.len());
     for s in segs {
@@ -2336,10 +2454,8 @@ pub fn export_review_xliff(db_path: &Path, doc_rev_id: &str) -> UtResult<String>
         };
         revs.push((s.segment, tgt, state));
     }
-    let refs: Vec<(&Segment, Option<&SegmentIr>, &str)> = revs
-        .iter()
-        .map(|(s, t, st)| (s, t.as_ref(), *st))
-        .collect();
+    let refs: Vec<(&Segment, Option<&SegmentIr>, &str)> =
+        revs.iter().map(|(s, t, st)| (s, t.as_ref(), *st)).collect();
     Ok(export_xliff_22(
         &doc_rev.source_path,
         &project.source_locale,
@@ -2361,9 +2477,7 @@ pub fn import_review_xliff(
     let doc_rev = store
         .get_doc_revision(doc_rev_id)?
         .ok_or_else(|| UtError::Usage(format!("Document revision '{doc_rev_id}' not found")))?;
-    let project = store
-        .get_project(&doc_rev.project_id)?
-        .ok_or_else(|| UtError::Usage(format!("Project '{}' not found", doc_rev.project_id)))?;
+    let project = revision_project(&store, &doc_rev)?;
     let units = import_xliff_22(xliff_xml);
     let mut updated = 0usize;
     for u in units {
@@ -2384,7 +2498,10 @@ pub fn import_review_xliff(
                     .map(ToString::to_string)
                     .collect::<Vec<_>>()
                     .join("; ");
-                UtError::Usage(format!("XLIFF unit '{}' broke inline tags: {msg}", u.unit_id))
+                UtError::Usage(format!(
+                    "XLIFF unit '{}' broke inline tags: {msg}",
+                    u.unit_id
+                ))
             })?;
             let new_rev_id = format!("xlf:{}", JobId::new());
             store.save_segment_revision(
@@ -2414,9 +2531,7 @@ pub fn export_reviewed_document(
     let doc_rev = store
         .get_doc_revision(doc_rev_id)?
         .ok_or_else(|| UtError::Usage(format!("Document revision '{doc_rev_id}' not found")))?;
-    let project = store
-        .get_project(&doc_rev.project_id)?
-        .ok_or_else(|| UtError::Usage(format!("Project '{}' not found", doc_rev.project_id)))?;
+    let project = revision_project(&store, &doc_rev)?;
     let segs = store.load_doc_segments(doc_rev_id)?;
     let mut targets = HashMap::with_capacity(segs.len());
     for s in segs {
@@ -2424,15 +2539,20 @@ pub fn export_reviewed_document(
             targets.insert(s.segment.id, rev.target_ir.to_wire_string());
         }
     }
-    let glossary = store.load_project_glossary(&doc_rev.project_id)?;
+    let glossary = revision_glossary(&store, &doc_rev)?;
 
     let mut translator = StoredRevisionTranslator { targets };
-    let src_file = File::open(&doc_rev.source_path)?;
+    let source = Path::new(&doc_rev.source_path);
+    protect_original(source, output_path)?;
+    check_source(source, &doc_rev.source_sha256)?;
+    let src_file = File::open(source)?;
     let mut out_cursor = Cursor::new(Vec::new());
-    let export_policy = OoxmlPolicy {
-        skip_blocking_qa: true,
-        ..Default::default()
+    let mut export_policy = if let Some(id) = doc_rev_id.strip_prefix("rev:") {
+        load_settings(&store, id)?.map_or_else(OoxmlPolicy::default, |s| s.ooxml_policy)
+    } else {
+        OoxmlPolicy::default()
     };
+    export_policy.skip_blocking_qa = true;
     let _ = translate_stream(
         src_file,
         &mut out_cursor,
@@ -2460,12 +2580,8 @@ pub fn transcribe_audio_file(
     let decoded = decode_audio_file(input_path, allow_ffmpeg)?;
     let vad = EnergySpectralVad::default();
     let mut asr = build_asr_backend(asr_spec)?;
-    let transcript = transcribe_pcm_with_guardrails(
-        &decoded.samples_mono_f32,
-        source_lang,
-        &vad,
-        asr.as_mut(),
-    )?;
+    let transcript =
+        transcribe_pcm_with_guardrails(&decoded.samples_mono_f32, source_lang, &vad, asr.as_mut())?;
     let out_name = output_path.to_string_lossy().to_ascii_lowercase();
     let rendered = if out_name.ends_with(".ut-transcript.json") || out_name.ends_with(".json") {
         serde_json::to_string_pretty(&transcript)?
@@ -2492,7 +2608,9 @@ fn build_asr_backend(spec: &str) -> UtResult<Box<dyn AsrBackend>> {
         ])));
     }
     if let Some(model_path) = spec.strip_prefix("whisper-cli:") {
-        return Ok(Box::new(WhisperCppCliBackend::new(PathBuf::from(model_path))?));
+        return Ok(Box::new(WhisperCppCliBackend::new(PathBuf::from(
+            model_path,
+        ))?));
     }
     Err(UtError::ModelNotInstalled(format!(
         "Unknown ASR backend '{spec}'. Use 'fake' or 'whisper-cli:<model.bin>'."

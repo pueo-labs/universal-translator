@@ -1,0 +1,264 @@
+//! A bounded, non-executing preview. Byte ranges refer to the exact UTF-8 sample,
+//! never to the bytes of a compressed archive. Script evidence is not a probability.
+use crate::{DetectedLanguage, UtError, UtResult, detect_language, lang_detect::latin_scores};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::Serialize;
+use unicode_script::{Script, UnicodeScript};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentificationStatus {
+    Identified,
+    Explicit,
+    Insufficient,
+    Ambiguous,
+    Mixed,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScriptSpan {
+    pub start: usize,
+    pub end: usize,
+    pub script: &'static str,
+    pub letters: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Identification {
+    pub schema_version: u32,
+    #[serde(flatten)]
+    pub detection: DetectedLanguage,
+    pub format: String,
+    pub status: IdentificationStatus,
+    pub candidates: Vec<String>,
+    pub spans: Vec<ScriptSpan>,
+    pub truncated: bool,
+    pub evidence: String,
+    pub action: String,
+    pub target: Option<String>,
+    pub pair_support: &'static str,
+}
+
+impl Identification {
+    pub fn source(&self) -> UtResult<&str> {
+        if matches!(
+            self.status,
+            IdentificationStatus::Identified | IdentificationStatus::Explicit
+        ) {
+            Ok(&self.detection.lang)
+        } else {
+            Err(UtError::UnsupportedInput {
+                code: "SOURCE_UNCERTAIN".into(),
+                message: format!("{} {} Set --from to override.", self.evidence, self.action),
+            })
+        }
+    }
+
+    pub fn with_source(mut self, source: &str) -> UtResult<Self> {
+        crate::validate_lang_code(source, true)?;
+        if !source.eq_ignore_ascii_case("auto") {
+            self.status = IdentificationStatus::Explicit;
+            self.detection.lang = source.into();
+            self.action = format!("Use the selected source ({source}).");
+        }
+        Ok(self)
+    }
+}
+
+pub fn identify_text(input: &str) -> Identification {
+    use IdentificationStatus::*;
+    let end = input
+        .char_indices()
+        .nth(4096)
+        .map_or(input.len(), |(i, _)| i);
+    let text = &input[..end];
+    let mut truncated = end < input.len();
+    let mut spans = Vec::<ScriptSpan>::new();
+    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    for (i, c) in text.char_indices() {
+        let script = c.script();
+        if !c.is_alphabetic()
+            || matches!(script, Script::Common | Script::Inherited | Script::Unknown)
+        {
+            continue;
+        }
+        let name = script.full_name();
+        let group = match script {
+            Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul => "East Asian",
+            _ => name,
+        };
+        *counts.entry(group).or_default() += 1;
+        if let Some(last) = spans.last_mut()
+            && last.script == name
+        {
+            last.end = i + c.len_utf8();
+            last.letters += 1;
+        } else if spans.len() < 128 {
+            spans.push(ScriptSpan {
+                start: i,
+                end: i + c.len_utf8(),
+                script: name,
+                letters: 1,
+            });
+        } else {
+            truncated = true;
+            break;
+        }
+    }
+    let mut detection = detect_language(text);
+    let primary = counts
+        .iter()
+        .max_by_key(|(_, n)| **n)
+        .map_or("unknown", |(s, _)| *s);
+    let letters = counts.values().sum::<usize>();
+    let mixed = counts
+        .values()
+        .filter(|n| **n >= 4 && **n * 10 >= letters)
+        .count()
+        > 1;
+    let mut candidates = Vec::new();
+    if primary == "Latin" {
+        let scores = latin_scores(text);
+        let peak = scores[0].1;
+        candidates.extend(
+            scores
+                .iter()
+                .filter(|(_, v)| *v >= 2.5 && *v >= 0.8 * peak)
+                .map(|(lang, _)| lang.to_string()),
+        );
+    } else if matches!(
+        primary,
+        "Arabic" | "Cyrillic" | "Hebrew" | "Greek" | "Thai" | "Devanagari" | "East Asian"
+    ) {
+        if detection.lang != "en" {
+            candidates.push(detection.lang.clone());
+        }
+        if primary == "East Asian" && spans.iter().all(|s| s.script == "Han") {
+            candidates = vec!["zh".into(), "ja".into()];
+        }
+    }
+    let (status, evidence, action) = if letters < 4 {
+        (
+            Insufficient,
+            "Too few letters to identify the language.",
+            "Choose the source language or add a longer sample.",
+        )
+    } else if mixed {
+        (
+            Mixed,
+            "Multiple writing systems occur in the sample.",
+            "Review the spans and choose a source for this job.",
+        )
+    } else if candidates.is_empty() {
+        (
+            Unknown,
+            "No supported language profile has enough evidence.",
+            "Choose a source or keep the text for evidence review.",
+        )
+    } else if candidates.len() > 1 || detection.low_confidence {
+        (
+            Ambiguous,
+            "The sample does not distinguish a single language.",
+            "Which source language should be used?",
+        )
+    } else {
+        (
+            Identified,
+            "The script and language profile suggest a candidate.",
+            "Check the source or select a different language.",
+        )
+    };
+    if status != Identified {
+        detection.lang = "und".into();
+        detection.low_confidence = true;
+        detection.confidence = 0.0;
+        detection.script = primary.into();
+    }
+    Identification {
+        schema_version: crate::SCHEMA_VERSION,
+        detection,
+        format: "text".into(),
+        status,
+        candidates,
+        spans,
+        truncated,
+        evidence: evidence.into(),
+        action: action.into(),
+        target: None,
+        pair_support: "unchecked",
+    }
+}
+
+/// Only invoked on explicit request. No URL handling, recursive decoding or binary output.
+pub fn preview_base64(input: &str) -> UtResult<String> {
+    let invalid = || {
+        UtError::Usage(
+            "Expected at most 8192 bytes of canonical Base64 containing readable UTF-8.".into(),
+        )
+    };
+    if input.is_empty() || input.len() > 8192 {
+        return Err(invalid());
+    }
+    let data = STANDARD.decode(input).map_err(|_| invalid())?;
+    let text = String::from_utf8(data).map_err(|_| invalid())?;
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))
+    {
+        return Err(invalid());
+    }
+    Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn known_unknown_mixed_and_short_stay_distinct() {
+        use IdentificationStatus::*;
+        for (text, status) in [
+            ("", Insufficient),
+            ("OK", Insufficient),
+            ("123.50", Insufficient),
+            ("դասագիրք", Unknown),
+            ("SGVsbG8=", Unknown),
+            ("la de la de la de", Ambiguous),
+            ("東京大学", Ambiguous),
+            ("Read the file. اقرأ المستند", Mixed),
+            ("日本語の文書です。", Identified),
+            ("Review the budget locally.", Identified),
+        ] {
+            let r = identify_text(text);
+            assert_eq!(r.status, status, "{r:?}");
+            assert_eq!(r.source().is_ok(), status == Identified);
+            for s in r.spans {
+                assert!(text.is_char_boundary(s.start) && text.is_char_boundary(s.end));
+            }
+        }
+        assert!(identify_text(&"aЖ".repeat(3000)).truncated);
+        assert_eq!(
+            identify_text("OK")
+                .with_source("pt")
+                .expect("manual")
+                .source()
+                .expect("language"),
+            "pt"
+        );
+    }
+
+    #[test]
+    fn decoding_is_only_an_explicit_bounded_preview() {
+        assert_eq!(preview_base64("SGVsbG8=").expect("text"), "Hello");
+        for raw in [
+            "",
+            "AA==",
+            "not base64",
+            "/w==",
+            "SGVsbG8",
+            "a".repeat(8200).as_str(),
+        ] {
+            assert!(preview_base64(raw).is_err());
+        }
+    }
+}

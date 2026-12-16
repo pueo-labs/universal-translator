@@ -50,12 +50,28 @@ fn docx_surgical_roundtrip_preserves_parts_tags_equations_and_escapes_markup() {
     let src = fixtures::synthetic_rich_docx();
     let policy = OoxmlPolicy::default();
 
-    let (_, report) = inspect_stream(Cursor::new(&src), "quarterly.docx", &policy).expect("inspect");
+    let (_, report) =
+        inspect_stream(Cursor::new(&src), "quarterly.docx", &policy).expect("inspect");
     assert!(report.supported);
     assert!(report.translatable_segments >= 6);
-    assert!(report.warnings.iter().any(|w| w.code == WarningCode::ContentControlLocked));
-    assert!(report.warnings.iter().any(|w| w.code == WarningCode::FallbackStale));
-    assert!(report.warnings.iter().any(|w| w.code == WarningCode::ImageTextUnhandled));
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.code == WarningCode::ContentControlLocked)
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.code == WarningCode::FallbackStale)
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.code == WarningCode::ImageTextUnhandled)
+    );
 
     let mut out_buf = Cursor::new(Vec::new());
     let mut fake = DeterministicFakeTranslator {
@@ -125,8 +141,8 @@ fn docx_rtl_arabic_injects_bidi_and_rtl_without_breaking_xml() {
         &mut fake,
     )
     .expect("translate rtl");
-    let doc_xml =
-        String::from_utf8(read_zip_entry(&out_buf.into_inner(), "word/document.xml")).expect("utf8");
+    let doc_xml = String::from_utf8(read_zip_entry(&out_buf.into_inner(), "word/document.xml"))
+        .expect("utf8");
     assert!(doc_xml.contains("<w:bidi/>"));
     assert!(doc_xml.contains("<w:rtl/>"));
     assert!(doc_xml.contains("w:bidi=\"ar-SA\""));
@@ -158,13 +174,15 @@ fn pptx_detects_german_box_overflow_without_shrinking_text() {
         outcome
             .warnings
             .iter()
-            .any(|w| w.code == WarningCode::OverflowRisk && w.locator.as_ref().and_then(|l| l.slide_index) == Some(1)),
+            .any(|w| w.code == WarningCode::OverflowRisk
+                && w.locator.as_ref().and_then(|l| l.slide_index) == Some(1)),
         "expected Slide 1 OverflowRisk warning: {:?}",
         outcome.warnings
     );
 
     let out_bytes = out_buf.into_inner();
-    let slide1 = String::from_utf8(read_zip_entry(&out_bytes, "ppt/slides/slide1.xml")).expect("utf8");
+    let slide1 =
+        String::from_utf8(read_zip_entry(&out_bytes, "ppt/slides/slide1.xml")).expect("utf8");
     // Must NEVER silently inject normAutofit or shrink font sz="1800"
     assert!(!slide1.contains("normAutofit"));
     assert!(slide1.contains("<a:noAutofit/>"));
@@ -173,12 +191,16 @@ fn pptx_detects_german_box_overflow_without_shrinking_text() {
     assert!(slide1.contains("type=\"slidenum\""));
 
     // Slide layout template placeholder prompt must remain untouched!
-    let layout1 =
-        String::from_utf8(read_zip_entry(&out_bytes, "ppt/slideLayouts/slideLayout1.xml")).expect("utf8");
+    let layout1 = String::from_utf8(read_zip_entry(
+        &out_bytes,
+        "ppt/slideLayouts/slideLayout1.xml",
+    ))
+    .expect("utf8");
     assert!(layout1.contains("Click to add title"));
 
     // Slide 2 table cells & hyperlink relationship preserved and translated
-    let slide2 = String::from_utf8(read_zip_entry(&out_bytes, "ppt/slides/slide2.xml")).expect("utf8");
+    let slide2 =
+        String::from_utf8(read_zip_entry(&out_bytes, "ppt/slides/slide2.xml")).expect("utf8");
     assert!(slide2.contains("hlinkClick"));
     assert!(slide2.contains("r:id=\"rId2\""));
     assert!(slide2.contains("Zero network egress"));
@@ -207,12 +229,14 @@ fn docx_optional_vml_fallback_mirroring_updates_choice_and_fallback_consistently
         &mut fake,
     )
     .expect("mirror translate");
-    assert!(!outcome
-        .warnings
-        .iter()
-        .any(|w| w.code == WarningCode::FallbackStale));
-    let doc_xml =
-        String::from_utf8(read_zip_entry(&out_buf.into_inner(), "word/document.xml")).expect("utf8");
+    assert!(
+        !outcome
+            .warnings
+            .iter()
+            .any(|w| w.code == WarningCode::FallbackStale)
+    );
+    let doc_xml = String::from_utf8(read_zip_entry(&out_buf.into_inner(), "word/document.xml"))
+        .expect("utf8");
     // Both mc:Choice and mc:Fallback now contain the translated callout text
     assert!(doc_xml.matches("[de] DrawingML callout text").count() >= 2);
 }
@@ -237,11 +261,16 @@ fn strict_tag_validation_keeps_original_segment_on_corrupted_tags() {
         &mut fake,
     )
     .expect("translate with tag failures");
-    assert!(outcome.unchanged >= 2, "segments with dropped tags must keep source intact");
-    assert!(outcome
-        .warnings
-        .iter()
-        .any(|w| w.code == WarningCode::UnmatchedPlaceholder));
+    assert!(
+        outcome.unchanged >= 2,
+        "segments with dropped tags must keep source intact"
+    );
+    assert!(
+        outcome
+            .warnings
+            .iter()
+            .any(|w| w.code == WarningCode::UnmatchedPlaceholder)
+    );
 }
 
 #[test]
@@ -265,10 +294,14 @@ fn xlsx_preserves_formulas_sheet_tabs_and_isolates_shared_strings() {
     )
     .expect("translate xlsx");
     assert_eq!(outcome.skipped, 2, "both formula cells must be untouched");
-    assert_eq!(outcome.translated, 4, "3 shared-string cells + 1 inlineStr cell");
+    assert_eq!(
+        outcome.translated, 4,
+        "3 shared-string cells + 1 inlineStr cell"
+    );
 
     let out_bytes = out_buf.into_inner();
-    let sheet1 = String::from_utf8(read_zip_entry(&out_bytes, "xl/worksheets/sheet1.xml")).expect("utf8");
+    let sheet1 =
+        String::from_utf8(read_zip_entry(&out_bytes, "xl/worksheets/sheet1.xml")).expect("utf8");
     assert!(sheet1.contains("<f>SUM(B2:B2)</f>"));
     assert!(sheet1.contains("<f>IF(B3&gt;50,\"OK\",\"LOW\")</f>"));
     // A1 and A2 used to share index 0; now they have distinct cell-scoped indices 2 and 3!
@@ -286,14 +319,32 @@ fn xlsx_preserves_formulas_sheet_tabs_and_isolates_shared_strings() {
 fn adversarial_security_fixtures_refuse_honestly() {
     let policy = OoxmlPolicy::default();
 
-    let enc = inspect_stream(Cursor::new(fixtures::adversarial_encrypted_ole2()), "secret.docx", &policy);
-    assert!(matches!(enc, Err(UtError::UnsupportedInput { ref code, .. }) if code == "ENCRYPTED_OOXML"));
+    let enc = inspect_stream(
+        Cursor::new(fixtures::adversarial_encrypted_ole2()),
+        "secret.docx",
+        &policy,
+    );
+    assert!(
+        matches!(enc, Err(UtError::UnsupportedInput { ref code, .. }) if code == "ENCRYPTED_OOXML")
+    );
 
-    let leg = inspect_stream(Cursor::new(fixtures::adversarial_legacy_ole2_doc()), "old.doc", &policy);
-    assert!(matches!(leg, Err(UtError::UnsupportedInput { ref code, .. }) if code == "LEGACY_OLE2_OFFICE"));
+    let leg = inspect_stream(
+        Cursor::new(fixtures::adversarial_legacy_ole2_doc()),
+        "old.doc",
+        &policy,
+    );
+    assert!(
+        matches!(leg, Err(UtError::UnsupportedInput { ref code, .. }) if code == "LEGACY_OLE2_OFFICE")
+    );
 
-    let xxe = inspect_stream(Cursor::new(fixtures::adversarial_xxe_docx()), "xxe.docx", &policy);
-    assert!(matches!(xxe, Err(UtError::SecurityRefusal { ref code, .. }) if code == "XML_DTD_REJECTED"));
+    let xxe = inspect_stream(
+        Cursor::new(fixtures::adversarial_xxe_docx()),
+        "xxe.docx",
+        &policy,
+    );
+    assert!(
+        matches!(xxe, Err(UtError::SecurityRefusal { ref code, .. }) if code == "XML_DTD_REJECTED")
+    );
 
     let (_, mac_rep) = inspect_stream(
         Cursor::new(fixtures::adversarial_macro_and_signature_docx()),
@@ -302,9 +353,24 @@ fn adversarial_security_fixtures_refuse_honestly() {
     )
     .expect("inspect macro/sig");
     assert!(!mac_rep.supported);
-    assert!(mac_rep.blockers.iter().any(|b| b.code == WarningCode::MacroDetected));
-    assert!(mac_rep.blockers.iter().any(|b| b.code == WarningCode::DigitalSignature));
-    assert!(mac_rep.blockers.iter().any(|b| b.code == WarningCode::ExternalRelationship));
+    assert!(
+        mac_rep
+            .blockers
+            .iter()
+            .any(|b| b.code == WarningCode::MacroDetected)
+    );
+    assert!(
+        mac_rep
+            .blockers
+            .iter()
+            .any(|b| b.code == WarningCode::DigitalSignature)
+    );
+    assert!(
+        mac_rep
+            .blockers
+            .iter()
+            .any(|b| b.code == WarningCode::ExternalRelationship)
+    );
 }
 
 #[test]
@@ -330,8 +396,18 @@ fn docx_multipart_translates_headers_footers_footnotes_and_flags_charts_smartart
     )
     .expect("translate multipart default");
     let bytes_def = out_default.into_inner();
-    assert!(outcome_def.warnings.iter().any(|w| w.code == WarningCode::ChartSkipped));
-    assert!(outcome_def.warnings.iter().any(|w| w.code == WarningCode::SmartArtSkipped));
+    assert!(
+        outcome_def
+            .warnings
+            .iter()
+            .any(|w| w.code == WarningCode::ChartSkipped)
+    );
+    assert!(
+        outcome_def
+            .warnings
+            .iter()
+            .any(|w| w.code == WarningCode::SmartArtSkipped)
+    );
     assert_eq!(
         read_zip_entry(&src, "word/charts/chart1.xml"),
         read_zip_entry(&bytes_def, "word/charts/chart1.xml")
@@ -395,10 +471,18 @@ fn docx_torture_preserves_bookmarks_linebreaks_tabs_nested_tables_and_tracked_ch
 
     // 1. Tracked changes MUST block by default
     let tracked = fixtures::synthetic_torture_docx(true);
-    let (_, rep) = inspect_stream(Cursor::new(&tracked), "tracked.docx", &OoxmlPolicy::default())
-        .expect("inspect tracked");
+    let (_, rep) = inspect_stream(
+        Cursor::new(&tracked),
+        "tracked.docx",
+        &OoxmlPolicy::default(),
+    )
+    .expect("inspect tracked");
     assert!(!rep.supported);
-    assert!(rep.blockers.iter().any(|b| b.code == WarningCode::TrackedChanges));
+    assert!(
+        rep.blockers
+            .iter()
+            .any(|b| b.code == WarningCode::TrackedChanges)
+    );
 
     // 2. Clean torture DOCX: bookmarks, <w:br/>, <w:tab/>, and nested table inside table cell MUST all survive!
     let clean = fixtures::synthetic_torture_docx(false);
@@ -414,9 +498,16 @@ fn docx_torture_preserves_bookmarks_linebreaks_tabs_nested_tables_and_tracked_ch
     )
     .expect("translate torture docx");
     assert_eq!(outcome.translated, 3);
-    let xml = String::from_utf8(read_zip_entry(&out.into_inner(), "word/document.xml")).expect("xml");
-    assert!(xml.contains("w:name=\"SecIntro\""), "bookmarkStart dropped: {xml}");
-    assert!(xml.contains("<w:bookmarkEnd w:id=\"0\"/>"), "bookmarkEnd dropped: {xml}");
+    let xml =
+        String::from_utf8(read_zip_entry(&out.into_inner(), "word/document.xml")).expect("xml");
+    assert!(
+        xml.contains("w:name=\"SecIntro\""),
+        "bookmarkStart dropped: {xml}"
+    );
+    assert!(
+        xml.contains("<w:bookmarkEnd w:id=\"0\"/>"),
+        "bookmarkEnd dropped: {xml}"
+    );
     assert!(xml.contains("<w:br/>"), "line break dropped");
     assert!(xml.contains("<w:tab/>"), "tab dropped");
     assert!(xml.contains("[de] Outer table cell"));
@@ -468,7 +559,10 @@ fn xlsx_multisheet_preserves_cross_sheet_formula_and_flags_formula_injection() {
         "newly introduced formula trigger must be neutralized with leading quote in sharedStrings: {ss}"
     );
     let s2 = String::from_utf8(read_zip_entry(&bytes, "xl/worksheets/sheet2.xml")).expect("s2");
-    assert!(s2.contains("SUM('Sales Q1'!B2:B2)"), "cross-sheet formula must remain untouched");
+    assert!(
+        s2.contains("SUM('Sales Q1'!B2:B2)"),
+        "cross-sheet formula must remain untouched"
+    );
     let wb = String::from_utf8(read_zip_entry(&bytes, "xl/workbook.xml")).expect("wb");
     assert!(wb.contains("name=\"Sales Q1\"") && wb.contains("name=\"Summary\""));
 }
@@ -482,7 +576,8 @@ fn ooxml_hardening_regression_inline_drawings_mixed_runs_pptx_children_and_xlsx_
         let mut cursor = Cursor::new(Vec::new());
         {
             let mut zw = zip::ZipWriter::new(&mut cursor);
-            let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            let opts =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
             for (name, data) in entries {
                 zw.start_file(*name, opts).expect("start");
                 zw.write_all(data).expect("write");
@@ -541,10 +636,20 @@ fn ooxml_hardening_regression_inline_drawings_mixed_runs_pptx_children_and_xlsx_
     )
     .expect("DOCX with inline drawing + mixed run + pipe tooltip + vanish must succeed cleanly");
     let patched_docx =
-        String::from_utf8(read_zip_entry(&docx_out.into_inner(), "word/document.xml")).expect("utf8");
-    assert!(patched_docx.contains("<w:br/>"), "mixed-run <w:br/> dropped");
-    assert!(patched_docx.contains("<w:b/>"), "sibling <w:b/> next to paired <w:lang></w:lang> dropped");
-    assert!(patched_docx.contains("w:tooltip=\"Docs | Guide\""), "pipe tooltip corrupted");
+        String::from_utf8(read_zip_entry(&docx_out.into_inner(), "word/document.xml"))
+            .expect("utf8");
+    assert!(
+        patched_docx.contains("<w:br/>"),
+        "mixed-run <w:br/> dropped"
+    );
+    assert!(
+        patched_docx.contains("<w:b/>"),
+        "sibling <w:b/> next to paired <w:lang></w:lang> dropped"
+    );
+    assert!(
+        patched_docx.contains("w:tooltip=\"Docs | Guide\""),
+        "pipe tooltip corrupted"
+    );
     assert!(
         patched_docx.contains("<w:vanish/>") && !patched_docx.contains("[de] HIDDEN_INJECTION"),
         "vanish run must stay quarantined and never reach translator"
@@ -600,12 +705,27 @@ fn ooxml_hardening_regression_inline_drawings_mixed_runs_pptx_children_and_xlsx_
         &mut fake,
     )
     .expect("PPTX RTL with <a:pPr> and <a:rPr> children must NOT truncate XML");
-    let patched_s1 =
-        String::from_utf8(read_zip_entry(&pptx_out.into_inner(), "ppt/slides/slide1.xml")).expect("s1");
-    assert!(patched_s1.contains("<a:buChar char=\"•\"/>"), "bullet child lost in RTL <a:pPr>");
-    assert!(patched_s1.contains("<a:srgbClr val=\"FF0000\"/>"), "solidFill child lost in <a:rPr>");
-    assert!(patched_s1.contains("rtl=\"1\""), "RTL attribute missing on <a:pPr>");
-    assert!(patched_s1.contains("lang=\"ar-SA\""), "lang attribute missing on <a:rPr>");
+    let patched_s1 = String::from_utf8(read_zip_entry(
+        &pptx_out.into_inner(),
+        "ppt/slides/slide1.xml",
+    ))
+    .expect("s1");
+    assert!(
+        patched_s1.contains("<a:buChar char=\"•\"/>"),
+        "bullet child lost in RTL <a:pPr>"
+    );
+    assert!(
+        patched_s1.contains("<a:srgbClr val=\"FF0000\"/>"),
+        "solidFill child lost in <a:rPr>"
+    );
+    assert!(
+        patched_s1.contains("rtl=\"1\""),
+        "RTL attribute missing on <a:pPr>"
+    );
+    assert!(
+        patched_s1.contains("lang=\"ar-SA\""),
+        "lang attribute missing on <a:rPr>"
+    );
 
     // 3. XLSX with Japanese <rPh> furigana phonetic run and count="500" > uniqueCount="1"
     let xlsx_ct = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -627,7 +747,8 @@ fn ooxml_hardening_regression_inline_drawings_mixed_runs_pptx_children_and_xlsx_
     let ss = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="500" uniqueCount="1">
   <si><t>東京</t><rPh sb="0" eb="2"><t>トウキョウ</t></rPh></si>
-</sst>"#.as_bytes();
+</sst>"#
+        .as_bytes();
     let sh1 = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>
@@ -650,10 +771,19 @@ fn ooxml_hardening_regression_inline_drawings_mixed_runs_pptx_children_and_xlsx_
         &mut fake,
     )
     .expect("XLSX with furigana <rPh> must succeed");
-    let patched_ss =
-        String::from_utf8(read_zip_entry(&xlsx_out.into_inner(), "xl/sharedStrings.xml")).expect("ss");
-    assert!(patched_ss.contains("count=\"500\""), "sst count must NOT shrink below workbook cell refs: {patched_ss}");
-    assert!(patched_ss.contains("uniqueCount=\"2\""), "sst uniqueCount must increment to 2: {patched_ss}");
+    let patched_ss = String::from_utf8(read_zip_entry(
+        &xlsx_out.into_inner(),
+        "xl/sharedStrings.xml",
+    ))
+    .expect("ss");
+    assert!(
+        patched_ss.contains("count=\"500\""),
+        "sst count must NOT shrink below workbook cell refs: {patched_ss}"
+    );
+    assert!(
+        patched_ss.contains("uniqueCount=\"2\""),
+        "sst uniqueCount must increment to 2: {patched_ss}"
+    );
     assert!(
         patched_ss.contains("[en] 東京</t>") && !patched_ss.contains("[en] 東京トウキョウ"),
         "Japanese <rPh> furigana must NOT concatenate into translated cell text: {patched_ss}"
