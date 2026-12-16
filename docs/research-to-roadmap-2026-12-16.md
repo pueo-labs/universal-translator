@@ -15,6 +15,14 @@ This is the companion to Nick Seal's December 16, 2026 local-first research pape
 | 12: evaluation | Freeze filters and references by task, and measure usability, correctness, uncertainty and recovery independently. Use bilingual blind review when comparing meaning or register. Supplemental quality metrics and model families must separately earn use. | Acceptance matrix below; existing `ut-eval`, [#1](https://github.com/pueo-labs/universal-translator/issues/1)–[#10](https://github.com/pueo-labs/universal-translator/issues/10) |
 | 13–14: guardrails, staging and risks | Keep zero paid fallback, no implicit downloads, provenance and explicit consent. Imported data packs, OCR, subtitles and decoded text are untrusted inputs. Section C of the roadmap still governs what is not promised. Phase by end-to-end jobs, not by dependency installation or a speculative fixed latency target. | [Roadmap](../ROADMAP.md), staged gates below |
 
+## Product sequence after the full backlog pass
+
+1. **First launch and the first useful result:** qualify one installed platform ([#11](https://github.com/pueo-labs/universal-translator/issues/11)) with a readable no-pack state, quick translation and a recoverable save. Within that flow, measure warm Quick Text ([#7](https://github.com/pueo-labs/universal-translator/issues/7)) and identify unsupported or uncertain requests ([#8](https://github.com/pueo-labs/universal-translator/issues/8)). The design in [#6](https://github.com/pueo-labs/universal-translator/issues/6) should reduce decisions on launch, not require all future modes.
+2. **Everyday work streams:** editable Office and reviewed corrections ([#1](https://github.com/pueo-labs/universal-translator/issues/1)); fast selection when permitted ([#4](https://github.com/pueo-labs/universal-translator/issues/4)); screenshot then recorded visual text ([#9](https://github.com/pueo-labs/universal-translator/issues/9)); push-to-talk and correction ([#10](https://github.com/pueo-labs/universal-translator/issues/10)). Qualify exact packs as interchangeable inputs ([#2](https://github.com/pueo-labs/universal-translator/issues/2)).
+3. **Keep the distinctive research track moving independently:** grounded partner exchange ([#3](https://github.com/pueo-labs/universal-translator/issues/3)) and source-bound unknown text with no living partner ([#5](https://github.com/pueo-labs/universal-translator/issues/5)). The release does not wait for either frontier capability, and neither should be diluted into a generic chat mode.
+
+Each lane must show a useful outcome, a real failure or uncertainty, and what survives restart/export. Use the same source and accepted evidence on handoffs instead of starting another job.
+
 ## Acceptance matrix
 
 | Lane | First receipt that matters | Negative control |
