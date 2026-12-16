@@ -36,11 +36,15 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      - name: Install cargo-deny (arch-native x64/ARM64)
+        if: matrix.os == 'Linux'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
       - name: Supply-Chain Bans & Licenses Audit (cargo-deny)
         if: matrix.os == 'Linux'
-        uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check bans licenses
+        run: cargo deny check bans licenses
 
       - name: Zero-Network & Zero-Async Crate Firewall Check
         if: matrix.os == 'Linux'
