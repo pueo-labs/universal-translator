@@ -73,8 +73,12 @@ fn run_cli(args: &[String], json_mode: bool) -> UtResult<()> {
         print_help();
         return Ok(());
     };
-    if matches!(cmd, "-h" | "--help" | "help")
-        || matches!(args.get(1).map(String::as_str), Some("-h" | "--help"))
+    // Resolve help before any subcommand opens a database or changes local files.
+    if cmd == "help"
+        || args
+            .iter()
+            .take_while(|s| *s != "--")
+            .any(|s| matches!(s.as_str(), "-h" | "--help"))
     {
         print_help();
         return Ok(());
@@ -96,12 +100,7 @@ fn run_cli(args: &[String], json_mode: bool) -> UtResult<()> {
         return Ok(());
     }
 
-    if !matches!(
-        cmd,
-        "help" | "-h" | "--help" | "version" | "-V" | "--version"
-    ) {
-        validate_value_flags(&args[1..])?;
-    }
+    validate_value_flags(&args[1..])?;
 
     match cmd {
         "doctor" => cmd_doctor(&args[1..], json_mode),
@@ -799,6 +798,43 @@ fn cmd_transcribe(args: &[String], json_mode: bool) -> UtResult<()> {
     Ok(())
 }
 
+// Destructive commands must never ignore a scope option or an extra target.
+fn deletion_target<'a>(args: &'a [String], usage: &str, allow_db: bool) -> UtResult<&'a str> {
+    let invalid = || UtError::Usage(usage.to_owned());
+    let mut target = None;
+    let mut seen_db = false;
+    let mut literal = false;
+    let mut it = args.iter().map(String::as_str);
+    while let Some(arg) = it.next() {
+        if !literal {
+            match arg {
+                "--" => {
+                    literal = true;
+                    continue;
+                }
+                "--json" => continue,
+                _ if allow_db && !seen_db && (arg == "--db" || arg.starts_with("--db=")) => {
+                    let path = arg
+                        .strip_prefix("--db=")
+                        .or_else(|| it.next())
+                        .ok_or_else(invalid)?;
+                    if path.trim().is_empty() {
+                        return Err(invalid());
+                    }
+                    seen_db = true;
+                    continue;
+                }
+                _ if arg.starts_with('-') => return Err(invalid()),
+                _ => {}
+            }
+        }
+        if arg.trim().is_empty() || target.replace(arg).is_some() {
+            return Err(invalid());
+        }
+    }
+    target.ok_or_else(invalid)
+}
+
 fn cmd_jobs(args: &[String], json_mode: bool) -> UtResult<()> {
     let sub = args.first().map(String::as_str).unwrap_or("list");
     let db_path = flag_value(args, "--db")
@@ -852,10 +888,13 @@ fn cmd_jobs(args: &[String], json_mode: bool) -> UtResult<()> {
             Ok(())
         }
         "purge" => {
-            let project_id = positional(&args[1..], 0)
-                .ok_or_else(|| UtError::Usage("jobs purge requires <project_id>".into()))?;
+            let project_id = deletion_target(
+                &args[1..],
+                "jobs purge <project_id> [--db <path>] [--json]",
+                true,
+            )?;
             let mut store = UtStore::open(&db_path)?;
-            store.purge_project(&project_id)?;
+            store.purge_project(project_id)?;
             if json_mode {
                 println!(
                     "{}",
@@ -1026,9 +1065,12 @@ fn cmd_models(args: &[String], json_mode: bool) -> UtResult<()> {
             Ok(())
         }
         "remove" => {
-            let pack_id = positional(&args[1..], 0)
-                .ok_or_else(|| UtError::Usage("models remove requires <pack_id>".into()))?;
-            let gced = reg.remove_pack(&pack_id)?;
+            let pack_id = deletion_target(
+                &args[1..],
+                "models remove <pack_id> [--json] removes all versions",
+                false,
+            )?;
+            let gced = reg.remove_pack(pack_id)?;
             if json_mode {
                 println!(
                     "{}",
@@ -2397,12 +2439,14 @@ USAGE:
   translator batch <input_dir> --to <lang> --out-dir <dir> [--from auto|<lang>] [--preset <file>] [--formality <f>] [--recursive] [--ext docx,pptx,md] [--backend <spec>] [--json]
   translator text [<string>|-] --to <lang> [--from <lang>] [--preset <file>] [--formality <f>] [--backend <spec>] [--glossary <csv|tbx>] [--out <path>] [--json]
   translator transcribe <audio> --out <file.srt|file.vtt|file.ut-transcript.json> [--from <lang>] [--asr fake|whisper-cli:<model.bin>] [--allow-ffmpeg] [--json]
-  translator jobs list|resume|purge [--db <path>] [--json]
+  translator jobs list [--db <path>] [--json]
+  translator jobs resume <job_id> [--db <path>] [--json]
+  translator jobs purge <project_id> [--db <path>] [--json]
   translator jobs retry-save <job_id> [--collision fail|next-available|overwrite] [--db <path>] [--json]
   translator tm import|export|stats [--project <id>] [--from <lang>] [--to <lang>] [--out <file.tmx>] [--db <path>] [--json]
   translator models list|verify [--json]
   translator models import <id> <file> [--version 1.0.0] [--license <SPDX>] [--pairs en-de,en-US:fr-CA] [--min-ram-gb 8] [--backend llama_gguf] [--json]
-  translator models remove <id> [--json]
+  translator models remove <id> [--json]   (removes all versions)
   translator glossary convert|import|diff <file> [<file2>] --from <src> --to <tgt> [--format tbx|csv] [--project <id>] [--db <path>]
   translator preset init|show|validate <file.ut-preset.json> [--name <n>] [--project <id>] [--from <l>] [--to <l>] [--formality <f>] [--glossary <g>] [--embed-glossary] [--json]
   translator review revisions|list|approve|retry|polish|reject-polish|impact|export-xliff|import-xliff|export-doc|align [--db <path>] [--json]

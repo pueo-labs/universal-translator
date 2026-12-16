@@ -51,7 +51,9 @@ cargo audit
 cargo audit --file apps/desktop/Cargo.lock
 ```
 
-The root workspace passed 87 tests on Windows and 86 on Linux under WSL. Using Rust 1.100.1 and cargo-llvm-cov, Windows line coverage was 81.14% for the 14-crate workspace. The standalone desktop is built and linted separately. The checks do not measure desktop UI coverage.
+The root workspace passed 88 tests on Windows and 87 on Linux under WSL. Using Rust 1.100.1 and cargo-llvm-cov, Windows line coverage was 81.26% for the 14-crate workspace. The standalone desktop is built and linted separately. The checks do not measure desktop UI coverage.
+
+A command-line regression test creates a synthetic project and imports a disposable pack. It checks that nested help, extra targets, duplicate database paths and unsupported removal options leave both intact. Explicit deletion of each test resource must still work.
 
 On Linux, build the CLI and run `bash scripts/test-offline.sh target/release/translator`, adapting the path for `CARGO_TARGET_DIR`. The script requires `unshare -rn`. On Ubuntu x86_64 under WSL the isolated version, doctor, fixtures, preset, inspection, file, prompt, evaluation, encounter benchmark, quick and replay checks succeeded with synthetic backends. A namespace without external routes demonstrates offline operation for those commands. It does not qualify third-party model servers.
 

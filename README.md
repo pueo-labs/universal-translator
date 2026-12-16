@@ -53,6 +53,8 @@ For real text use `--backend ollama:<installed-model>` or `--backend pack:<id>@<
 
 New outputs default to refusing collisions. `--collision next-available` keeps both copies. For a staged output run `translator jobs retry-save <job_id> --collision next-available`. Resume interrupted work with `translator jobs resume <job_id>`. The original must still match the recorded digest.
 
+Use `--help` at any command level to see usage without changing your files. To translate text that begins with a flag, put it after `--`, as in `translator text --from en --to de -- "--help"`. Removing a model pack deletes **all versions** of that pack. Check `translator models list` first.
+
 Launch the native desktop with `cargo run --locked --manifest-path apps/desktop/Cargo.toml`.
 
 ## Native Desktop Workspace (Zero WebView)

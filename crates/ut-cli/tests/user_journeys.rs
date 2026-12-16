@@ -49,6 +49,52 @@ const DECK: &str = "inputs/product-deck.pptx";
 const WORD: &str = "inputs/quarterly-plan.docx";
 
 #[test]
+fn help_and_ambiguous_deletions_leave_projects_and_packs_intact() {
+    let p = Profile::new();
+    p.ok(&[
+        "translate",
+        WORD,
+        "--project",
+        "demo",
+        "--to",
+        "de",
+        "--out",
+        "copy.docx",
+    ]);
+    p.ok(&["models", "import", "demo", "inputs/glossary.csv"]);
+    let jobs = p.jobs();
+    let packs = p.json(&["models", "verify"]);
+    assert_eq!(jobs.as_array().expect("job list").len(), 1);
+    assert_eq!(packs[0]["verified"], true);
+    for (group, action) in [("jobs", "purge"), ("models", "remove")] {
+        for help in ["-h", "--help"] {
+            assert!(p.ok(&[group, action, "demo", help]).contains("USAGE:"));
+        }
+        p.run(&[group, action, "demo", "--dry-run"], 2);
+        p.run(&[group, action, "demo", "extra"], 2);
+    }
+    p.run(&["models", "remove", "demo", "--version", "1.0.0"], 2);
+    p.run(
+        &["jobs", "purge", "demo", "--db", "jobs.utdb", "--db=other"],
+        2,
+    );
+    assert!(
+        p.ok(&["eval", "quick", "--help"])
+            .contains("translator eval quick")
+    );
+    assert!(
+        p.ok(&["text", "--to", "de", "--from", "en", "--", "--help"])
+            .contains("--help")
+    );
+    assert_eq!(p.jobs(), jobs);
+    assert_eq!(p.json(&["models", "verify"]), packs);
+    p.ok(&["jobs", "purge", "--db=jobs.utdb", "demo"]);
+    p.ok(&["models", "remove", "--", "demo"]);
+    assert_eq!(p.jobs(), serde_json::json!([]));
+    assert_eq!(p.json(&["models", "list"]), serde_json::json!([]));
+}
+
+#[test]
 fn collision_retries_the_same_bytes_and_retains_the_partial_receipt() {
     let p = Profile::new();
     let src = fs::read(p.0.join(DECK)).expect("deck");
