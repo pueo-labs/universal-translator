@@ -9,7 +9,7 @@ on:
       tag:
         description: "Release tag label (e.g. v0.1.0-preview)"
         required: false
-        default: "v0.1.0-preview.1"
+        default: "v0.1.0-preview.2"
       dry_run:
         description: "Build and checksum archives without publishing a GitHub Release"
         type: boolean

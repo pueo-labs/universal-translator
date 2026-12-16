@@ -22,6 +22,7 @@ pub struct ScriptSpan {
     pub end: usize,
     pub script: &'static str,
     pub letters: usize,
+    pub candidate: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -38,6 +39,8 @@ pub struct Identification {
     pub action: String,
     pub target: Option<String>,
     pub pair_support: &'static str,
+    pub operation: &'static str,
+    pub container_evidence: Vec<&'static str>,
 }
 
 impl Identification {
@@ -91,6 +94,7 @@ pub fn identify_text(input: &str) -> Identification {
         *counts.entry(group).or_default() += 1;
         if let Some(last) = spans.last_mut()
             && last.script == name
+            && !(name == "Latin" && text[last.end..i].contains(['.', '!', '?', '\n', ';']))
         {
             last.end = i + c.len_utf8();
             last.letters += 1;
@@ -100,6 +104,7 @@ pub fn identify_text(input: &str) -> Identification {
                 end: i + c.len_utf8(),
                 script: name,
                 letters: 1,
+                candidate: None,
             });
         } else {
             truncated = true;
@@ -112,7 +117,7 @@ pub fn identify_text(input: &str) -> Identification {
         .max_by_key(|(_, n)| **n)
         .map_or("unknown", |(s, _)| *s);
     let letters = counts.values().sum::<usize>();
-    let mixed = counts
+    let mut mixed = counts
         .values()
         .filter(|n| **n >= 4 && **n * 10 >= letters)
         .count()
@@ -138,6 +143,48 @@ pub fn identify_text(input: &str) -> Identification {
             candidates = vec!["zh".into(), "ja".into()];
         }
     }
+    let mut local_labels = std::collections::BTreeSet::new();
+    for span in &mut spans {
+        if span.letters < 6 {
+            continue;
+        }
+        let sample = &text[span.start..span.end];
+        let local = detect_language(sample);
+        if !local.low_confidence
+            && local.script != "unknown"
+            && !(local.lang == "en" && span.script != "Latin")
+            && span.script != "Han"
+        {
+            // Distinct strong sentences can switch language without switching script.
+            if span.script == "Latin" && span.letters >= 12 {
+                let scores = latin_scores(sample);
+                if scores[0].1 >= 6. && scores[0].1 - scores[1].1 >= 3. {
+                    local_labels.insert(local.lang.clone());
+                }
+            }
+            span.candidate = Some(local.lang);
+        }
+    }
+    let switched = local_labels.len() > 1;
+    mixed |= switched;
+    if mixed {
+        for label in spans.iter().filter_map(|span| span.candidate.as_ref()) {
+            if !candidates.contains(label) {
+                candidates.push(label.clone());
+            }
+        }
+    }
+    let unsupported = (primary == "Arabic" && text.contains(['پ', 'چ', 'ژ', 'گ', 'ک', 'ی']))
+        || (primary == "Cyrillic"
+            && text.contains([
+                'ј', 'љ', 'њ', 'ђ', 'ћ', 'џ', 'ў', 'қ', 'ғ', 'ә', 'ң', 'ү', 'ө',
+            ]));
+    if unsupported {
+        candidates.clear();
+        for span in &mut spans {
+            span.candidate = None;
+        }
+    }
     let (status, evidence, action) = if letters < 4 {
         (
             Insufficient,
@@ -147,7 +194,11 @@ pub fn identify_text(input: &str) -> Identification {
     } else if mixed {
         (
             Mixed,
-            "Multiple writing systems occur in the sample.",
+            if switched {
+                "Different passages suggest different languages."
+            } else {
+                "Multiple writing systems occur in the sample."
+            },
             "Review the spans and choose a source for this job.",
         )
     } else if candidates.is_empty() {
@@ -187,6 +238,8 @@ pub fn identify_text(input: &str) -> Identification {
         action: action.into(),
         target: None,
         pair_support: "unchecked",
+        operation: "translate_text",
+        container_evidence: Vec::new(),
     }
 }
 

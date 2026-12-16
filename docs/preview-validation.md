@@ -11,7 +11,7 @@ cargo build --locked --release -p ut-cli -p ut-ffi
 cargo build --locked --release --manifest-path apps/desktop/Cargo.toml
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
 $dest = Join-Path 'target' ('preview-' + [guid]::NewGuid())
-./scripts/package-windows.ps1 -Tag v0.1.0-preview.1 -ReleaseDir "$target/release" -Destination $dest
+./scripts/package-windows.ps1 -Tag v0.1.0-preview.2 -ReleaseDir "$target/release" -Destination $dest
 $zip = Get-ChildItem -LiteralPath $dest -Filter '*.zip'
 $sum = Join-Path $dest 'SHA256SUMS.txt'
 "$((Get-FileHash $zip.FullName).Hash.ToLowerInvariant())  $($zip.Name)" | Set-Content -Encoding ascii $sum
@@ -51,7 +51,7 @@ cargo audit
 cargo audit --file apps/desktop/Cargo.lock
 ```
 
-The root workspace passed 88 tests on Windows and 87 on Linux under WSL. Using Rust 1.100.1 and cargo-llvm-cov, Windows line coverage was 81.26% for the 14-crate workspace. The standalone desktop is built and linted separately. The checks do not measure desktop UI coverage.
+For the preview 2 build, see the [local validation report](local-validation.md). For comparison, the preview 1 workspace passed 88 tests on Windows and 87 on Linux under WSL. Using Rust 1.100.1 and cargo-llvm-cov, Windows line coverage for preview 1 was 81.26% for the 14-crate workspace. The standalone desktop is built and linted separately. The checks do not measure desktop UI coverage.
 
 A command-line regression test creates a synthetic project and imports a disposable pack. It checks that nested help, extra targets, duplicate database paths and unsupported removal options leave both intact. Explicit deletion of each test resource must still work.
 

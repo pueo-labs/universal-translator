@@ -1,6 +1,8 @@
 pub mod benchmark;
 pub mod boed;
+mod encounter;
 pub mod schema;
+pub use encounter::{FirstContactSessionFile, load_fc_file};
 
 pub use benchmark::{
     BenchmarkScorecard, ContaminationReport, PolicyKind, run_contamination_controls,

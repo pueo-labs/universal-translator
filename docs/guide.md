@@ -1,0 +1,110 @@
+# Using Universal Translator
+
+[Overview](../README.md) · [Real translation and timings](local-validation.md) · [Validation](preview-validation.md) · [Roadmap](../ROADMAP.md)
+
+## Choose a workflow
+
+| Task | Where to start | What to check |
+| --- | --- | --- |
+| Translate a phrase | **Translate** opens with an editable source and result. Paste or type, select the target, then use Ctrl+Enter. | **Try sample** inserts a train message. **Run demo** uses synthetic output. Choose **Model and project** for a real local backend and terminology. Esc cancels active work. |
+| Identify a passage | **Identify** lists script evidence and offers individual passages when the text changes script or language. | Set the source explicitly for short or ambiguous text. Check the original and target before translating. |
+| Work on a document | **Files** can inspect a document before loading weights. Choose the output language and translate a separate copy. | **Review** opens the saved revision. Check each warning at its location. **Approve here** affects this document. **Save to project** also adds to approved memory. |
+| Resume a job | Open **Jobs** for the saved job and output path. | Retry a locked save to deliver the staged bytes. Restore the matching original before resuming interrupted work. |
+| Translate captions | Open a recording in **Media**, choose a local recognizer and edit the timestamped text. | The default recognizer is a demo. For speech choose an installed model. Export original, translated or bilingual captions separately. |
+| Review a still or clip | **Look** opens **Media**. Choose **Open track**, then the annotation JSON and matching original. | Select a line by region or list. Use **Show original** to compare, **Update line** to correct the source and **Export results** for a new text or caption file. |
+| Explore unfamiliar text | From Translate, use **Explore**, or add local transcriptions in **Discover**. | Check each token against the cited document and line. A reading stays provisional. Save a session or export findings explicitly. |
+| Record an agreement | Choose **Discover** then **First Contact**. Enter two tokens with a demonstrated action and object. | A demonstration and a confirmed interpretation are separate. Skip adds no evidence. Correct a numbered observation or retract a particular agreement. Changes stay in this encounter. |
+
+### Try a conversation or image
+
+Run `translator fixtures generate demo` once in a new folder. From **Media** select **Look and replay**, then open `demo/turns.json` followed by `demo/interview-sample.wav`. Enter `en` for speaker A and `de` for B. **Demo all** runs without weights. The recording is synthetic and the turns are scripted. Seek to 400 ms for a gap or 430 ms for the reply. Select the reply, edit its source and choose **Update line**. A changed language pair or model requires updating the whole track. The original stays intact.
+
+For visual text, create a Windows OCR annotation file using the [image procedure](preview-validation.md) and open it with the original PNG. The preview accepts still PNGs up to 32 MiB, 16 megapixels and 8,192 pixels per edge. Use **Choose glossary** for terminology in a still or a visual caption track. Conversation replay reverses direction with the speaker and ignores one-way glossaries. Save results before closing a track. Time selection uses annotations. It does not play or recognize video.
+
+### Keep evidence separate
+
+**Identify** can split mixed-language text into passages. Choose **Use passage**, set a source when needed and translate it without replacing the full input. Choose **Use all text** to leave passage mode. **Explore** carries the original text and identification into Discover. In the CLI, `translator detect study.txt --to ja --explore packet.json --no-export` creates a local session with export disabled. It accepts UTF-8 text up to 128 KiB. Keep restricted packets private. They contain the original text.
+
+For a set of parallel examples, run `translator explore import packet.json --file examples.json`. The input is a JSON array. Each entry has a one-based `document` and `line`, the document's `sha256`, a `signal` on that line, a `meaning` and a `kind` of `name`, `parallel`, `glossary` or `grammar`. Check the source digest with `translator explore report packet.json --json`. A bad citation rejects the batch. Retract one entry with `translator explore undo packet.json --anchor-id 2`.
+
+First Contact keeps partner agreements in a separate session. Retract one with `translator first-contact retract session.json --signal lu`. Each correction leaves the old observation in the history. A saved session can contain sensitive evidence. Export permissions govern the app's export command and provide no file encryption.
+
+### Format and model limits
+
+Editable formats include Word, PowerPoint and Excel OOXML files, Markdown, HTML, plain text, SubRip, WebVTT, PO, Apple string catalogs, Android strings, Fluent, ICU MessageFormat and Flutter ARB. XLIFF 2.2 supports review exchange. The Office engine keeps formula and markup protections. Images can contain untranslated text and long translations can overflow. Check the result in the intended editor.
+
+PDF support is structural inspection only. WAV, FLAC, MP3, M4A and Vorbis use the Rust decoder. Some other containers require an explicitly enabled FFmpeg installation. A scripted replay is separate from automatic recognition.
+
+The command line, native Slint desktop, C API and agent tools share the Rust engine. The engine has no HTTP or TLS crate dependency. Optional local runtimes are separate programs and can have their own network behavior. A runtime policy label cannot establish OS isolation. See [the Linux check](../scripts/test-offline.sh) and [the security notes](evaluation-and-security.md).
+
+## CLI usage
+
+Build with `cargo build --release --locked -p ut-cli`. Run `translator` from the release directory or put its directory on PATH. Start with a new `demo` folder. Use `translator inspect --help` or `translator translate --help` for command syntax.
+
+```text
+translator doctor --json
+translator fixtures generate ./demo
+translator inspect "./demo/quarterly-plan.docx" --json
+translator detect "./demo/quarterly-plan.docx" --to de --json
+translator translate "./demo/quarterly-plan.docx" --from en --to de --formality formal --out "./demo/quarterly-plan.demo.docx" --backend fake --receipt
+translator eval quick --text "Review the budget of 125 euros." --from en --to de --backend fake --json
+translator replay ./demo/turns.json --file ./demo/interview-sample.wav --from en --to de --backend fake --json
+translator preset init "./demo/client-de.ut-preset.json" --name "Client Formal DE" --project demo --from en --to de --formality formal --glossary "./demo/glossary.csv"
+translator transcribe "./demo/interview-sample.wav" --out "./demo/interview.ut-transcript.json"
+translator translate "./demo/interview.ut-transcript.json" --to ja --out "./demo/interview.ja.vtt"
+translator translate "./demo/captions.vtt" --to ja --subtitle-mode resegment-turns --out "./demo/captions.ja.vtt"
+translator review list rev:<job_id>
+translator review impact rev:<job_id> --glossary "./demo/glossary.csv" --formality formal
+translator review export-doc rev:<job_id> --out "./demo/quarterly-plan.reviewed.de.docx"
+translator eval run --backend fake:glossary --compare fake
+translator first-contact benchmark --seeds 50 --budget 10
+translator completions bash   # or zsh | fish | powershell
+```
+
+For real text use `--backend ollama:<installed-model>` or `--backend pack:<id>@<version>` with a local GGUF and llama-cli. For actual transcription choose `--asr whisper-cli:<local-model.bin>`. The default speech recognizer is also a demo. `--from auto` returns `SOURCE_UNCERTAIN` for insufficient or mixed evidence. Inspect the spans and set `--from` to override it. A `partial` receipt means some content still needs attention, even if the command succeeded.
+
+New outputs default to refusing collisions. `--collision next-available` keeps both copies. For a staged output run `translator jobs retry-save <job_id> --collision next-available`. Resume interrupted work with `translator jobs resume <job_id>`. The original must still match the recorded digest.
+
+Use `--help` at any command level to see usage without changing your files. To translate text that begins with a flag, put it after `--`, as in `translator text --from en --to de -- "--help"`. Removing a model pack deletes **all versions** of that pack. Check `translator models list` first.
+
+Launch the native desktop with `cargo run --locked --manifest-path apps/desktop/Cargo.toml`.
+
+## Earlier desktop examples
+
+These examples show the previous desktop layout. The native Slint app used local Gemma translations and saved review data in SQLite.
+
+| Files & Local OOXML Inspection | Side-by-Side Review, Provenance & Invariant Polish |
+| :---: | :---: |
+| ![Files tab inspecting quarterly-plan.docx locally with formality, presets, and exact OOXML warning locators](screenshots/desktop-files.png) | ![Review tab showing RTX 4090 German translations, APPROVED TM / POLISH DIFF / FRESH MT badges, preserved base revision banner, and XLIFF 2.2 inline tag editor](screenshots/desktop-review.png) |
+
+<details>
+<summary>First Contact Workbench (Offline 40-Seed BOED/EIG Proof & 5-Layer Contamination Controls)</summary>
+
+![First Contact workbench showing 100% held-out BOED/EIG accuracy, 0.00% wrong-confident rate, and 100% isomorphism abstention](screenshots/desktop-first-contact.png)
+
+</details>
+
+Use `--json` for machine-readable results. Exit codes are `0` success, `1` runtime error, `2` usage, `3` missing model, `4` unsupported or blocked input, `5` collision or lock, `6` blocking QA, and `130` cancellation. [Windows preview instructions](preview-validation.md) cover a local unsigned build and checksum verification. Signed installers are planned for Wave 7.
+
+## Documentation
+
+| Document | What it covers |
+|---|---|
+| [Product Vision](../VISION.md) | Target user experience, "DeepL-class quality locally" bar, and explicit non-goals. |
+| [Roadmap](../ROADMAP.md) | Completed & verified foundations (Waves 0–5 + First Contact Phase 1) vs. Next Waves (Waves 6–8 + Phase 2). |
+| [Architecture & Language Stack](architecture-and-stack.md) | Why Rust wins for the core, 14-crate workspace firewall, Slint 1.19 + `ut-ffi` C-ABI native architecture, worker isolation, SQLite WAL parity, and mobile realities. |
+| [Document Round-Trip & Fidelity](document-roundtrip.md) | Surgical OOXML byte-span patching (`zip` + `roxmltree` + `quick-xml`), DOCX/PPTX/XLSX traps, XLIFF 2.2 inline tag protection, untrusted-file security, overflow checks, and Wave 4/6 format tiers. |
+| [Local Models & Inference Runtimes](models-and-inference.md) | 2025–2026 Apache-2.0 MT models vs. license traps, managed `llama.cpp` sidecar vs. `mistral.rs`/`ort`/FFI, quantization & Gated DeltaNet caching hazards, hardware tiers, and constrained decoding. |
+| [Index-Translate Evaluation Plan](index-translate-evaluation.md) | Focused source review and trial plan for Index-Translate (`#2`). |
+| [Audio, Subtitles & Speech](audio-and-subtitles.md) | Pure-Rust audio ingestion vs. opt-in FFmpeg, VAD & hallucination suppression, cascaded ASR→MT, diarization, script-aware subtitle CPS/CPL + SubER, and Wave 6/8 neural speech gates. |
+| [Terminology, Memory & QA](terminology-memory-and-qa.md) | Prescriptive glossary vs. provenance-gated TM vs. style/preset profiles, TBX/TMX/SRX/XLIFF 2.2/ICU MF2, 4-tier revision alignment ("fix one thing without starting over"), morphological matching, deterministic QA, and invariant-locked Polish. |
+| [Evaluation & Security](evaluation-and-security.md) | WMT24–26 cESA human eval, neural metric blind spots, document-cluster bootstrap stats, adversarial prompt-injection defenses, C/C++ inference CVEs, and compile-time + Wave 7 OS zero-egress enforcement. |
+| [RTX 4090, Office 16, & FFI Benchmarks](benchmarks-rtx4090.md) | Reproducible local RTX 4090 14-case leaderboard (`gemma4:26b`, `gemma4:e2b`, `qwen2.5:14b`), `B=10,000` bootstrap CIs, real Word/PowerPoint/Excel 16 COM proofs, multi-codec audio tests, and live `.NET 10` → `ut_ffi.dll` verification. |
+| [Native OS Bindings (`ut-ffi`)](../bindings/README.md) | Panic-safe C-ABI header plus thin zero-wrapper Swift (macOS/iOS), Kotlin (Android), and C# (.NET/WinUI 3) bindings sharing one Rust engine. |
+| [First Contact Spec](first-contact.md) | Unknown-language interactive workbench goals, offline proof, and historical decipherment track. |
+| [First Contact Research](first-contact-research.md) | CSWL & Sequential BOED/EIG algorithms, event-sourced `EquivalenceClass` abstention schema, CLDF/ELAN fieldwork standards, sign-language ethics, 5-layer decipherment contamination controls, and bioacoustic limits. |
+| [Translation Product Landscape](translation-product-landscape.md) | DeepL capability map, competitor lessons, and intentional non-goals. |
+| [Portable Agent Skill](../skills/universal-translator/SKILL.md) | Safe CLI inspection, translation, receipt auditing, presets, review, and offline eval instructions for host AI agents. |
+| [License](../LICENSE) | Apache License 2.0. |
+
+Existing tools inform parts of the design (Nemalo for source-bound reading, Scribe for local transcription workflows, Retonr for fidelity-gated re-expression) and none is a runtime dependency.

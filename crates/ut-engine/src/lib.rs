@@ -1,5 +1,7 @@
+pub mod discovery;
 pub mod doctor;
 mod quick;
+pub mod track;
 pub use quick::{QuickResult, QuickSession, QuickTiming};
 mod recovery;
 use recovery::*;
@@ -144,14 +146,57 @@ pub fn identify_file(path: &Path) -> UtResult<ut_core::Identification> {
     }
     let ext = ext_lower(path);
     let mut truncated = false;
+    let inspect_only = |format: &str, evidence: &str, action: &str| {
+        let mut r = ut_core::identify_text("");
+        r.status = ut_core::IdentificationStatus::Unknown;
+        r.format = format.to_string();
+        r.operation = "inspect_only";
+        r.evidence = evidence.to_string();
+        r.action = action.to_string();
+        r
+    };
     let sample = match ext.as_str() {
+        "pdf" => {
+            let mut data = Vec::new();
+            File::open(path)?
+                .take(16 * 1024 * 1024 + 1)
+                .read_to_end(&mut data)?;
+            let details = inspect_pdf_bytes(&data)?;
+            let mut r = inspect_only(
+                "pdf",
+                "PDF structure only. No text was extracted.",
+                "Inspect the original or supply a transcription.",
+            );
+            r.truncated = data.len() > 16 * 1024 * 1024;
+            if details.encrypted {
+                r.container_evidence.push("encryption_marker");
+            }
+            if details.has_signatures {
+                r.container_evidence.push("signature_marker");
+            }
+            return Ok(r);
+        }
         "docx" | "pptx" | "xlsx" => {
-            let (_, segs, _) = extract_segments_stream(File::open(path)?, &OoxmlPolicy::default())?;
+            let (_, segs, _) =
+                match extract_segments_stream(File::open(path)?, &OoxmlPolicy::default()) {
+                    Err(UtError::UnsupportedInput { code, .. }) if code == "ENCRYPTED_OOXML" => {
+                        let mut r = inspect_only(
+                            "ole2",
+                            "The Office container has encrypted package markers.",
+                            "Select a readable copy to inspect its text.",
+                        );
+                        r.container_evidence.push("encrypted_package_marker");
+                        return Ok(r);
+                    }
+                    result => result?,
+                };
             let mut s = String::new();
-            for seg in segs {
+            let length = segs.len();
+            for (index, seg) in segs.into_iter().enumerate() {
                 s.push_str(&seg.source_plain);
                 s.push('\n');
                 if s.len() >= 4096 {
+                    truncated = index + 1 < length;
                     break;
                 }
             }
@@ -186,12 +231,11 @@ pub fn identify_file(path: &Path) -> UtResult<ut_core::Identification> {
                     std::str::from_utf8(&bytes[..err.valid_up_to()]).unwrap_or_default()
                 }
                 _ => {
-                    let mut report = ut_core::identify_text("");
-                    report.format = "opaque_bytes".into();
-                    report.status = ut_core::IdentificationStatus::Unknown;
-                    report.evidence = "No readable UTF-8 sample.".into();
-                    report.action =
-                        "Inspect the file format before choosing a local reader.".into();
+                    let mut report = inspect_only(
+                        "opaque_bytes",
+                        "No readable UTF-8 sample.",
+                        "Inspect the file format before choosing a local reader.",
+                    );
                     report.truncated = truncated;
                     return Ok(report);
                 }
@@ -204,7 +248,9 @@ pub fn identify_file(path: &Path) -> UtResult<ut_core::Identification> {
         }
     };
     let mut report = ut_core::identify_text(&sample);
-    report.format = ext;
+    if !ext.is_empty() {
+        report.format = ext;
+    }
     report.truncated |= truncated;
     Ok(report)
 }
@@ -216,6 +262,15 @@ pub fn identify_route(
     target: Option<&str>,
     backend: &str,
 ) -> UtResult<ut_core::Identification> {
+    if report.operation == "inspect_only" {
+        ut_core::validate_lang_code(source, true)?;
+        if let Some(tag) = target {
+            ut_core::validate_lang_code(tag, false)?;
+        }
+        report.target = target.map(String::from);
+        report.pair_support = "not_applicable";
+        return Ok(report);
+    }
     report = report.with_source(source)?;
     if let Some(target) = target {
         ut_core::validate_lang_code(target, false)?;
@@ -223,7 +278,17 @@ pub fn identify_route(
         if let Some(pack) = backend.strip_prefix("pack:")
             && let Ok(from) = report.source()
         {
-            let manifest = ModelRegistry::open(ModelRegistry::default_root())?.manifest(pack)?;
+            let manifest = match ModelRegistry::open(ModelRegistry::default_root())?.manifest(pack)
+            {
+                Err(UtError::ModelNotInstalled(_)) => {
+                    report.action = format!(
+                        "Pack {pack} is not installed. Import it in Models or choose an installed pack for {from} to {target}."
+                    );
+                    report.pair_support = "missing_pack";
+                    return Ok(report);
+                }
+                other => other?,
+            };
             if manifest.supports_translation(from, target) {
                 report.pair_support = "declared";
             } else {

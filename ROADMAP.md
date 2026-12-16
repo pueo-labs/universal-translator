@@ -1,9 +1,12 @@
 # Roadmap
 
-The [vision](VISION.md) is a local-first universal translator for real work: bring in text, an editable document, or an audio clip and leave with a faithful, usable result. Models are interchangeable infrastructure, not milestones. Each wave earns its format, language, editor, and platform claims separately — with **no false parity claims**.
+The [vision](VISION.md) is a local translator for text, editable documents and recordings. The [delivery plan](docs/delivery-waves.md) maps all eleven open issues to working features and their next acceptance tests.
 
+## Preview 2
 
-Start with the [implementation order and screen map](docs/delivery-waves.md) for all eleven open issues. The [local preview report](docs/preview-validation.md) distinguishes observations, synthetic controls and outstanding work. A successful run covers only the listed platform, model and inputs.
+- Translate a three-paragraph sample, review mixed-language passages and send unfamiliar text to Discover. See the [desktop screenshot and RTX 4090 measurements](docs/local-validation.md).
+- Open an Office warning at its saved slide and shape. Check [edited files and recovery](docs/preview-validation.md) against an installed editor.
+- Review an annotated still or timed track in Media. Keep possible readings in Discover and partner agreements in First Contact. The [guide](docs/guide.md) walks through these workflows.
 
 See the [December 16 research-to-roadmap map](docs/research-to-roadmap-2026-12-16.md) for the paper's findings, issue owners, acceptance tests, and deferred research boundaries.
 

@@ -479,7 +479,14 @@ fn cmd_translate(args: &[String], json_mode: bool) -> UtResult<()> {
 fn cmd_detect(args: &[String], json_mode: bool) -> UtResult<()> {
     let target = positional(args, 0)
         .ok_or_else(|| UtError::Usage("detect requires a file path or text string".into()))?;
+    let handoff = flag_value(args, "--explore");
+    let mut handoff_source = None;
     let report = if has_flag(args, "--preview-base64") {
+        if handoff.is_some() {
+            return Err(UtError::Usage(
+                "Preview and evidence import are separate actions.".into(),
+            ));
+        }
         let decoded = ut_core::identify::preview_base64(&target)?;
         if json_mode {
             println!(
@@ -493,6 +500,34 @@ fn cmd_detect(args: &[String], json_mode: bool) -> UtResult<()> {
             );
         }
         return Ok(());
+    } else if handoff.is_some() && Path::new(&target).is_file() {
+        let file = Path::new(&target);
+        let ext = file
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "txt" | "md" | "text" | "") {
+            return Err(UtError::Usage(
+                "Use a plain UTF-8 transcription or Markdown for Explore.".into(),
+            ));
+        }
+        let mut raw = String::new();
+        fs::File::open(file)?
+            .take(128 * 1024 + 1)
+            .read_to_string(&mut raw)?;
+        let mut r = ut_core::identify_text(&raw);
+        if !ext.is_empty() {
+            r.format = ext;
+        }
+        handoff_source = Some((
+            file.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            raw,
+        ));
+        r
     } else if Path::new(&target).is_file() {
         ut_engine::identify_file(Path::new(&target))?
     } else {
@@ -504,6 +539,15 @@ fn cmd_detect(args: &[String], json_mode: bool) -> UtResult<()> {
         flag_value(args, "--to").as_deref(),
         flag_value(args, "--backend").as_deref().unwrap_or_default(),
     )?;
+    if let Some(dest) = handoff {
+        let mut packet = ut_engine::discovery::Packet::empty();
+        let (name, raw) = handoff_source.unwrap_or_else(|| ("Pasted text".into(), target));
+        packet.add_text(name, raw, Some(&report))?;
+        if has_flag(args, "--no-export") {
+            packet.restrict();
+        }
+        packet.save(Path::new(&dest), false, false)?;
+    }
     if json_mode {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -1549,34 +1593,58 @@ fn cmd_eval(args: &[String], json_mode: bool) -> UtResult<()> {
         let mut session = ut_engine::QuickSession::default();
         let mut samples = Vec::new();
         let mut previous = None;
-        for phase in ["first", "reuse", "restart"] {
-            if phase == "restart" {
-                session.clear();
-            }
-            let result = session.translate(
-                "quick-eval",
-                &text,
-                &from,
-                &to,
-                &backend,
-                &TranslateJobOptions::default_worker_exe(),
-                glossary.as_ref(),
-                &style,
-                &CancelToken::new(),
-            )?;
-            let same = previous.as_ref().map(|s| s == &result.translation);
-            if previous.is_none() {
-                previous = Some(result.translation);
-            }
-            samples.push(
-                serde_json::json!({"phase":phase,"timing":result.timing,"model":result.model,
+        let repeats = flag_value(args, "--trials")
+            .unwrap_or_else(|| "1".into())
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=100).contains(n))
+            .ok_or_else(|| UtError::Usage("Use 1 to 100 --trials.".into()))?;
+        for trial in 1..=repeats {
+            session.clear();
+            for phase in ["first", "reuse", "restart"] {
+                if phase == "restart" {
+                    session.clear();
+                }
+                let result = session.translate(
+                    "quick-eval",
+                    &text,
+                    &from,
+                    &to,
+                    &backend,
+                    &TranslateJobOptions::default_worker_exe(),
+                    glossary.as_ref(),
+                    &style,
+                    &CancelToken::new(),
+                )?;
+                let same = previous.as_ref().map(|s| s == &result.translation);
+                if previous.is_none() {
+                    previous = Some(result.translation);
+                }
+                samples.push(
+                serde_json::json!({"trial":trial,"phase":phase,"timing":result.timing,"model":result.model,
                 "matches_first":same,"warning_count":result.warnings.len()}),
             );
+            }
         }
         if json_mode {
+            let mut metrics = serde_json::Map::new();
+            for phase in ["first", "reuse", "restart"] {
+                let mut times = samples
+                    .iter()
+                    .filter(|s| s["phase"] == phase)
+                    .filter_map(|s| s["timing"]["total_ms"].as_u64())
+                    .collect::<Vec<_>>();
+                times.sort_unstable();
+                metrics.insert(
+                    phase.into(),
+                    serde_json::json!({"runs":times.len(),
+                   "p50_ms":times[(times.len()*50).div_ceil(100)-1],
+                   "p95_ms":times[(times.len()*95).div_ceil(100)-1]}),
+                );
+            }
             println!(
                 "{}",
-                serde_json::json!({"schema_version":1,"samples":samples,"from":from,"to":to})
+                serde_json::json!({"schema_version":1,"latency":metrics,"samples":samples,"from":from,"to":to})
             );
         } else {
             for sample in samples {
@@ -1690,56 +1758,7 @@ fn cmd_mcp_serve(args: &[String]) -> UtResult<()> {
     mcp::run_mcp_stdio_server(Path::new(&root), pinned_backend.as_deref())
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct FirstContactSessionFile {
-    ontology: ut_first_contact::WorldOntology,
-    bundle: ut_first_contact::SessionBundle,
-}
-
-impl FirstContactSessionFile {
-    fn validate(&self) -> UtResult<()> {
-        let b = &self.bundle;
-        let valid_labels = |labels: &[String]| {
-            !labels.is_empty()
-                && labels.len() <= 32
-                && labels
-                    .iter()
-                    .all(|s| !s.trim().is_empty() && s.len() <= 128)
-                && labels.iter().collect::<HashSet<_>>().len() == labels.len()
-        };
-        if b.schema_version != "first-contact.v1"
-            || !valid_labels(&self.ontology.actions)
-            || !valid_labels(&self.ontology.objects)
-            || b.events.len() > 4096
-            || b.commitments.len() > 4096
-            || b.events.iter().enumerate().any(|(i, e)| {
-                e.event_id != i as u64 + 1
-                    || e.signal.tokens().len() != 2
-                    || e.signal
-                        .tokens()
-                        .iter()
-                        .any(|s| s.is_empty() || s.len() > 128)
-            })
-        {
-            return Err(UtError::Usage("Invalid session. Use 1 to 32 distinct labels per inventory and two tokens per observation.".into()));
-        }
-        Ok(())
-    }
-}
-
-fn load_fc_file(path: &str) -> UtResult<FirstContactSessionFile> {
-    let mut raw = Vec::new();
-    fs::File::open(path)?
-        .take(8 * 1024 * 1024 + 1)
-        .read_to_end(&mut raw)?;
-    if raw.len() > 8 * 1024 * 1024 {
-        return Err(UtError::Usage("Session exceeds 8 MiB.".into()));
-    }
-    let session: FirstContactSessionFile = serde_json::from_slice(&raw)?;
-    session.validate()?;
-    Ok(session)
-}
-
+use ut_first_contact::{FirstContactSessionFile, load_fc_file};
 fn save_fc_file(
     path: &str,
     data: &FirstContactSessionFile,
@@ -1808,10 +1827,17 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
             }
             Ok(())
         }
-        "summary" | "confirm" => {
+        "summary" | "confirm" | "retract" => {
             let file = positional(&args[1..], 0)
                 .ok_or_else(|| UtError::Usage("Choose a session.".into()))?;
             let mut ws = load_fc_file(&file)?;
+            if sub == "retract" {
+                ws.retract(
+                    &flag_value(args, "--signal")
+                        .ok_or_else(|| UtError::Usage("Choose one --signal token.".into()))?,
+                )?;
+                save_fc_file(&file, &ws, CollisionPolicy::Overwrite)?;
+            }
             if sub == "confirm" {
                 let id = flag_value(args, "--event")
                     .and_then(|v| v.parse::<u64>().ok())
@@ -1820,36 +1846,7 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
                     .ok_or_else(|| UtError::Usage("Choose one --signal token.".into()))?;
                 let meaning = flag_value(args, "--meaning")
                     .ok_or_else(|| UtError::Usage("Provide the agreed --meaning.".into()))?;
-                let grounded = ws.bundle.events.iter().any(|e| {
-                    e.event_id == id
-                        && e.superseded_by.is_none()
-                        && e.signal.tokens().contains(&token)
-                        && e.world_context.task_succeeded == Some(true)
-                        && e.world_context
-                            .demonstrated_pair
-                            .as_ref()
-                            .is_some_and(|(a, o)| &meaning == a || &meaning == o)
-                });
-                if !grounded {
-                    return Err(UtError::Usage(
-                        "The selected observation does not support this agreement.".into(),
-                    ));
-                }
-                for c in &mut ws.bundle.commitments {
-                    if c.signal_token == token {
-                        c.active = false;
-                    }
-                }
-                ws.bundle
-                    .commitments
-                    .push(ut_first_contact::PartnerCommitment {
-                        commitment_id: ut_core::JobId::new().0,
-                        signal_token: token,
-                        meaning,
-                        confirmed_by_event_id: id,
-                        active: true,
-                    });
-                ws.bundle.inference_snapshot = None;
+                ws.confirm(id, token, meaning)?;
                 save_fc_file(&file, &ws, CollisionPolicy::Overwrite)?;
             }
             let agreements = ws
@@ -2300,6 +2297,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--min-ram-gb",
     "--name",
     "--file",
+    "--trials",
     "--seeds",
     "--budget",
     "--expected-sha256",
@@ -2321,6 +2319,8 @@ const VALUE_FLAGS: &[&str] = &[
     "--meaning",
     "--kind",
     "--document",
+    "--explore",
+    "--anchor-id",
     "--line",
     "--event",
     "--block",
@@ -2429,7 +2429,7 @@ fn print_help() {
 USAGE:
   translator doctor [--verify-models] [--json]
   translator inspect <file> [--json]
-  translator detect <file|text> [--from auto|<lang>] [--to <lang>] [--backend pack:<id>] [--preview-base64] [--json]
+  translator detect <file|text> [--explore <new-packet.json>] [--from auto|<lang>] [--to <lang>] [--backend pack:<id>] [--preview-base64] [--json]
   translator translate <file> --to <lang> [--from auto|<lang>] [--out <path>] [--preset <file.ut-preset.json>]
                        [--revise-from <doc_rev_id>]
                        [--backend fake|fake:expand|pack:<id>@<version>|llama-cli:<gguf>|llama-server-gguf:<gguf>|ollama:<model>]
@@ -2451,15 +2451,15 @@ USAGE:
   translator preset init|show|validate <file.ut-preset.json> [--name <n>] [--project <id>] [--from <l>] [--to <l>] [--formality <f>] [--glossary <g>] [--embed-glossary] [--json]
   translator review revisions|list|approve|retry|polish|reject-polish|impact|export-xliff|import-xliff|export-doc|align [--db <path>] [--json]
   translator eval index-prompt --file <examples.json> [--json]
-  translator eval quick --text <sample> --to <lang> --backend <spec> [--from <lang>] [--glossary <file>] [--json]\n  translator eval run --backend <spec> [--compare <spec_b>] [--cesa-out <file.jsonl>] [--json]
+  translator eval quick [--trials 1..100] --text <sample> --to <lang> --backend <spec> [--from <lang>] [--glossary <file>] [--json]\n  translator eval run --backend <spec> [--compare <spec_b>] [--cesa-out <file.jsonl>] [--json]
   translator mcp-serve --allow-root <dir> [--backend <spec>]
   translator completions bash|zsh|fish|powershell
   translator --version | -V
   translator replay <track.json> --file <media> --from <lang> --to <lang> --backend <spec> [--glossary <file>] [--block <id> --text <correction>] [--at-ms <ms>] [--out <track.vtt>] [--json]
   translator explore new|add <packet.json> --file <transcription.txt> [--no-export]
   translator explore anchor <packet.json> --document 1 --line 1 --signal <token> --meaning <reading> --kind name|parallel|glossary|grammar
-  translator explore undo|report <packet.json> [--out <findings.json>] [--json]
-  translator first-contact init|propose|observe|confirm|summary|interpret|compose|export <session.json> [--json]
+  translator explore import <packet.json> --file <cited-anchors.json>\n  translator explore undo <packet.json> [--anchor-id N]\n  translator explore report <packet.json> [--out <findings.json>] [--json]
+  translator first-contact init|propose|observe|confirm|retract|summary|interpret|compose|export <session.json> [--json]
   translator first-contact benchmark|contamination [--seeds N] [--budget N] [--json]
   translator fixtures generate <out_dir>"
     );

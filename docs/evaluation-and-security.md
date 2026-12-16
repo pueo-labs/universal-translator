@@ -1,8 +1,14 @@
 # Evaluation Methodology, "DeepL-Class Quality" Proof & Local-First Threat Model
 
-Reviewed 2026-12-15. Defines how Universal Translator proves quality claims rigorously without fooling itself — and how it enforces and verifies local-first security and zero network egress mechanically.
+## Preview 2 checks
 
-> **Current Implementation Status (`ut-eval`, `ut-model-ipc`, CI):** Shipped today in `translator eval run` are 7 offline axes (Hard Invariants, `chrF++`, Glossary Adherence/Forbidden, OOXML/Overflow/real `SubER`, Prompt-Injection Blocking, Latency, and Zero-Egress Verification), `B = 10,000` document-cluster percentile 95% bootstrap CI + two-sided paired permutation p-value, and randomized blind cESA JSONL export (`--cesa-out`). See [benchmarks-rtx4090.md](benchmarks-rtx4090.md) for verified local RTX 4090 measurements. Runtime worker isolation currently uses out-of-process stdio NDJSON + Windows Job Objects + Linux `PR_SET_PDEATHSIG` + Unix `setpgid` + proxy scrubbing + Linux CI `unshare -rn`; OS kernel sandboxes (`seccomp-bpf`/Landlock, macOS App Sandbox, Windows AppContainer), neural QE panels (`MetricX-24`/`xCOMET`), BCa/Holm–Bonferroni extensions, and `cargo audit` advisories CI are **Wave 6–7** additions clearly separated below.
+On December 16, 2026 both Cargo lockfiles passed `cargo audit`. The desktop audit still reports seven unmaintained dependencies, `bincode`, `chrono`, `pin-utils`, `ttf-parser`, `zbus_names`, `zvariant` and `zvariant_derive`. The audit listed no fixed upgrade for them. Track upstream replacements and rerun both audits on dependency changes. The workspace also passed the dependency ban and license checks.
+
+The desktop limits decoded still dimensions and byte size and checks annotations against the original media digest. A changed source stops processing. Encounter imports check active agreements against the original successful observation. Discovery checks source digests and citations before accepting a batch of examples. The files are local plaintext. Keep them and any screenshots in a location appropriate to their contents.
+
+The [local checks](local-validation.md) distinguish the Linux network namespace test from Windows runs with an external model server. A separate worker process, an empty proxy configuration or a runtime policy label alone cannot establish network isolation. Desktop and model server sandboxing remain open work.
+
+The sections below describe the evaluation design. See the [guide](guide.md) for available commands and [historical measurements](benchmarks-rtx4090.md) for earlier hardware results.
 
 ---
 

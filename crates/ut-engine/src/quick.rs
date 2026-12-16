@@ -18,7 +18,7 @@ pub struct QuickSession {
     active: Option<(SessionKey, WorkerSupervisor, Instant)>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct QuickTiming {
     pub reused: bool,
     pub startup_ms: u64,
@@ -73,6 +73,17 @@ impl QuickSession {
         if text.trim().is_empty() || text.len() > 4 * 1024 * 1024 {
             return Err(UtError::Usage("Enter text up to 4 MiB.".into()));
         }
+        if text
+            .split(['\r', '\n'])
+            .filter(|line| !line.trim().is_empty())
+            .take(513)
+            .count()
+            > 512
+        {
+            return Err(UtError::Usage(
+                "For more than 512 lines, use a text file job.".into(),
+            ));
+        }
         let job_id = JobId::new();
         let report = ut_core::identify_text(text).with_source(source_lang)?;
         let effective_src = report.source()?;
@@ -115,54 +126,77 @@ impl QuickSession {
         };
         let effective_glossary = bound_glossary.as_ref().or(glossary);
 
-        let matched = effective_glossary
-            .map(|g| g.match_source(text, effective_src, target_lang))
-            .unwrap_or_default();
-        let req = TranslationRequest {
-            job_id,
-            segment_id: "text:0".into(),
-            source_lang: effective_src.to_string(),
-            target_lang: target_lang.to_string(),
-            source_wire: text.to_string(),
-            matched_terms: matched,
-            style: style.clone(),
-            past_context: vec![],
-            fuzzy_examples: vec![],
-            retry_feedback: None,
-        };
-        // Taking the worker out of the slot makes every error and cancellation discard it.
-        let (out, _, compute_ms) = sup.translate(req, PromptConfig::default(), cancel)?;
-        sup.flush_state()?;
-        if cancel.is_cancelled() {
-            return Err(UtError::Cancelled);
-        }
-        let src_ir = SegmentIr::plain(text);
-        let tgt_ir = SegmentIr::plain(out.clone());
-        let qa = ut_core::check_segment_qa(
-            &src_ir,
-            &tgt_ir,
-            effective_glossary,
-            None,
-            &QaConfig::new(effective_src, target_lang),
-        );
-        if qa.has_blocking() || out.trim().is_empty() {
-            let messages = qa
-                .warnings
-                .iter()
-                .map(|w| w.message.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
-            return Err(UtError::QaThresholdTripped(format!(
-                "No safe translation was produced. {messages}"
-            )));
-        }
-        if cancel.is_cancelled() {
-            return Err(UtError::Cancelled);
+        // Keep authored line endings, paragraph breaks and indentation outside the model.
+        // Build the result privately until every line has passed its own checks.
+        let mut translation = String::with_capacity(text.len());
+        let mut warnings = Vec::new();
+        let mut compute_ms = 0u64;
+        for (index, line) in text.split_inclusive(['\r', '\n']).enumerate() {
+            let text = line.trim();
+            if text.is_empty() {
+                translation.push_str(line);
+                continue;
+            }
+            let start_byte = line.len() - line.trim_start().len();
+            let matched = effective_glossary
+                .map(|g| g.match_source(text, effective_src, target_lang))
+                .unwrap_or_default();
+            let req = TranslationRequest {
+                job_id: job_id.clone(),
+                segment_id: format!("text:{index}"),
+                source_lang: effective_src.to_string(),
+                target_lang: target_lang.to_string(),
+                source_wire: text.to_string(),
+                matched_terms: matched,
+                style: style.clone(),
+                past_context: vec![],
+                fuzzy_examples: vec![],
+                retry_feedback: None,
+            };
+            // Taking the worker out of the slot makes every error and cancellation discard it.
+            let (out, _, elapsed) = sup.translate(req, PromptConfig::default(), cancel)?;
+            sup.flush_state()?;
+            if cancel.is_cancelled() {
+                return Err(UtError::Cancelled);
+            }
+            let src_ir = SegmentIr::plain(text);
+            let out = out.trim();
+            let tgt_ir = SegmentIr::plain(out);
+            let qa = ut_core::check_segment_qa(
+                &src_ir,
+                &tgt_ir,
+                effective_glossary,
+                None,
+                &QaConfig::new(effective_src, target_lang),
+            );
+            if qa.has_blocking() || out.is_empty() || out.contains(['\r', '\n']) {
+                let messages = qa
+                    .warnings
+                    .iter()
+                    .map(|w| w.message.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                return Err(UtError::QaThresholdTripped(format!(
+                    "No safe translation was produced. {messages}"
+                )));
+            }
+            if cancel.is_cancelled() {
+                return Err(UtError::Cancelled);
+            }
+
+            translation.push_str(&line[..start_byte]);
+            translation.push_str(out);
+            translation.push_str(&line[start_byte + text.len()..]);
+            if translation.len() > 16 * 1024 * 1024 {
+                return Err(UtError::Usage("Quick Text result exceeds 16 MiB.".into()));
+            }
+            compute_ms = compute_ms.saturating_add(elapsed);
+            warnings.extend(qa.warnings);
         }
         self.active = Some((key, sup, Instant::now()));
         Ok(QuickResult {
-            translation: out,
-            warnings: qa.warnings,
+            translation,
+            warnings,
             model,
             timing: QuickTiming {
                 reused,

@@ -588,6 +588,59 @@ fn identification_and_model_readiness_do_not_guess() {
 }
 
 #[test]
+fn quick_preserves_line_boundaries_and_counts_repeated_trials() {
+    let p = Profile::new();
+    let input = "  Review 125 euros.\r\n\r\n\tTake train 4.  \n";
+    p.ok(&[
+        "text",
+        input,
+        "--from",
+        "en",
+        "--to",
+        "de",
+        "--backend",
+        "fake",
+        "--out",
+        "sample.txt",
+    ]);
+    let output = fs::read_to_string(p.0.join("sample.txt")).expect("quick output");
+    assert!(
+        output.starts_with("  ") && output.contains("\r\n\r\n\t") && output.ends_with("  \n"),
+        "{output:?}"
+    );
+    assert!(output.contains("125") && output.contains("4"));
+    let run = |n: &str, exit| {
+        p.run(
+            &[
+                "eval",
+                "quick",
+                "--trials",
+                n,
+                "--from",
+                "en",
+                "--to",
+                "de",
+                "--backend",
+                "fake",
+                "--text",
+                "Please read the sign.",
+                "--json",
+            ],
+            exit,
+        )
+    };
+    let results: Value = serde_json::from_str(&run("2", 0)).expect("trials");
+    assert_eq!(results["latency"]["first"]["runs"], 2);
+    assert_eq!(results["samples"].as_array().expect("samples").len(), 6);
+    assert_eq!(results["samples"][3]["timing"]["reused"], false);
+    assert_eq!(results["samples"][4]["timing"]["reused"], true);
+    assert_eq!(results["samples"][4]["matches_first"], true);
+    assert!(results["latency"]["reuse"]["p95_ms"].is_u64());
+    run("0", 2);
+    run("101", 2);
+}
+
+#[test]
 fn quick_worker_flushes_and_never_reuses_failed_or_canceled_streams() {
     use ut_core::{CancelToken, StyleProfile, UtError};
     use ut_engine::QuickSession;
@@ -902,6 +955,28 @@ fn encounter_agreements_do_not_transfer_to_another_partner() {
         ],
         2,
     );
+    let a = ut_first_contact::load_fc_file(p.0.join("A")).expect("session");
+    let display = a.describe();
+    assert!(display.contains("corrected by 2") && display.contains("lu means tray"));
+    let mut forged = a.clone();
+    forged.bundle.commitments.last_mut().expect("claim").meaning = "lamp".into();
+    assert!(forged.validate().is_err());
+    let mut duplicate = a.clone();
+    duplicate
+        .bundle
+        .commitments
+        .push(a.bundle.commitments.last().expect("claim").clone());
+    assert!(duplicate.validate().is_err());
+    let args = ["first-contact", "retract", "A", "--signal", "lu"];
+    assert_eq!(p.json(&args)["agreements"], serde_json::json!([]));
+    p.run(&args, 2);
+    let reopened = ut_first_contact::load_fc_file(p.0.join("A")).expect("retracted");
+    assert!(reopened.describe().contains("No agreements"));
+    assert_eq!(reopened.bundle.events.len(), 2);
+    assert_eq!(
+        p.json(&["first-contact", "summary", "B"])["agreements"][0]["meaning"],
+        "lamp"
+    );
     p.run(&["first-contact", "init", "A"], 5);
 }
 
@@ -994,6 +1069,11 @@ fn no_capture_replay_keeps_visual_and_speech_separate() {
         serde_json::json!([600, 0, 120, 40])
     );
     assert_eq!(right["blocks"][0]["translation"], "[de] Gate 9");
+    p.ok(&[base.as_slice(), &["--out", "still.txt"]].concat());
+    let still = fs::read_to_string(p.0.join("still.txt")).expect("reading");
+    assert!(still.contains("right\tGate 7\t[de] Gate 7"));
+    assert!(still.contains("moved\t\t[unreadable]"));
+    assert!(!still.contains("Gate 9"));
     packet["blocks"][0]["rect"][0] = u32::MAX.into();
     save(&packet);
     p.run(&base, 2);
@@ -1183,4 +1263,188 @@ fn localized_copies_preserve_structure_and_non_translatable_content() {
     assert!(
         !ut_audio::parse_webvtt(&fs::read_to_string(p.0.join("clip.vtt")).expect("vtt")).is_empty()
     );
+}
+
+#[test]
+fn distinguish_container_markers_from_language_evidence() {
+    let p = Profile::new();
+    let mixed=p.json(&["detect","Please check the budget for the new office. Bitte lesen Sie die neue Liste und prüfen Sie den Betrag.","--to","fr"]);
+    assert_eq!(mixed["status"], "mixed");
+    assert_eq!(mixed["spans"][0]["candidate"], "en");
+    assert_eq!(mixed["spans"][1]["candidate"], "de");
+    assert_eq!(mixed["target"], "fr");
+    for text in [
+        "کتاب فارسی برای کودکان",
+        "Ово је моја књига",
+        "Հայկական գիրք",
+        "SGVsbG8=",
+        "OK",
+    ] {
+        assert_eq!(p.json(&["detect", text])["lang"], "und");
+    }
+    let missing = p.json(&[
+        "detect",
+        "Welcome to the office.",
+        "--to",
+        "fr",
+        "--backend",
+        "pack:missing",
+    ]);
+    assert_eq!(missing["pair_support"], "missing_pack");
+    assert_eq!(missing["lang"], "en");
+    let mut ole = vec![0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+    ole.extend(
+        "EncryptionInfo\0EncryptedPackage"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes),
+    );
+    fs::write(p.0.join("wrapped.docx"), ole).expect("synthetic header");
+    let r = p.json(&[
+        "detect",
+        "wrapped.docx",
+        "--from",
+        "en",
+        "--to",
+        "de",
+        "--backend",
+        "fake",
+    ]);
+    assert_eq!(r["operation"], "inspect_only");
+    assert_eq!(r["lang"], "und");
+    assert_eq!(r["container_evidence"][0], "encrypted_package_marker");
+    for (marker, flag) in [
+        ("/Sig", "signature_marker"),
+        ("/Encrypt", "encryption_marker"),
+    ] {
+        fs::write(
+            p.0.join("sample.pdf"),
+            format!("%PDF-1.4\n<< /Type {marker} >>\n%%EOF"),
+        )
+        .expect("synthetic PDF marker");
+        let r = p.json(&["detect", "sample.pdf", "--to", "it"]);
+        assert_eq!(r["pair_support"], "not_applicable");
+        assert_eq!(r["container_evidence"], serde_json::json!([flag]));
+        p.run(&["detect", "sample.pdf", "--explore", "packet.json"], 2);
+    }
+}
+
+#[test]
+fn held_out_evidence_is_portable_selective_and_reversible() {
+    let p = Profile::new();
+    for (n, (a, b, c)) in [("ka", "lu", "na"), ("ཀ", "ཁ", "ག")]
+        .into_iter()
+        .enumerate()
+    {
+        let packet = format!("trial-{n}.json");
+        let train = format!("{a} {b}\r\n{a} {c}\r\n? □ …\r\n");
+        let test = format!("{c} {b}\n{b} {c}?\n");
+        fs::write(p.0.join("study.txt"), &train).expect("train");
+        let original = p.json(&["detect", "study.txt", "--to", "ja", "--explore", &packet]);
+        let start = p.json(&["explore", "report", &packet]);
+        let first = &start["documents"][0];
+        assert_eq!(first["text"], train);
+        assert_eq!(first["prior"]["target"], "ja");
+        assert_eq!(first["prior"]["evidence"], original["evidence"]);
+        assert_eq!(start["possible_slots"][0]["after"], a);
+        assert_eq!(start["documents"].as_array().expect("documents").len(), 1);
+        let apply = |rows: Value, code| {
+            fs::write(p.0.join("examples.json"), rows.to_string()).expect("resources");
+            p.run(
+                &[
+                    "explore",
+                    "import",
+                    &packet,
+                    "--file",
+                    "examples.json",
+                    "--json",
+                ],
+                code,
+            )
+        };
+        let row = |signal: &str, line: usize, meaning: &str, kind: &str| {
+            serde_json::json!({
+                "document":1,"sha256":first["sha256"],"line":line,"signal":signal,"meaning":meaning,"kind":kind
+            })
+        };
+        let glossary = row(b, 1, "cup", "glossary");
+        let mut mismatch = row(c, 2, "lamp", "parallel");
+        mismatch["sha256"] = serde_json::json!("wrong");
+        apply(serde_json::json!([glossary, mismatch]), 2);
+        assert_eq!(p.json(&["explore", "report", &packet]), start);
+        apply(
+            serde_json::json!([glossary, row(a, 1, "possible prefix", "grammar")]),
+            0,
+        );
+        let words = p.json(&["explore", "report", &packet]);
+        apply(serde_json::json!([row(c, 2, "lamp", "parallel")]), 0);
+        let learned = p.json(&["explore", "report", &packet]);
+        let read = |r: &Value, token: &str| {
+            r["findings"]
+                .as_array()
+                .expect("rows")
+                .iter()
+                .find(|v| v["signal"] == token && v["status"] == "provisional")
+                .and_then(|v| v["alternatives"][0].as_str())
+                .map(String::from)
+        };
+        let predict = |report: &Value| {
+            test.split_whitespace()
+                .map(|t| read(report, t))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(predict(&start), vec![None; 4]);
+        assert_eq!(
+            predict(&words),
+            vec![None, Some("cup".into()), Some("cup".into()), None]
+        );
+        assert_eq!(
+            predict(&learned),
+            vec![
+                Some("lamp".into()),
+                Some("cup".into()),
+                Some("cup".into()),
+                None
+            ]
+        );
+        apply(
+            serde_json::json!([row(c, 2, "cup", "parallel"), row(a, 2, "give", "name")]),
+            0,
+        );
+        let disputed = p.json(&["explore", "report", &packet]);
+        assert_eq!(read(&disputed, c), None);
+        assert_eq!(read(&disputed, b), Some("cup".into()));
+        let repaired = p.json(&["explore", "undo", &packet, "--anchor-id", "4"]);
+        let view = ut_engine::discovery::Packet::open(&p.0.join(&packet))
+            .expect("packet")
+            .display();
+        for section in [
+            "Document 1",
+            "Initial assessment",
+            "Readings by source",
+            "Evidence history",
+            "retracted",
+        ] {
+            assert!(view.contains(section));
+        }
+        assert_eq!(predict(&repaired), predict(&learned));
+        assert_eq!(read(&repaired, a), Some("give".into()));
+    }
+    let long = format!(
+        "{}\nOriginal after the sample boundary.\r\n",
+        "☵ ".repeat(2300)
+    );
+    fs::write(p.0.join("long.txt"), &long).expect("long");
+    let r = p.json(&[
+        "detect",
+        "long.txt",
+        "--explore",
+        "long.json",
+        "--no-export",
+    ]);
+    assert_eq!(r["truncated"], true);
+    assert_eq!(
+        p.json(&["explore", "report", "long.json"])["documents"][0]["text"],
+        long
+    );
+    p.run(&["explore", "report", "long.json", "--out", "leak.json"], 4);
 }

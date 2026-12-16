@@ -30,6 +30,17 @@ function Invoke-PreviewCli {
     if ($LASTEXITCODE -ne 0) { throw "CLI failed ($LASTEXITCODE) $text" }
     $text | ConvertFrom-Json
 }
+function Invoke-PreviewDesktop([string]$Name) {
+    $shot = Join-Path $dir "$Name.png"
+    $log = Join-Path $dir "$Name.json"
+    $params = @('--render-screenshot', $shot) + $args
+    $quoted = $params | ForEach-Object { '"' + $_ + '"' }
+    $process = Start-Process -FilePath $desktop -WindowStyle Hidden -ArgumentList $quoted -RedirectStandardOutput $log -Wait -PassThru
+    if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $shot)) { throw "Desktop failed on $Name" }
+    $state = Get-Content -LiteralPath $log -Raw -Encoding utf8 | ConvertFrom-Json
+    if (!$state.ok -or $state.version -ne $version.version) { throw "Unexpected desktop result for $Name" }
+    $state
+}
 try {
     $env:UT_DB_PATH = Join-Path $dir 'jobs.utdb'
     $env:UT_MODEL_DIR = Join-Path $dir 'models'
@@ -47,9 +58,28 @@ try {
     if (!$inspect.supported) {throw 'Cannot inspect without a model'}
     & $bin text 'Review the files.' --to de --backend pack:missing --json | Out-Null
     if ($LASTEXITCODE -ne 3) {throw 'Missing pack did not return exit 3'}
-    $shot = Join-Path $dir 'first-run.png'
-    $process = Start-Process -FilePath $desktop -WindowStyle Hidden -ArgumentList @('--render-screenshot',('"' + $shot + '"')) -Wait -PassThru
-    if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $shot)) {throw 'Desktop render failed'}
+    $null = Invoke-PreviewDesktop first-run
+    $desktopResult = Invoke-PreviewDesktop sample --sample --run --from en --to de --backend fake
+    if ($desktopResult.tab -ne 3 -or $desktopResult.quick_status -notmatch 'ms' -or $desktopResult.result_sha256 -notmatch '^[a-f0-9]{64}$') {
+        throw 'Desktop sample did not finish'
+    }
+    $mixed = 'Please check the budget for the new office. Bitte lesen Sie die neue Liste und kontrollieren Sie den Betrag.'
+    $found = Invoke-PreviewDesktop passages --text $mixed --identify --to ja
+    if ($found.passages -ne 2 -or $found.target -ne 'ja') { throw 'Mixed passages lost or target changed' }
+    $short = Invoke-PreviewDesktop short --text 'OK' --identify --to ja
+    if ($short.quick_status -notmatch 'Choose the source language' -or $short.target -ne 'ja') { throw 'Ambiguous language guessed' }
+    $missing = Invoke-PreviewDesktop missing --text 'Please review the updated quarterly budget.' --identify --to ja --backend pack:missing
+    if ($missing.quick_status -notmatch 'Import it in Models' -or $missing.target -ne 'ja') { throw 'Missing pack went unexplained' }
+    $handoff = Invoke-PreviewDesktop discovery --text 'ta ka  ?  ta ka  ta na' --explore
+    if ($handoff.tab -ne 6) { throw 'Discover did not receive the text' }
+    $jump = Invoke-PreviewDesktop overflow --run --open $deckPath --from en --to de --backend fake:expand --locate 'slide:1/shape:2/p:0'
+    if ($jump.tab -ne 1 -or !$jump.revision -or $jump.segment -ne 'ppt/slides/slide1.xml:sp:2:p:0' -or !(Test-Path -LiteralPath $jump.output_path)) {
+        throw 'Deck warning did not open the matching shape'
+    }
+    $turns = Join-Path $inputs 'turns.json'
+    $recording = Join-Path $inputs 'interview-sample.wav'
+    $gap = Invoke-PreviewDesktop gap --run --track $turns --media $recording --at-ms 400 --from en --to de --backend fake
+    if ($gap.tab -ne 2 -or $gap.track_selection -ne -1 -or $gap.track_status -notmatch 'Gap') { throw 'Stale caption in a gap' }
     $route = if ($Backend) { $Backend } else { 'fake:expand' }
     $quick = Invoke-PreviewCli eval quick --text 'Review the budget of 125 euros.' --from en --to de --backend $route
     $results = foreach ($item in 'quarterly-plan.docx','product-deck.pptx') {
@@ -89,5 +119,6 @@ if ($Office) {
 }
 $report = [ordered]@{schema_version=1; version=$version.version; archive=$name; sha256=$actual;
     os=[Environment]::OSVersion.VersionString; arch=$env:PROCESSOR_ARCHITECTURE; backend=$route; quick=$quick.samples;
-    documents=$results; windows_locked_save='passed'; office_reopen=$Office.IsPresent; desktop='software render'; network='not measured'; folder=$dir}
+    documents=$results; windows_locked_save='passed'; office_reopen=$Office.IsPresent;
+    desktop=@('first-run','sample','passages','short','missing','discovery','overflow','gap'); network='not measured'; folder=$dir}
 $report | ConvertTo-Json -Depth 10 | Tee-Object -FilePath (Join-Path $dir 'qualification.json')

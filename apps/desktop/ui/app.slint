@@ -1,4 +1,7 @@
-import { Button, CheckBox, ComboBox, LineEdit, TextEdit, ListView, TabWidget, VerticalBox, HorizontalBox, AboutSlint } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, TextEdit, ListView, VerticalBox, HorizontalBox, AboutSlint } from "std-widgets.slint";
+
+export struct TrackRow { idx:int, label:string, original:string, input:string, result:string, left:float, top:float,bw:float,bh:float, }
+export struct SpanRow { script: string, content: string, }
 
 export struct WarningRow {
     code: string,
@@ -32,6 +35,41 @@ export struct ModelPackRow {
     sha_short: string,
 }
 
+component Destination inherits Rectangle {
+    in property <string> label;
+    in property <bool> current;
+    callback activate();
+    height: 36px;
+    min-width: caption.preferred-width + 24px;
+    horizontal-stretch: 1;
+    background: current ? #134e58 : mouse.has-hover ? #e2efed : transparent;
+    border-radius: 7px;
+    border-width: focus.has-focus ? 2px : 0px;
+    border-color: #409991;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.activate(); }
+    caption := Text {
+        text: root.label;
+        font-weight: root.current ? 700 : 500;
+        font-size: 14px;
+        color: root.current ? white : #23414b;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    mouse := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { focus.focus(); root.activate(); }
+    }
+    focus := FocusScope {
+        focus-on-tab-navigation: true;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " { root.activate(); return accept; }
+            return reject;
+        }
+    }
+}
+
 export component MainWindow inherits Window {
     title: "Universal Translator";
     preferred-width: 1140px;
@@ -39,6 +77,10 @@ export component MainWindow inherits Window {
     min-width: 860px;
     min-height: 600px;
 
+    in property <string> app-version;
+    in-out property <string> sample-text;
+    in-out property <bool> show-options: false;
+    in-out property <bool> larger-type: false;
     in-out property <int> active-tab: 3;
     in-out property <string> selected-file: "";
     in-out property <string> glossary-file: "";
@@ -96,11 +138,42 @@ export component MainWindow inherits Window {
     property <bool> demo: root.backend-spec == "fake" || root.backend-spec.starts-with("fake:");
     in-out property <string> quick-warnings-summary: "";
 
+    callback track-action(string,int);
+    in-out property <bool> track-mode;
+    in-out property <string> track-packet;
+    in-out property <string> track-media;
+    in-out property <bool> track-reveal;
+    in-out property <bool> track-still;
+    in-out property <bool> track-conversation;
+    in-out property <bool> track-done;
+    in-out property <float> track-width: 1;
+    in-out property <float> track-height: 1;
+    in-out property <image> track-picture;
+    in-out property <int> track-index: -1;
+    in-out property <string> track-title;
+    in-out property <string> track-time: "0";
+    in-out property <string> track-input;
+    in-out property <string> track-status: "Open an annotation JSON and its original PNG, video or audio file. No capture or recording.";
+    in-out property <[TrackRow]> track-rows;
+    in-out property <[SpanRow]> span-rows;
+    in-out property <int> span-index: -1;
+    out property <string> span-text: root.span-index >= 0 && root.span-index < root.span-rows.length ? root.span-rows[root.span-index].content : "";
+    in-out property <string> span-original;
+    changed quick-source => { if root.span-original != root.quick-source { root.span-index = -1; root.span-rows = []; } }
+    in-out property <bool> archive-mode: true;
+    in-out property <string> archive-output;
+    in-out property <string> archive-status: "Add a UTF-8 transcription or use Explore in Translate. Nothing is saved automatically.";
+    in-out property <string> anchor-doc: "1";
+    in-out property <string> anchor-line: "1";
+    in-out property <string> anchor-kind: "glossary";
+    in-out property <string> anchor-signal;
+    in-out property <string> anchor-meaning;
+    callback archive(string);
     // First Contact tab state
     in-out property <string> fc-signal: "KA LU";
     in-out property <string> fc-action: "give";
     in-out property <string> fc-object: "water";
-    in-out property <string> fc-output: "Interactive First Contact Workbench or offline 40-seed BOED/EIG proof (zero guessing; formal EquivalenceClass abstention).";
+    in-out property <string> fc-output: "Start an encounter with a two-part signal. Demonstrate an action with an object. Example actions include give and take. The synthetic test runs separately.";
 
     // Callbacks: Files & Quick Text
     callback choose-file();
@@ -155,16 +228,17 @@ export component MainWindow inherits Window {
     callback remove-model-pack(string);
 
     // Callbacks: First Contact
-    callback fc-new-session();
-    callback fc-propose-next();
-    callback fc-observe-event();
-    callback fc-interpret-signal();
-    callback fc-export-cldf();
-    callback fc-export-elan();
+    callback encounter(string);
+    in-out property <string> fc-partner: "practice";
+    in-out property <bool> fc-allow-export: false;
+    in-out property <string> fc-event;
+    in-out property <string> fc-meaning;
+    in-out property <string> fc-token;
+    in-out property <string> fc-status: "Practice encounter. Export is restricted. Choose settings for a new encounter before starting it.";
     callback run-first-contact-proof();
 
     FocusScope {
-        key-pressed(event) => {
+        capture-key-pressed(event) => {
             if (event.text == Key.Escape && root.is-busy) {
                 root.cancel-clicked();
                 return accept;
@@ -196,61 +270,44 @@ export component MainWindow inherits Window {
             return reject;
         }
 
-    VerticalBox {
-        padding: 12px;
-        spacing: 8px;
-
-        HorizontalBox {
-            spacing: 12px;
-            padding: 0px;
-            Text {
-                text: "Universal Translator";
-                font-size: 20px;
-                font-weight: 700;
-                vertical-alignment: center;
-            }
-            Rectangle {
-                border-radius: 11px;
-                background: #13733322;
-                border-width: 1px;
-                border-color: #13733366;
-                height: 24px;
-                width: 162px;
-                Text {
-                    text: root.demo ? "DEMO · SAMPLE OUTPUT" : "LOCAL BACKEND";
-                    font-size: 11px;
-                    font-weight: 700;
-                    color: #137333;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-            Text {
-                text: root.status-line;
-                font-size: 13px;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-                overflow: elide;
-            }
-            if root.is-busy: Button {
-                text: "Cancel Worker";
-                height: 28px;
-                clicked => { root.cancel-clicked(); }
-            }
-        }
-
+    VerticalLayout {
+        spacing: 4px;
         Rectangle {
-            height: 1px;
-            background: #80808033;
+            height: 62px;
+            background: #102f3d;
+            HorizontalLayout {
+                padding-left: 24px;
+                padding-right: 24px;
+                spacing: 14px;
+                Text { text: "Universal Translator"; color: white; font-size: 21px; font-weight: 700; vertical-alignment: center; }
+                Text { text: root.status-line; color: #ccdee3; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                if root.is-busy: Button { text: "Cancel"; clicked => { root.cancel-clicked(); } }
+                Text { text: root.demo ? "Demo only" : "Local model"; color: root.demo ? #ffd588 : #88ead2; font-weight: 700; vertical-alignment: center; }
+            }
         }
-
-        TabWidget {
+        Rectangle {
+            background: #eef4f4;
+            height: 50px;
+            HorizontalLayout {
+                padding-left: 18px;
+                padding-right: 18px;
+                alignment: center;
+                spacing: 4px;
+                Destination { label: "Translate"; current: root.active-tab == 3; activate => { root.active-tab = 3; } }
+                Destination { label: "Files"; current: root.active-tab == 0; activate => { root.active-tab = 0; } }
+                Destination { label: "Media"; current: root.active-tab == 2; activate => { root.active-tab = 2; } }
+                Destination { label: "Discover"; current: root.active-tab == 6; activate => { root.active-tab = 6; } }
+                Rectangle { horizontal-stretch: 5; min-width: 18px; }
+                Destination { label: "Review"; current: root.active-tab == 1; activate => { root.active-tab = 1; } }
+                Destination { label: "Jobs"; current: root.active-tab == 4; activate => { root.active-tab = 4; } }
+                Destination { label: "Models"; current: root.active-tab == 5; activate => { root.active-tab = 5; } }
+                Destination { label: "Help"; current: root.active-tab == 7; activate => { root.active-tab = 7; } }
+            }
+        }
+        VerticalBox {
             vertical-stretch: 1;
-            current-index <=> root.active-tab;
-
-            Tab {
-                title: "Files";
-                VerticalBox {
+            padding: 6px;
+            if root.active-tab == 0: VerticalBox {
                     spacing: 8px;
                     padding: 8px;
 
@@ -411,11 +468,8 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-            }
 
-            Tab {
-                title: "Review";
-                VerticalBox {
+            if root.active-tab == 1: VerticalBox {
                     spacing: 8px;
                     padding: 8px;
 
@@ -649,11 +703,85 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-            }
 
-            Tab {
-                title: "Audio & Subtitles";
-                VerticalBox {
+            if root.active-tab == 2: VerticalBox {
+                HorizontalBox {
+                    Button { text: "Audio and subtitles"; primary: !root.track-mode; clicked => { root.track-mode = false; } }
+                    Button { text: "Look and replay"; primary: root.track-mode; clicked => { root.track-mode = true; } }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: root.track-title; vertical-alignment: center; overflow: elide; }
+                }
+                if root.track-mode: VerticalBox {
+                    HorizontalBox {
+                        Button { text: "Open track…"; enabled: !root.is-busy; clicked => { root.track-action("open",0); } }
+                        Text { text: "From / A"; vertical-alignment: center; }
+                        LineEdit { text <=> root.source-lang; width: 66px; enabled: !root.is-busy; }
+                        Text { text: "To / B"; vertical-alignment: center; }
+                        LineEdit { text <=> root.target-lang; width: 66px; enabled: !root.is-busy; }
+                        LineEdit { text <=> root.backend-spec; accessible-label: "Backend"; enabled: !root.is-busy; }
+                        Button { text: "Export results…"; enabled: !root.is-busy && root.track-done; clicked => { root.track-action("export",0); } }
+                        Button { text: "Close track"; enabled: !root.is-busy; clicked => { root.track-action("clear",0); } }
+                    }
+                    if root.track-title != "" && !root.track-conversation: HorizontalBox {
+                        Text { text: root.glossary-file == "" ? "Optional glossary for images and visual captions" : root.glossary-file; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                        Button { text: "Choose glossary…"; enabled: !root.is-busy; clicked => { root.choose-glossary(); } }
+                        if root.glossary-file != "": Button { text: "Remove glossary"; enabled: !root.is-busy; clicked => { root.glossary-file = ""; } }
+                    }
+                    Text { text: root.track-status; wrap: word-wrap; }
+                    if root.track-title == "": Text { text: "Start with a still image and OCR lines, visual captions from a clip, or a scripted two-person conversation. Keep spoken and visual tracks separate. No automatic transcription runs here."; wrap: word-wrap; vertical-stretch: 1; vertical-alignment: center; }
+                    if root.track-title != "": HorizontalLayout {
+                        spacing: 12px;
+                        vertical-stretch: 1;
+                        if root.track-still: Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 330px;
+                            background: #e5eeee;
+                            clip: true;
+                            view := Rectangle {
+                                width: min(parent.width,parent.height * root.track-width / root.track-height);
+                                height: self.width * root.track-height / root.track-width;
+                                Image { x: 0; y: 0; source: root.track-picture; width: 100%; height: 100%; }
+                                for line in root.track-rows: Rectangle {
+                                    visible: !root.track-reveal;
+                                    x: view.width * line.left / root.track-width;
+                                    y: view.height * line.top / root.track-height;
+                                    width: view.width * line.bw / root.track-width;
+                                    height: view.height * line.bh / root.track-height;
+                                    background: line.result == "" ? #136b7212 : #113746ee;
+                                    border-color: line.idx == root.track-index ? #ed8f23 : #188577;
+                                    border-width: 1px;
+                                    clip: true;
+                                    Text { text: line.result; color: white; font-size: min(20px, parent.height * 0.70); overflow: elide; vertical-alignment: center; }
+                                    TouchArea { enabled: !root.is-busy; clicked => { root.track-action("select",line.idx); } }
+                                }
+                            }
+                        }
+                        ListView {
+                            horizontal-stretch: 1;
+                            min-width: 330px;
+                            for row in root.track-rows: Rectangle {
+                                background: root.track-index == row.idx ? #d5ede8 : #f1f5f7;
+                                height: 105px;
+                                VerticalLayout {
+                                    padding: 8px;
+                                    Text { text: row.label; color: #346270; font-weight: 600; overflow: elide; }
+                                    Text { text: root.track-reveal ? row.original : row.input; color: #243c48; overflow: elide; font-size: 16px; }
+                                    Text { text: root.track-reveal ? "" : row.result; color: #0d5853; font-size: 19px; wrap: word-wrap; overflow: elide; }
+                                }
+                                TouchArea { enabled: !root.is-busy; clicked => { root.track-action("select",row.idx); } }
+                            }
+                        }
+                    }
+                    if root.track-title != "": HorizontalBox {
+                        CheckBox { text: "Show original"; checked <=> root.track-reveal; }
+                        if !root.track-still: LineEdit { width: 95px; text <=> root.track-time; accessible-label: "Milliseconds"; }
+                        if !root.track-still: Button { text: "Seek (ms)"; enabled: !root.is-busy; clicked => { root.track-action("seek",0); } }
+                        LineEdit { text <=> root.track-input; enabled: !root.is-busy && root.track-index >= 0; placeholder-text: "Correct the selected source"; }
+                        Button { text: "Update line"; enabled: !root.is-busy && root.track-index >= 0; clicked => { root.track-action("one",0); } }
+                        Button { text: root.demo ? "Demo all" : "Translate all"; primary: true; enabled: !root.is-busy; clicked => { root.track-action("all",0); } }
+                    }
+                }
+                if !root.track-mode: VerticalBox {
                     spacing: 8px;
                     padding: 8px;
 
@@ -729,72 +857,32 @@ export component MainWindow inherits Window {
                         vertical-stretch: 1;
                     }
                 }
+
             }
-
-            Tab {
-                title: "Quick Text";
-                VerticalBox {
-                    spacing: 8px;
-                    padding: 8px;
-
-                    HorizontalBox {
-                        Text { text: "Translate text"; font-size: 21px; font-weight: 700; vertical-alignment: center; }
+            if root.active-tab == 3: VerticalBox {
+                    spacing: 12px;
+                    padding: 14px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Translate text"; font-size: 25px; font-weight: 700; vertical-alignment: center; }
                         Rectangle { horizontal-stretch: 1; }
                         Button { text: "Open file…"; enabled: !root.is-busy; clicked => { root.active-tab = 0; root.choose-file(); } }
-                        Button { text: "Open clip…"; enabled: !root.is-busy; clicked => { root.active-tab = 2; root.choose-audio-file(); } }
-                        Button { text: "Local models"; clicked => { root.active-tab = 5; } }
+                        Button { text: "Open clip…"; enabled: !root.is-busy; clicked => { root.track-mode = false; root.active-tab = 2; root.choose-audio-file(); } }
+                        Button { text: "Look"; clicked => { root.track-mode = true; root.active-tab = 2; } }
+                        Button { text: "Models"; clicked => { root.active-tab = 5; } }
                     }
-                    HorizontalBox {
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text { text: root.demo ? "Sample output only. Choose a local model for real translation." : root.backend-spec + "    /    Project   " + root.project-id + (root.glossary-file == "" ? "" : "    /    Glossary on"); horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
+                        CheckBox { text: "Larger text"; checked <=> root.larger-type; }
+                        Button { text: root.show-options ? "Hide options" : "Model and project"; clicked => { root.show-options = !root.show-options; } }
+                    }
+                    if root.show-options: HorizontalBox {
                         Text { text: root.demo ? "Demo only. Choose an installed model for translation." : "Local backend"; vertical-alignment: center; }
                         LineEdit { text <=> root.backend-spec; enabled: !root.is-busy; horizontal-stretch: 1;
                             accessible-label: "Local translation backend"; placeholder-text: "pack:<id> or ollama:<model>"; }
                     }
-                    HorizontalBox {
-                        spacing: 8px;
-                        Text { text: "From:"; vertical-alignment: center; }
-                        ComboBox {
-                            model: ["auto", "en", "de", "fr", "es", "ja", "zh", "ko", "ar", "pl", "pt", "ru", "uk", "hi", "th", "it", "el", "he", "nl"];
-                            current-value <=> root.source-lang;
-                            width: 78px;
-                        }
-                        Button {
-                            text: "⇄";
-                            enabled: !root.is-busy;
-                            accessible-label: "Swap languages";
-                            width: 36px;
-                            clicked => { root.swap-quick-langs(); }
-                        }
-                        Text { text: "To:"; vertical-alignment: center; }
-                        ComboBox {
-                            model: ["de", "fr", "es", "ja", "zh", "ko", "ar", "pl", "pt", "en", "ru", "uk", "hi", "th", "it", "el", "he", "nl"];
-                            current-value <=> root.target-lang;
-                            width: 80px;
-                        }
-                        Text { text: "Formality:"; vertical-alignment: center; }
-                        ComboBox {
-                            model: ["default", "formal", "informal", "polite"];
-                            current-value <=> root.formality;
-                            width: 96px;
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                        Button {
-                            text: "Copy Translation";
-                            enabled: root.quick-target != "";
-                            clicked => {
-                                quick-target-edit.select-all();
-                                quick-target-edit.copy();
-                                quick-target-edit.clear-selection();
-                                root.quick-status = "Copied translation to local clipboard.";
-                            }
-                        }
-                        Button {
-                            text: "Export Text…";
-                            enabled: root.quick-target != "";
-                            clicked => { root.export-quick-text(); }
-                        }
-                    }
-
-                    HorizontalBox {
+                    if root.show-options: HorizontalBox {
                         spacing: 8px;
                         Text { text: "Project"; vertical-alignment: center; }
                         LineEdit { text <=> root.project-id; width: 135px; accessible-label: "Current project"; enabled: !root.is-busy; }
@@ -803,84 +891,99 @@ export component MainWindow inherits Window {
                         Button { text: "Choose glossary…"; enabled: !root.is-busy; clicked => { root.choose-glossary(); } }
                         if root.glossary-file != "": Button { text: "Remove glossary"; enabled: !root.is-busy; clicked => { root.glossary-file = ""; } }
                     }
-                    HorizontalBox {
-                        spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 10px;
                         vertical-stretch: 1;
-                        VerticalBox {
+                        Rectangle {
                             horizontal-stretch: 1;
-                            Text { text: "Source (" + root.source-lang + "):"; font-weight: 600; }
-                            quick-input := TextEdit {
-                                accessible-label: "Source text";
-                                placeholder-text: "Type or paste text here";
-                                text <=> root.quick-source;
-                                vertical-stretch: 1;
+                            min-width: 300px;
+                            border-radius: 14px;
+                            background: #eef4f7;
+                            border-width: 1px;
+                            border-color: #d5e1e7;
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 12px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "Original"; font-size: 16px; font-weight: 700; color: #123743; vertical-alignment: center; }
+                                    ComboBox { accessible-label: "Original language"; model: ["auto", "en", "de", "fr", "es", "ja", "zh", "ko", "ar", "pl", "pt", "ru", "uk", "hi", "th", "it", "el", "he", "nl"]; current-value <=> root.source-lang; width: 85px; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Button { text: "Paste"; enabled: !root.is-busy; clicked => { quick-input.focus(); quick-input.paste(); } }
+                                    Button { text: "Identify"; enabled: !root.is-busy && root.quick-source != ""; clicked => { root.detect-quick-lang(); } }
+                                }
+                                quick-input := TextEdit {
+                                    text <=> root.quick-source;
+                                    accessible-label: "Original text";
+                                    font-size: root.larger-type ? 23px : 19px;
+                                    wrap: word-wrap;
+                                    placeholder-text: "Type or paste a message";
+                                    vertical-stretch: 1;
+                                }
+                                Text { text: root.source-lang == "auto" ? "Identify automatically" : "Source selected manually"; color: #385965; overflow: elide; font-size: 13px; }
                             }
                         }
-                        VerticalBox {
+                        Rectangle {
                             horizontal-stretch: 1;
-                            Text { text: root.quick-result-label == "" ? "Translation (" + root.target-lang + ")" : root.quick-result-label; font-weight: 600; }
-                            quick-target-edit := TextEdit {
-                                accessible-label: "Editable result";
-                                text <=> root.quick-target;
-                                vertical-stretch: 1;
+                            min-width: 300px;
+                            border-radius: 14px;
+                            background: #e4f4ef;
+                            border-width: 1px;
+                            border-color: #b7dfd2;
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 12px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "Translation"; font-size: 16px; font-weight: 700; color: #123743; vertical-alignment: center; }
+                                    ComboBox { accessible-label: "Translation language"; model: ["en", "de", "fr", "es", "ja", "zh", "ko", "ar", "pl", "pt", "ru", "uk", "hi", "th", "it", "el", "he", "nl"]; current-value <=> root.target-lang; width: 85px; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Button { text: "Copy"; enabled: root.quick-target != ""; clicked => { quick-target-edit.select-all(); quick-target-edit.copy(); quick-target-edit.clear-selection(); root.quick-status = "Copied the result."; } }
+                                    Button { text: "Export…"; enabled: root.quick-target != ""; clicked => { root.export-quick-text(); } }
+                                }
+                                quick-target-edit := TextEdit {
+                                    text <=> root.quick-target;
+                                    accessible-label: "Translation text";
+                                    font-size: root.larger-type ? 23px : 19px;
+                                    wrap: word-wrap;
+                                    placeholder-text: "Your editable result will appear here";
+                                    vertical-stretch: 1;
+                                }
+                                Text { text: root.quick-result-label == "" ? "Editable result" : root.quick-result-label; color: #385965; overflow: elide; font-size: 13px; }
                             }
                         }
                     }
-
-                    HorizontalBox {
-                        spacing: 8px;
-                        Button {
-                            text: root.demo ? "Run demo" : "Translate";
-                            primary: true;
-                            enabled: !root.is-busy && root.quick-source != "" && root.backend-spec != "";
-                            clicked => { root.translate-text-clicked(); }
-                        }
-                        Button {
-                            text: "Paste";
-                            enabled: !root.is-busy;
-                            clicked => { quick-input.focus(); quick-input.paste(); }
-                        }
-                        Button {
-                            text: "Detect Language";
-                            enabled: !root.is-busy;
-                            clicked => { root.detect-quick-lang(); }
-                        }
-                        Button {
-                            text: "Clear";
-                            enabled: !root.is-busy;
-                            clicked => {
-                                root.quick-source = ""; root.quick-target = ""; root.quick-result-label = "";
-                                root.quick-status = ""; root.quick-warnings-summary = "";
-                                quick-input.focus();
-                            }
-                        }
-                        if root.is-busy: Button { text: "Cancel"; clicked => { root.cancel-clicked(); } }
-                        if root.demo && root.quick-source == "": Button {
-                            text: "Try sample";
-                            enabled: !root.is-busy;
-                            clicked => { root.quick-source = "Review the budget of 125 euros."; quick-input.focus(); }
-                        }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Button { text: root.span-text != "" ? (root.demo ? "Demo passage" : "Translate passage") : (root.demo ? "Run demo" : "Translate"); width: 146px; primary: true; enabled: !root.is-busy && root.quick-source != "" && root.backend-spec != ""; clicked => { root.translate-text-clicked(); } }
+                        if root.quick-source != "": Button { text: "Explore"; enabled: !root.is-busy; clicked => { root.archive("handoff"); } }
+                        Button { text: "Swap"; accessible-label: "Swap languages"; enabled: !root.is-busy; clicked => { root.swap-quick-langs(); } }
+                        Button { text: "Clear"; enabled: !root.is-busy; clicked => {
+                            root.quick-source = ""; root.quick-target = ""; root.quick-result-label = "";
+                            root.quick-status = ""; root.quick-warnings-summary = "";
+                            quick-input.focus();
+                        } }
+                        if root.quick-source == "": Button { text: "Try sample"; enabled: !root.is-busy; clicked => { root.quick-source = root.sample-text; quick-input.focus(); } }
+                        Text { text: "Tone"; vertical-alignment: center; }
+                        ComboBox { model: ["default", "formal", "informal", "polite"]; current-value <=> root.formality; width: 110px; }
                         Rectangle { horizontal-stretch: 1; }
-                        Text { text: "Ctrl+Enter to run   ·   Esc to cancel"; vertical-alignment: center; }
+                        Text { text: "Ctrl+Enter to run    /    Esc to cancel"; vertical-alignment: center; overflow: elide; }
                     }
-                    if root.quick-status != "": Text {
-                            text: root.quick-status;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                            wrap: word-wrap;
+                    if root.span-rows.length > 0: ListView {
+                        height: 90px;
+                        for row[i] in root.span-rows: HorizontalLayout {
+                            height: 36px;
+                            spacing: 8px;
+                            Text { text: row.script; width: 140px; vertical-alignment: center; overflow: elide; }
+                            Text { text: row.content; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                            Button { text: root.span-index == i ? "Use all text" : "Use passage"; enabled: !root.is-busy; clicked => { root.span-index = root.span-index == i ? -1 : i; } }
+                        }
                     }
-
-                    if root.quick-warnings-summary != "": Text {
-                        text: root.quick-warnings-summary;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
+                    if root.quick-status != "": Text { text: root.quick-status; font-size: 14px; wrap: word-wrap; }
+                    if root.quick-warnings-summary != "": Text { text: root.quick-warnings-summary; font-size: 13px; wrap: word-wrap; }
                 }
-            }
 
-            Tab {
-                title: "Jobs & Receipts";
-                VerticalBox {
+            if root.active-tab == 4: VerticalBox {
                     spacing: 8px;
                     padding: 8px;
                     HorizontalBox {
@@ -947,11 +1050,8 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-            }
 
-            Tab {
-                title: "Models & Privacy";
-                VerticalBox {
+            if root.active-tab == 5: VerticalBox {
                     spacing: 8px;
                     padding: 8px;
 
@@ -1024,74 +1124,81 @@ export component MainWindow inherits Window {
                         height: 150px;
                     }
                 }
-            }
 
-            Tab {
-                title: "First Contact";
-                VerticalBox {
-                    spacing: 8px;
-                    padding: 8px;
+            if root.active-tab == 6: VerticalBox {
+                HorizontalBox {
+                    Button { text: "Explore text"; primary: root.archive-mode; clicked => { root.archive-mode = true; } }
+                    Button { text: "First Contact"; primary: !root.archive-mode; clicked => { root.archive-mode = false; } }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: root.archive-mode ? "Local evidence   /   No language assumed" : "One encounter   /   No recording"; vertical-alignment: center; }
+                }
+                if root.archive-mode: VerticalBox {
                     HorizontalBox {
-                        spacing: 8px;
-                        Button {
-                            text: "New Session";
-                            clicked => { root.fc-new-session(); }
-                        }
-                        Button {
-                            text: "Propose Next (EIG)";
-                            primary: true;
-                            clicked => { root.fc-propose-next(); }
-                        }
-                        Button {
-                            text: "Export CLDF…";
-                            clicked => { root.fc-export-cldf(); }
-                        }
-                        Button {
-                            text: "Export ELAN (.eaf)…";
-                            clicked => { root.fc-export-elan(); }
-                        }
-                        Button {
-                            text: "Run 40-Seed BOED Proof";
-                            enabled: !root.is-busy;
-                            clicked => { root.run-first-contact-proof(); }
-                        }
+                        Button { text: "Add text file…"; clicked => { root.archive("add"); } }
+                        Button { text: "Open packet…"; clicked => { root.archive("open"); } }
+                        Button { text: "Import examples…"; clicked => { root.archive("import"); } }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button { text: "New"; clicked => { root.archive("new"); } }
+                        Button { text: "Save copy…"; enabled: root.archive-output != ""; clicked => { root.archive("save"); } }
+                        Button { text: "Export findings…"; enabled: root.archive-output != ""; clicked => { root.archive("export"); } }
+                    }
+                    Text { text: root.archive-status; wrap: word-wrap; }
+                    TextEdit { text: root.archive-output; font-size: 16px; read-only: true; vertical-stretch: 1; accessible-label: "Original lines, possible readings and evidence"; }
+                    HorizontalBox {
+                        Text { text: "Document"; vertical-alignment: center; }
+                        LineEdit { text <=> root.anchor-doc; width: 50px; }
+                        Text { text: "Line"; vertical-alignment: center; }
+                        LineEdit { text <=> root.anchor-line; width: 50px; }
+                        LineEdit { text <=> root.anchor-signal; placeholder-text: "Original token"; }
+                        ComboBox { model: ["glossary","grammar","parallel","name"]; current-value <=> root.anchor-kind; }
+                        LineEdit { text <=> root.anchor-meaning; placeholder-text: "Possible reading"; }
+                        Button { text: "Cite"; primary: true; clicked => { root.archive("anchor"); } }
+                        Button { text: "Undo"; clicked => { root.archive("undo"); } }
+                    }
+                }
+                if !root.archive-mode: VerticalBox {
+                    HorizontalBox {
+                        LineEdit { text <=> root.fc-partner; placeholder-text: "New partner"; accessible-label: "Name for new encounter"; }
+                        CheckBox { text: "Allow exports for new session"; checked <=> root.fc-allow-export; }
+                        Button { text: "New"; clicked => { root.encounter("new"); } }
+                        Button { text: "Open…"; clicked => { root.encounter("open"); } }
+                        Button { text: "Save copy…"; clicked => { root.encounter("save"); } }
+                        Button { text: "CLDF…"; clicked => { root.encounter("cldf"); } }
+                        Button { text: "ELAN…"; clicked => { root.encounter("elan"); } }
+                    }
+                    Text { text: root.fc-status; wrap: word-wrap; }
+                    TextEdit { text: root.fc-output; read-only: true; font-size: 16px; vertical-stretch: 1; }
+                    HorizontalBox {
+                        Text { text: "Signal"; vertical-alignment: center; }
+                        LineEdit { text <=> root.fc-signal; placeholder-text: "Two tokens"; }
+                        LineEdit { text <=> root.fc-action; placeholder-text: "Action"; }
+                        LineEdit { text <=> root.fc-object; placeholder-text: "Object"; }
+                        Button { text: "Observe"; primary: true; clicked => { root.encounter("observe"); } }
+                        Button { text: "Skip"; clicked => { root.encounter("skip"); } }
+                        Button { text: "Interpret"; clicked => { root.encounter("test"); } }
                     }
                     HorizontalBox {
-                        spacing: 8px;
-                        Text { text: "Signal:"; vertical-alignment: center; }
-                        LineEdit { text <=> root.fc-signal; width: 150px; }
-                        Text { text: "Action:"; vertical-alignment: center; }
-                        LineEdit { text <=> root.fc-action; width: 100px; }
-                        Text { text: "Object:"; vertical-alignment: center; }
-                        LineEdit { text <=> root.fc-object; width: 100px; }
-                        Button {
-                            text: "Observe Grounded";
-                            clicked => { root.fc-observe-event(); }
-                        }
-                        Button {
-                            text: "Interpret Signal";
-                            clicked => { root.fc-interpret-signal(); }
-                        }
-                    }
-                    TextEdit {
-                        text: root.fc-output;
-                        read-only: true;
-                        vertical-stretch: 1;
+                        Text { text: "Observation"; vertical-alignment: center; }
+                        LineEdit { text <=> root.fc-event; width: 58px; }
+                        Button { text: "Correct"; clicked => { root.encounter("correct"); } }
+                        LineEdit { text <=> root.fc-token; placeholder-text: "One token"; }
+                        LineEdit { text <=> root.fc-meaning; placeholder-text: "Agreed meaning"; }
+                        Button { text: "Confirm"; clicked => { root.encounter("confirm"); } }
+                        Button { text: "Retract"; clicked => { root.encounter("retract"); } }
+                        Button { text: "Synthetic test"; enabled: !root.is-busy; clicked => { root.run-first-contact-proof(); } }
                     }
                 }
             }
 
-            Tab {
-                title: "About";
-                VerticalBox {
+            if root.active-tab == 7: VerticalBox {
                     spacing: 8px;
                     padding: 12px;
                     Text {
-                        text: "Universal Translator — Local-First Native Desktop Workspace (Zero WebView, Zero Telemetry)";
+                        text: "Universal Translator  " + root.app-version;
                         font-weight: 600;
                     }
                     Text {
-                        text: "Shares the exact Rust core, SQLite WAL job store, SHA-256 CAS model registry, and out-of-process inference worker with the `translator` CLI.";
+                        text: "Quick Text works with an installed model or a labeled demo. Open Files to inspect without a model. Choose Models to import local weights. No automatic downloads.";
                         wrap: word-wrap;
                     }
                     Text {
@@ -1103,7 +1210,6 @@ export component MainWindow inherits Window {
                         preferred-height: 96px;
                     }
                 }
-            }
         }
     }
     }

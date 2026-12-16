@@ -1,8 +1,12 @@
+mod discover;
+mod encounter;
+mod media;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -344,7 +348,7 @@ fn populate_models_ui(ui: &MainWindow) {
                     .collect();
                 ui.set_model_packs(ModelRc::new(VecModel::from(rows)));
                 ui.set_models_status(SharedString::from(format!(
-                    "{n} verified local CAS pack(s) in {}",
+                    "{n} installed local pack(s) in {}",
                     ModelRegistry::default_root().display()
                 )));
             }
@@ -362,11 +366,30 @@ fn format_ms(ms: u64) -> String {
     format!("{mins:02}:{secs:02}.{rem:03}")
 }
 
+type UiEvent = Box<dyn FnOnce() + Send>;
+struct ShotProxy(mpsc::Sender<UiEvent>);
+
+impl slint::platform::EventLoopProxy for ShotProxy {
+    fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
+        Ok(())
+    }
+    fn invoke_from_event_loop(&self, event: UiEvent) -> Result<(), slint::EventLoopError> {
+        self.0
+            .send(event)
+            .map_err(|_| slint::EventLoopError::EventLoopTerminated)
+    }
+}
+
 struct HeadlessShotPlatform {
     window: Rc<MinimalSoftwareWindow>,
+    events: mpsc::Sender<UiEvent>,
 }
 
 impl slint::platform::Platform for HeadlessShotPlatform {
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
+        Some(Box::new(ShotProxy(self.events.clone())))
+    }
+
     fn create_window_adapter(
         &self,
     ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
@@ -422,7 +445,7 @@ fn write_software_screenshot_png(
     {
         std::fs::create_dir_all(parent)?;
     }
-    let file = File::create(out_path)?;
+    let file = File::create_new(out_path)?;
     let w = BufWriter::new(file);
     let mut encoder = png::Encoder::new(w, width as u32, height as u32);
     encoder.set_color(png::ColorType::Rgb);
@@ -436,6 +459,11 @@ fn write_software_screenshot_png(
     }
     writer.write_image_data(&raw)?;
     Ok(())
+}
+
+fn render_error(message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::exit(2)
 }
 
 fn main() {
@@ -460,12 +488,17 @@ fn main() {
         .find(|w| w[0] == "--render-screenshot")
         .map(|w| PathBuf::from(&w[1]));
 
+    if render_shot_path.as_ref().is_some_and(|p| p.exists()) {
+        render_error("Choose a new screenshot filename");
+    }
+    let (events, inbox) = mpsc::channel();
     let headless_window = if render_shot_path.is_some() {
         let sw = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         sw.set_size(PhysicalSize::new(1710, 1140));
         sw.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: 1.5 });
         slint::platform::set_platform(Box::new(HeadlessShotPlatform {
             window: Rc::clone(&sw),
+            events,
         }))
         .expect("install headless software platform");
         Some(sw)
@@ -474,19 +507,14 @@ fn main() {
     };
 
     let ui = MainWindow::new().expect("failed to initialize native Slint window");
+    discover::install(&ui);
+    ui.set_app_version(env!("CARGO_PKG_VERSION").into());
+    ui.set_sample_text("Hi Maya,\n\nOur train leaves at 09:30 from platform 4. Please bring the tickets and a jacket.\n\nIf it rains, we can meet inside the station instead.".into());
     let active_cancel: Arc<Mutex<Option<CancelToken>>> = Arc::new(Mutex::new(None));
     let active_transcript: Arc<Mutex<Option<Transcript>>> = Arc::new(Mutex::new(None));
     let review_cache: Arc<Mutex<Vec<ReviewSegmentRow>>> = Arc::new(Mutex::new(Vec::new()));
-    let fc_ontology = ut_first_contact::WorldOntology {
-        actions: vec!["give".into(), "take".into(), "open".into(), "close".into()],
-        objects: vec!["water".into(), "stone".into(), "door".into(), "food".into()],
-    };
-    let fc_session: Arc<Mutex<ut_first_contact::SessionBundle>> =
-        Arc::new(Mutex::new(ut_first_contact::SessionBundle::new(
-            format!("desktop-fc-{}", ut_core::JobId::new()),
-            ut_first_contact::ConsentManifest::default(),
-        )));
-
+    encounter::install(&ui);
+    media::install(&ui, Arc::clone(&active_cancel));
     // Initial populate of installed local CAS models
     populate_models_ui(&ui);
 
@@ -777,7 +805,7 @@ fn main() {
                             ui.set_last_output_path(SharedString::from(out.clone()));
                             ui.set_review_doc_rev_id(SharedString::from(rev_id.clone()));
                             ui.set_status_line(SharedString::from(format!(
-                                "Completed [{}] ({}->{}) in {} ms · Model: {} · ICE={} TM={} · network=denied",
+                                "Saved [{}] ({} to {}) in {} ms · {} · Reused {} · Approved matches {}",
                                 receipt.status,
                                 receipt.source_lang,
                                 receipt.target_lang,
@@ -1685,29 +1713,51 @@ fn main() {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
+            ui.set_span_original(ui.get_quick_source());
+            ui.set_span_index(-1);
+            ui.set_span_rows(ModelRc::default());
+            let input = ui.get_quick_source();
             let message = match ut_engine::identify_route(
-                ut_core::identify_text(ui.get_quick_source().as_str()),
-                "auto",
+                ut_core::identify_text(input.as_str()),
+                ui.get_source_lang().as_str(),
                 Some(ui.get_target_lang().as_str()),
                 ui.get_backend_spec().as_str(),
             ) {
                 Ok(r) => {
-                    let spans = r
-                        .spans
-                        .iter()
-                        .take(8)
-                        .map(|s| format!("{} {}..{}", s.script, s.start, s.end))
-                        .collect::<Vec<_>>()
-                        .join(", ");
+                    if r.spans.len() > 1 {
+                        let rows = r
+                            .spans
+                            .iter()
+                            .enumerate()
+                            .map(|(i, span)| SpanRow {
+                                script: format!(
+                                    "{}   {}",
+                                    span.script,
+                                    span.candidate.as_deref().unwrap_or("?")
+                                )
+                                .into(),
+                                content: {
+                                    // Keep punctuation, amounts and times between script spans.
+                                    let start = if i == 0 { 0 } else { span.start };
+                                    let end = r.spans.get(i + 1).map_or(
+                                        if r.truncated { span.end } else { input.len() },
+                                        |next| next.start,
+                                    );
+                                    input.as_str()[start..end].trim_end().into()
+                                },
+                            })
+                            .collect::<Vec<_>>();
+                        ui.set_span_rows(ModelRc::new(VecModel::from(rows)));
+                    }
                     format!(
                         "{} {} {} {}",
                         r.candidates.join(" / "),
                         r.evidence,
                         r.action,
-                        if r.spans.len() > 1 {
-                            format!("UTF-8 bytes: {spans}")
+                        if r.truncated {
+                            "Preview truncated. Keep the full text in Discover."
                         } else {
-                            String::new()
+                            ""
                         }
                     )
                 }
@@ -1738,7 +1788,12 @@ fn main() {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
-            let src = ui.get_quick_source().to_string();
+            let started = std::time::Instant::now();
+            let whole=ui.get_quick_source();
+            let selected=ui.get_span_text();
+            let src=if selected.is_empty(){whole.to_string()}else{selected.to_string()};
+            let previous = ui.get_quick_target();
+            let queue = std::time::Instant::now();
             let src_lang = ui.get_source_lang().to_string();
             let tgt_lang = ui.get_target_lang().to_string();
             let formality = ui.get_formality().to_string();
@@ -1755,6 +1810,7 @@ fn main() {
             let ui_cb = ui_weak.clone();
             let cancel_done = Arc::clone(&cancel_slot);
             thread::spawn(move || {
+                let queue_ms = queue.elapsed().as_millis();
                 let glossary = load_glossary_auto(&gloss_path, &src_lang, &tgt_lang);
                 let style = style_from_ui(&tgt_lang, &formality);
                 let res = if !gloss_path.is_empty() && glossary.is_none() {
@@ -1784,7 +1840,8 @@ fn main() {
                     clear_cancel_token(&cancel_done);
                     ui.set_is_busy(false);
                     if cancel.is_cancelled()
-                        || ui.get_quick_source().as_str() != src
+                        || ui.get_quick_target() != previous
+                        || ui.get_quick_source()!=whole || ui.get_span_text()!=selected
                         || ui.get_source_lang().as_str() != src_lang
                         || ui.get_target_lang().as_str() != tgt_lang
                         || ui.get_formality().as_str() != formality
@@ -1813,14 +1870,16 @@ fn main() {
                                     } else {
                                         "Translation"
                                     },
-                                    src_lang,
+                                    if selected.is_empty(){src_lang}else{format!("{src_lang} selection")},
                                     tgt_lang
                                 )
                                 .into(),
                             );
                             ui.set_quick_status(SharedString::from(format!(
-                                "{} ms · {} · {} QA warning(s)",
-                                timing.total_ms,
+                                "{} ms total   /   {queue_ms} ms queued   /   {} ms to start   /   {} ms computing   /   {}   /   {} warnings",
+                                started.elapsed().as_millis(),
+                                timing.startup_ms,
+                                timing.compute_ms,
                                 model.model_id,
                                 warns.len()
                             )));
@@ -1837,7 +1896,7 @@ fn main() {
                         }
                         Err(e) => {
                             ui.set_quick_status(SharedString::from(format!("Error: {e}")));
-                            ui.set_quick_warnings_summary(SharedString::default());
+                            // Warnings still belong to the previous visible result.
                         }
                     }
                 });
@@ -2188,202 +2247,6 @@ fn main() {
     // ---- FIRST CONTACT TAB (Interactive BOED/EIG Workbench + 40-Seed Proof) ----
     {
         let ui_weak = ui.as_weak();
-        let sess = Arc::clone(&fc_session);
-        ui.on_fc_new_session(move || {
-            if let Ok(mut guard) = sess.lock() {
-                *guard = ut_first_contact::SessionBundle::new(
-                    format!("desktop-fc-{}", ut_core::JobId::new()),
-                    ut_first_contact::ConsentManifest::default(),
-                );
-            }
-            if let Some(ui) = ui_weak.upgrade() {
-                ui.set_fc_output(SharedString::from(
-                    "Started a fresh local First Contact SessionBundle (actions: give,take,open,close | objects: water,stone,door,food).",
-                ));
-            }
-        });
-    }
-
-    {
-        let ui_weak = ui.as_weak();
-        let sess = Arc::clone(&fc_session);
-        let onto = fc_ontology.clone();
-        ui.on_fc_propose_next(move || {
-            use ut_first_contact::{ExactBoedAdapter, InferenceAdapter};
-            let Some(ui) = ui_weak.upgrade() else {
-                return;
-            };
-            if let Ok(mut guard) = sess.lock() {
-                let adapter = ExactBoedAdapter::default();
-                let st = adapter.infer(&guard, &onto);
-                let prop = adapter.propose_next_experiment(&guard, &onto);
-                guard.inference_snapshot = Some(st);
-                if let Some(p) = prop {
-                    ui.set_fc_action(SharedString::from(p.action.clone()));
-                    ui.set_fc_object(SharedString::from(p.object.clone()));
-                    ui.set_fc_output(SharedString::from(format!(
-                        "Highest-EIG Next Experiment: action='{}' object='{}' (EIG = {:.3} bits)\nRationale: {}\nEvents recorded: {}",
-                        p.action,
-                        p.object,
-                        p.expected_information_gain,
-                        p.rationale,
-                        guard.events.len()
-                    )));
-                } else {
-                    ui.set_fc_output(SharedString::from(
-                        "Posterior uniquely resolved — no further experiment needed!",
-                    ));
-                }
-            }
-        });
-    }
-
-    {
-        let ui_weak = ui.as_weak();
-        let sess = Arc::clone(&fc_session);
-        let onto = fc_ontology.clone();
-        ui.on_fc_observe_event(move || {
-            use ut_first_contact::{
-                Direction, ExactBoedAdapter, ExchangeEvent, GroundedContext, InferenceAdapter,
-                PartnerFeedback, Provenance, SignalAnchor,
-            };
-            let Some(ui) = ui_weak.upgrade() else {
-                return;
-            };
-            let tokens: Vec<String> = ui
-                .get_fc_signal()
-                .split_whitespace()
-                .map(ToString::to_string)
-                .collect();
-            let act = ui.get_fc_action().trim().to_string();
-            let obj = ui.get_fc_object().trim().to_string();
-            if tokens.is_empty() || act.is_empty() || obj.is_empty() {
-                ui.set_fc_output(SharedString::from("Enter signal tokens, action, and object first."));
-                return;
-            }
-            if let Ok(mut guard) = sess.lock() {
-                let ev = ExchangeEvent {
-                    event_id: 0,
-                    direction: Direction::SharedDemo,
-                    signal: SignalAnchor::Glyphs { tokens: tokens.clone() },
-                    segmentation_source: Provenance::HumanManual,
-                    world_context: GroundedContext {
-                        candidate_actions: onto.actions.clone(),
-                        candidate_objects: onto.objects.clone(),
-                        demonstrated_pair: Some((act.clone(), obj.clone())),
-                        task_succeeded: Some(true),
-                    },
-                    partner_feedback: Some(PartnerFeedback::Accepted),
-                    superseded_by: None,
-                };
-                let eid = guard.push_event(ev);
-                let adapter = ExactBoedAdapter::default();
-                let state = adapter.infer(&guard, &onto);
-                let n_hyp = state.hypotheses.len();
-                let n_abs = state.equivalence_classes.len();
-                guard.inference_snapshot = Some(state);
-                ui.set_fc_output(SharedString::from(format!(
-                    "Recorded event #{eid}: [{}] <-> ({act}:{obj})\nActive hypotheses: {n_hyp} | Abstention equivalence classes: {n_abs}",
-                    tokens.join(" ")
-                )));
-            }
-        });
-    }
-
-    {
-        let ui_weak = ui.as_weak();
-        let sess = Arc::clone(&fc_session);
-        let onto = fc_ontology.clone();
-        ui.on_fc_interpret_signal(move || {
-            use ut_first_contact::{ExactBoedAdapter, InferenceAdapter, PredictionOutcome};
-            let Some(ui) = ui_weak.upgrade() else {
-                return;
-            };
-            let tokens: Vec<String> = ui
-                .get_fc_signal()
-                .split_whitespace()
-                .map(ToString::to_string)
-                .collect();
-            if let Ok(guard) = sess.lock() {
-                let adapter = ExactBoedAdapter::default();
-                let outcome = adapter.interpret_inbound(&guard, &onto, &tokens);
-                let msg = match outcome {
-                    PredictionOutcome::Confident {
-                        prediction,
-                        posterior,
-                    } => format!(
-                        "CONFIDENT INTERPRETATION for [{}]: {prediction} (posterior = {:.1}%)",
-                        tokens.join(" "),
-                        posterior * 100.0
-                    ),
-                    PredictionOutcome::Abstain { equivalence_class } => format!(
-                        "FORMAL ABSTENTION for [{}] ({:?})\nCompeting interpretations: {:?}\nCombined posterior: {:.1}%",
-                        tokens.join(" "),
-                        equivalence_class.reason,
-                        equivalence_class.competing_interpretations,
-                        equivalence_class.combined_posterior * 100.0
-                    ),
-                };
-                ui.set_fc_output(SharedString::from(msg));
-            }
-        });
-    }
-
-    {
-        let ui_weak = ui.as_weak();
-        let sess = Arc::clone(&fc_session);
-        ui.on_fc_export_cldf(move || {
-            let Some(ui) = ui_weak.upgrade() else {
-                return;
-            };
-            if let Some(dir) = rfd::FileDialog::new().pick_folder()
-                && let Ok(guard) = sess.lock()
-            {
-                let (csv, meta) = guard.export_cldf_examples_csv();
-                let res = save_new_file(&dir.join("examples.csv"), csv.as_bytes())
-                    .and_then(|_| save_new_file(&dir.join("cldf-metadata.json"), meta.as_bytes()));
-                match res {
-                    Ok(_) => ui.set_fc_output(SharedString::from(format!(
-                        "Exported CLDF package (examples.csv + cldf-metadata.json) -> {}",
-                        dir.display()
-                    ))),
-                    Err(e) => {
-                        ui.set_fc_output(SharedString::from(format!("CLDF export error: {e}")))
-                    }
-                }
-            }
-        });
-    }
-
-    {
-        let ui_weak = ui.as_weak();
-        let sess = Arc::clone(&fc_session);
-        ui.on_fc_export_elan(move || {
-            let Some(ui) = ui_weak.upgrade() else {
-                return;
-            };
-            if let Some(file) = rfd::FileDialog::new()
-                .add_filter("ELAN 3.0 XML", &["eaf"])
-                .set_file_name("first-contact.eaf")
-                .save_file()
-                && let Ok(guard) = sess.lock()
-            {
-                let eaf = guard.export_elan_eaf();
-                match std::fs::write(&file, eaf) {
-                    Ok(()) => ui.set_fc_output(SharedString::from(format!(
-                        "Exported ELAN 3.0 XML -> {}",
-                        file.display()
-                    ))),
-                    Err(e) => {
-                        ui.set_fc_output(SharedString::from(format!("ELAN export error: {e}")))
-                    }
-                }
-            }
-        });
-    }
-
-    {
-        let ui_weak = ui.as_weak();
         ui.on_run_first_contact_proof(move || {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
@@ -2410,19 +2273,56 @@ fn main() {
     if let Some(backend) = arg_val("--backend") {
         ui.set_backend_spec(SharedString::from(backend));
     }
+    if let Some(src) = arg_val("--from") {
+        ui.set_source_lang(src.into());
+    }
+    if let Some(tgt) = arg_val("--to") {
+        ui.set_target_lang(tgt.into());
+    }
+    if let Some(file) = arg_val("--glossary") {
+        ui.set_glossary_file(file.into());
+    }
+    if let Some(style) = arg_val("--formality") {
+        ui.set_formality(style.into());
+    }
+    if let Some(input) = arg_val("--text") {
+        ui.set_quick_source(input.into());
+    } else if args.iter().any(|a| a == "--sample") {
+        ui.set_quick_source(ui.get_sample_text());
+    }
+    if args.iter().any(|a| a == "--identify") {
+        ui.invoke_detect_quick_lang();
+    }
+    if args.iter().any(|a| a == "--explore") {
+        ui.invoke_archive("handoff".into());
+    }
     if let Some(tab) = arg_val("--tab") {
         let idx = match tab.to_ascii_lowercase().as_str() {
             "files" => 0,
             "review" => 1,
-            "audio" => 2,
-            "text" | "quick-text" => 3,
+            "audio" | "media" => 2,
+            "translate" | "text" | "quick-text" => 3,
             "jobs" => 4,
             "models" => 5,
-            "first-contact" | "fc" => 6,
-            "about" => 7,
+            "first-contact" | "fc" | "discover" => 6,
+            "help" | "about" => 7,
             _ => 0,
         };
         ui.set_active_tab(idx);
+        if idx == 6 {
+            ui.set_archive_mode(tab.eq_ignore_ascii_case("discover"));
+        }
+    }
+    if let (Some(track), Some(media)) = (arg_val("--track"), arg_val("--media")) {
+        ui.set_active_tab(2);
+        ui.set_track_mode(true);
+        ui.set_track_packet(track.into());
+        ui.set_track_media(media.into());
+        ui.invoke_track_action("load".into(), 0);
+        if let Some(at) = arg_val("--at-ms") {
+            ui.set_track_time(at.into());
+            ui.invoke_track_action("seek".into(), 0);
+        }
     }
     if let Some(open_path) = arg_val("--open") {
         if arg_val("--tab").is_none() {
@@ -2476,8 +2376,57 @@ fn main() {
 
     if let (Some(sw), Some(out_png)) = (headless_window, render_shot_path) {
         ui.show().expect("show headless window");
-        write_software_screenshot_png(&sw, &out_png, 1710, 1140)
-            .expect("render headless screenshot PNG");
+        let run = args.iter().any(|a| a == "--run");
+        if run {
+            if arg_val("--backend").is_none_or(|s| s.trim().is_empty()) {
+                render_error("Choose --backend for a rendered run");
+            }
+            match ui.get_active_tab() {
+                2 if ui.get_track_mode() => ui.invoke_track_action("all".into(), 0),
+                3 if !ui.get_quick_source().is_empty() => ui.invoke_translate_text_clicked(),
+                0 if !ui.get_selected_file().is_empty() => ui.invoke_translate_file_clicked(),
+                _ => render_error(
+                    "Choose --sample, --text, --track with --media or --open with --run",
+                ),
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+            while ui.get_is_busy() {
+                match inbox.recv_timeout(std::time::Duration::from_millis(50)) {
+                    Ok(f) => f(),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                        if std::time::Instant::now() < deadline => {}
+                    _ => {
+                        ui.invoke_cancel_clicked();
+                        render_error("Desktop worker did not finish");
+                    }
+                }
+                slint::platform::update_timers_and_animations();
+            }
+        }
+        if let Some(location) = arg_val("--locate") {
+            ui.invoke_jump_to_warning_locator(location.into());
+        }
+        if let Err(error) = write_software_screenshot_png(&sw, &out_png, 1710, 1140) {
+            render_error(&format!("Cannot save screenshot: {error}"));
+        }
+        let ok = !run
+            || ui.get_track_done()
+            || !ui.get_quick_target().is_empty()
+            || !ui.get_last_output_path().is_empty();
+        println!(
+            "{}",
+            serde_json::json!({
+                "ok":ok,"track_status":ui.get_track_status().as_str(),"track_selection":ui.get_track_index(),"passages":ui.get_span_rows().row_count(),"version":env!("CARGO_PKG_VERSION"),"tab":ui.get_active_tab(),
+                "status":ui.get_status_line().as_str(),"quick_status":ui.get_quick_status().as_str(),
+                "target":ui.get_target_lang().as_str(),"revision":ui.get_review_doc_rev_id().as_str(),
+                "segment":ui.get_selected_seg_id().as_str(),"output_path":ui.get_last_output_path().as_str(),
+                "result_sha256":ut_core::sha256_str(ui.get_quick_target().as_str())
+            })
+        );
+
+        if !ok {
+            std::process::exit(1);
+        }
         return;
     }
 
