@@ -2,6 +2,9 @@
 
 The [vision](VISION.md) is a local-first universal translator for real work: bring in text, an editable document, or an audio clip and leave with a faithful, usable result. Models are interchangeable infrastructure, not milestones. Each wave earns its format, language, editor, and platform claims separately — with **no false parity claims**.
 
+
+See the [December 16 research-to-roadmap map](docs/research-to-roadmap-2026-12-16.md) for the paper's findings, issue owners, acceptance tests, and deferred research boundaries.
+
 ---
 
 ## Section A — Completed & Verified Foundations (Waves 0–5 + Security, QA & QoL Hardening)
