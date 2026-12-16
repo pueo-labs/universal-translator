@@ -11,6 +11,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  RUST_FONTCONFIG_DLOPEN: "1"
 
 jobs:
   verify:
