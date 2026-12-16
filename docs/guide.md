@@ -25,6 +25,8 @@ Choose a language by name, or select **Detect language** for the original. For a
 
 ### Try a conversation or image
 
+In **Audio and subtitles**, edit the words after each timestamp. Keep the timestamps, line order and [inaudible] markers intact. **Keep timing** exports one caption per spoken or inaudible interval. **Split long lines** can divide a long translation within its interval. **Bilingual** keeps both languages together for each turn. Review long lines and reading speed before sharing.
+
 Run `translator fixtures generate demo` once in a new folder. From **Media** select **Look and replay**, then open `demo/turns.json` followed by `demo/interview-sample.wav`. Choose **English** for speaker A and **German** for B. **Demo all** runs without weights. The recording is synthetic and the turns are scripted. Seek to 400 ms for a gap or 430 ms for the reply. Select the reply, edit its source and choose **Update line**. A changed language pair or model requires updating the whole track. The original stays intact.
 
 For visual text, create a Windows OCR annotation file using the [image procedure](preview-validation.md) and open it with the original PNG. The preview accepts still PNGs up to 32 MiB, 16 megapixels and 8,192 pixels per edge. Use **Choose glossary** for terminology in a still or a visual caption track. Conversation replay reverses direction with the speaker and ignores one-way glossaries. Save results before closing a track. Time selection uses annotations. It does not play or recognize video.

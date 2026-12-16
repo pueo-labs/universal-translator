@@ -1482,3 +1482,88 @@ fn held_out_evidence_is_portable_selective_and_reversible() {
     );
     p.run(&["explore", "report", "long.json", "--out", "leak.json"], 4);
 }
+
+#[test]
+fn long_translations_stay_with_their_speaker_and_inaudible_gaps() {
+    let p = Profile::new();
+    let long = "Please wait for the next train at the platform and carry the red suitcase.";
+    let units = [
+        (0, "speech", "A", long),
+        (4500, "silence", "", ""),
+        (5000, "inaudible", "B", ""),
+        (6000, "speech", "B", "Understood."),
+    ];
+    let rows: Vec<_> = units
+        .iter()
+        .enumerate()
+        .map(|(i, (start, kind, speaker, text))| {
+            serde_json::json!({
+                "id":i.to_string(),"start_ms":start,"end_ms":([4500,5000,5500,7000][i]),"kind":kind,
+                "text":text,"speaker":speaker,"has_overlap":false,"confidence":1.0,"words":[]
+            })
+        })
+        .collect();
+    let data =
+        serde_json::json!({"source_lang":"en","duration_ms":7000,"warnings":[],"units":rows});
+    fs::write(p.0.join("trip.ut-transcript.json"), data.to_string()).expect("write transcript");
+    let vtt = format!(
+        "WEBVTT\n\n00:00:00.000 --> 00:00:04.500\n{long}\n\n00:00:05.000 --> 00:00:05.500\n[inaudible]\n\n00:00:06.000 --> 00:00:07.000\nUnderstood.\n\n"
+    );
+    fs::write(p.0.join("trip.vtt"), vtt).expect("write WebVTT");
+    for (idx, source) in ["trip.ut-transcript.json", "trip.vtt"]
+        .into_iter()
+        .enumerate()
+    {
+        for mode in ["preserve-cues", "resegment-turns"] {
+            let path = format!("{idx}-{mode}.vtt");
+            p.ok(&[
+                "translate",
+                source,
+                "--from",
+                "en",
+                "--to",
+                "de",
+                "--backend",
+                "fake:expand",
+                "--bilingual",
+                "--subtitle-mode",
+                mode,
+                "--out",
+                &path,
+            ]);
+            let output = fs::read_to_string(p.0.join(path)).expect("read exported captions");
+            let cues = ut_audio::parse_webvtt(&output);
+            assert_eq!(cues.len(), 3, "{output}");
+            assert_eq!((cues[0].start_ms, cues[0].end_ms), (0, 4500));
+            assert_eq!(cues[1].start_ms, 5000);
+            assert_eq!(cues[1].lines.join(" ").matches("[inaudible]").count(), 2);
+            assert_eq!((cues[2].start_ms, cues[2].end_ms), (6000, 7000));
+            assert!(cues[2].lines.join(" ").contains("Understood"), "{output}");
+            assert!(!cues[2].lines.join(" ").contains("suitcase"));
+            if idx == 0 {
+                assert_eq!(cues[2].speaker.as_deref(), Some("B"));
+            }
+        }
+    }
+    for (mode, preserve) in [("preserve-cues", true), ("resegment-turns", false)] {
+        let path = format!("single-{mode}.srt");
+        p.ok(&[
+            "translate",
+            "trip.ut-transcript.json",
+            "--from",
+            "en",
+            "--to",
+            "de",
+            "--backend",
+            "fake:expand",
+            "--subtitle-mode",
+            mode,
+            "--out",
+            &path,
+        ]);
+        let output = fs::read_to_string(p.0.join(path)).expect("read exported captions");
+        let cues = ut_audio::parse_srt(&output);
+        assert_eq!(cues.len() == 3, preserve, "{output}");
+        assert_eq!(cues.last().expect("reply").start_ms, 6000);
+    }
+}

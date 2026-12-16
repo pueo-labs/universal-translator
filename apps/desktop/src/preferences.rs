@@ -158,6 +158,7 @@ pub fn install(ui: &MainWindow, requested: Option<&str>) {
         }
     });
     ui.on_friendly_model(|spec| match spec.as_str() {
+        s if s == "fake" || s.starts_with("fake:") => "Demo".into(),
         "ollama:gemma4:e2b" => "Gemma 4 E2B".into(),
         "ollama:ministral-3:8b" => "Ministral 3 8B".into(),
         s => s

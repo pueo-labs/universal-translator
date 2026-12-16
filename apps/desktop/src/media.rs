@@ -224,7 +224,7 @@ fn handle(
         ui.set_track_picture(slint::Image::default());
         ui.set_track_title("".into());
         ui.set_track_input("".into());
-        ui.set_track_status("Track closed. No recording or autosave.".into());
+        ui.set_track_status("Track closed. Choose Open track to start again.".into());
         return Ok(());
     }
     if action == "open" || action == "load" {

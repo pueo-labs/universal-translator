@@ -12,6 +12,7 @@ Preview 2 adds passage review, visual captions and two ways to work with unfamil
 - Quick Text blocks lost formatting tags and numbers moved to the wrong formatted span. German and Thai checks recognize more ways to state a prohibition.
 - Translate keeps blank lines, supports larger text, identifies mixed passages and lets you work on one passage at a time. The CLI can compare repeated requests with a reused or restarted worker.
 - A PowerPoint warning can open its exact shape in Review. Check partial receipts for untranslated images and protected content before sharing a document.
+- Transcript editing protects timestamps and inaudible markers. Bilingual captions keep the source and translation in the same turn, even when one language needs more space.
 - Look and replay shows editable annotations over a still PNG or in a timed list. Correct one line, compare with the original, use a travel glossary or export captions. Scripted two-speaker replay uses the appropriate language direction for each turn.
 - Discover retains sources and citations alongside proposed readings. First Contact keeps separate partner sessions, corrections and retractable agreements.
 - The [guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.2/docs/guide.md) includes sample commands and recovery steps. The Windows package check now tests nine desktop scenarios.

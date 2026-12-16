@@ -1664,6 +1664,10 @@ fn translate_file_internal(
                     SubtitleMode::PreserveCues => {
                         let mut tgt_cues = Vec::with_capacity(cues.len());
                         for (i, c) in cues.iter().enumerate() {
+                            if c.lines.join(" ").trim() == "[inaudible]" {
+                                tgt_cues.push(c.clone());
+                                continue;
+                            }
                             let tx = bridge.translate_plain_str(
                                 &format!("cue:{i}"),
                                 &c.lines.join(" "),
@@ -1683,10 +1687,12 @@ fn translate_file_internal(
                     }
                     SubtitleMode::ResegmentTurns => {
                         let turns = merge_cues_to_turns(&cues);
-                        let mut src_texts = Vec::with_capacity(turns.len());
                         let mut translated_turns = Vec::with_capacity(turns.len());
                         for turn in &turns {
-                            src_texts.push(turn.text.clone());
+                            if turn.kind == ut_audio::asr::TranscriptUnitKind::Inaudible {
+                                translated_turns.push("[inaudible]".into());
+                                continue;
+                            }
                             let tx = bridge.translate_plain_str(
                                 &turn.id,
                                 &turn.text,
@@ -1695,14 +1701,7 @@ fn translate_file_internal(
                             )?;
                             translated_turns.push(tx);
                         }
-                        let (tgt_cues, warns) = resegment_utterances_to_cues(
-                            &turns,
-                            &translated_turns,
-                            &opts.target_lang,
-                        );
-                        let (src_reseg, _) =
-                            resegment_utterances_to_cues(&turns, &src_texts, &opts.source_lang);
-                        (src_reseg, tgt_cues, warns)
+                        caption_turns(&turns, &translated_turns, opts)
                     }
                 };
                 let rendered = if opts.bilingual_subtitles {
@@ -1956,6 +1955,62 @@ fn make_plain_bridge<'a>(
     }
 }
 
+// A source turn and its translation are the smallest aligned pair available.
+// Splitting each language independently could pair a long sentence with the
+// next speaker. Keep bilingual turns together and flag lines that run long.
+fn caption_turns(
+    units: &[ut_audio::TranscriptUnit],
+    translations: &[String],
+    opts: &TranslateJobOptions,
+) -> (
+    Vec<ut_audio::SubtitleCue>,
+    Vec<ut_audio::SubtitleCue>,
+    Vec<Warning>,
+) {
+    use ut_audio::asr::TranscriptUnitKind as Kind;
+    if !opts.bilingual_subtitles && opts.subtitle_mode == SubtitleMode::ResegmentTurns {
+        let (target, warnings) =
+            resegment_utterances_to_cues(units, translations, &opts.target_lang);
+        return (Vec::new(), target, warnings);
+    }
+    let mut source = Vec::new();
+    let mut target = Vec::new();
+    let src_rtl = ut_audio::SubtitleProfile::for_locale(&opts.source_lang).is_rtl;
+    let tgt_rtl = ut_audio::SubtitleProfile::for_locale(&opts.target_lang).is_rtl;
+    for (u, tx) in units.iter().zip(translations) {
+        if u.kind == Kind::Silence {
+            continue;
+        }
+        let index = target.len() + 1;
+        let cue = |text: &str, rtl: bool| {
+            let mut line = if u.kind == Kind::Inaudible {
+                "[inaudible]".to_owned()
+            } else {
+                text.lines().map(str::trim).collect::<Vec<_>>().join(" ")
+            };
+            if u.has_overlap && !line.contains("[overlap]") {
+                line.insert_str(0, "[overlap] ");
+            }
+            if rtl {
+                line = ut_audio::subtitles::apply_rtl_bidi_isolates(&line);
+            }
+            ut_audio::SubtitleCue {
+                index,
+                start_ms: u.start_ms,
+                end_ms: u.end_ms,
+                speaker: u.speaker.clone(),
+                lines: vec![line],
+            }
+        };
+        if opts.bilingual_subtitles {
+            source.push(cue(&u.text, src_rtl));
+        }
+        target.push(cue(tx, tgt_rtl));
+    }
+    let warnings = ut_audio::validate_subtitle_cues(&target, &opts.target_lang);
+    (source, target, warnings)
+}
+
 fn translate_transcript_to_subtitles(
     transcript: &ut_audio::Transcript,
     target_output: &Path,
@@ -1984,11 +2039,8 @@ fn translate_transcript_to_subtitles(
             }
         }
     }
-    let src_texts: Vec<String> = transcript.units.iter().map(|u| u.text.clone()).collect();
-    let (src_cues, _) =
-        resegment_utterances_to_cues(&transcript.units, &src_texts, &opts.source_lang);
-    let (tgt_cues, mut sub_warns) =
-        resegment_utterances_to_cues(&transcript.units, &translated_texts, &opts.target_lang);
+    let (src_cues, tgt_cues, mut sub_warns) =
+        caption_turns(&transcript.units, &translated_texts, opts);
     sub_warns.extend(transcript.warnings.clone());
 
     let out_ext = ext_lower(target_output);

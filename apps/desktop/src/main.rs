@@ -2,6 +2,7 @@ mod discover;
 mod encounter;
 mod media;
 mod preferences;
+mod transcript;
 use preferences::language;
 use std::fs::File;
 use std::io::BufWriter;
@@ -11,6 +12,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use transcript::{apply_transcript_edits, format_transcript_text};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::{Model, ModelRc, PhysicalSize, Rgb8Pixel, SharedString, VecModel};
@@ -46,14 +48,14 @@ fn save_new_file(path: &Path, data: &[u8]) -> ut_core::UtResult<PathBuf> {
 
 fn provenance_badge(p: &SegmentProvenance) -> &'static str {
     match p {
-        SegmentProvenance::LockedIce => "[LOCKED · ICE]",
-        SegmentProvenance::HumanApproved => "[APPROVED]",
-        SegmentProvenance::HumanEdited => "[HUMAN EDITED]",
-        SegmentProvenance::PolishedDraft => "[POLISH DIFF]",
-        SegmentProvenance::FuzzyRepaired => "[FUZZY REPAIR]",
-        SegmentProvenance::ImportedExternal => "[IMPORTED TM]",
-        SegmentProvenance::FreshMt => "[FRESH MT]",
-        SegmentProvenance::Untranslated => "[UNTRANSLATED]",
+        SegmentProvenance::LockedIce => "Exact match",
+        SegmentProvenance::HumanApproved => "Approved",
+        SegmentProvenance::HumanEdited => "Edited",
+        SegmentProvenance::PolishedDraft => "Polished",
+        SegmentProvenance::FuzzyRepaired => "Similar match",
+        SegmentProvenance::ImportedExternal => "Imported",
+        SegmentProvenance::FreshMt => "Translated",
+        SegmentProvenance::Untranslated => "Untranslated",
     }
 }
 
@@ -111,58 +113,10 @@ fn style_from_ui(target_lang: &str, formality: &str) -> StyleProfile {
     s
 }
 
-fn format_transcript_text(tr: &Transcript) -> String {
-    let mut lines = Vec::new();
-    for u in &tr.units {
-        match u.kind {
-            ut_audio::asr::TranscriptUnitKind::Silence => {}
-            ut_audio::asr::TranscriptUnitKind::Inaudible => {
-                lines.push(format!(
-                    "[{} - {}] [inaudible]",
-                    format_ms(u.start_ms),
-                    format_ms(u.end_ms)
-                ));
-            }
-            ut_audio::asr::TranscriptUnitKind::Speech => {
-                lines.push(format!(
-                    "[{} - {}] {}",
-                    format_ms(u.start_ms),
-                    format_ms(u.end_ms),
-                    u.text
-                ));
-            }
-        }
-    }
-    lines.join("\n")
-}
-
-fn apply_transcript_edits(tr: &mut Transcript, edited_text: &str) {
-    let edited_lines: Vec<String> = edited_text
-        .lines()
-        .map(|l| {
-            l.find("] ")
-                .map(|p| l[p + 2..].trim().to_string())
-                .unwrap_or_else(|| l.trim().to_string())
-        })
-        .filter(|l| !l.is_empty())
-        .collect();
-    let mut line_idx = 0usize;
-    for u in &mut tr.units {
-        if u.kind != ut_audio::asr::TranscriptUnitKind::Silence {
-            if let Some(new_txt) = edited_lines.get(line_idx)
-                && u.kind == ut_audio::asr::TranscriptUnitKind::Speech
-            {
-                u.text = new_txt.clone();
-            }
-            line_idx += 1;
-        }
-    }
-}
-
 fn format_doctor_report(rep: &DeviceDoctorReport) -> String {
     let mut out = String::new();
     out.push_str(&format!(
-        "Device: {}/{} · {} threads · {:.1} GiB RAM · network={}\nRecommended Tier: {}\nSQLite WAL DB: {} (writable={})\n",
+        "{}/{} · {} threads · {:.1} GiB memory · network access {}\nSuggested model size   {}\nProject database   {} ({})\n",
         rep.os,
         rep.arch,
         rep.cpu_threads,
@@ -170,28 +124,36 @@ fn format_doctor_report(rep: &DeviceDoctorReport) -> String {
         rep.network_egress,
         rep.recommended_tier,
         rep.db_path,
-        rep.db_writable
+        if rep.db_writable { "writable" } else { "read only" }
     ));
-    out.push_str("Local Runtimes:\n");
+    out.push_str("Translation tools\n");
     for rt in &rep.runtimes {
         out.push_str(&format!(
-            "  - {:16} available={:<5} {} ({})\n",
+            "  {:16} {:<13} {} ({})\n",
             rt.name,
-            rt.available,
+            if rt.available {
+                "Available"
+            } else {
+                "Unavailable"
+            },
             rt.path_or_endpoint.as_deref().unwrap_or("-"),
             rt.detail
         ));
     }
     if !rep.ollama_local_models.is_empty() {
         out.push_str(&format!(
-            "Loopback Ollama Models: {}\n",
+            "Installed Ollama models  {}\n",
             rep.ollama_local_models.join(", ")
         ));
     }
     out.push_str(&format!(
-        "Audio Codecs: Tier-1 [{}] | Tier-2 FFmpeg available={}\nBuilt-in Formats: {}\n",
+        "Audio   {}\nFFmpeg   {}\nSupported formats   {}\n",
         rep.tier1_audio_codecs.join(", "),
-        rep.tier2_ffmpeg_available,
+        if rep.tier2_ffmpeg_available {
+            "Available"
+        } else {
+            "Unavailable"
+        },
         rep.builtin_formats.join(", ")
     ));
     out
@@ -242,7 +204,7 @@ fn populate_review_ui(
             sync_selected_segment_with_rows(ui, &ui_rows);
             apply_filter_to_review_ui(ui, &ui_rows);
             ui.set_review_status(SharedString::from(format!(
-                "Loaded {count} segment(s) from {doc_rev_id} (shared SQLite WAL)"
+                "Loaded {count} passages from {doc_rev_id}"
             )));
         }
         Err(e) => {
@@ -358,14 +320,6 @@ fn populate_models_ui(ui: &MainWindow) {
         },
         Err(e) => ui.set_models_status(SharedString::from(format!("Registry open error: {e}"))),
     }
-}
-
-fn format_ms(ms: u64) -> String {
-    let total_secs = ms / 1000;
-    let mins = total_secs / 60;
-    let secs = total_secs % 60;
-    let rem = ms % 1000;
-    format!("{mins:02}:{secs:02}.{rem:03}")
 }
 
 type UiEvent = Box<dyn FnOnce() + Send>;
@@ -957,7 +911,7 @@ fn main() {
                 populate_review_ui(&ui, rev_id, &cache);
             } else {
                 ui.set_review_status(SharedString::from(
-                    "No stored OOXML document revisions found in SQLite yet.",
+                    "Translate a document in Files to start reviewing it.",
                 ));
             }
         });
@@ -995,22 +949,22 @@ fn main() {
             };
             let samples = [
                 (
-                    "[LOCKED · ICE]",
+                    "Exact match",
                     "Review <g1>quarterly figures</g1> ($1,250.50)<x2/>.",
                     "Prüfen Sie die <g1>Quartalszahlen</g1> ($1.250,50)<x2/>.",
                 ),
                 (
-                    "[APPROVED]",
+                    "Approved",
                     "Open your local workspace without cloud upload.",
                     "ترجمة المستندات محلياً (RTL BiDi $1,250.50) بدون إنترنت.",
                 ),
                 (
-                    "[FRESH MT]",
+                    "Translated",
                     "All timestamps and silences remain intact.",
                     "すべてのタイムスタンプと無音区間が保持されます（日本語テスト）。",
                 ),
                 (
-                    "[POLISH DIFF]",
+                    "Polished",
                     "Verify every local account before export.",
                     "स्थानीय खाता सत्यापित करें · การตรวจสอบเอกสารออฟไลน์ (Devanagari/Thai)",
                 ),
@@ -1024,7 +978,7 @@ fn main() {
                     badge: SharedString::from(badge),
                     source_wire: SharedString::from(src),
                     target_wire: SharedString::from(tgt),
-                    base_target_wire: SharedString::from(if badge == "[POLISH DIFF]" {
+                    base_target_wire: SharedString::from(if badge == "Polished" {
                         "Überprüfen Sie jedes lokale Konto vor dem Export."
                     } else {
                         ""
@@ -1036,7 +990,7 @@ fn main() {
             }
             apply_filter_to_review_ui(&ui, &rows);
             ui.set_review_status(SharedString::from(
-                "Loaded 5,000 virtualized multilingual rows (Latin, Arabic RTL BiDi, Japanese CJK, Devanagari, Thai, inline tag pills).",
+                "Showing 5,000 sample passages. Choose Latest to return to your last document.",
             ));
         });
     }
@@ -1227,7 +1181,7 @@ fn main() {
                     match res {
                         Ok((wire, warns)) => {
                             ui.set_selected_seg_target(SharedString::from(wire));
-                            ui.set_selected_seg_badge(SharedString::from("[FRESH MT]"));
+                            ui.set_selected_seg_badge(SharedString::from("Translated"));
                             ui.set_review_status(SharedString::from(format!(
                                 "Retried single segment '{seg_id}' ({} QA warning(s))",
                                 warns.len()
@@ -1284,7 +1238,7 @@ fn main() {
                     match res {
                         Ok((Some(pid), warns)) => {
                             ui.set_review_status(SharedString::from(format!(
-                                "PolishedDraft '{pid}' saved (base preserved; {} warning(s))",
+                                "Saved draft {pid} with {} warnings. Undo polish restores the original.",
                                 warns.len()
                             )));
                             populate_review_ui(&ui, &rev_id, &cache_cb);
@@ -1296,7 +1250,7 @@ fn main() {
                                 .collect::<Vec<_>>()
                                 .join("; ");
                             ui.set_review_status(SharedString::from(format!(
-                                "Polish REJECTED by InvariantManifest: {summary}"
+                                "The revision failed a check. {summary}"
                             )));
                         }
                         Err(e) => {
@@ -1460,14 +1414,13 @@ fn main() {
                     match res {
                         Ok((tr, _)) => {
                             let formatted = format_transcript_text(&tr);
-                            let dur = tr.duration_ms;
                             let warn_cnt = tr.warnings.len();
                             if let Ok(mut guard) = tr_done.lock() {
                                 *guard = Some(tr);
                             }
                             ui.set_audio_transcript_text(SharedString::from(formatted));
                             ui.set_audio_status(SharedString::from(format!(
-                                "Transcribed {dur} ms ({warn_cnt} warning(s)). Edit text above before translating."
+                                "Transcript ready with {warn_cnt} warnings. Check the text below before export."
                             )));
                         }
                         Err(e) => ui.set_audio_status(SharedString::from(format!("Transcribe error: {e}"))),
@@ -1487,11 +1440,16 @@ fn main() {
             let maybe_tr = tr_slot.lock().ok().and_then(|g| g.clone());
             let Some(mut tr) = maybe_tr else {
                 ui.set_audio_status(SharedString::from(
-                    "Transcribe or load a transcript first before saving.",
+                    "Open a transcript or transcribe a recording first.",
                 ));
                 return;
             };
-            apply_transcript_edits(&mut tr, ui.get_audio_transcript_text().as_str());
+            if let Err(message) =
+                apply_transcript_edits(&mut tr, ui.get_audio_transcript_text().as_str())
+            {
+                ui.set_audio_status(message.into());
+                return;
+            }
             if let Ok(mut guard) = tr_slot.lock() {
                 *guard = Some(tr.clone());
             }
@@ -1505,7 +1463,7 @@ fn main() {
                     .and_then(|json| Ok(std::fs::write(&save_path, json)?))
                 {
                     Ok(()) => ui.set_audio_status(SharedString::from(format!(
-                        "Saved editable transcript -> {}",
+                        "Saved transcript to {}",
                         save_path.display()
                     ))),
                     Err(e) => ui.set_audio_status(SharedString::from(format!(
@@ -1560,13 +1518,6 @@ fn main() {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
-            let Some(save_path) = rfd::FileDialog::new()
-                .add_filter("Subtitles", &["vtt", "srt"])
-                .set_file_name("subtitles.vtt")
-                .save_file()
-            else {
-                return;
-            };
             let edited_text = ui.get_audio_transcript_text().to_string();
             let src_lang = ui.get_source_lang().to_string();
             let tgt_lang = ui.get_target_lang().to_string();
@@ -1581,7 +1532,7 @@ fn main() {
                 asr_spec
             };
             let bilingual = ui.get_audio_bilingual();
-            let subtitle_mode = if ui.get_audio_subtitle_mode().as_str() == "resegment-turns" {
+            let subtitle_mode = if ui.get_audio_subtitle_mode().as_str() == "Split long lines" {
                 SubtitleMode::ResegmentTurns
             } else {
                 SubtitleMode::PreserveCues
@@ -1592,8 +1543,17 @@ fn main() {
                 return;
             };
 
-            // Apply any user edits from the editable transcript text box back onto speech units!
-            apply_transcript_edits(&mut tr, &edited_text);
+            if let Err(message) = apply_transcript_edits(&mut tr, &edited_text) {
+                ui.set_audio_status(message.into());
+                return;
+            }
+            let Some(save_path) = rfd::FileDialog::new()
+                .add_filter("Subtitles", &["vtt", "srt"])
+                .set_file_name("subtitles.vtt")
+                .save_file()
+            else {
+                return;
+            };
 
             let cancel = register_cancel_token(&cancel_slot);
             ui.set_is_busy(true);
@@ -1931,7 +1891,9 @@ fn main() {
             if proj.is_empty() {
                 return;
             }
-            if !confirm_removal(format!("Delete all local jobs, revisions, and translation memory for project '{proj}'?")) {
+            if !confirm_removal(format!(
+                "Delete all local jobs, revisions, and translation memory for project '{proj}'?"
+            )) {
                 return;
             }
             match UtStore::open(&default_db_path()).and_then(|mut s| s.purge_project(&proj)) {
@@ -1949,7 +1911,7 @@ fn main() {
                     ui.set_warning_revision(SharedString::default());
                     ui.invoke_refresh_jobs();
                     ui.set_status_line(SharedString::from(format!(
-                        "Purged all local jobs, revisions, FTS rows, and TM entries for project '{proj}'."
+                        "Deleted jobs, revisions and saved translations for project '{proj}'."
                     )));
                 }
                 Err(e) => {

@@ -55,6 +55,10 @@ All 60 results matched within their trials. No automatic warnings fired. The scr
 ./scripts/measure-quick.ps1 -Translator ./bin/translator.exe -Directory ./quick-run -Trials 20
 ```
 
+### First request after eviction
+
+In a separate single trial the same server was running, but Gemma had expired from the resident model list. The first request took 6,282 ms, including 73 ms for worker startup and 6,208 ms for the request to the model. A repeated request took 380 ms. A restarted worker took 419 ms. All three outputs matched. GPU memory rose from 1,879 MiB to 4,893 MiB, with a sampled peak of 4,898 MiB. Neither worker remained after exit. This single observation includes model loading and inference. It does not isolate disk I/O or predict a typical cold start. To repeat, wait for the model to expire on its own, run the script once with a fresh directory and `-Trials 1`, and check that `resident_before` is false.
+
 ## Failures found during validation
 
 The ordinary text command ran the [seven development inputs](index-examples.json) with two installed models, Gemma 4 E2B and Ministral 3 8B. This used the standard translation route, with a glossary and formal tone on the finance case. Neither model received the Index template or the optional context preferences from the fixture. The tests establish regressions to check, without ranking quality or selecting a different default.
@@ -63,9 +67,31 @@ The ordinary text command ran the [seven development inputs](index-examples.json
 - Both German translations preserved the prohibition with “darf 1.250,50 Euro nicht überschreiten”. The original rule expected adjacent words. The revised rule handles the intervening amount. Thai negative imperatives have separate regression cases.
 - Windows OCR located “The river bank is steep.” and “The bank closes at noon.” in distinct regions of a synthetic slide. Gemma selected “Flussufer” and “Bank”. It also used the incorrect article “Der” for “Flussufer”. Correcting the second line to 12:30 returned only that region, with unchanged coordinates.
 
+### Recorded speech and correction
+
+A separate file-only trial used Microsoft Zira Desktop to generate four English sentences and inserted a one-second noise-only interval. Windows Speech Recognizer 8.0 for US English took the five pre-cut WAV files individually. This external step used dictation with no transcript grammar. The preview received a timestamped annotation file. No microphone was used.
+
+| Script | Recognizer output |
+| --- | --- |
+| The ticket costs twelve euros. | The ticket costs 12 year as |
+| Please ask Mara to wait at the station. | Please ask the right away at the station |
+| Do not take the last train. | Do not take the last train |
+| Noise only | If |
+| Please check the platform number. | Please check the platform number if |
+
+Correcting just the second turn returned only that interval and preserved the original recognition. Replaying the reviewed script with Gemma preserved the twelve euros, Mara and the prohibition. The noise-only interval remained inaudible. One German rendering repeated “bitte” awkwardly. Timing came from the known clip boundaries. This exercise measures neither live caption delay nor unscripted speech accuracy.
+
+During review we found that deleting a row in the transcript editor could shift words into a different time range. Saving and exporting now reject changed timestamps, removed rows and overwritten inaudible markers. A separate regression uses a long first translation, silence, an inaudible cue and a short reply. Bilingual output keeps each turn together so different sentence lengths cannot misalign the following turn. Long captions can still need manual shortening.
+
+### Evidence controls
+
+A scripted partner demonstrated five combinations from two actions and three objects. The app abstained on a held-out sixth combination after three demonstrations, read it as “show lamp” after four and produced the corresponding pair of glyphs after five. Changing a confirmed reading from cup to tray in one saved session left a second partner’s lamp and a blank session unchanged.
+
+A separate seven-second synthetic WAV used two pairs of tones per second. Six examples included a repeated interval pattern at a new pitch. The seventh combination was held out. Interpretation and composition both succeeded using manually supplied interval labels and file hashes. This tests the saved evidence, without testing recognition of the sounds themselves.
+
 ## Additional checks
 
-- The root Rust workspace passed 95 tests locally on Windows. Line coverage was 81.66% with Rust 1.100.1. Two additional desktop tests cover language labels and theme persistence. The desktop has separate build, lint and rendered workflow checks.
+- The root Rust workspace passed 96 tests locally on Windows. Line coverage was 81.80% with Rust 1.100.1. Five additional desktop tests cover language labels, theme persistence and transcript editing. The desktop has separate build, lint and rendered workflow checks.
 - Windows OCR returned eight regions on a slide exported by PowerPoint. On a separate synthetic clip with an English speech track, the model rendered “Gate 7” as “Torre 7”. The travel glossary produced “Flugsteig 7” twice and “Flugsteig 8” after the cut. The spoken price stayed at 12 euros. The clip uses manual time annotations.
 - The Linux CLI built from source under Ubuntu 20.04 in WSL passed the [isolated synthetic checks](../scripts/test-offline.sh) with external routes blocked. This does not establish network isolation of the Windows desktop or an external model server.
 - The workspace and desktop dependency audits completed. The desktop dependency tree still includes seven unmaintained packages listed in the [security notes](evaluation-and-security.md).
