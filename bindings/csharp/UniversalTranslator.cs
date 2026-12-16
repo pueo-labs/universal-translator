@@ -1,58 +1,59 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace UniversalTranslator.Ffi;
 
 /// <summary>
-/// Thread-safe native cancellation token handle wired to Rust `CancelToken` and OS worker tree termination.
-/// Safe to cancel from the WinUI 3 / Avalonia / console UI thread while a background thread runs `TranslateFileJson`.
+/// Thread-safe, SafeHandle-backed native cancellation token wired to Rust `CancelToken` and OS worker tree termination.
+/// Reference-counted via `DangerousAddRef` / `DangerousRelease` so concurrent `Cancel()`, `TranslateFileJson()`,
+/// and `Dispose()` can never race into a use-after-free or handle-recycling hazard.
 /// </summary>
-public sealed class UtCancelToken : IDisposable
+public sealed class UtCancelToken : SafeHandleZeroOrMinusOneIsInvalid
 {
-    private IntPtr _handle;
-    private bool _disposed;
-
-    public UtCancelToken()
+    public UtCancelToken() : base(ownsHandle: true)
     {
-        _handle = UtNativeMethods.ut_cancel_token_new();
-        if (_handle == IntPtr.Zero)
+        IntPtr ptr = UtNativeMethods.ut_cancel_token_new();
+        if (ptr == IntPtr.Zero)
         {
             throw new InvalidOperationException("ut_cancel_token_new returned a null handle.");
         }
-    }
-
-    internal IntPtr DangerousGetHandle()
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        return _handle;
+        SetHandle(ptr);
     }
 
     public void Cancel()
     {
-        if (!_disposed && _handle != IntPtr.Zero)
+        if (IsClosed || IsInvalid)
         {
-            UtNativeMethods.ut_cancel_token_cancel(_handle);
+            return;
         }
-    }
-
-    public void Dispose()
-    {
-        if (!_disposed)
+        bool addedRef = false;
+        try
         {
-            _disposed = true;
-            if (_handle != IntPtr.Zero)
+            DangerousAddRef(ref addedRef);
+            if (addedRef)
             {
-                UtNativeMethods.ut_cancel_token_free(_handle);
-                _handle = IntPtr.Zero;
+                UtNativeMethods.ut_cancel_token_cancel(DangerousGetHandle());
             }
-            GC.SuppressFinalize(this);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Already disposed concurrently; cancellation is a no-op.
+        }
+        finally
+        {
+            if (addedRef)
+            {
+                DangerousRelease();
+            }
         }
     }
 
-    ~UtCancelToken()
+    protected override bool ReleaseHandle()
     {
-        Dispose();
+        UtNativeMethods.ut_cancel_token_free(handle);
+        return true;
     }
 }
 
@@ -66,6 +67,12 @@ public static class UniversalTranslatorClient
     public static string VersionJson()
     {
         return ConsumeOwnedUtf8(UtNativeMethods.ut_version_json());
+    }
+
+    public static string ConfigureWorkerExeJson(string workerExePath)
+    {
+        ArgumentNullException.ThrowIfNull(workerExePath);
+        return ConsumeOwnedUtf8(UtNativeMethods.ut_configure_worker_exe(ToUtf8NullTerminated(workerExePath)));
     }
 
     public static string DetectLanguageJson(string text)
@@ -100,10 +107,27 @@ public static class UniversalTranslatorClient
     public static string TranslateFileJson(string requestJson, UtCancelToken? cancelToken = null)
     {
         ArgumentNullException.ThrowIfNull(requestJson);
-        IntPtr cancelPtr = cancelToken is not null ? cancelToken.DangerousGetHandle() : IntPtr.Zero;
-        return ConsumeOwnedUtf8(UtNativeMethods.ut_translate_file_json(
-            ToUtf8NullTerminated(requestJson),
-            cancelPtr));
+        byte[] reqBytes = ToUtf8NullTerminated(requestJson);
+        if (cancelToken is null)
+        {
+            return ConsumeOwnedUtf8(UtNativeMethods.ut_translate_file_json(reqBytes, IntPtr.Zero));
+        }
+
+        bool addedRef = false;
+        try
+        {
+            cancelToken.DangerousAddRef(ref addedRef);
+            return ConsumeOwnedUtf8(UtNativeMethods.ut_translate_file_json(
+                reqBytes,
+                cancelToken.DangerousGetHandle()));
+        }
+        finally
+        {
+            if (addedRef)
+            {
+                cancelToken.DangerousRelease();
+            }
+        }
     }
 
     public static string ListJobsJson(string? dbPath = null, uint limit = 50)
@@ -172,6 +196,10 @@ public static class UniversalTranslatorClient
 
     private static byte[] ToUtf8NullTerminated(string value)
     {
+        if (value.Contains('\0'))
+        {
+            throw new ArgumentException("C-ABI UTF-8 string arguments cannot contain interior NUL characters.", nameof(value));
+        }
         int byteCount = Encoding.UTF8.GetByteCount(value);
         byte[] buffer = new byte[byteCount + 1];
         Encoding.UTF8.GetBytes(value, 0, value.Length, buffer, 0);
@@ -191,6 +219,9 @@ internal static class UtNativeMethods
 
     [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr ut_version_json();
+
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr ut_configure_worker_exe(byte[] pathUtf8);
 
     [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr ut_cancel_token_new();

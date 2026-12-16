@@ -93,7 +93,15 @@ impl ContentHash {
     }
 
     pub fn short(&self) -> &str {
-        &self.0[..self.0.len().min(12)]
+        let mut end = self.0.len().min(12);
+        while end > 0 && !self.0.is_char_boundary(end) {
+            end -= 1;
+        }
+        &self.0[..end]
+    }
+
+    pub fn is_valid_sha256_hex(&self) -> bool {
+        self.0.len() == 64 && self.0.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     }
 }
 
@@ -137,6 +145,115 @@ pub fn sha256_file(path: &Path) -> std::io::Result<ContentHash> {
     Ok(ContentHash(out))
 }
 
+/// Fill `buf` with OS CSPRNG entropy (zero external crates: `SystemFunction036` on Windows, `/dev/urandom` on Unix).
+pub fn fill_os_random(buf: &mut [u8]) {
+    if try_os_random(buf) {
+        return;
+    }
+    // Defensive fallback mixing monotonic counter + high-resolution time + PID via SHA-256
+    let now_ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = JOB_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let mut hasher = Sha256::new();
+    hasher.update(now_ns.to_be_bytes());
+    hasher.update(seq.to_be_bytes());
+    hasher.update(pid.to_be_bytes());
+    let digest = hasher.finalize();
+    for (i, b) in buf.iter_mut().enumerate() {
+        *b = digest[i % digest.len()];
+    }
+}
+
+#[cfg(windows)]
+fn try_os_random(buf: &mut [u8]) -> bool {
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn SystemFunction036(random_buffer: *mut u8, random_buffer_len: u32) -> u8;
+    }
+    let Ok(len) = u32::try_from(buf.len()) else {
+        return false;
+    };
+    // SAFETY: `buf` is valid for writes of `len` bytes.
+    unsafe { SystemFunction036(buf.as_mut_ptr(), len) != 0 }
+}
+
+#[cfg(unix)]
+fn try_os_random(buf: &mut [u8]) -> bool {
+    File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(buf))
+        .is_ok()
+}
+
+#[cfg(not(any(windows, unix)))]
+fn try_os_random(_buf: &mut [u8]) -> bool {
+    false
+}
+
+/// Generate `num_bytes` of OS CSPRNG entropy encoded as lowercase hex (`2 * num_bytes` chars).
+pub fn csprng_hex(num_bytes: usize) -> String {
+    let mut raw = vec![0u8; num_bytes];
+    fill_os_random(&mut raw);
+    let mut out = String::with_capacity(num_bytes * 2);
+    for b in raw {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// Validate a BCP-47 language tag (e.g. `en`, `de-DE`, `zh-Hans`, `sr-Latn-RS`, plus optional `auto`).
+/// Rejects path separators, `:`, quotes, XML/HTML brackets, whitespace, and control chars everywhere.
+pub fn validate_lang_code(lang: &str, allow_auto: bool) -> crate::UtResult<()> {
+    if allow_auto && lang.eq_ignore_ascii_case("auto") {
+        return Ok(());
+    }
+    if lang.is_empty() || lang.len() > 35 {
+        return Err(crate::UtError::Usage(format!(
+            "Invalid language code '{lang}': expected BCP-47 tag such as 'en', 'de', 'ja', 'zh-Hans'"
+        )));
+    }
+    let mut subtags = lang.split('-');
+    let Some(primary) = subtags.next() else {
+        return Err(crate::UtError::Usage(format!("Invalid language code '{lang}'")));
+    };
+    if !(2..=3).contains(&primary.len()) || !primary.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return Err(crate::UtError::Usage(format!(
+            "Invalid primary language subtag in '{lang}': expected 2-3 ASCII letters"
+        )));
+    }
+    for sub in subtags {
+        if !(1..=8).contains(&sub.len()) || !sub.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(crate::UtError::Usage(format!(
+                "Invalid BCP-47 subtag '{sub}' in language code '{lang}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Sanitize untrusted strings before human-readable terminal display (strips ANSI/C0/C1 controls & BiDi overrides).
+pub fn sanitize_terminal_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        let cp = ch as u32;
+        if matches!(ch, '\n' | '\t') {
+            out.push(ch);
+        } else if cp < 0x20
+            || cp == 0x7F
+            || (0x80..=0x9F).contains(&cp)
+            || matches!(cp, 0x202A..=0x202E | 0x2066..=0x2069 | 0x200E | 0x200F)
+        {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Cooperative cancellation token shared across engine, worker supervisor, CLI, and desktop UI.
 #[derive(Debug, Clone, Default)]
 pub struct CancelToken {
@@ -176,5 +293,20 @@ mod tests {
             sha256_str("abc").as_str(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+        assert!(sha256_str("abc").is_valid_sha256_hex());
+        // UTF-8 multi-byte ContentHash must never panic on short()
+        let weird = ContentHash("日本語テスト文字列".into());
+        assert!(!weird.short().is_empty());
+        assert!(!weird.is_valid_sha256_hex());
+        // OS CSPRNG produces distinct 128-bit tokens
+        assert_ne!(csprng_hex(16), csprng_hex(16));
+        // BCP-47 validator rejects traversal, ADS, and XML injection
+        assert!(validate_lang_code("en-US", false).is_ok());
+        assert!(validate_lang_code("zh-Hans", false).is_ok());
+        assert!(validate_lang_code("auto", true).is_ok());
+        assert!(validate_lang_code("auto", false).is_err());
+        assert!(validate_lang_code("../../evil", false).is_err());
+        assert!(validate_lang_code("de\"><script>", false).is_err());
+        assert!(validate_lang_code("de:ads", false).is_err());
     }
 }

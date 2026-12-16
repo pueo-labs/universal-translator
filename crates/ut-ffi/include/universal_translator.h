@@ -24,6 +24,12 @@ typedef struct UtCancelHandle UtCancelHandle;
 /** Version and zero-egress ABI metadata JSON. */
 char* ut_version_json(void);
 
+/**
+ * Pin the isolated worker executable path once at host app startup.
+ * Once configured, per-request `worker_exe` overrides in `ut_translate_file_json` are refused.
+ */
+char* ut_configure_worker_exe(const char* path_utf8);
+
 /** Thread-safe cancellation token lifecycle for native UI Cancel buttons. */
 UtCancelHandle* ut_cancel_token_new(void);
 void ut_cancel_token_cancel(const UtCancelHandle* handle);

@@ -149,12 +149,38 @@ pub fn detect_file_language(path: &Path) -> UtResult<DetectedLanguage> {
                 .collect::<Vec<_>>()
                 .join("\n")
         }
+        "html" | "htm" | "xml" | "srt" | "vtt" => {
+            let raw = fs::read_to_string(path).unwrap_or_default();
+            strip_markup_for_lang_detect(&raw, 4096)
+        }
         _ => {
             let raw = fs::read_to_string(path).unwrap_or_default();
             raw.chars().take(4096).collect()
         }
     };
     Ok(detect_language(&sample))
+}
+
+fn strip_markup_for_lang_detect(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                out.push(' ');
+            }
+            '>' => in_tag = false,
+            _ if !in_tag => {
+                out.push(ch);
+                if out.len() >= max_chars {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 pub fn default_db_path() -> PathBuf {
@@ -285,6 +311,7 @@ struct WorkerSegmentBridge<'a> {
     prompt_cfg: PromptConfig,
     cancel: CancelToken,
     past_context: Vec<ContextPair>,
+    pending_checkpoints: HashMap<String, (SegmentProvenance, Vec<(String, String)>)>,
     reused_ice: usize,
     reused_tm: usize,
     reused_checkpoint: usize,
@@ -416,7 +443,7 @@ impl<'a> WorkerSegmentBridge<'a> {
     fn checkpoint_segment(
         &mut self,
         segment: &Segment,
-        target_wire: &str,
+        target_ir: &SegmentIr,
         provenance: SegmentProvenance,
         glossary_deps: &[(String, String)],
     ) {
@@ -425,15 +452,11 @@ impl<'a> WorkerSegmentBridge<'a> {
             return;
         };
         let db_seg_id = format!("{rev_id}::{}", segment.id);
-        let target_ir = segment
-            .ir
-            .parse_wire_output(target_wire)
-            .unwrap_or_else(|_| SegmentIr::plain(target_wire));
         let seg_rev_id = format!("sr:{}", JobId::new());
         let _ = store.save_segment_revision(
             &seg_rev_id,
             &db_seg_id,
-            &target_ir,
+            target_ir,
             provenance,
             None,
             &self.style_hash,
@@ -500,7 +523,7 @@ impl SegmentTranslator for WorkerSegmentBridge<'_> {
                 if let Ok(Some(existing)) = store.load_active_revision(&db_seg_id) {
                     let wire = existing.target_ir.to_wire_string();
                     self.reused_checkpoint += 1;
-                    self.push_past_context(segment.source_plain.clone(), existing.target_plain);
+                    self.pending_checkpoints.remove(&segment.id);
                     return Ok(wire);
                 }
             }
@@ -532,13 +555,10 @@ impl SegmentTranslator for WorkerSegmentBridge<'_> {
                         let wire = carried.to_wire_string();
                         if segment.ir.parse_wire_output(&wire).is_ok() {
                             self.reused_ice += 1;
-                            self.checkpoint_segment(
-                                segment,
-                                &wire,
-                                SegmentProvenance::LockedIce,
-                                &glossary_deps,
+                            self.pending_checkpoints.insert(
+                                segment.id.clone(),
+                                (SegmentProvenance::LockedIce, glossary_deps),
                             );
-                            self.push_past_context(segment.source_plain.clone(), wire.clone());
                             return Ok(wire);
                         }
                     }
@@ -567,13 +587,10 @@ impl SegmentTranslator for WorkerSegmentBridge<'_> {
                 } else {
                     self.reused_tm += 1;
                 }
-                self.checkpoint_segment(
-                    segment,
-                    &reused_wire,
-                    SegmentProvenance::LockedIce,
-                    &glossary_deps,
+                self.pending_checkpoints.insert(
+                    segment.id.clone(),
+                    (SegmentProvenance::LockedIce, glossary_deps),
                 );
-                self.push_past_context(segment.source_plain.clone(), reused_wire.clone());
                 return Ok(reused_wire);
             }
         }
@@ -608,13 +625,17 @@ impl SegmentTranslator for WorkerSegmentBridge<'_> {
             .supervisor
             .translate(req, effective_cfg, &self.cancel)?;
 
-        // 4. Immediately checkpoint completed segment to SQLite WAL
-        self.checkpoint_segment(segment, &out, provenance, &glossary_deps);
-
-        if retry_feedback.is_none() {
-            self.push_past_context(segment.source_plain.clone(), out.clone());
-        }
+        // Defer checkpoint + context window push until `on_segment_accepted` confirms tag + QA checks pass!
+        self.pending_checkpoints
+            .insert(segment.id.clone(), (provenance, glossary_deps));
         Ok(out)
+    }
+
+    fn on_segment_accepted(&mut self, segment: &Segment, target_ir: &SegmentIr) {
+        if let Some((provenance, glossary_deps)) = self.pending_checkpoints.remove(&segment.id) {
+            self.checkpoint_segment(segment, target_ir, provenance, &glossary_deps);
+        }
+        self.push_past_context(segment.source_plain.clone(), target_ir.plain_text());
     }
 }
 
@@ -671,6 +692,8 @@ pub fn translate_text(
     style: &StyleProfile,
     cancel: &CancelToken,
 ) -> UtResult<(String, Vec<Warning>, ModelExecutionInfo)> {
+    ut_core::validate_lang_code(source_lang, true)?;
+    ut_core::validate_lang_code(target_lang, false)?;
     let job_id = JobId::new();
     let cfg = resolve_worker_config(worker_exe, backend_spec)?;
     let mut sup = WorkerSupervisor::spawn(&cfg)?;
@@ -700,7 +723,18 @@ pub fn translate_text(
         source_lang
     };
 
-    let matched = glossary
+    let bound_glossary = if source_lang.eq_ignore_ascii_case("auto") {
+        glossary.map(|g| {
+            let mut cloned = g.clone();
+            cloned.bind_auto_source_locale(effective_src);
+            cloned
+        })
+    } else {
+        None
+    };
+    let effective_glossary = bound_glossary.as_ref().or(glossary);
+
+    let matched = effective_glossary
         .map(|g| g.match_source(text, effective_src, target_lang))
         .unwrap_or_default();
     let req = TranslationRequest {
@@ -715,7 +749,13 @@ pub fn translate_text(
         fuzzy_examples: vec![],
         retry_feedback: None,
     };
-    let (out, _, _) = sup.translate(req, PromptConfig::default(), cancel)?;
+    let (out, _, _) = match sup.translate(req, PromptConfig::default(), cancel) {
+        Ok(v) => v,
+        Err(e) => {
+            sup.shutdown();
+            return Err(e);
+        }
+    };
     let _ = sup.flush_state();
     sup.shutdown();
 
@@ -724,7 +764,7 @@ pub fn translate_text(
     let mut qa = ut_core::check_segment_qa(
         &src_ir,
         &tgt_ir,
-        glossary,
+        effective_glossary,
         None,
         &QaConfig::new(effective_src, target_lang),
     );
@@ -792,6 +832,8 @@ pub fn translate_batch_directory(
     opts: &BatchJobOptions,
     cancel: &CancelToken,
 ) -> UtResult<BatchReport> {
+    ut_core::validate_lang_code(&opts.source_lang, true)?;
+    ut_core::validate_lang_code(&opts.target_lang, false)?;
     let started = Instant::now();
     if !opts.input_dir.is_dir() {
         return Err(UtError::UnsupportedInput {
@@ -800,6 +842,7 @@ pub fn translate_batch_directory(
         });
     }
     fs::create_dir_all(&opts.output_dir)?;
+    let out_dir_canon = fs::canonicalize(&opts.output_dir).ok();
 
     let allowed_exts: HashSet<String> = if opts.extensions.is_empty() {
         [
@@ -817,7 +860,13 @@ pub fn translate_batch_directory(
     };
 
     let mut discovered = Vec::new();
-    collect_batch_files(&opts.input_dir, opts.recursive, &allowed_exts, &mut discovered)?;
+    collect_batch_files(
+        &opts.input_dir,
+        opts.recursive,
+        &allowed_exts,
+        out_dir_canon.as_deref(),
+        &mut discovered,
+    )?;
     discovered.sort();
 
     let mut files = Vec::with_capacity(discovered.len());
@@ -901,16 +950,29 @@ fn collect_batch_files(
     dir: &Path,
     recursive: bool,
     allowed_exts: &HashSet<String>,
+    skip_output_dir: Option<&Path>,
     out: &mut Vec<PathBuf>,
 ) -> UtResult<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path.is_dir() {
-            if recursive {
-                collect_batch_files(&path, true, allowed_exts, out)?;
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            if let Some(skip) = skip_output_dir {
+                if fs::canonicalize(&path).ok().as_deref() == Some(skip) {
+                    continue;
+                }
             }
-        } else if path.is_file() {
+            if recursive {
+                collect_batch_files(&path, true, allowed_exts, skip_output_dir, out)?;
+            }
+        } else if meta.is_file() {
             let ext = ext_lower(&path);
             if allowed_exts.contains(&ext) {
                 out.push(path);
@@ -925,6 +987,8 @@ fn translate_file_internal(
     resume_job_id: Option<JobId>,
     cancel: &CancelToken,
 ) -> UtResult<TranslationReceipt> {
+    ut_core::validate_lang_code(&opts.source_lang, true)?;
+    ut_core::validate_lang_code(&opts.target_lang, false)?;
     let started = Instant::now();
     if !opts.input_path.exists() {
         return Err(UtError::UnsupportedInput {
@@ -953,6 +1017,9 @@ fn translate_file_internal(
             });
         }
         effective_opts.source_lang = det.lang;
+        if let Some(g) = effective_opts.glossary.as_mut() {
+            g.bind_auto_source_locale(&effective_opts.source_lang);
+        }
     }
     let opts = &effective_opts;
 
@@ -1000,8 +1067,20 @@ fn translate_file_internal(
     let project_tm = store.list_project_tm(&opts.project_id)?;
     let style_hash = opts.style.hash().0;
 
-    let worker_cfg = resolve_worker_config(&opts.worker_exe, &opts.backend_spec)?;
-    let mut supervisor = WorkerSupervisor::spawn(&worker_cfg)?;
+    let worker_cfg = match resolve_worker_config(&opts.worker_exe, &opts.backend_spec) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = store.update_job_state(&job_id, "failed", None, None, None);
+            return Err(e);
+        }
+    };
+    let mut supervisor = match WorkerSupervisor::spawn(&worker_cfg) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = store.update_job_state(&job_id, "failed", None, None, None);
+            return Err(e);
+        }
+    };
     let model_info = supervisor.model_info.clone();
 
     let prompt_cfg = PromptConfig {
@@ -1010,7 +1089,7 @@ fn translate_file_internal(
         disable_thinking: true,
     };
 
-    let (staged_bytes, coverage, mut warnings, format_label): (Vec<u8>, Coverage, Vec<Warning>, String) =
+    let format_res: UtResult<(Vec<u8>, Coverage, Vec<Warning>, String)> = (|| {
         match ext.as_str() {
             "docx" | "pptx" | "xlsx" => {
                 // Persist or reload canonical document revision in SQLite for crash-resume & review
@@ -1092,6 +1171,7 @@ fn translate_file_internal(
                     prompt_cfg,
                     cancel: cancel.clone(),
                     past_context: Vec::new(),
+                    pending_checkpoints: HashMap::new(),
                     reused_ice: 0,
                     reused_tm: 0,
                     reused_checkpoint: 0,
@@ -1099,7 +1179,7 @@ fn translate_file_internal(
                 };
                 let src_file = File::open(&opts.input_path)?;
                 let mut out_cursor = Cursor::new(Vec::new());
-                let res = translate_stream(
+                let (kind, outcome) = translate_stream(
                     src_file,
                     &mut out_cursor,
                     &opts.source_lang,
@@ -1107,18 +1187,8 @@ fn translate_file_internal(
                     &opts.ooxml_policy,
                     opts.glossary.as_ref(),
                     &mut bridge,
-                );
+                )?;
                 let (reused_ice, reused_tm) = (bridge.reused_ice, bridge.reused_tm);
-                drop(bridge);
-
-                let (kind, outcome) = match res {
-                    Ok(v) => v,
-                    Err(e) => {
-                        let _ = store.update_job_state(&job_id, "interrupted", None, None, None);
-                        supervisor.shutdown();
-                        return Err(e);
-                    }
-                };
                 let cov = Coverage {
                     total_segments: outcome.total_segments,
                     translated: outcome.translated,
@@ -1129,12 +1199,12 @@ fn translate_file_internal(
                     suspicious: outcome.suspicious,
                     inaccessible: outcome.inaccessible,
                 };
-                (
+                Ok((
                     out_cursor.into_inner(),
                     cov,
                     outcome.warnings,
                     kind.as_str().to_string(),
-                )
+                ))
             }
             "md" | "markdown" => {
                 let src = fs::read_to_string(&opts.input_path)?;
@@ -1162,7 +1232,7 @@ fn translate_file_internal(
                     translated: count,
                     ..Default::default()
                 };
-                (out.into_bytes(), cov, vec![], "markdown".into())
+                Ok((out.into_bytes(), cov, vec![], "markdown".into()))
             }
             "html" | "htm" => {
                 let src = fs::read_to_string(&opts.input_path)?;
@@ -1190,7 +1260,7 @@ fn translate_file_internal(
                     translated: count,
                     ..Default::default()
                 };
-                (out.into_bytes(), cov, vec![], "html".into())
+                Ok((out.into_bytes(), cov, vec![], "html".into()))
             }
             "po" => {
                 let src = fs::read_to_string(&opts.input_path)?;
@@ -1218,7 +1288,7 @@ fn translate_file_internal(
                     translated: count,
                     ..Default::default()
                 };
-                (out.into_bytes(), cov, vec![], "po".into())
+                Ok((out.into_bytes(), cov, vec![], "po".into()))
             }
             "xcstrings" => {
                 let src = fs::read_to_string(&opts.input_path)?;
@@ -1246,7 +1316,7 @@ fn translate_file_internal(
                     translated: count,
                     ..Default::default()
                 };
-                (out.into_bytes(), cov, vec![], "xcstrings".into())
+                Ok((out.into_bytes(), cov, vec![], "xcstrings".into()))
             }
             "xml" => {
                 let src = fs::read_to_string(&opts.input_path)?;
@@ -1274,7 +1344,7 @@ fn translate_file_internal(
                     translated: count,
                     ..Default::default()
                 };
-                (out.into_bytes(), cov, vec![], "android_xml".into())
+                Ok((out.into_bytes(), cov, vec![], "android_xml".into()))
             }
             "ftl" => {
                 let src = fs::read_to_string(&opts.input_path)?;
@@ -1302,7 +1372,7 @@ fn translate_file_internal(
                     translated: count,
                     ..Default::default()
                 };
-                (out.into_bytes(), cov, vec![], "fluent_ftl".into())
+                Ok((out.into_bytes(), cov, vec![], "fluent_ftl".into()))
             }
             "srt" | "vtt" => {
                 let src = fs::read_to_string(&opts.input_path)?;
@@ -1376,7 +1446,7 @@ fn translate_file_internal(
                     translated: tgt_cues.len(),
                     ..Default::default()
                 };
-                (rendered.into_bytes(), cov, warns, ext.clone())
+                Ok((rendered.into_bytes(), cov, warns, ext.clone()))
             }
             "txt" => {
                 let src = fs::read_to_string(&opts.input_path)?;
@@ -1409,7 +1479,7 @@ fn translate_file_internal(
                     translated: count,
                     ..Default::default()
                 };
-                (out_lines.join("\n").into_bytes(), cov, vec![], "txt".into())
+                Ok((out_lines.join("\n").into_bytes(), cov, vec![], "txt".into()))
             }
             "json" if opts.input_path.to_string_lossy().ends_with(".ut-transcript.json") => {
                 let raw = fs::read_to_string(&opts.input_path)?;
@@ -1429,12 +1499,12 @@ fn translate_file_internal(
                     opts,
                     &mut bridge,
                 )?;
-                (
+                Ok((
                     rendered.into_bytes(),
                     cov,
                     warns,
                     format!("ut-transcript->{out_ext}"),
-                )
+                ))
             }
             "wav" | "flac" | "mp3" | "ogg" | "m4a" | "mp4" | "mkv" | "webm" => {
                 let decoded = decode_audio_file(&opts.input_path, opts.allow_ffmpeg)?;
@@ -1461,15 +1531,28 @@ fn translate_file_internal(
                     opts,
                     &mut bridge,
                 )?;
-                (rendered.into_bytes(), cov, warns, format!("audio->{out_ext}"))
+                Ok((rendered.into_bytes(), cov, warns, format!("audio->{out_ext}")))
             }
-            other => {
-                return Err(UtError::UnsupportedInput {
-                    code: "UNSUPPORTED_FORMAT".into(),
-                    message: format!("Unsupported file extension '.{other}'"),
-                });
-            }
-        };
+            other => Err(UtError::UnsupportedInput {
+                code: "UNSUPPORTED_FORMAT".into(),
+                message: format!("Unsupported file extension '.{other}'"),
+            }),
+        }
+    })();
+
+    let (staged_bytes, coverage, mut warnings, format_label) = match format_res {
+        Ok(v) => v,
+        Err(e) => {
+            let state = if matches!(e, UtError::Cancelled) {
+                "cancelled"
+            } else {
+                "interrupted"
+            };
+            let _ = store.update_job_state(&job_id, state, None, None, None);
+            supervisor.shutdown();
+            return Err(e);
+        }
+    };
 
     // Always flush worker recurrent/KV state between documents so zero cross-document leakage occurs!
     let _ = supervisor.flush_state();
@@ -1566,6 +1649,7 @@ fn make_plain_bridge<'a>(
         prompt_cfg,
         cancel: cancel.clone(),
         past_context: Vec::new(),
+        pending_checkpoints: HashMap::new(),
         reused_ice: 0,
         reused_tm: 0,
         reused_checkpoint: 0,
@@ -2044,6 +2128,7 @@ pub fn transcribe_audio_file(
     asr_spec: &str,
     allow_ffmpeg: bool,
 ) -> UtResult<(ut_audio::Transcript, PathBuf)> {
+    ut_core::validate_lang_code(source_lang, true)?;
     let decoded = decode_audio_file(input_path, allow_ffmpeg)?;
     let vad = EnergySpectralVad::default();
     let mut asr = build_asr_backend(asr_spec)?;

@@ -13,9 +13,22 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  core-audit-and-zero-egress:
-    name: Core Audit & Linux Zero-Egress Proof ($0 self-hosted)
-    runs-on: [self-hosted, pueo-linux]
+  verify:
+    name: ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux Audit, Zero-Egress & Desktop ($0)
+            runs_on: [self-hosted, Linux]
+            os: Linux
+          - label: macOS ARM64 Core & Desktop ($0)
+            runs_on: [self-hosted, pueo-macos]
+            os: macOS
+          - label: Windows x64 Core & Desktop ($0)
+            runs_on: [self-hosted, pueo-windows]
+            os: Windows
+    runs-on: ${{ matrix.runs_on }}
     steps:
       - uses: actions/checkout@v4
 
@@ -24,11 +37,13 @@ jobs:
           components: clippy, rustfmt
 
       - name: Supply-Chain Bans & Licenses Audit (cargo-deny)
+        if: matrix.os == 'Linux'
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check bans licenses
 
       - name: Zero-Network & Zero-Async Crate Firewall Check
+        if: matrix.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
@@ -41,59 +56,30 @@ jobs:
           done
           echo "Crate firewall passed: zero HTTP/TLS/tokio crates in core workspace."
 
-      - name: Core Clippy (-D warnings)
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Core Workspace Unit & E2E Tests
-        run: cargo test --workspace
-
-      - name: Build Release CLI & C-ABI FFI Library
-        run: cargo build --release -p ut-cli -p ut-ffi
-
-      - name: Linux Isolated Network Namespace Zero-Egress Runtime Proof
+      - name: Verify Relative Markdown Links & Embedded Assets
+        if: matrix.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
-          BIN="$PWD/target/release/translator"
-          WORKDIR=$(mktemp -d)
-          trap 'rm -rf "$WORKDIR"' EXIT
-          run_offline() {
-            if unshare -rn true 2>/dev/null; then
-              unshare -rn "$@"
-            else
-              "$@"
-            fi
-          }
-          run_offline "$BIN" fixtures generate "$WORKDIR"
-          run_offline "$BIN" inspect "$WORKDIR/quarterly-plan.docx" --json > "$WORKDIR/inspect.json"
-          run_offline "$BIN" translate "$WORKDIR/quarterly-plan.docx" --from auto --to de --backend fake --db "$WORKDIR/jobs.utdb" --receipt --json > "$WORKDIR/receipt.json"
-          run_offline "$BIN" eval run --backend fake:glossary --compare fake --json > "$WORKDIR/eval.json"
-          run_offline "$BIN" first-contact benchmark --seeds 20 --budget 10 --json > "$WORKDIR/fc.json"
-          grep -q '"network_egress": "denied"' "$WORKDIR/receipt.json"
-          echo "Offline zero-egress runtime proof passed!"
-
-  cross-platform-matrix:
-    name: Build & Test (${{ matrix.label }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: Linux x64 ($0)
-            runner: pueo-linux
-            os: Linux
-          - label: macOS ARM64 ($0)
-            runner: pueo-macos
-            os: macOS
-          - label: Windows x64 ($0)
-            runner: pueo-windows
-            os: Windows
-    runs-on: [self-hosted, "${{ matrix.runner }}"]
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+          python3 - <<'PY'
+          import pathlib, re, sys
+          root = pathlib.Path('.').resolve()
+          missing = []
+          for md in list(root.glob('*.md')) + list((root / 'docs').glob('*.md')) + list((root / 'bindings').glob('*.md')):
+              text = md.read_text(encoding='utf-8')
+              for target in re.findall(r'!?\[[^\]]*\]\(([^)]+)\)', text):
+                  if target.startswith(('http://', 'https://', 'mailto:', '#')):
+                      continue
+                  rel = target.split('#', 1)[0].strip()
+                  if not rel:
+                      continue
+                  if not (md.parent / rel).exists():
+                      missing.append(f"{md.relative_to(root)} -> {target}")
+          if missing:
+              print("Broken Markdown links:", *missing, sep="\n  ")
+              sys.exit(1)
+          print("All Markdown relative links and embedded screenshots verified.")
+          PY
 
       - name: Ensure Linux Desktop Native Libs
         if: matrix.os == 'Linux'
@@ -118,14 +104,39 @@ jobs:
             echo "All Linux native desktop development libraries already present."
           fi
 
-      - name: Core Workspace Tests
-        run: cargo test --workspace
-
       - name: Core Workspace Clippy (-D warnings)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Core Workspace Unit & E2E Tests
+        run: cargo test --workspace
+
       - name: Build C-ABI FFI Library (ut-ffi)
         run: cargo build -p ut-ffi
+
+      - name: Linux Isolated Network Namespace Zero-Egress Runtime Proof
+        if: matrix.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release -p ut-cli -p ut-ffi
+          BIN="$PWD/target/release/translator"
+          WORKDIR=$(mktemp -d)
+          trap 'rm -rf "$WORKDIR"' EXIT
+          run_offline() {
+            if unshare -rn true 2>/dev/null; then
+              unshare -rn "$@"
+            else
+              "$@"
+            fi
+          }
+          run_offline "$BIN" --version
+          run_offline "$BIN" fixtures generate "$WORKDIR"
+          run_offline "$BIN" inspect "$WORKDIR/quarterly-plan.docx" --json > "$WORKDIR/inspect.json"
+          run_offline "$BIN" translate "$WORKDIR/quarterly-plan.docx" --from auto --to de --backend fake --db "$WORKDIR/jobs.utdb" --receipt --json > "$WORKDIR/receipt.json"
+          run_offline "$BIN" eval run --backend fake:glossary --compare fake --json > "$WORKDIR/eval.json"
+          run_offline "$BIN" first-contact benchmark --seeds 20 --budget 10 --json > "$WORKDIR/fc.json"
+          grep -q '"network_egress": "denied"' "$WORKDIR/receipt.json"
+          echo "Offline zero-egress runtime proof passed!"
 
       - name: Native Slint Desktop Clippy (-D warnings)
         run: cargo clippy --manifest-path apps/desktop/Cargo.toml -- -D warnings

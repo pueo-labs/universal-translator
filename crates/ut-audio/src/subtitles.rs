@@ -136,15 +136,34 @@ fn strip_subtitle_markup(s: &str) -> String {
     out
 }
 
-/// Wrap RTL subtitle cues with Unicode BiDi isolates (RLI/LRI/PDI) so mixed numbers/brands render accurately in VLC & browsers.
+/// Wrap RTL subtitle cues with Unicode BiDi isolates (RLI/LRI/PDI) while leaving `<...>` markup tags untouched.
 pub fn apply_rtl_bidi_isolates(line: &str) -> String {
     if line.is_empty() {
         return String::new();
     }
     let mut out = String::from("\u{2067}"); // RLI
     let mut in_ltr = false;
+    let mut in_tag = false;
     let mut buf = String::new();
     for ch in line.chars() {
+        if ch == '<' {
+            out.push_str(&buf);
+            buf.clear();
+            if in_ltr {
+                out.push('\u{2069}');
+                in_ltr = false;
+            }
+            in_tag = true;
+            out.push(ch);
+            continue;
+        }
+        if in_tag {
+            out.push(ch);
+            if ch == '>' {
+                in_tag = false;
+            }
+            continue;
+        }
         let is_ltr_char = ch.is_ascii_alphanumeric();
         if is_ltr_char && !in_ltr {
             out.push_str(&buf);
@@ -296,15 +315,26 @@ pub fn resegment_utterances_to_cues(
             .map(|c| subtitle_char_units(c, &profile).max(1.0))
             .collect();
         let total_w: f64 = weights.iter().sum::<f64>().max(1.0);
-        let span_dur = unit.end_ms.saturating_sub(unit.start_ms).max(profile.min_duration_ms);
+        let n_chunks = chunks.len();
+        let raw_span = unit.end_ms.saturating_sub(unit.start_ms);
+        let total_gaps = profile.min_gap_ms.saturating_mul(n_chunks.saturating_sub(1) as u64);
+        let eff_gap = if total_gaps * 2 < raw_span {
+            profile.min_gap_ms
+        } else {
+            0
+        };
+        let usable_ms = raw_span.saturating_sub(eff_gap * n_chunks.saturating_sub(1) as u64).max(n_chunks as u64 * 100);
+        let unit_end_bound = unit.start_ms.saturating_add(raw_span.max(n_chunks as u64 * 100));
 
         let mut cursor_ms = unit.start_ms;
         for (i, chunk) in chunks.into_iter().enumerate() {
-            let share = ((span_dur as f64) * (weights[i] / total_w)).round() as u64;
-            let end_ms = if i + 1 == weights.len() {
-                unit.end_ms.max(cursor_ms + 200)
+            let share = ((usable_ms as f64) * (weights[i] / total_w)).round().max(100.0) as u64;
+            let remaining_min = ((n_chunks - 1 - i) as u64).saturating_mul(100 + eff_gap);
+            let end_ms = if i + 1 == n_chunks {
+                unit_end_bound.max(cursor_ms + 100)
             } else {
-                (cursor_ms + share.max(profile.min_duration_ms)).min(unit.end_ms)
+                let max_end = unit_end_bound.saturating_sub(remaining_min).max(cursor_ms + 100);
+                (cursor_ms + share).min(max_end)
             };
             let mut lines = wrap_balanced_two_lines(&chunk, &profile);
             if profile.is_rtl {
@@ -317,7 +347,7 @@ pub fn resegment_utterances_to_cues(
                 speaker: unit.speaker.clone(),
                 lines,
             });
-            cursor_ms = end_ms.saturating_add(profile.min_gap_ms).min(unit.end_ms);
+            cursor_ms = end_ms.saturating_add(eff_gap).min(unit_end_bound.saturating_sub(100));
         }
     }
 
@@ -606,9 +636,23 @@ pub fn parse_webvtt(input: &str) -> Vec<SubtitleCue> {
 
 fn parse_timed_blocks(input: &str, is_vtt: bool) -> Vec<SubtitleCue> {
     let norm = input.replace("\r\n", "\n");
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    let mut cur: Vec<&str> = Vec::new();
+    for line in norm.lines() {
+        if line.trim().is_empty() {
+            if !cur.is_empty() {
+                blocks.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(line.trim_end());
+        }
+    }
+    if !cur.is_empty() {
+        blocks.push(cur);
+    }
+
     let mut cues = Vec::new();
-    for block in norm.split("\n\n") {
-        let lines: Vec<&str> = block.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect();
+    for lines in blocks {
         if lines.is_empty() {
             continue;
         }
@@ -680,7 +724,17 @@ fn parse_ts(s: &str) -> Option<u64> {
         2 => (0, parts[0].parse::<u64>().ok()?, parts[1].parse::<u64>().ok()?),
         _ => return None,
     };
-    let ms: u64 = ms_str.get(..ms_str.len().min(3))?.parse().ok()?;
+    // Right-pad fractional ms (e.g. ".5" -> "500", ".25" -> "250")!
+    let frac: String = ms_str.chars().take(3).collect();
+    if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let padded = match frac.len() {
+        1 => format!("{frac}00"),
+        2 => format!("{frac}0"),
+        _ => frac,
+    };
+    let ms: u64 = padded.parse().ok()?;
     Some(h * 3_600_000 + m * 60_000 + sec * 1_000 + ms)
 }
 

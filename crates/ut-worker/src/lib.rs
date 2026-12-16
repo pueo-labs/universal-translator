@@ -208,8 +208,8 @@ impl WorkerBackend for LlamaCliBackend {
         }
 
         let (prompt, env, hash) = PromptBuilder::build(req, prompt_cfg);
-        let ctx_size = std::env::var("UT_LLAMA_CTX_SIZE").unwrap_or_else(|_| "4096".into());
-        let cache_ram = std::env::var("UT_LLAMA_CACHE_RAM").unwrap_or_else(|_| "512".into());
+        let ctx_size = parse_bounded_env_u32("UT_LLAMA_CTX_SIZE", 4096, 512, 131_072);
+        let cache_ram = parse_bounded_env_u32("UT_LLAMA_CACHE_RAM", 512, 0, 65_536);
         let output = Command::new(&self.llama_cli_bin)
             .arg("-m")
             .arg(&self.model_path)
@@ -218,9 +218,9 @@ impl WorkerBackend for LlamaCliBackend {
             .arg("--temp")
             .arg("0")
             .arg("--ctx-size")
-            .arg(&ctx_size)
+            .arg(ctx_size.to_string())
             .arg("--cache-ram")
-            .arg(&cache_ram)
+            .arg(cache_ram.to_string())
             .arg("-n")
             .arg("1024")
             .arg("-p")
@@ -331,15 +331,45 @@ impl WorkerBackend for LocalOllamaCliBackend {
 
 /// Run `ollama` redirecting stdout/stderr to temporary files rather than pipes so an auto-started
 /// Windows background `ollama serve` daemon can NEVER hold inherited pipe handles open after exit!
+struct TempFileGuard {
+    path: PathBuf,
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn create_private_temp_file(prefix: &str) -> UtResult<(std::fs::File, TempFileGuard)> {
+    let dir = std::env::temp_dir();
+    let name = format!("{prefix}-{}.tmp", ut_core::csprng_hex(16));
+    let path = dir.join(name);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(&path)?;
+    Ok((file, TempFileGuard { path }))
+}
+
+fn parse_bounded_env_u32(var: &str, default: u32, min: u32, max: u32) -> u32 {
+    std::env::var(var)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .map(|v| v.clamp(min, max))
+        .unwrap_or(default)
+}
+
 fn run_ollama_capture(
     args: &[&str],
     stdin_payload: Option<&str>,
 ) -> UtResult<(std::process::ExitStatus, String, String)> {
-    let tag = ut_core::JobId::new();
-    let out_path = std::env::temp_dir().join(format!("ut-ollama-out-{tag}.tmp"));
-    let err_path = std::env::temp_dir().join(format!("ut-ollama-err-{tag}.tmp"));
-    let out_file = std::fs::File::create(&out_path)?;
-    let err_file = std::fs::File::create(&err_path)?;
+    let (out_file, out_guard) = create_private_temp_file("ut-ollama-out")?;
+    let (err_file, err_guard) = create_private_temp_file("ut-ollama-err")?;
 
     let mut cmd = Command::new("ollama");
     cmd.args(args)
@@ -356,18 +386,17 @@ fn run_ollama_capture(
         .map_err(|e| UtError::Worker(format!("failed to spawn local ollama: {e}")))?;
     if let Some(payload) = stdin_payload {
         if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(payload.as_bytes())?;
+            let _ = stdin.write_all(payload.as_bytes());
         }
     }
     let status = child.wait()?;
-    let stdout = std::fs::read_to_string(&out_path).unwrap_or_default();
-    let stderr = std::fs::read_to_string(&err_path).unwrap_or_default();
-    let _ = std::fs::remove_file(&out_path);
-    let _ = std::fs::remove_file(&err_path);
+    let stdout = std::fs::read_to_string(&out_guard.path).unwrap_or_default();
+    let stderr = std::fs::read_to_string(&err_guard.path).unwrap_or_default();
     Ok((status, stdout, stderr))
 }
 
-/// Strip ANSI CSI/OSC terminal escape codes (e.g. Ollama ConPTY spinners) and stray `<think>...</think>` blocks.
+/// Strip ANSI CSI/OSC/DCS/C1 terminal escape codes and `<think>`/`<thinking>`/`<thought>` blocks
+/// (case-insensitive, including unclosed trailing reasoning blocks when truncated by token limit).
 pub fn strip_ansi_and_thinking(input: &str) -> String {
     let mut no_ansi = String::with_capacity(input.len());
     let bytes = input.as_bytes();
@@ -376,6 +405,7 @@ pub fn strip_ansi_and_thinking(input: &str) -> String {
         if bytes[i] == 0x1b {
             i += 1;
             if i < bytes.len() && bytes[i] == b'[' {
+                // CSI
                 i += 1;
                 while i < bytes.len() && !(0x40..=0x7E).contains(&bytes[i]) {
                     i += 1;
@@ -384,7 +414,8 @@ pub fn strip_ansi_and_thinking(input: &str) -> String {
                     i += 1;
                 }
                 continue;
-            } else if i < bytes.len() && bytes[i] == b']' {
+            } else if i < bytes.len() && matches!(bytes[i], b']' | b'P' | b'^' | b'_' | b'X') {
+                // OSC / DCS / PM / APC / SOS terminated by BEL or ST (ESC \)
                 i += 1;
                 while i < bytes.len() {
                     if bytes[i] == 0x07 {
@@ -402,42 +433,84 @@ pub fn strip_ansi_and_thinking(input: &str) -> String {
             continue;
         }
         let ch = input[i..].chars().next().unwrap_or('\0');
-        no_ansi.push(ch);
+        let cp = ch as u32;
         i += ch.len_utf8();
+        // Strip 8-bit C1 controls (U+0080..=U+009F) and non-newline/tab C0 controls
+        if (0x80..=0x9F).contains(&cp) || (cp < 0x20 && !matches!(ch, '\n' | '\r' | '\t')) {
+            continue;
+        }
+        no_ansi.push(ch);
     }
 
     let mut cleaned = no_ansi;
-    while let Some(s) = cleaned.find("<think>") {
-        if let Some(e_rel) = cleaned[s..].find("</think>") {
-            cleaned.replace_range(s..s + e_rel + "</think>".len(), "");
-        } else {
-            break;
+    for tag in ["think", "thinking", "thought"] {
+        let open_lc = format!("<{tag}>");
+        let close_lc = format!("</{tag}>");
+        loop {
+            let lower = cleaned.to_ascii_lowercase();
+            let Some(s) = lower.find(&open_lc) else {
+                break;
+            };
+            if let Some(e_rel) = lower[s..].find(&close_lc) {
+                cleaned.replace_range(s..s + e_rel + close_lc.len(), "");
+            } else {
+                // Unclosed trailing reasoning block (e.g. token limit hit mid-thought)
+                cleaned.truncate(s);
+                break;
+            }
         }
     }
     cleaned
 }
 
+const MAX_LOOPBACK_HTTP_HEADERS: usize = 64 * 1024;
+const MAX_LOOPBACK_HTTP_BODY: usize = 16 * 1024 * 1024;
+
 /// Strictly hardcoded IPv4 loopback (`127.0.0.1`) HTTP/1.1 helper with ZERO external crates,
-/// ZERO DNS resolution, and ZERO possibility of off-device network egress.
+/// ZERO DNS resolution, proper `Content-Length` & incremental chunked framing (never hangs on keep-alive!),
+/// bounded memory limits, CRLF rejection, and optional Bearer token authentication.
 fn loopback_http_json(
     port: u16,
     method: &str,
     path: &str,
     body: Option<&str>,
+    read_timeout: Duration,
+    bearer_token: Option<&str>,
 ) -> UtResult<(u16, String)> {
+    let valid_token = |s: &str| {
+        !s.is_empty() && s.bytes().all(|b| b > 0x20 && b < 0x7F && b != b'\r' && b != b'\n')
+    };
+    if !valid_token(method) || !valid_token(path) || !path.starts_with('/') {
+        return Err(UtError::SecurityRefusal {
+            code: "INVALID_LOOPBACK_REQUEST".into(),
+            message: "Refused malformed loopback HTTP method or path".into(),
+        });
+    }
+    if let Some(tok) = bearer_token
+        && !valid_token(tok)
+    {
+        return Err(UtError::SecurityRefusal {
+            code: "INVALID_LOOPBACK_REQUEST".into(),
+            message: "Refused malformed loopback Bearer token".into(),
+        });
+    }
+
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|e| {
         UtError::Worker(format!(
             "Local loopback inference service on 127.0.0.1:{port} not reachable ({e})"
         ))
     })?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(180)));
+    let _ = stream.set_read_timeout(Some(read_timeout));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
 
     let payload = body.unwrap_or("");
     let mut req = format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n"
     );
+    if let Some(tok) = bearer_token {
+        req.push_str(&format!("Authorization: Bearer {tok}\r\n"));
+    }
     if body.is_some() {
         req.push_str("Content-Type: application/json\r\n");
         req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
@@ -449,54 +522,124 @@ fn loopback_http_json(
     }
     stream.flush()?;
 
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw)?;
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| UtError::Worker("Malformed HTTP response from local loopback server".into()))?;
-    let headers_str = String::from_utf8_lossy(&raw[..split]);
+    // Read headers incrementally until \r\n\r\n (bounded!)
+    let mut reader = io::BufReader::new(stream);
+    let mut header_bytes = Vec::new();
+    let mut line_buf = Vec::new();
+    loop {
+        line_buf.clear();
+        let n = reader
+            .by_ref()
+            .take((MAX_LOOPBACK_HTTP_HEADERS + 1) as u64)
+            .read_until(b'\n', &mut line_buf)?;
+        if n == 0 {
+            return Err(UtError::Worker(
+                "Unexpected EOF reading HTTP headers from local loopback server".into(),
+            ));
+        }
+        header_bytes.extend_from_slice(&line_buf);
+        if header_bytes.len() > MAX_LOOPBACK_HTTP_HEADERS {
+            return Err(UtError::SecurityRefusal {
+                code: "HTTP_HEADERS_TOO_LARGE".into(),
+                message: "Loopback HTTP response headers exceeded 64 KiB limit".into(),
+            });
+        }
+        if line_buf == b"\r\n" || line_buf == b"\n" {
+            break;
+        }
+    }
+
+    let headers_str = String::from_utf8_lossy(&header_bytes);
     let status_code = headers_str
         .lines()
         .next()
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(500);
-    let is_chunked = headers_str
-        .to_ascii_lowercase()
-        .contains("transfer-encoding: chunked");
-    let body_bytes = &raw[split + 4..];
-    let decoded = if is_chunked {
-        decode_http_chunked(body_bytes)
-    } else {
-        String::from_utf8_lossy(body_bytes).into_owned()
-    };
-    Ok((status_code, decoded))
-}
 
-fn decode_http_chunked(mut data: &[u8]) -> String {
-    let mut out = Vec::new();
-    while !data.is_empty() {
-        let Some(crlf) = data.windows(2).position(|w| w == b"\r\n") else {
-            break;
-        };
-        let size_str = String::from_utf8_lossy(&data[..crlf]);
-        let hex = size_str.split(';').next().unwrap_or("").trim();
-        let Ok(len) = usize::from_str_radix(hex, 16) else {
-            break;
-        };
-        if len == 0 {
-            break;
-        }
-        data = &data[crlf + 2..];
-        let take = len.min(data.len());
-        out.extend_from_slice(&data[..take]);
-        data = &data[take..];
-        if data.starts_with(b"\r\n") {
-            data = &data[2..];
+    let mut content_length: Option<usize> = None;
+    let mut is_chunked = false;
+    for line in headers_str.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            let kl = k.trim().to_ascii_lowercase();
+            let vl = v.trim();
+            if kl == "content-length" {
+                content_length = vl.parse::<usize>().ok();
+            } else if kl == "transfer-encoding" && vl.to_ascii_lowercase().contains("chunked") {
+                is_chunked = true;
+            }
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+
+    let body_bytes = if is_chunked {
+        read_http_chunked_bounded(&mut reader, MAX_LOOPBACK_HTTP_BODY)?
+    } else if let Some(len) = content_length {
+        if len > MAX_LOOPBACK_HTTP_BODY {
+            return Err(UtError::SecurityRefusal {
+                code: "HTTP_BODY_TOO_LARGE".into(),
+                message: format!("Loopback HTTP Content-Length {len} exceeds 16 MiB limit"),
+            });
+        }
+        let mut buf = vec![0u8; len];
+        reader.read_exact(&mut buf)?;
+        buf
+    } else {
+        let mut buf = Vec::new();
+        reader
+            .take((MAX_LOOPBACK_HTTP_BODY + 1) as u64)
+            .read_to_end(&mut buf)?;
+        if buf.len() > MAX_LOOPBACK_HTTP_BODY {
+            return Err(UtError::SecurityRefusal {
+                code: "HTTP_BODY_TOO_LARGE".into(),
+                message: "Loopback HTTP response exceeded 16 MiB limit".into(),
+            });
+        }
+        buf
+    };
+
+    Ok((status_code, String::from_utf8_lossy(&body_bytes).into_owned()))
+}
+
+fn read_http_chunked_bounded(
+    reader: &mut impl BufRead,
+    max_body: usize,
+) -> UtResult<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader.by_ref().take(1024).read_line(&mut line)?;
+        if n == 0 {
+            return Err(UtError::Worker("Truncated chunked HTTP response".into()));
+        }
+        let hex = line.trim().split(';').next().unwrap_or("").trim();
+        let chunk_len = usize::from_str_radix(hex, 16)
+            .map_err(|_| UtError::Worker(format!("Malformed HTTP chunk size '{hex}'")))?;
+        if chunk_len == 0 {
+            // Consume optional trailer lines until empty CRLF
+            loop {
+                line.clear();
+                let tn = reader.by_ref().take(4096).read_line(&mut line)?;
+                if tn == 0 || line == "\r\n" || line == "\n" {
+                    break;
+                }
+            }
+            break;
+        }
+        if out.len().saturating_add(chunk_len) > max_body {
+            return Err(UtError::SecurityRefusal {
+                code: "HTTP_BODY_TOO_LARGE".into(),
+                message: "Chunked loopback HTTP response exceeded 16 MiB limit".into(),
+            });
+        }
+        let start = out.len();
+        out.resize(start + chunk_len, 0);
+        reader.read_exact(&mut out[start..])?;
+        // Consume trailing CRLF after chunk payload
+        let mut crlf = [0u8; 2];
+        let _ = reader.read_exact(&mut crlf);
+    }
+    Ok(out)
 }
 
 /// High-speed persistent loopback (`127.0.0.1`) Ollama backend with zero external HTTP crates:
@@ -521,7 +664,14 @@ impl LocalOllamaLoopbackBackend {
             .and_then(|s| s.parse::<u32>().ok())
             .unwrap_or(4096);
 
-        let (code, body) = loopback_http_json(port, "GET", "/api/tags", None)?;
+        let (code, body) = loopback_http_json(
+            port,
+            "GET",
+            "/api/tags",
+            None,
+            Duration::from_secs(5),
+            None,
+        )?;
         if code != 200 {
             return Err(UtError::ModelNotInstalled(format!(
                 "Local Ollama tags endpoint returned HTTP {code}"
@@ -582,8 +732,14 @@ impl WorkerBackend for LocalOllamaLoopbackBackend {
             }
         })
         .to_string();
-        let (mut code, mut body) =
-            loopback_http_json(self.port, "POST", "/api/generate", Some(&payload))?;
+        let (mut code, mut body) = loopback_http_json(
+            self.port,
+            "POST",
+            "/api/generate",
+            Some(&payload),
+            Duration::from_secs(180),
+            None,
+        )?;
 
         // Some non-thinking models/versions return HTTP 400 if `think: false` is supplied; retry cleanly without `think`.
         if code == 400 && body.to_ascii_lowercase().contains("think") {
@@ -598,7 +754,14 @@ impl WorkerBackend for LocalOllamaLoopbackBackend {
                 }
             })
             .to_string();
-            (code, body) = loopback_http_json(self.port, "POST", "/api/generate", Some(&fallback))?;
+            (code, body) = loopback_http_json(
+                self.port,
+                "POST",
+                "/api/generate",
+                Some(&fallback),
+                Duration::from_secs(180),
+                None,
+            )?;
         }
         if code != 200 {
             return Err(UtError::Worker(format!(
@@ -624,11 +787,19 @@ impl WorkerBackend for LocalOllamaLoopbackBackend {
 pub struct LlamaServerLoopbackBackend {
     port: u16,
     model_id: String,
+    api_key: Option<String>,
 }
 
 impl LlamaServerLoopbackBackend {
     pub fn new(port: u16) -> UtResult<Self> {
-        let (code, body) = loopback_http_json(port, "GET", "/health", None)?;
+        let (code, body) = loopback_http_json(
+            port,
+            "GET",
+            "/health",
+            None,
+            Duration::from_secs(3),
+            None,
+        )?;
         if code != 200 {
             return Err(UtError::ModelNotInstalled(format!(
                 "Local llama-server on 127.0.0.1:{port} unhealthy (HTTP {code}): {}",
@@ -638,6 +809,7 @@ impl LlamaServerLoopbackBackend {
         Ok(Self {
             port,
             model_id: format!("llama-server:127.0.0.1:{port}"),
+            api_key: None,
         })
     }
 }
@@ -668,7 +840,14 @@ impl WorkerBackend for LlamaServerLoopbackBackend {
             "cache_prompt": false
         })
         .to_string();
-        let (code, body) = loopback_http_json(self.port, "POST", "/completion", Some(&payload))?;
+        let (code, body) = loopback_http_json(
+            self.port,
+            "POST",
+            "/completion",
+            Some(&payload),
+            Duration::from_secs(180),
+            self.api_key.as_deref(),
+        )?;
         if code != 200 {
             return Err(UtError::Worker(format!(
                 "Local llama-server returned HTTP {code}: {}",
@@ -690,8 +869,9 @@ impl WorkerBackend for LlamaServerLoopbackBackend {
 }
 
 /// Auto-managed persistent local `llama-server` sidecar launched directly from a SHA-256 verified GGUF file:
-/// binds strictly to an ephemeral `127.0.0.1:<port>`, loads weights ONCE for 1,000+ segments with zero
-/// per-segment reload cost, disables prompt cache (`cache_prompt: false`), and terminates cleanly on Drop.
+/// binds strictly to an ephemeral `127.0.0.1:<port>` authenticated with a per-launch 256-bit `--api-key`,
+/// loads weights ONCE for 1,000+ segments with zero per-segment reload cost, disables prompt cache,
+/// and terminates cleanly on Drop.
 pub struct ManagedLlamaServerGgufBackend {
     child: Child,
     inner: LlamaServerLoopbackBackend,
@@ -719,15 +899,16 @@ impl ManagedLlamaServerGgufBackend {
                 });
             }
         }
-        // Reserve a free ephemeral loopback port on 127.0.0.1
+        // Reserve a free ephemeral loopback port on 127.0.0.1 and generate a 256-bit per-launch API secret!
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
         let port = listener.local_addr()?.port();
         drop(listener);
+        let api_key = ut_core::csprng_hex(32);
 
         let bin = std::env::var_os("UT_LLAMA_SERVER")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("llama-server"));
-        let ctx_size = std::env::var("UT_LLAMA_CTX_SIZE").unwrap_or_else(|_| "4096".into());
+        let ctx_size = parse_bounded_env_u32("UT_LLAMA_CTX_SIZE", 4096, 512, 131_072);
 
         let mut child = Command::new(&bin)
             .arg("-m")
@@ -737,7 +918,9 @@ impl ManagedLlamaServerGgufBackend {
             .arg("--port")
             .arg(port.to_string())
             .arg("--ctx-size")
-            .arg(&ctx_size)
+            .arg(ctx_size.to_string())
+            .arg("--api-key")
+            .arg(&api_key)
             .arg("--no-webui")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -750,7 +933,7 @@ impl ManagedLlamaServerGgufBackend {
                 ))
             })?;
 
-        // Poll strictly local 127.0.0.1:<port>/health up to 30s while verifying child hasn't crashed
+        // Poll strictly local 127.0.0.1:<port>/health (2s per poll, 30s total) verifying Bearer auth & child health
         let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
             if let Ok(Some(status)) = child.try_wait() {
@@ -759,7 +942,14 @@ impl ManagedLlamaServerGgufBackend {
                     model_path.display()
                 )));
             }
-            if let Ok((200, _)) = loopback_http_json(port, "GET", "/health", None) {
+            if let Ok((200, _)) = loopback_http_json(
+                port,
+                "GET",
+                "/health",
+                None,
+                Duration::from_secs(2),
+                Some(&api_key),
+            ) {
                 let model_id = model_path
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -770,6 +960,7 @@ impl ManagedLlamaServerGgufBackend {
                     inner: LlamaServerLoopbackBackend {
                         port,
                         model_id: model_id.clone(),
+                        api_key: Some(api_key),
                     },
                     model_id,
                 });
@@ -887,9 +1078,31 @@ pub fn run_worker_stdio_loop(backend_spec: &str, expected_sha256: Option<String>
         }
     };
 
-    for line_res in stdin.lock().lines() {
-        let Ok(line) = line_res else {
+    let mut stdin_lock = stdin.lock();
+    let mut raw_buf = Vec::new();
+    loop {
+        raw_buf.clear();
+        let n = match stdin_lock
+            .by_ref()
+            .take((MAX_LOOPBACK_HTTP_BODY + 1) as u64)
+            .read_until(b'\n', &mut raw_buf)
+        {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        if n > MAX_LOOPBACK_HTTP_BODY {
+            let _ = write_resp(
+                &mut out,
+                &WorkerResponse::Error {
+                    code: "IPC_LINE_TOO_LARGE".into(),
+                    message: "Worker request line exceeded 16 MiB limit".into(),
+                },
+            );
             break;
+        }
+        let Ok(line) = String::from_utf8(std::mem::take(&mut raw_buf)) else {
+            continue;
         };
         if line.trim().is_empty() {
             continue;

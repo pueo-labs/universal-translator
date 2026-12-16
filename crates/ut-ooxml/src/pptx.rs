@@ -761,8 +761,9 @@ fn extract_pptx_paragraph(
         .find(|c| c.is_element() && c.tag_name().name() == "endParaRPr")
         .map(|n| xml[n.range()].to_string());
 
-    // Dominant a:rPr hoisting (ignoring dirty/smtClean/err/lang noise)
-    let mut rpr_counts: HashMap<String, (usize, String)> = HashMap::new();
+    // Dominant a:rPr hoisting (deterministic BTreeMap + first-seen tie-breaker!)
+    let mut rpr_counts: BTreeMap<String, (usize, usize, String)> = BTreeMap::new();
+    let mut seen_order = 0usize;
     for child in p.children().filter(|c| c.is_element() && c.tag_name().name() == "r") {
         let txt = collect_pptx_run_text(child);
         if txt.is_empty() {
@@ -774,17 +775,21 @@ fn extract_pptx_paragraph(
             .map(|n| xml[n.range()].to_string())
             .unwrap_or_default();
         let norm = normalize_pptx_rpr(&raw_rpr);
-        let entry = rpr_counts.entry(norm).or_insert((0, raw_rpr));
+        let entry = rpr_counts.entry(norm).or_insert_with(|| {
+            let ord = seen_order;
+            seen_order += 1;
+            (0, ord, raw_rpr)
+        });
         entry.0 += txt.chars().count();
     }
     let dominant_key = rpr_counts
         .iter()
-        .max_by_key(|(_, (count, _))| *count)
+        .max_by(|(_, (c1, o1, _)), (_, (c2, o2, _))| c1.cmp(c2).then_with(|| o2.cmp(o1)))
         .map(|(k, _)| k.clone())
         .unwrap_or_default();
     let base_rpr_xml = rpr_counts
         .get(&dominant_key)
-        .map(|(_, raw)| raw.clone())
+        .map(|(_, _, raw)| raw.clone())
         .filter(|s| !s.is_empty());
 
     let mut tokens: Vec<InlineToken> = Vec::new();
@@ -898,7 +903,27 @@ fn extract_pptx_paragraph(
                     }
                 }
             }
-            _ => {}
+            _ => {
+                // Preserve unknown/math paragraph children (<a14:m>, <m:oMath>, etc.) as opaque placeholders!
+                close_active(&mut active_style_id, &mut tokens);
+                let id = next_tag_id;
+                next_tag_id += 1;
+                let key = format!("ph_{id}");
+                original_data.insert(key.clone(), xml[child.range()].to_string());
+                tags.insert(
+                    id,
+                    InlineTag {
+                        id,
+                        kind: InlineTagKind::Placeholder,
+                        can_reorder: true,
+                        can_copy: false,
+                        can_delete: false,
+                        original_data_ref: key,
+                        label: Some(child.tag_name().name().to_string()),
+                    },
+                );
+                tokens.push(InlineToken::Placeholder(id));
+            }
         }
     }
     close_active(&mut active_style_id, &mut tokens);
@@ -955,23 +980,14 @@ fn rebuild_pptx_paragraph(
     target_lang: &str,
     rtl: bool,
 ) -> String {
-    let bcp47 = normalize_ooxml_locale(target_lang);
+    let bcp47 = crate::patch::escape_xml_attr(&normalize_ooxml_locale(target_lang));
     let mut out = String::from("<a:p>");
 
-    // Preserve a:pPr and set rtl="1" for RTL target languages
+    // Preserve a:pPr and set rtl="1" ONLY on the opening <a:pPr ...> tag (never inside children like <a:buChar/>!)
     match &plan.p_pr_xml {
         Some(ppr) => {
-            if rtl && !ppr.contains("rtl=") {
-                if let Some(pos) = ppr.find("/>") {
-                    out.push_str(&ppr[..pos]);
-                    out.push_str(" rtl=\"1\"/>");
-                } else if let Some(pos) = ppr.find('>') {
-                    out.push_str(&ppr[..pos]);
-                    out.push_str(" rtl=\"1\"");
-                    out.push_str(&ppr[pos..]);
-                } else {
-                    out.push_str(ppr);
-                }
+            if rtl {
+                out.push_str(&upsert_opening_tag_attr(ppr, "rtl", "1"));
             } else {
                 out.push_str(ppr);
             }
@@ -1030,28 +1046,82 @@ fn rebuild_pptx_paragraph(
     out
 }
 
+/// Safely update or insert an attribute strictly inside the OPENING tag of an XML snippet,
+/// preserving all child elements (e.g. `<a:solidFill>`, `<a:buChar>`) and closing tags intact!
+fn upsert_opening_tag_attr(elem_xml: &str, attr_name: &str, new_val_escaped: &str) -> String {
+    let Some(open_end) = crate::patch::find_opening_tag_end(elem_xml) else {
+        return elem_xml.to_string();
+    };
+    let open_tag = &elem_xml[..=open_end];
+    let rest = &elem_xml[open_end + 1..];
+    let bytes = open_tag.as_bytes();
+
+    // Scan attributes quote-aware strictly within `open_tag`
+    let mut i = 1usize;
+    while i < open_end && !bytes[i].is_ascii_whitespace() && bytes[i] != b'/' {
+        i += 1;
+    }
+    while i < open_end {
+        while i < open_end && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= open_end || bytes[i] == b'/' {
+            break;
+        }
+        let name_start = i;
+        while i < open_end && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b'/' {
+            i += 1;
+        }
+        let name = &open_tag[name_start..i];
+        while i < open_end && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= open_end || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < open_end && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= open_end || !(bytes[i] == b'"' || bytes[i] == b'\'') {
+            continue;
+        }
+        let q = bytes[i];
+        i += 1;
+        let val_start = i;
+        while i < open_end && bytes[i] != q {
+            i += 1;
+        }
+        let val_end = i;
+        if i < open_end {
+            i += 1;
+        }
+        if name == attr_name {
+            let mut out = String::with_capacity(elem_xml.len() + new_val_escaped.len());
+            out.push_str(&elem_xml[..val_start]);
+            out.push_str(new_val_escaped);
+            out.push_str(&elem_xml[val_end..]);
+            return out;
+        }
+    }
+
+    let insert_at = if open_end > 0 && bytes[open_end - 1] == b'/' {
+        open_end - 1
+    } else {
+        open_end
+    };
+    let mut out = String::with_capacity(elem_xml.len() + attr_name.len() + new_val_escaped.len() + 4);
+    out.push_str(&elem_xml[..insert_at]);
+    out.push_str(&format!(" {attr_name}=\"{new_val_escaped}\""));
+    out.push_str(&elem_xml[insert_at..=open_end]);
+    out.push_str(rest);
+    out
+}
+
 fn update_pptx_rpr_lang(existing: Option<&str>, bcp47: &str) -> String {
     match existing {
         None | Some("") => format!("<a:rPr lang=\"{bcp47}\" dirty=\"0\"/>"),
-        Some(rpr) => {
-            if let Some(pos) = rpr.find("lang=\"") {
-                let val_start = pos + 6;
-                if let Some(end_rel) = rpr[val_start..].find('"') {
-                    let mut out = String::with_capacity(rpr.len() + 8);
-                    out.push_str(&rpr[..val_start]);
-                    out.push_str(bcp47);
-                    out.push_str(&rpr[val_start + end_rel..]);
-                    return out;
-                }
-            }
-            if let Some(pos) = rpr.find("/>") {
-                format!("{} lang=\"{bcp47}\"/>", &rpr[..pos])
-            } else if let Some(pos) = rpr.find('>') {
-                format!("{} lang=\"{bcp47}\"{}", &rpr[..pos], &rpr[pos..])
-            } else {
-                format!("<a:rPr lang=\"{bcp47}\" dirty=\"0\"/>")
-            }
-        }
+        Some(rpr) => upsert_opening_tag_attr(rpr, "lang", bcp47),
     }
 }
 

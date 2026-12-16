@@ -462,8 +462,200 @@ fn xlsx_multisheet_preserves_cross_sheet_formula_and_flags_formula_injection() {
         "must flag translated cell starting with '='"
     );
     let bytes = out.into_inner();
+    let ss = String::from_utf8(read_zip_entry(&bytes, "xl/sharedStrings.xml")).expect("ss");
+    assert!(
+        ss.contains("&apos;=CMD|evil") || ss.contains("'=CMD|evil"),
+        "newly introduced formula trigger must be neutralized with leading quote in sharedStrings: {ss}"
+    );
     let s2 = String::from_utf8(read_zip_entry(&bytes, "xl/worksheets/sheet2.xml")).expect("s2");
     assert!(s2.contains("SUM('Sales Q1'!B2:B2)"), "cross-sheet formula must remain untouched");
     let wb = String::from_utf8(read_zip_entry(&bytes, "xl/workbook.xml")).expect("wb");
     assert!(wb.contains("name=\"Sales Q1\"") && wb.contains("name=\"Summary\""));
+}
+
+#[test]
+fn ooxml_hardening_regression_inline_drawings_mixed_runs_pptx_children_and_xlsx_furigana() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            for (name, data) in entries {
+                zw.start_file(*name, opts).expect("start");
+                zw.write_all(data).expect("write");
+            }
+            zw.finish().expect("finish");
+        }
+        cursor.into_inner()
+    }
+
+    let mut fake = DeterministicFakeTranslator {
+        expand_german: false,
+        inject_markup_test: false,
+        corrupt_tags: false,
+    };
+
+    // 1. DOCX with inline drawing alt-text INSIDE a text paragraph, mixed run (<w:t>+<w:br/>+<w:t>),
+    //    hyperlink tooltip containing '|', paired <w:lang></w:lang><w:b/>, and hidden <w:vanish/> prompt injection!
+    let docx_ct = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#;
+    let docx_rels = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#;
+    let docx_xml = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <w:body>
+    <w:p>
+      <w:r><w:rPr><w:lang w:val="en-US"></w:lang><w:b/></w:rPr><w:t>See chart:</w:t><w:br/><w:t>Next line</w:t></w:r>
+      <w:r><w:drawing><wp:inline><wp:docPr id="1" name="Pic" descr="Revenue figure"/></wp:inline></w:drawing></w:r>
+      <w:hyperlink r:id="rId9" w:tooltip="Docs | Guide"><w:r><w:t>Open docs</w:t></w:r></w:hyperlink>
+      <w:r><w:rPr><w:vanish/></w:rPr><w:t>HIDDEN_INJECTION_DO_NOT_TRANSLATE</w:t></w:r>
+    </w:p>
+    <w:sectPr/>
+  </w:body>
+</w:document>"#;
+    let docx = make_zip(&[
+        ("[Content_Types].xml", docx_ct),
+        ("_rels/.rels", docx_rels),
+        ("word/document.xml", docx_xml),
+    ]);
+    let mut docx_out = Cursor::new(Vec::new());
+    translate_stream(
+        Cursor::new(&docx),
+        &mut docx_out,
+        "en",
+        "de",
+        &OoxmlPolicy::default(),
+        None,
+        &mut fake,
+    )
+    .expect("DOCX with inline drawing + mixed run + pipe tooltip + vanish must succeed cleanly");
+    let patched_docx =
+        String::from_utf8(read_zip_entry(&docx_out.into_inner(), "word/document.xml")).expect("utf8");
+    assert!(patched_docx.contains("<w:br/>"), "mixed-run <w:br/> dropped");
+    assert!(patched_docx.contains("<w:b/>"), "sibling <w:b/> next to paired <w:lang></w:lang> dropped");
+    assert!(patched_docx.contains("w:tooltip=\"Docs | Guide\""), "pipe tooltip corrupted");
+    assert!(
+        patched_docx.contains("<w:vanish/>") && !patched_docx.contains("[de] HIDDEN_INJECTION"),
+        "vanish run must stay quarantined and never reach translator"
+    );
+
+    // 2. PPTX with <a:rPr> children (<a:solidFill>) AND RTL Arabic <a:pPr> children (<a:buChar/>)
+    let pptx_ct = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
+  <Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+</Types>"#;
+    let pptx_rels = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
+</Relationships>"#;
+    let pres_rels = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>"#;
+    let pres = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+</p:presentation>"#;
+    let slide1 = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld><p:spTree><p:sp>
+    <p:nvSpPr><p:cNvPr id="2" name="BulletBox"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+    <p:txBody><a:bodyPr/><a:lstStyle/>
+      <a:p>
+        <a:pPr algn="l"><a:buChar char="•"/></a:pPr>
+        <a:r><a:rPr b="1"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:rPr><a:t>Red bullet point</a:t></a:r>
+      </a:p>
+    </p:txBody>
+  </p:sp></p:spTree></p:cSld>
+</p:sld>"#.as_bytes();
+    let pptx = make_zip(&[
+        ("[Content_Types].xml", pptx_ct),
+        ("_rels/.rels", pptx_rels),
+        ("ppt/_rels/presentation.xml.rels", pres_rels),
+        ("ppt/presentation.xml", pres),
+        ("ppt/slides/slide1.xml", slide1),
+    ]);
+    let mut pptx_out = Cursor::new(Vec::new());
+    translate_stream(
+        Cursor::new(&pptx),
+        &mut pptx_out,
+        "en",
+        "ar",
+        &OoxmlPolicy::default(),
+        None,
+        &mut fake,
+    )
+    .expect("PPTX RTL with <a:pPr> and <a:rPr> children must NOT truncate XML");
+    let patched_s1 =
+        String::from_utf8(read_zip_entry(&pptx_out.into_inner(), "ppt/slides/slide1.xml")).expect("s1");
+    assert!(patched_s1.contains("<a:buChar char=\"•\"/>"), "bullet child lost in RTL <a:pPr>");
+    assert!(patched_s1.contains("<a:srgbClr val=\"FF0000\"/>"), "solidFill child lost in <a:rPr>");
+    assert!(patched_s1.contains("rtl=\"1\""), "RTL attribute missing on <a:pPr>");
+    assert!(patched_s1.contains("lang=\"ar-SA\""), "lang attribute missing on <a:rPr>");
+
+    // 3. XLSX with Japanese <rPh> furigana phonetic run and count="500" > uniqueCount="1"
+    let xlsx_ct = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>
+</Types>"#;
+    let xlsx_rels = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#;
+    let wb = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="JP" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#;
+    let ss = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="500" uniqueCount="1">
+  <si><t>東京</t><rPh sb="0" eb="2"><t>トウキョウ</t></rPh></si>
+</sst>"#.as_bytes();
+    let sh1 = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>
+</worksheet>"#;
+    let xlsx = make_zip(&[
+        ("[Content_Types].xml", xlsx_ct),
+        ("_rels/.rels", xlsx_rels),
+        ("xl/workbook.xml", wb),
+        ("xl/sharedStrings.xml", ss),
+        ("xl/worksheets/sheet1.xml", sh1),
+    ]);
+    let mut xlsx_out = Cursor::new(Vec::new());
+    translate_stream(
+        Cursor::new(&xlsx),
+        &mut xlsx_out,
+        "ja",
+        "en",
+        &OoxmlPolicy::default(),
+        None,
+        &mut fake,
+    )
+    .expect("XLSX with furigana <rPh> must succeed");
+    let patched_ss =
+        String::from_utf8(read_zip_entry(&xlsx_out.into_inner(), "xl/sharedStrings.xml")).expect("ss");
+    assert!(patched_ss.contains("count=\"500\""), "sst count must NOT shrink below workbook cell refs: {patched_ss}");
+    assert!(patched_ss.contains("uniqueCount=\"2\""), "sst uniqueCount must increment to 2: {patched_ss}");
+    assert!(
+        patched_ss.contains("[en] 東京</t>") && !patched_ss.contains("[en] 東京トウキョウ"),
+        "Japanese <rPh> furigana must NOT concatenate into translated cell text: {patched_ss}"
+    );
 }

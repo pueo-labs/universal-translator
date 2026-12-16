@@ -72,6 +72,23 @@ pub trait SegmentTranslator {
         target_lang: &str,
         retry_feedback: Option<&str>,
     ) -> UtResult<String>;
+
+    /// Invoked ONLY after tag validation and blocking QA checks succeed, so checkpointing and
+    /// document context windows never persist rejected/unvalidated LLM outputs.
+    fn on_segment_accepted(&mut self, _segment: &Segment, _target_ir: &SegmentIr) {}
+}
+
+fn read_archive_bounded<R: Read>(mut reader: R, max_bytes: u64) -> UtResult<Vec<u8>> {
+    let mut raw = Vec::new();
+    let cap = max_bytes.saturating_add(1);
+    reader.by_ref().take(cap).read_to_end(&mut raw)?;
+    if raw.len() as u64 > max_bytes {
+        return Err(UtError::SecurityRefusal {
+            code: "ARCHIVE_TOO_LARGE".into(),
+            message: format!("Input archive exceeded safety size cap ({max_bytes} bytes)"),
+        });
+    }
+    Ok(raw)
 }
 
 #[derive(Debug, Clone)]
@@ -87,12 +104,11 @@ pub struct TranslateOutcome {
 
 /// Detect exact OOXML format or sniff encrypted/legacy OLE2 before opening as ZIP.
 pub fn inspect_stream<R: Read + Seek>(
-    mut reader: R,
+    reader: R,
     source_path: &str,
     policy: &OoxmlPolicy,
 ) -> UtResult<(OoxmlKind, InspectReport)> {
-    let mut raw = Vec::new();
-    reader.read_to_end(&mut raw)?;
+    let raw = read_archive_bounded(reader, policy.limits.max_archive_bytes)?;
     let source_sha256 = ut_core::sha256_bytes(&raw);
 
     security::sniff_container(&raw)?;
@@ -113,11 +129,10 @@ pub fn inspect_stream<R: Read + Seek>(
 
 /// Extract canonical segments (with context hashes and advisory anchors) from a DOCX/PPTX/XLSX stream.
 pub fn extract_segments_stream<R: Read + Seek>(
-    mut reader: R,
+    reader: R,
     policy: &OoxmlPolicy,
 ) -> UtResult<(OoxmlKind, Vec<Segment>, Vec<Warning>)> {
-    let mut raw = Vec::new();
-    reader.read_to_end(&mut raw)?;
+    let raw = read_archive_bounded(reader, policy.limits.max_archive_bytes)?;
     security::sniff_container(&raw)?;
     let cursor = std::io::Cursor::new(raw.as_slice());
     let mut archive = security::open_zip_strict(cursor, &policy.limits)?;
@@ -135,7 +150,7 @@ pub fn extract_segments_stream<R: Read + Seek>(
 /// Surgically translate an OOXML stream into `writer`, copying untouched ZIP parts raw and patching only mutated XML.
 #[allow(clippy::too_many_arguments)]
 pub fn translate_stream<R: Read + Seek, W: Write + Seek, T: SegmentTranslator>(
-    mut reader: R,
+    reader: R,
     writer: W,
     source_lang: &str,
     target_lang: &str,
@@ -143,8 +158,7 @@ pub fn translate_stream<R: Read + Seek, W: Write + Seek, T: SegmentTranslator>(
     glossary: Option<&ut_core::Glossary>,
     translator: &mut T,
 ) -> UtResult<(OoxmlKind, TranslateOutcome)> {
-    let mut raw = Vec::new();
-    reader.read_to_end(&mut raw)?;
+    let raw = read_archive_bounded(reader, policy.limits.max_archive_bytes)?;
     security::sniff_container(&raw)?;
 
     let cursor = std::io::Cursor::new(raw.as_slice());
@@ -239,8 +253,14 @@ pub(crate) fn translate_with_validation<T: SegmentTranslator>(
                     retry_feedback = Some(msg);
                     continue;
                 }
+                if qa.has_blocking() {
+                    // Fail closed on persistent blocking QA / prompt-injection violations: preserve original source!
+                    warnings.extend(qa.warnings);
+                    return Ok((None, warnings, true));
+                }
                 let suspicious = !qa.warnings.is_empty();
                 warnings.extend(qa.warnings);
+                translator.on_segment_accepted(seg, &target_ir);
                 return Ok((Some(target_ir), warnings, suspicious));
             }
             Err(tag_errs) => {
@@ -275,7 +295,9 @@ pub(crate) fn translate_with_validation<T: SegmentTranslator>(
                         message: "Degraded formatting fallback applied (plain text in base run style)".into(),
                         detail: None,
                     });
-                    return Ok((Some(SegmentIr::plain(plain)), warnings, true));
+                    let degraded = SegmentIr::plain(plain);
+                    translator.on_segment_accepted(seg, &degraded);
+                    return Ok((Some(degraded), warnings, true));
                 }
                 // Strict default: keep original source segment intact!
                 return Ok((None, warnings, true));

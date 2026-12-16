@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
@@ -504,6 +504,9 @@ fn extract_numbers_and_structured(text: &str) -> (BTreeMap<String, usize>, BTree
         // Handle CJK / Thai / non-space-delimited prose containing embedded numbers like "ローカル翻訳は、$2,500.00の予算を..."
         if tok.chars().any(is_cjk_char) || tok.chars().any(|c| (0x0E00..=0x0E7F).contains(&(c as u32))) {
             for span in extract_embedded_numeric_spans(tok) {
+                if is_dotted_calendar_date(&span) {
+                    continue;
+                }
                 if let Some(canon) = canonicalize_number_token(&span) {
                     *numbers.entry(canon).or_insert(0) += 1;
                 }
@@ -608,7 +611,10 @@ fn canonicalize_number_token(s: &str) -> Option<String> {
         (Some(d), None) => {
             let after = compact.len() - d - 1;
             let dot_count = compact.matches('.').count();
-            if dot_count == 1 && after != 3 {
+            let int_part = &compact[..d];
+            // A leading-zero integer like "0.005" or "00.125" is ALWAYS a decimal, never a thousands group!
+            let int_is_zero = int_part.is_empty() || int_part.bytes().all(|b| b == b'0');
+            if dot_count == 1 && (after != 3 || int_is_zero) {
                 Some('.')
             } else {
                 None // grouping separator like 1.234 or 1.234.567
@@ -617,7 +623,9 @@ fn canonicalize_number_token(s: &str) -> Option<String> {
         (None, Some(c)) => {
             let after = compact.len() - c - 1;
             let comma_count = compact.matches(',').count();
-            if comma_count == 1 && after != 3 {
+            let int_part = &compact[..c];
+            let int_is_zero = int_part.is_empty() || int_part.bytes().all(|b| b == b'0');
+            if comma_count == 1 && (after != 3 || int_is_zero) {
                 Some(',')
             } else {
                 None // grouping separator like 1,234
@@ -657,8 +665,12 @@ fn canonicalize_number_token(s: &str) -> Option<String> {
 }
 
 fn extract_currencies(text: &str) -> BTreeMap<String, usize> {
+    let norm = normalize_digits(text);
     let mut map = BTreeMap::new();
-    for ch in text.chars() {
+    let mut sym_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut word_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+
+    for ch in norm.chars() {
         let code = match ch {
             '$' | '＄' => Some("USD_OR_DOLLAR"),
             '€' => Some("EUR"),
@@ -667,10 +679,10 @@ fn extract_currencies(text: &str) -> BTreeMap<String, usize> {
             _ => None,
         };
         if let Some(c) = code {
-            *map.entry(c.to_string()).or_insert(0) += 1;
+            *sym_counts.entry(c).or_insert(0) += 1;
         }
     }
-    for tok in text.unicode_words() {
+    for tok in norm.unicode_words() {
         let mapped = match tok {
             "USD" | "Dollar" | "Dollars" | "dollar" | "dollars" | "dólar" | "dólares"
             | "دولار" | "دولارًا" | "دولارات" => Some("USD_OR_DOLLAR"),
@@ -681,11 +693,11 @@ fn extract_currencies(text: &str) -> BTreeMap<String, usize> {
             _ => None,
         };
         if let Some(c) = mapped {
-            *map.entry(c.to_string()).or_insert(0) += 1;
+            *word_counts.entry(c).or_insert(0) += 1;
         }
     }
     // Localized CJK currency suffixes attached directly after numbers (e.g. "2,500.00ドル", "2,500.00ユーロ", "1000円")
-    let cjk_currencies: &[(&str, &str)] = &[
+    let cjk_currencies: &[(&str, &'static str)] = &[
         ("米ドル", "USD_OR_DOLLAR"),
         ("ドル", "USD_OR_DOLLAR"),
         ("美元", "USD_OR_DOLLAR"),
@@ -697,20 +709,33 @@ fn extract_currencies(text: &str) -> BTreeMap<String, usize> {
     let mut skip_ranges: Vec<(usize, usize)> = Vec::new();
     for &(needle, code) in cjk_currencies {
         let mut search = 0usize;
-        while let Some(rel) = text[search..].find(needle) {
+        while let Some(rel) = norm[search..].find(needle) {
             let start = search + rel;
             let end = start + needle.len();
             if !skip_ranges.iter().any(|&(s, e)| start < e && end > s) {
-                *map.entry(code.to_string()).or_insert(0) += 1;
+                *word_counts.entry(code).or_insert(0) += 1;
                 skip_ranges.push((start, end));
             }
             search = end;
         }
     }
-    // Count "円" as JPY only when immediately preceded by an ASCII digit
-    for (idx, _) in text.match_indices('円') {
-        if text[..idx].chars().last().is_some_and(|c| c.is_ascii_digit()) {
-            *map.entry("JPY_OR_CNY".to_string()).or_insert(0) += 1;
+    // Count "円" as JPY only when immediately preceded by a normalized digit (handles both "1000円" and "１０００円")
+    for (idx, _) in norm.match_indices('円') {
+        if norm[..idx].chars().last().is_some_and(|c| c.is_ascii_digit()) {
+            *word_counts.entry("JPY_OR_CNY").or_insert(0) += 1;
+        }
+    }
+
+    // Deduplicate redundant symbol+code pairs (e.g. "$100 USD" == 1 USD, not 2!)
+    let mut all_keys: BTreeSet<&'static str> = BTreeSet::new();
+    all_keys.extend(sym_counts.keys().copied());
+    all_keys.extend(word_counts.keys().copied());
+    for k in all_keys {
+        let sc = *sym_counts.get(k).unwrap_or(&0);
+        let wc = *word_counts.get(k).unwrap_or(&0);
+        let eff = if sc > 0 && wc > 0 { sc.max(wc) } else { sc + wc };
+        if eff > 0 {
+            map.insert(k.to_string(), eff);
         }
     }
     map
@@ -750,33 +775,105 @@ fn extract_units(text: &str) -> BTreeMap<String, usize> {
 fn canonical_unit(u: &str) -> Option<&'static str> {
     match u {
         "%" => Some("PERCENT"),
+        "mm" => Some("MM"),
+        "cm" => Some("CM"),
         "km" => Some("KM"),
         "mi" | "mile" | "miles" | "Meilen" => Some("MILE"),
+        "mg" => Some("MG"),
         "kg" => Some("KG"),
         "lb" | "lbs" => Some("LB"),
         "m2" => Some("M2"),
-        "Hz" | "kHz" | "MHz" | "GHz" => Some("HZ"),
-        "GB" | "GiB" | "MB" | "MiB" | "TB" => Some("BYTES"),
-        "ms" | "kWh" | "MW" => Some("SCI_UNIT"),
+        "m3" => Some("M3"),
+        "Hz" => Some("HZ"),
+        "kHz" => Some("KHZ"),
+        "MHz" => Some("MHZ"),
+        "GHz" => Some("GHZ"),
+        "KB" | "KiB" => Some("KB"),
+        "MB" | "MiB" => Some("MB"),
+        "GB" | "GiB" => Some("GB"),
+        "TB" | "TiB" => Some("TB"),
+        "ms" => Some("MS"),
+        "kWh" => Some("KWH"),
+        "MWh" => Some("MWH"),
+        "kW" => Some("KW"),
+        "MW" => Some("MW"),
         _ => None,
     }
 }
 
+/// Extract URLs and email addresses even when embedded inside spaceless CJK/Thai text (e.g. `詳細はhttps://example.org/docsをご覧ください`).
 fn extract_urls_and_emails(text: &str) -> BTreeMap<String, usize> {
     let mut map = BTreeMap::new();
-    for raw in text.split_whitespace() {
-        let tok = raw.trim_matches(|c: char| {
-            matches!(
+    let is_url_char = |c: char| {
+        c.is_ascii_alphanumeric()
+            || matches!(
                 c,
-                '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | ';' | ':' | '.' | '!' | '?'
+                '-' | '_' | '.' | '~' | ':' | '/' | '?' | '#' | '[' | ']' | '@' | '!' | '$' | '&'
+                    | '\'' | '(' | ')' | '*' | '+' | ',' | ';' | '=' | '%'
             )
-        });
-        if tok.starts_with("http://") || tok.starts_with("https://") {
-            *map.entry(tok.to_string()).or_insert(0) += 1;
-        } else if let Some((local, domain)) = tok.split_once('@') {
-            if !local.is_empty() && domain.contains('.') && !domain.starts_with('.') {
-                *map.entry(tok.to_lowercase()).or_insert(0) += 1;
+    };
+
+    // 1. Scan http:// and https:// substrings directly
+    let mut cursor = 0usize;
+    while cursor < text.len() {
+        let next_http = text[cursor..].find("http://").map(|p| cursor + p);
+        let next_https = text[cursor..].find("https://").map(|p| cursor + p);
+        let Some(start) = (match (next_http, next_https) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }) else {
+            break;
+        };
+        let mut end = start;
+        for ch in text[start..].chars() {
+            if is_url_char(ch) {
+                end += ch.len_utf8();
+            } else {
+                break;
             }
+        }
+        let url = text[start..end].trim_end_matches(|c: char| {
+            matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '"' | '\'')
+        });
+        if url.len() > 8 {
+            *map.entry(url.to_string()).or_insert(0) += 1;
+        }
+        cursor = end.max(start + 1);
+    }
+
+    // 2. Scan email addresses directly around `@` (skipping `@` inside already-extracted URLs)
+    let is_email_local = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-');
+    let is_email_domain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-');
+    for (at_idx, _) in text.match_indices('@') {
+        let mut lstart = at_idx;
+        for ch in text[..at_idx].chars().rev() {
+            if is_email_local(ch) {
+                lstart -= ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let mut dend = at_idx + 1;
+        for ch in text[at_idx + 1..].chars() {
+            if is_email_domain(ch) {
+                dend += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let local = text[lstart..at_idx].trim_start_matches('.');
+        let domain = text[at_idx + 1..dend].trim_end_matches('.');
+        let preceded_by_scheme = text[..lstart].ends_with("://");
+        if !preceded_by_scheme
+            && !local.is_empty()
+            && domain.contains('.')
+            && !domain.starts_with('.')
+            && domain.split('.').next_back().is_some_and(|tld| tld.len() >= 2)
+        {
+            *map.entry(format!("{}@{}", local.to_lowercase(), domain.to_lowercase()))
+                .or_insert(0) += 1;
         }
     }
     map
@@ -900,14 +997,25 @@ fn count_negation_events(text: &str, locale: &str) -> usize {
 
 fn detect_modality(text: &str, locale: &str) -> ModalityBucket {
     let lower = text.to_lowercase();
+    let words: Vec<&str> = lower.unicode_words().collect();
+    let has_word = |w: &str| words.contains(&w);
+    let has_pair = |a: &str, b: &str| words.windows(2).any(|win| win[0] == a && win[1] == b);
     let lang = primary_lang(locale);
     match lang {
         "de" => {
-            if lower.contains("darf nicht") || lower.contains("dürfen nicht") || lower.contains("verboten") {
+            if has_pair("darf", "nicht")
+                || has_pair("dürfen", "nicht")
+                || has_word("verboten")
+                || has_word("untersagt")
+            {
                 ModalityBucket::Prohibition
-            } else if lower.contains("muss") || lower.contains("müssen") || lower.contains("erforderlich") {
+            } else if has_word("muss") || has_word("müssen") || has_word("erforderlich") {
                 ModalityBucket::Obligation
-            } else if lower.contains("darf") || lower.contains("kann") || lower.contains("optional") {
+            } else if has_word("darf")
+                || has_word("dürfen")
+                || has_word("kann")
+                || has_word("optional")
+            {
                 ModalityBucket::Permission
             } else {
                 ModalityBucket::None
@@ -925,11 +1033,15 @@ fn detect_modality(text: &str, locale: &str) -> ModalityBucket {
             }
         }
         _ => {
-            if lower.contains("must not") || lower.contains("shall not") || lower.contains("prohibited") || lower.contains("forbidden") {
+            if has_pair("must", "not")
+                || has_pair("shall", "not")
+                || has_word("prohibited")
+                || has_word("forbidden")
+            {
                 ModalityBucket::Prohibition
-            } else if lower.contains(" must ") || lower.starts_with("must ") || lower.contains(" shall ") || lower.contains("required") {
+            } else if has_word("must") || has_word("shall") || has_word("required") {
                 ModalityBucket::Obligation
-            } else if lower.contains(" may ") || lower.contains("optional") {
+            } else if has_word("may") || has_word("optional") {
                 ModalityBucket::Permission
             } else {
                 ModalityBucket::None
@@ -956,6 +1068,10 @@ fn looks_untranslated(src: &str, tgt: &str) -> bool {
     let t_norm = tgt.trim();
     if s_norm.is_empty() || s_norm != t_norm {
         return false;
+    }
+    let cjk_chars = s_norm.chars().filter(|&c| is_cjk_char(c)).count();
+    if cjk_chars >= 6 {
+        return true;
     }
     let lexical_words = s_norm
         .unicode_words()
@@ -1119,5 +1235,26 @@ mod tests {
             "German localized date should not trigger UrlOrCodeMismatch or NumberMismatch: {:?}",
             rep_date.warnings
         );
+
+        // Regression: 3-decimal 0.005 must NOT collapse to 5, and 500 MB -> 500 TB must trigger UnitMutation!
+        let dec_src = SegmentIr::plain("Tolerance is 0.005 mm and cache uses 500 MB.");
+        let dec_bad = SegmentIr::plain("Toleranz ist 5 mm und Cache nutzt 500 TB.");
+        let rep_bad = check_segment_qa(&dec_src, &dec_bad, None, None, &QaConfig::new("en", "de"));
+        assert!(rep_bad.warnings.iter().any(|w| w.code == WarningCode::NumberMismatch));
+        assert!(rep_bad.warnings.iter().any(|w| w.code == WarningCode::UnitMutation));
+
+        // Regression: URL inside spaceless Japanese must pass without UrlOrCodeMismatch!
+        let url_src = SegmentIr::plain("Visit https://example.org/docs or ops@example.org for help.");
+        let url_ja = SegmentIr::plain("詳細はhttps://example.org/docsまたは連絡先ops@example.orgをご覧ください。");
+        let rep_url = check_segment_qa(&url_src, &url_ja, None, None, &QaConfig::new("en", "ja"));
+        assert!(
+            !rep_url.warnings.iter().any(|w| w.code == WarningCode::UrlOrCodeMismatch),
+            "URL/email inside spaceless Japanese must match: {:?}",
+            rep_url.warnings
+        );
+
+        // Regression: German "Bedarf" / "bekannt" must not falsely trigger Modality::Permission!
+        let de_mod = detect_modality("Der Bedarf ist allgemein bekannt.", "de");
+        assert_eq!(de_mod, ModalityBucket::None);
     }
 }

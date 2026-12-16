@@ -48,10 +48,52 @@ struct XlsxSheetPlan {
 fn discover_sheet_parts<R: Read + Seek>(archive: &ZipArchive<R>) -> UtResult<Vec<String>> {
     let mut sheets: Vec<String> = list_archive_names(archive)?
         .into_iter()
-        .filter(|n| n.starts_with("xl/worksheets/sheet") && n.ends_with(".xml"))
+        .filter(|n| {
+            let lower = n.to_ascii_lowercase();
+            lower.starts_with("xl/worksheets/") && lower.ends_with(".xml")
+        })
         .collect();
-    sheets.sort();
+    // Sort numerically by trailing sheet number (sheet1, sheet2, ..., sheet10) instead of lexicographically!
+    sheets.sort_by(|a, b| {
+        let num = |s: &str| -> u64 {
+            s.trim_end_matches(".xml")
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect::<String>()
+                .parse::<u64>()
+                .unwrap_or(u64::MAX)
+        };
+        num(a).cmp(&num(b)).then_with(|| a.cmp(b))
+    });
     Ok(sheets)
+}
+
+/// Collect visible cell text inside `<si>` or `<is>`, strictly excluding East Asian `<rPh>` phonetic furigana runs!
+fn collect_xlsx_visible_text(node: roxmltree::Node<'_, '_>) -> String {
+    let mut text = String::new();
+    for child in node.children().filter(|c| c.is_element()) {
+        match child.tag_name().name() {
+            "t" => {
+                if let Some(t) = child.text() {
+                    text.push_str(t);
+                }
+            }
+            "r" => {
+                for rch in child.children().filter(|c| c.is_element() && c.tag_name().name() == "t") {
+                    if let Some(t) = rch.text() {
+                        text.push_str(t);
+                    }
+                }
+            }
+            // Deliberately ignore `<rPh>` phonetic runs & `<phoneticPr>` metadata!
+            _ => {}
+        }
+    }
+    text
 }
 
 fn load_shared_strings<R: Read + Seek>(
@@ -72,15 +114,9 @@ fn load_shared_strings<R: Read + Seek>(
         .children()
         .filter(|c| c.is_element() && c.tag_name().name() == "si")
     {
-        let mut text = String::new();
-        for d in si.descendants() {
-            if d.is_element() && d.tag_name().name() == "t" {
-                if let Some(t) = d.text() {
-                    text.push_str(t);
-                }
-            }
-        }
-        items.push(SharedStringItem { plain: text });
+        items.push(SharedStringItem {
+            plain: collect_xlsx_visible_text(si),
+        });
     }
     Ok((Some(xml), items))
 }
@@ -249,7 +285,7 @@ pub fn translate_xlsx<R: Read + Seek, W: Write + Seek, T: SegmentTranslator>(
             }
 
             if let Some(target_ir) = maybe_target {
-                let target_text = target_ir.plain_text();
+                let mut target_text = target_ir.plain_text();
                 if starts_with_formula_trigger(&target_text)
                     && !starts_with_formula_trigger(&seg.source_plain)
                 {
@@ -257,9 +293,11 @@ pub fn translate_xlsx<R: Read + Seek, W: Write + Seek, T: SegmentTranslator>(
                         code: WarningCode::FormulaInjectionRisk,
                         severity: Severity::Warning,
                         locator: Some(seg.locator.clone()),
-                        message: "Translated cell text starts with a spreadsheet formula trigger (=, +, -, @)".into(),
+                        message: "Translated cell text introduced a spreadsheet formula trigger (=, +, -, @); neutralized with leading quote".into(),
                         detail: Some(target_text.clone()),
                     });
+                    // Neutralize newly introduced formula/DDE trigger so downstream Excel edit/CSV export cannot execute it!
+                    target_text = format!("'{target_text}");
                 }
 
                 match &cell.source {
@@ -367,10 +405,12 @@ fn plan_xlsx_sheet<R: Read + Seek>(
         });
     }
 
+    let mut cell_seq = 0usize;
     for c in doc
         .descendants()
         .filter(|n| n.is_element() && n.tag_name().name() == "c")
     {
+        cell_seq += 1;
         // NEVER touch formula cells or cached formula strings (t="str")
         let has_formula = c
             .children()
@@ -381,7 +421,10 @@ fn plan_xlsx_sheet<R: Read + Seek>(
             continue;
         }
 
-        let cell_ref = c.attribute("r").unwrap_or("A1").to_string();
+        let cell_ref = c
+            .attribute("r")
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("cell_{cell_seq}"));
         match cell_type {
             "s" => {
                 if let Some(v_node) = c
@@ -395,7 +438,7 @@ fn plan_xlsx_sheet<R: Read + Seek>(
                                 let norm = ir.normalized_hash();
                                 cells.push(XlsxCellPlan {
                                     segment: Segment {
-                                        id: format!("{part_path}:{cell_ref}"),
+                                        id: format!("{part_path}:{cell_ref}:{cell_seq}"),
                                         locator: Locator {
                                             part_path: part_path.to_string(),
                                             cell_ref: Some(cell_ref.clone()),
@@ -427,20 +470,13 @@ fn plan_xlsx_sheet<R: Read + Seek>(
                     .children()
                     .find(|ch| ch.is_element() && ch.tag_name().name() == "is")
                 {
-                    let mut text = String::new();
-                    for d in is_node.descendants() {
-                        if d.is_element() && d.tag_name().name() == "t" {
-                            if let Some(t) = d.text() {
-                                text.push_str(t);
-                            }
-                        }
-                    }
+                    let text = collect_xlsx_visible_text(is_node);
                     if !text.trim().is_empty() {
                         let ir = SegmentIr::plain(text.clone());
                         let norm = ir.normalized_hash();
                         cells.push(XlsxCellPlan {
                             segment: Segment {
-                                id: format!("{part_path}:{cell_ref}"),
+                                id: format!("{part_path}:{cell_ref}:{cell_seq}"),
                                 locator: Locator {
                                     part_path: part_path.to_string(),
                                     cell_ref: Some(cell_ref.clone()),
@@ -483,19 +519,38 @@ fn append_shared_strings_xml(
     appended: &[String],
     limits: &crate::security::OoxmlLimits,
 ) -> UtResult<String> {
-    let close_pos = orig_xml.rfind("</sst>").ok_or_else(|| {
+    let doc = parse_xml_strict(orig_xml, "xl/sharedStrings.xml", limits)?;
+    let root = doc.root_element();
+    let root_slice = &orig_xml[root.range()];
+    // Preserve optional namespace prefix (e.g. `<x:sst>` vs `<sst>`)!
+    let open_end = crate::patch::find_opening_tag_end(root_slice).ok_or_else(|| {
         UtError::UnsupportedInput {
             code: "INVALID_SHARED_STRINGS".into(),
-            message: "xl/sharedStrings.xml missing </sst>".into(),
+            message: "xl/sharedStrings.xml malformed root element".into(),
+        }
+    })?;
+    let raw_tag = root_slice[1..open_end]
+        .split(|c: char| c.is_whitespace() || c == '/')
+        .next()
+        .unwrap_or("sst");
+    let ns_prefix = raw_tag
+        .split_once(':')
+        .map(|(p, _)| format!("{p}:"))
+        .unwrap_or_default();
+    let close_tag = format!("</{raw_tag}>");
+    let close_pos = orig_xml.rfind(&close_tag).ok_or_else(|| {
+        UtError::UnsupportedInput {
+            code: "INVALID_SHARED_STRINGS".into(),
+            message: format!("xl/sharedStrings.xml missing {close_tag}"),
         }
     })?;
 
     let new_unique = orig_len + appended.len();
     let mut additions = String::new();
     for text in appended {
-        additions.push_str("<si>");
-        additions.push_str(&format_text_element("t", text));
-        additions.push_str("</si>");
+        additions.push_str(&format!("<{ns_prefix}si>"));
+        additions.push_str(&format_text_element(&format!("{ns_prefix}t"), text));
+        additions.push_str(&format!("</{ns_prefix}si>"));
     }
 
     let mut out = String::with_capacity(orig_xml.len() + additions.len() + 64);
@@ -503,30 +558,18 @@ fn append_shared_strings_xml(
     out.push_str(&additions);
     out.push_str(&orig_xml[close_pos..]);
 
-    // Update `uniqueCount="..."` and `count="..."` attributes on `<sst ...>`
-    out = replace_sst_attr(&out, "uniqueCount", new_unique);
-    out = replace_sst_attr(&out, "count", new_unique);
+    // Update ONLY `uniqueCount` (never shrink `count`, which tracks total workbook cell references!)
+    if let Ok(new_doc) = parse_xml_strict(&out, "xl/sharedStrings.xml", limits)
+        && let Some(patch) = crate::patch::patch_opening_tag_attr(
+            &out,
+            new_doc.root_element(),
+            "uniqueCount",
+            &new_unique.to_string(),
+        )
+    {
+        out = apply_byte_patches(&out, vec![patch], "xl/sharedStrings.xml", limits)?;
+    }
 
     let _ = parse_xml_strict(&out, "xl/sharedStrings.xml", limits)?;
     Ok(out)
-}
-
-fn replace_sst_attr(xml: &str, attr: &str, new_val: usize) -> String {
-    let needle = format!("{attr}=\"");
-    if let Some(sst_start) = xml.find("<sst") {
-        if let Some(sst_end_rel) = xml[sst_start..].find('>') {
-            let open_tag = &xml[sst_start..sst_start + sst_end_rel];
-            if let Some(pos) = open_tag.find(&needle) {
-                let val_start = sst_start + pos + needle.len();
-                if let Some(end_rel) = xml[val_start..].find('"') {
-                    let mut out = String::with_capacity(xml.len() + 8);
-                    out.push_str(&xml[..val_start]);
-                    out.push_str(&new_val.to_string());
-                    out.push_str(&xml[val_start + end_rel..]);
-                    return out;
-                }
-            }
-        }
-    }
-    xml.to_string()
 }

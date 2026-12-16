@@ -13,6 +13,7 @@ const ZIP_MAGIC_EMPTY: [u8; 4] = [0x50, 0x4B, 0x05, 0x06];
 
 #[derive(Debug, Clone)]
 pub struct OoxmlLimits {
+    pub max_archive_bytes: u64,
     pub max_entries: usize,
     pub max_part_bytes: u64,
     pub max_total_uncompressed_bytes: u64,
@@ -25,11 +26,12 @@ pub struct OoxmlLimits {
 impl Default for OoxmlLimits {
     fn default() -> Self {
         Self {
+            max_archive_bytes: 250 * 1024 * 1024,
             max_entries: 10_000,
             max_part_bytes: 50 * 1024 * 1024,
             max_total_uncompressed_bytes: 250 * 1024 * 1024,
             max_compression_ratio: 100.0,
-            ratio_check_min_bytes: 1_048_576,
+            ratio_check_min_bytes: 64 * 1024,
             max_xml_depth: 128,
             max_attrs_per_elem: 256,
         }
@@ -83,6 +85,20 @@ pub fn open_zip_strict<R: Read + Seek>(
         message: format!("Failed to read ZIP container: {e}"),
     })?;
 
+    if archive.has_duplicate_names() {
+        return Err(UtError::SecurityRefusal {
+            code: "ZIP_DUPLICATE_ENTRY".into(),
+            message: "Archive contains exact duplicate ZIP central-directory entry names (shadowing risk)".into(),
+        });
+    }
+
+    if archive.has_overlapping_entries().unwrap_or(true) {
+        return Err(UtError::SecurityRefusal {
+            code: "ZIP_OVERLAPPING_ENTRIES".into(),
+            message: "Archive contains overlapping compressed byte ranges (ZIP bomb risk)".into(),
+        });
+    }
+
     if archive.len() > limits.max_entries {
         return Err(UtError::SecurityRefusal {
             code: "ZIP_TOO_MANY_ENTRIES".into(),
@@ -110,10 +126,25 @@ pub fn open_zip_strict<R: Read + Seek>(
             });
         }
 
+        let raw_name = entry.name().map_err(|e| UtError::SecurityRefusal {
+            code: "ZIP_SLIP_REJECTED".into(),
+            message: format!("Invalid ZIP entry filename: {e}"),
+        })?;
+        if raw_name.contains('\\')
+            || raw_name.starts_with('/')
+            || raw_name.contains(':')
+            || raw_name.bytes().any(|b| b < 0x20 || b == 0x7F)
+        {
+            return Err(UtError::SecurityRefusal {
+                code: "ZIP_SLIP_REJECTED".into(),
+                message: format!("Unsafe archive entry path '{raw_name}' rejected"),
+            });
+        }
+
         let Some(enclosed) = entry.enclosed_name() else {
             return Err(UtError::SecurityRefusal {
                 code: "ZIP_SLIP_REJECTED".into(),
-                message: format!("Unsafe archive path '{:?}' rejected", entry.name()),
+                message: format!("Unsafe archive path '{raw_name}' rejected"),
             });
         };
 
@@ -219,12 +250,128 @@ pub fn decode_xml_utf8(bytes: &[u8], part_name: &str) -> UtResult<String> {
     })
 }
 
-/// Parse XML strictly rejecting DTD/XXE (`allow_dtd: false`) and checking nesting depth & attribute caps.
+/// Streaming O(N)-time, O(1)-memory XML pre-validator run BEFORE `roxmltree` DOM construction
+/// to prevent quadratic attribute resolution, namespace-depth blowups, and DTD/XXE attacks.
+fn prevalidate_xml_streaming(xml: &str, part_name: &str, limits: &OoxmlLimits) -> UtResult<()> {
+    use quick_xml::Reader;
+    use quick_xml::events::Event;
+
+    let mut reader = Reader::from_str(xml);
+    let mut depth: usize = 0;
+    let mut total_elems: usize = 0;
+    let mut total_attrs: usize = 0;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::DocType(_)) => {
+                return Err(UtError::SecurityRefusal {
+                    code: "XML_DTD_REJECTED".into(),
+                    message: format!("XML DTD/DOCTYPE declaration rejected in '{part_name}'"),
+                });
+            }
+            Ok(Event::Start(e)) => {
+                depth += 1;
+                total_elems += 1;
+                if depth > limits.max_xml_depth {
+                    return Err(UtError::SecurityRefusal {
+                        code: "XML_DEPTH_EXCEEDED".into(),
+                        message: format!(
+                            "XML nesting depth in '{part_name}' exceeded limit ({})",
+                            limits.max_xml_depth
+                        ),
+                    });
+                }
+                if total_elems > 500_000 {
+                    return Err(UtError::SecurityRefusal {
+                        code: "XML_NODE_LIMIT_EXCEEDED".into(),
+                        message: format!("XML element count in '{part_name}' exceeded 500,000 limit"),
+                    });
+                }
+                let mut attr_count = 0usize;
+                for attr in e.attributes() {
+                    let _ = attr.map_err(|err| UtError::UnsupportedInput {
+                        code: "MALFORMED_XML".into(),
+                        message: format!("Malformed XML attribute in '{part_name}': {err}"),
+                    })?;
+                    attr_count += 1;
+                    total_attrs += 1;
+                    if attr_count > limits.max_attrs_per_elem {
+                        return Err(UtError::SecurityRefusal {
+                            code: "XML_ATTR_LIMIT_EXCEEDED".into(),
+                            message: format!(
+                                "Element in '{part_name}' exceeded attribute limit ({})",
+                                limits.max_attrs_per_elem
+                            ),
+                        });
+                    }
+                    if total_attrs > 2_000_000 {
+                        return Err(UtError::SecurityRefusal {
+                            code: "XML_ATTR_LIMIT_EXCEEDED".into(),
+                            message: format!("Total XML attributes in '{part_name}' exceeded limit"),
+                        });
+                    }
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                total_elems += 1;
+                if depth + 1 > limits.max_xml_depth {
+                    return Err(UtError::SecurityRefusal {
+                        code: "XML_DEPTH_EXCEEDED".into(),
+                        message: format!(
+                            "XML nesting depth in '{part_name}' exceeded limit ({})",
+                            limits.max_xml_depth
+                        ),
+                    });
+                }
+                if total_elems > 500_000 {
+                    return Err(UtError::SecurityRefusal {
+                        code: "XML_NODE_LIMIT_EXCEEDED".into(),
+                        message: format!("XML element count in '{part_name}' exceeded 500,000 limit"),
+                    });
+                }
+                let mut attr_count = 0usize;
+                for attr in e.attributes() {
+                    let _ = attr.map_err(|err| UtError::UnsupportedInput {
+                        code: "MALFORMED_XML".into(),
+                        message: format!("Malformed XML attribute in '{part_name}': {err}"),
+                    })?;
+                    attr_count += 1;
+                    total_attrs += 1;
+                    if attr_count > limits.max_attrs_per_elem || total_attrs > 2_000_000 {
+                        return Err(UtError::SecurityRefusal {
+                            code: "XML_ATTR_LIMIT_EXCEEDED".into(),
+                            message: format!(
+                                "Element in '{part_name}' exceeded attribute limit ({})",
+                                limits.max_attrs_per_elem
+                            ),
+                        });
+                    }
+                }
+            }
+            Ok(Event::End(_)) => {
+                depth = depth.saturating_sub(1);
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => {
+                return Err(UtError::UnsupportedInput {
+                    code: "MALFORMED_XML".into(),
+                    message: format!("Malformed XML in '{part_name}': {e}"),
+                });
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Parse XML strictly rejecting DTD/XXE (`allow_dtd: false`) and checking nesting depth & attribute caps
+/// via an O(N) streaming pre-scan before DOM allocation.
 pub fn parse_xml_strict<'a>(
     xml: &'a str,
     part_name: &str,
     limits: &OoxmlLimits,
 ) -> UtResult<Document<'a>> {
+    prevalidate_xml_streaming(xml, part_name, limits)?;
     let doc = Document::parse_with_options(
         xml,
         ParsingOptions {
@@ -348,14 +495,20 @@ pub fn scan_package_hazards<R: Read + Seek>(
 
     let names = list_archive_names(archive)?;
 
-    // Check [Content_Types].xml for macro-enabled types even if renamed .docx/.pptx/.xlsx
+    // Check [Content_Types].xml via parsed XML attributes (defeats numeric character entity bypasses like &#109;acroEnabled!)
     let ct_bytes = read_part_bounded(archive, "[Content_Types].xml", &policy.limits, &mut running_total)?;
     let ct_xml = decode_xml_utf8(&ct_bytes, "[Content_Types].xml")?;
-    let _ = parse_xml_strict(&ct_xml, "[Content_Types].xml", &policy.limits)?;
-    let mut macro_found = ct_xml.contains("macroEnabled") || ct_xml.contains("vbaProject");
+    let ct_doc = parse_xml_strict(&ct_xml, "[Content_Types].xml", &policy.limits)?;
+    let mut macro_found = ct_doc.descendants().any(|n| {
+        n.is_element()
+            && n.attribute("ContentType").is_some_and(|ct| {
+                let lc = ct.to_ascii_lowercase();
+                lc.contains("macroenabled") || lc.contains("vbaproject") || lc.contains("activex")
+            })
+    });
 
     for name in &names {
-        let lower = name.to_ascii_lowercase();
+        let lower = name.replace('\\', "/").to_ascii_lowercase();
         if lower.contains("vbaproject.bin")
             || lower.contains("vbadata.xml")
             || lower.contains("/activex/")
@@ -413,7 +566,10 @@ pub fn scan_package_hazards<R: Read + Seek>(
                 message: format!("Embedded raster image '{name}' was not OCR-inspected for text"),
                 detail: None,
             });
-        } else if lower.ends_with(".rels") {
+        }
+
+        // Always inspect .rels files independently of earlier path checks!
+        if lower.ends_with(".rels") {
             let rel_bytes = read_part_bounded(archive, name, &policy.limits, &mut running_total)?;
             let rel_xml = decode_xml_utf8(&rel_bytes, name)?;
             let doc = parse_xml_strict(&rel_xml, name, &policy.limits)?;
@@ -421,16 +577,22 @@ pub fn scan_package_hazards<R: Read + Seek>(
                 let target_mode = node.attribute("TargetMode").unwrap_or("");
                 if target_mode.eq_ignore_ascii_case("External") {
                     let rel_type = node.attribute("Type").unwrap_or("");
-                    let target = node.attribute("Target").unwrap_or("");
-                    let is_benign_hyperlink = rel_type.ends_with("/hyperlink")
-                        && (target.starts_with("http://")
-                            || target.starts_with("https://")
-                            || target.starts_with("mailto:"));
+                    let rel_type_lc = rel_type.to_ascii_lowercase();
+                    let target = node.attribute("Target").unwrap_or("").trim();
+                    let target_lc = target.to_ascii_lowercase();
+                    let is_benign_hyperlink = rel_type_lc.ends_with("/hyperlink")
+                        && (target_lc.starts_with("http://")
+                            || target_lc.starts_with("https://")
+                            || target_lc.starts_with("mailto:"));
                     if !is_benign_hyperlink {
-                        let is_high_risk = rel_type.ends_with("/attachedTemplate")
-                            || rel_type.ends_with("/oleObject")
-                            || rel_type.ends_with("/frame")
-                            || target.starts_with("file:")
+                        let is_high_risk = rel_type_lc.ends_with("/attachedtemplate")
+                            || rel_type_lc.ends_with("/oleobject")
+                            || rel_type_lc.ends_with("/frame")
+                            || rel_type_lc.ends_with("/subdocument")
+                            || rel_type_lc.ends_with("/externallinkpath")
+                            || target_lc.starts_with("file:")
+                            || target_lc.starts_with("ms-msdt:")
+                            || target_lc.starts_with("search-ms:")
                             || target.starts_with("\\\\");
                         let w = Warning {
                             code: WarningCode::ExternalRelationship,

@@ -9,9 +9,99 @@ use ut_engine::{
 };
 use ut_ooxml::OoxmlPolicy;
 
+const MAX_MCP_LINE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Reject Windows UNC/device paths, NTFS alternate data streams, drive-relative paths,
+/// control characters, parent traversals, and DOS reserved device names BEFORE calling
+/// `std::fs::canonicalize` (which on Windows could otherwise trigger outbound SMB/NTLM!).
+pub fn reject_unsafe_raw_path(raw: &str) -> UtResult<()> {
+    if raw.trim().is_empty() {
+        return Err(UtError::SecurityRefusal {
+            code: "PATH_CONFINEMENT_DENIED".into(),
+            message: "Empty path refused".into(),
+        });
+    }
+    if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(UtError::SecurityRefusal {
+            code: "PATH_CONFINEMENT_DENIED".into(),
+            message: "Control character in path refused".into(),
+        });
+    }
+    if raw.starts_with(r"\\")
+        || raw.starts_with("//")
+        || raw.starts_with(r"\?\")
+        || raw.starts_with(r"\.\")
+    {
+        return Err(UtError::SecurityRefusal {
+            code: "PATH_CONFINEMENT_DENIED".into(),
+            message: format!("UNC or device path '{raw}' refused"),
+        });
+    }
+    let bytes = raw.as_bytes();
+    let colon_scan_start = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        if !matches!(bytes.get(2), Some(b'\\' | b'/')) {
+            return Err(UtError::SecurityRefusal {
+                code: "PATH_CONFINEMENT_DENIED".into(),
+                message: format!("Drive-relative path '{raw}' refused"),
+            });
+        }
+        2
+    } else {
+        0
+    };
+    if raw[colon_scan_start..].contains(':') {
+        return Err(UtError::SecurityRefusal {
+            code: "PATH_CONFINEMENT_DENIED".into(),
+            message: format!("Alternate data stream or colon syntax in '{raw}' refused"),
+        });
+    }
+    for segment in raw[colon_scan_start..].split(['/', '\\']) {
+        if segment == ".." {
+            return Err(UtError::SecurityRefusal {
+                code: "PATH_CONFINEMENT_DENIED".into(),
+                message: format!("Parent directory traversal ('..') refused in path '{raw}'"),
+            });
+        }
+        let stem = segment.split('.').next().unwrap_or("").trim_end_matches(' ');
+        let upper = stem.to_ascii_uppercase();
+        if matches!(
+            upper.as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
+        ) {
+            return Err(UtError::SecurityRefusal {
+                code: "PATH_CONFINEMENT_DENIED".into(),
+                message: format!("Reserved DOS device name in path '{raw}' refused"),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Resolve and strictly confine an existing path inside `root_canon`.
-/// Blocks `..` traversal, alternate roots, and symlinks pointing outside `root_canon`.
+/// Blocks `..` traversal, UNC/ADS/device paths, alternate roots, and symlinks pointing outside `root_canon`.
 pub fn confine_existing_path(root_canon: &Path, raw: &str) -> UtResult<PathBuf> {
+    reject_unsafe_raw_path(raw)?;
     let candidate = Path::new(raw);
     let joined = if candidate.is_absolute() {
         candidate.to_path_buf()
@@ -37,6 +127,7 @@ pub fn confine_existing_path(root_canon: &Path, raw: &str) -> UtResult<PathBuf> 
 
 /// Resolve and strictly confine a target output/DB file path (which may not exist yet) inside `root_canon`.
 pub fn confine_target_path(root_canon: &Path, raw: &str) -> UtResult<PathBuf> {
+    reject_unsafe_raw_path(raw)?;
     let candidate = Path::new(raw);
     for comp in candidate.components() {
         if matches!(comp, Component::ParentDir) {
@@ -73,11 +164,102 @@ pub fn confine_target_path(root_canon: &Path, raw: &str) -> UtResult<PathBuf> {
             ),
         });
     }
-    Ok(parent_canon.join(file_name))
+    let final_path = parent_canon.join(file_name);
+    if let Ok(meta) = std::fs::symlink_metadata(&final_path) {
+        if meta.file_type().is_symlink() {
+            return Err(UtError::SecurityRefusal {
+                code: "PATH_CONFINEMENT_DENIED".into(),
+                message: format!("Refusing symlink leaf target path '{raw}'"),
+            });
+        }
+    }
+    Ok(final_path)
+}
+
+/// Strictly validate an MCP client-requested backend spec against the server's pinned backend
+/// and safe deterministic test backends (`fake`, `fake:glossary`, `fake:expand`).
+/// Blocks arbitrary binary execution (`llama-cli:`, `llama-server-gguf:`, `ollama:`) and DoS specs (`fake:slow:`).
+fn resolve_mcp_backend(
+    requested: Option<&str>,
+    pinned_backend: Option<&str>,
+    default_safe: &str,
+) -> UtResult<String> {
+    let spec = match requested {
+        Some(s) if !s.trim().is_empty() => s.trim(),
+        _ => return Ok(pinned_backend.unwrap_or(default_safe).to_string()),
+    };
+    if let Some(pinned) = pinned_backend {
+        if spec == pinned {
+            return Ok(spec.to_string());
+        }
+    }
+    if matches!(spec, "fake" | "fake:glossary" | "fake:expand") {
+        return Ok(spec.to_string());
+    }
+    Err(UtError::SecurityRefusal {
+        code: "BACKEND_NOT_ALLOWED".into(),
+        message: format!(
+            "MCP client may not select arbitrary backend '{spec}'. Pin a local backend on the server via `translator mcp-serve --allow-root <dir> --backend <spec>`."
+        ),
+    })
+}
+
+fn read_bounded_mcp_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> UtResult<Option<String>> {
+    let mut buf = Vec::new();
+    let mut total = 0usize;
+    loop {
+        let avail = reader.fill_buf()?;
+        if avail.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(nl) = avail.iter().position(|&b| b == b'\n') {
+            let take = nl + 1;
+            if total + take > max_bytes {
+                reader.consume(take);
+                return Err(UtError::SecurityRefusal {
+                    code: "MCP_MESSAGE_TOO_LARGE".into(),
+                    message: format!("MCP JSON-RPC line exceeded {max_bytes}-byte safety cap"),
+                });
+            }
+            buf.extend_from_slice(&avail[..take]);
+            reader.consume(take);
+            break;
+        }
+        let len = avail.len();
+        if total + len > max_bytes {
+            // Drain until newline or EOF so stream remains framed.
+            reader.consume(len);
+            loop {
+                let rest = reader.fill_buf()?;
+                if rest.is_empty() {
+                    break;
+                }
+                if let Some(nl) = rest.iter().position(|&b| b == b'\n') {
+                    reader.consume(nl + 1);
+                    break;
+                }
+                let rlen = rest.len();
+                reader.consume(rlen);
+            }
+            return Err(UtError::SecurityRefusal {
+                code: "MCP_MESSAGE_TOO_LARGE".into(),
+                message: format!("MCP JSON-RPC line exceeded {max_bytes}-byte safety cap"),
+            });
+        }
+        buf.extend_from_slice(avail);
+        total += len;
+        reader.consume(len);
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|_| UtError::Usage("Invalid UTF-8 in MCP JSON-RPC stream".into()))
 }
 
 /// Run a thin, zero-network, path-confined Model Context Protocol (`2024-11-05`) JSON-RPC 2.0 server over stdio.
-pub fn run_mcp_stdio_server(allow_root: &Path) -> UtResult<()> {
+pub fn run_mcp_stdio_server(allow_root: &Path, pinned_backend: Option<&str>) -> UtResult<()> {
     let root_canon = std::fs::canonicalize(allow_root).map_err(|e| {
         UtError::Usage(format!(
             "Invalid --allow-root '{}': {e}",
@@ -92,12 +274,23 @@ pub fn run_mcp_stdio_server(allow_root: &Path) -> UtResult<()> {
     }
 
     let stdin = io::stdin();
+    let mut reader = stdin.lock();
     let stdout = io::stdout();
     let mut out = stdout.lock();
 
-    for line_res in stdin.lock().lines() {
-        let Ok(line) = line_res else {
-            break;
+    loop {
+        let line = match read_bounded_mcp_line(&mut reader, MAX_MCP_LINE_BYTES) {
+            Ok(Some(l)) => l,
+            Ok(None) => break,
+            Err(e) => {
+                let err = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32600, "message": e.to_string() }
+                });
+                write_json_line(&mut out, &err)?;
+                continue;
+            }
         };
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -148,7 +341,7 @@ pub fn run_mcp_stdio_server(allow_root: &Path) -> UtResult<()> {
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                match dispatch_tool(&root_canon, tool_name, &args) {
+                match dispatch_tool(&root_canon, pinned_backend, tool_name, &args) {
                     Ok(payload) => json!({
                         "jsonrpc": "2.0",
                         "id": id,
@@ -270,7 +463,12 @@ fn tool_definitions() -> Value {
     ])
 }
 
-fn dispatch_tool(root_canon: &Path, name: &str, args: &Value) -> UtResult<Value> {
+fn dispatch_tool(
+    root_canon: &Path,
+    pinned_backend: Option<&str>,
+    name: &str,
+    args: &Value,
+) -> UtResult<Value> {
     match name {
         "ut_inspect_file" => {
             let raw = req_str(args, "path")?;
@@ -291,12 +489,18 @@ fn dispatch_tool(root_canon: &Path, name: &str, args: &Value) -> UtResult<Value>
             let text = req_str(args, "text")?;
             let to = req_str(args, "to")?;
             let from = args.get("from").and_then(Value::as_str).unwrap_or("auto");
-            let backend = args.get("backend").and_then(Value::as_str).unwrap_or("fake");
+            ut_core::validate_lang_code(from, true)?;
+            ut_core::validate_lang_code(to, false)?;
+            let backend = resolve_mcp_backend(
+                args.get("backend").and_then(Value::as_str),
+                pinned_backend,
+                "fake",
+            )?;
             let (tx, warns, model) = translate_text(
                 text,
                 from,
                 to,
-                backend,
+                &backend,
                 &TranslateJobOptions::default_worker_exe(),
                 None,
                 &StyleProfile::default_for(to),
@@ -313,16 +517,26 @@ fn dispatch_tool(root_canon: &Path, name: &str, args: &Value) -> UtResult<Value>
             let raw_in = req_str(args, "path")?;
             let to = req_str(args, "to")?;
             let from = args.get("from").and_then(Value::as_str).unwrap_or("auto");
-            let backend = args.get("backend").and_then(Value::as_str).unwrap_or("fake");
+            ut_core::validate_lang_code(from, true)?;
+            ut_core::validate_lang_code(to, false)?;
+            let backend = resolve_mcp_backend(
+                args.get("backend").and_then(Value::as_str),
+                pinned_backend,
+                "fake",
+            )?;
             let project = args.get("project").and_then(Value::as_str).unwrap_or("mcp");
             let in_path = confine_existing_path(root_canon, raw_in)?;
             let out_path = match args.get("out_path").and_then(Value::as_str) {
                 Some(raw_out) => Some(confine_target_path(root_canon, raw_out)?),
-                None => None,
+                None => {
+                    let derived = ut_store::derive_output_path(&in_path, to);
+                    let derived_str = derived.to_string_lossy();
+                    Some(confine_target_path(root_canon, &derived_str)?)
+                }
             };
             let db_path = match args.get("db_path").and_then(Value::as_str) {
                 Some(raw_db) => Some(confine_target_path(root_canon, raw_db)?),
-                None => Some(root_canon.join(".ut-mcp-jobs.utdb")),
+                None => Some(confine_target_path(root_canon, ".ut-mcp-jobs.utdb")?),
             };
             let glossary = match args.get("glossary_path").and_then(Value::as_str) {
                 Some(raw_g) => {
@@ -343,7 +557,7 @@ fn dispatch_tool(root_canon: &Path, name: &str, args: &Value) -> UtResult<Value>
                 output_path: out_path,
                 source_lang: from.into(),
                 target_lang: to.into(),
-                backend_spec: backend.into(),
+                backend_spec: backend,
                 asr_spec: "fake".into(),
                 worker_exe: TranslateJobOptions::default_worker_exe(),
                 project_id: project.into(),
@@ -373,12 +587,13 @@ fn dispatch_tool(root_canon: &Path, name: &str, args: &Value) -> UtResult<Value>
             Ok(serde_json::to_value(rows)?)
         }
         "ut_eval_run" => {
-            let backend = args
-                .get("backend")
-                .and_then(Value::as_str)
-                .unwrap_or("fake:glossary");
+            let backend = resolve_mcp_backend(
+                args.get("backend").and_then(Value::as_str),
+                pinned_backend,
+                "fake:glossary",
+            )?;
             let card = ut_eval::run_eval_suite(
-                backend,
+                &backend,
                 &TranslateJobOptions::default_worker_exe(),
                 &CancelToken::new(),
             )?;

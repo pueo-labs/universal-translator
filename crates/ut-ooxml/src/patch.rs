@@ -80,7 +80,23 @@ pub fn format_text_element(tag_name: &str, text: &str) -> String {
     }
 }
 
-/// Replace or insert an attribute value inside an existing XML opening tag slice.
+/// Quote-aware finder for the closing `>` of an XML opening tag (ignoring `>` inside attribute quotes).
+pub fn find_opening_tag_end(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut quote: Option<u8> = None;
+    for (i, &b) in bytes.iter().enumerate() {
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(i),
+            None => {}
+        }
+    }
+    None
+}
+
+/// Replace or insert an attribute value inside an existing XML opening tag slice (quote- & boundary-aware).
 pub fn patch_opening_tag_attr(
     xml: &str,
     elem: roxmltree::Node<'_, '_>,
@@ -89,27 +105,63 @@ pub fn patch_opening_tag_attr(
 ) -> Option<BytePatch> {
     let range = elem.range();
     let elem_slice = &xml[range.clone()];
-    let open_end_rel = elem_slice.find('>')?;
+    let open_end_rel = find_opening_tag_end(elem_slice)?;
     let open_tag = &elem_slice[..=open_end_rel];
-
-    // Look for existing attribute `attr_name="..."` or `attr_name='...'`
     let escaped = escape_xml_attr(new_value);
-    for quote in ['"', '\''] {
-        let needle = format!("{attr_name}={quote}");
-        if let Some(attr_pos) = open_tag.find(&needle) {
-            let val_start = attr_pos + needle.len();
-            if let Some(val_len) = open_tag[val_start..].find(quote) {
-                return Some(BytePatch {
-                    start: range.start + val_start,
-                    end: range.start + val_start + val_len,
-                    replacement: escaped,
-                });
-            }
+
+    // Walk attributes quote-aware inside the opening tag so substring names (`xdescr`) or quoted text never collide!
+    let bytes = open_tag.as_bytes();
+    let mut i = 1usize; // skip '<'
+    // Skip tag name
+    while i < open_end_rel && !bytes[i].is_ascii_whitespace() && bytes[i] != b'/' {
+        i += 1;
+    }
+    while i < open_end_rel {
+        while i < open_end_rel && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= open_end_rel || bytes[i] == b'/' {
+            break;
+        }
+        let name_start = i;
+        while i < open_end_rel && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b'/' {
+            i += 1;
+        }
+        let name = &open_tag[name_start..i];
+        while i < open_end_rel && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= open_end_rel || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < open_end_rel && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= open_end_rel || !(bytes[i] == b'"' || bytes[i] == b'\'') {
+            continue;
+        }
+        let q = bytes[i];
+        i += 1;
+        let val_start = i;
+        while i < open_end_rel && bytes[i] != q {
+            i += 1;
+        }
+        let val_end = i;
+        if i < open_end_rel {
+            i += 1; // skip closing quote
+        }
+        if name == attr_name {
+            return Some(BytePatch {
+                start: range.start + val_start,
+                end: range.start + val_end,
+                replacement: escaped,
+            });
         }
     }
 
     // Insert before closing `/>` or `>`
-    let insert_rel = if open_tag.ends_with("/>") {
+    let insert_rel = if open_end_rel > 0 && bytes[open_end_rel - 1] == b'/' {
         open_end_rel - 1
     } else {
         open_end_rel

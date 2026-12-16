@@ -145,6 +145,107 @@ fn mcp_stdio_server_enforces_path_confinement_and_runs_local_tools() {
     assert_eq!(tx["result"]["isError"], false, "tx failed: {tx}");
     assert!(jail.join("plan.de.docx").exists());
 
+    // 6. Adversarial security refusals: language path traversal, arbitrary backend exec,
+    // slow-DoS backend, Windows UNC SMB leak path, and NTFS ADS stream path!
+    let bad_lang = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "ut_translate_file",
+                "arguments": { "path": "plan.docx", "to": "../../evil" }
+            }
+        }),
+    );
+    assert_eq!(bad_lang["result"]["isError"], true);
+
+    let bad_exec_backend = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "ut_translate_text",
+                "arguments": { "text": "hello", "to": "de", "backend": "llama-cli:/etc/passwd" }
+            }
+        }),
+    );
+    assert_eq!(bad_exec_backend["result"]["isError"], true);
+    assert!(
+        bad_exec_backend["result"]["content"][0]["text"]
+            .as_str()
+            .expect("txt")
+            .contains("BACKEND_NOT_ALLOWED")
+    );
+
+    let bad_slow_backend = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "ut_translate_text",
+                "arguments": { "text": "hello", "to": "de", "backend": "fake:slow:99999" }
+            }
+        }),
+    );
+    assert_eq!(bad_slow_backend["result"]["isError"], true);
+    assert!(
+        bad_slow_backend["result"]["content"][0]["text"]
+            .as_str()
+            .expect("txt")
+            .contains("BACKEND_NOT_ALLOWED")
+    );
+
+    let bad_unc = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "ut_inspect_file",
+                "arguments": { "path": r"\\attacker.example\share\plan.docx" }
+            }
+        }),
+    );
+    assert_eq!(bad_unc["result"]["isError"], true);
+    assert!(
+        bad_unc["result"]["content"][0]["text"]
+            .as_str()
+            .expect("txt")
+            .contains("PATH_CONFINEMENT_DENIED")
+    );
+
+    let bad_ads = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "ut_inspect_file",
+                "arguments": { "path": "plan.docx:evilstream" }
+            }
+        }),
+    );
+    assert_eq!(bad_ads["result"]["isError"], true);
+    assert!(
+        bad_ads["result"]["content"][0]["text"]
+            .as_str()
+            .expect("txt")
+            .contains("PATH_CONFINEMENT_DENIED")
+    );
+
     drop(stdin);
     let status = child.wait().expect("wait mcp");
     assert!(status.success());

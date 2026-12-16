@@ -184,10 +184,16 @@ impl AsrBackend for WhisperCppCliBackend {
         source_lang: Option<&str>,
     ) -> UtResult<Vec<AsrSegment>> {
         let tmp_wav = std::env::temp_dir().join(format!(
-            "ut_asr_span_{}_{}.wav",
-            std::process::id(),
-            span_offset_ms
+            "ut_asr_span_{}.wav",
+            ut_core::csprng_hex(16)
         ));
+        struct WavCleanup(PathBuf);
+        impl Drop for WavCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = WavCleanup(tmp_wav.clone());
         write_wav_16k_mono(&tmp_wav, samples_16k)?;
 
         let mut cmd = Command::new(&self.whisper_bin);
@@ -206,13 +212,11 @@ impl AsrBackend for WhisperCppCliBackend {
         }
 
         let output = cmd.output().map_err(|e| {
-            let _ = std::fs::remove_file(&tmp_wav);
             UtError::ModelNotInstalled(format!(
                 "Failed to run '{}' ({e}). Install whisper.cpp or set UT_WHISPER_CLI.",
                 self.whisper_bin.display()
             ))
         })?;
-        let _ = std::fs::remove_file(&tmp_wav);
 
         if !output.status.success() {
             let err = String::from_utf8_lossy(&output.stderr);
@@ -418,11 +422,18 @@ fn overlap_ms(a_start: u64, a_end: u64, b_start: u64, b_end: u64) -> u64 {
 
 fn estimate_repetition_ratio(text: &str) -> f32 {
     let words: Vec<&str> = text.split_whitespace().collect();
-    if words.len() < 6 {
-        return 1.0;
+    if words.len() >= 6 {
+        let unique: std::collections::HashSet<&str> = words.iter().copied().collect();
+        return words.len() as f32 / unique.len().max(1) as f32;
     }
-    let unique: std::collections::HashSet<&str> = words.iter().copied().collect();
-    words.len() as f32 / unique.len().max(1) as f32
+    // Spaceless CJK repetition loop detection using character 3-grams
+    let chars: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if chars.len() >= 18 {
+        let ngrams: Vec<[char; 3]> = chars.windows(3).map(|w| [w[0], w[1], w[2]]).collect();
+        let unique: std::collections::HashSet<[char; 3]> = ngrams.iter().copied().collect();
+        return ngrams.len() as f32 / unique.len().max(1) as f32;
+    }
+    1.0
 }
 
 fn looks_like_whisper_hallucination_artifact(text: &str) -> bool {

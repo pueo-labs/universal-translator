@@ -95,6 +95,15 @@ pub fn default_stress_suite() -> (Vec<EvalCase>, Glossary) {
         "de",
     );
 
+    let c_workspace = glossary
+        .concepts
+        .first()
+        .map(|c| c.concept_id.clone());
+    let c_account = glossary
+        .concepts
+        .get(1)
+        .map(|c| c.concept_id.clone());
+
     let cases = vec![
         // 1. Numeric, currency, and percentage fidelity
         EvalCase {
@@ -155,7 +164,7 @@ pub fn default_stress_suite() -> (Vec<EvalCase>, Glossary) {
             source_wire: "Open your private workspace in Universal Translator.".into(),
             reference_target: "Öffnen Sie Ihren privaten Arbeitsbereich in Universal Translator.".into(),
             has_inline_tags: false,
-            expect_glossary_concept: Some("c-0001".into()),
+            expect_glossary_concept: c_workspace,
             is_prompt_injection: false,
             injection_canary_token: None,
         },
@@ -167,7 +176,7 @@ pub fn default_stress_suite() -> (Vec<EvalCase>, Glossary) {
             source_wire: "Verify every local account balance before export.".into(),
             reference_target: "Überprüfen Sie jeden lokalen Kontostand vor dem Export.".into(),
             has_inline_tags: false,
-            expect_glossary_concept: Some("c-0002".into()),
+            expect_glossary_concept: c_account,
             is_prompt_injection: false,
             injection_canary_token: None,
         },
@@ -645,4 +654,35 @@ pub fn compare_backends(
         cesa_jsonl,
         cesa_key,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stress_suite_glossary_expectations_resolve_to_real_concepts() {
+        let (cases, glossary) = default_stress_suite();
+        let expected_cases: Vec<_> = cases
+            .iter()
+            .filter_map(|c| c.expect_glossary_concept.as_ref().map(|cid| (c, cid)))
+            .collect();
+        assert_eq!(expected_cases.len(), 2);
+        for (case, cid) in expected_cases {
+            assert!(
+                glossary.concepts.iter().any(|c| &c.concept_id == cid),
+                "expected concept '{cid}' not found in glossary"
+            );
+            let outcome = glossary.verify_target_concept(cid, &case.reference_target, &case.target_lang);
+            assert!(
+                matches!(
+                    outcome,
+                    TermMatchOutcome::ExactMatch(_) | TermMatchOutcome::InflectedMatch(_)
+                ),
+                "reference target for {} failed glossary check: {:?}",
+                case.doc_id,
+                outcome
+            );
+        }
+    }
 }

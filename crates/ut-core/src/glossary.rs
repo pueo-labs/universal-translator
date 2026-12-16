@@ -57,12 +57,22 @@ impl GlossaryConcept {
 
     pub fn variants_for_locale<'a>(&'a self, locale: &str) -> Vec<&'a TermVariant> {
         let lang_prefix = primary_lang(locale);
+        let has_exact_locale = self
+            .variants
+            .iter()
+            .any(|v| v.status != TermStatus::DoNotTranslate && v.locale.eq_ignore_ascii_case(locale));
         self.variants
             .iter()
             .filter(|v| {
-                v.locale.eq_ignore_ascii_case(locale)
-                    || primary_lang(&v.locale).eq_ignore_ascii_case(lang_prefix)
-                    || v.status == TermStatus::DoNotTranslate
+                if v.status == TermStatus::DoNotTranslate {
+                    return true;
+                }
+                if has_exact_locale {
+                    v.locale.eq_ignore_ascii_case(locale)
+                } else {
+                    v.locale.eq_ignore_ascii_case(locale)
+                        || primary_lang(&v.locale).eq_ignore_ascii_case(lang_prefix)
+                }
             })
             .collect()
     }
@@ -94,6 +104,17 @@ pub struct MatchedConcept {
 }
 
 impl Glossary {
+    /// Rebind any CSV glossary variants loaded with `--from auto` to the resolved detected source locale.
+    pub fn bind_auto_source_locale(&mut self, detected_src: &str) {
+        for concept in &mut self.concepts {
+            for v in &mut concept.variants {
+                if v.locale.eq_ignore_ascii_case("auto") {
+                    v.locale = detected_src.to_string();
+                }
+            }
+        }
+    }
+
     pub fn digest(&self) -> ContentHash {
         let json = serde_json::to_string(self).unwrap_or_default();
         sha256_str(&json)
@@ -174,17 +195,18 @@ impl Glossary {
             }
         }
 
-        // Exact preferred/DNT/admitted match first
+        // Exact preferred/DNT/admitted match first (word-boundary & Exact case-sensitivity aware!)
         for v in variants
             .iter()
             .filter(|v| matches!(v.status, TermStatus::Preferred | TermStatus::DoNotTranslate | TermStatus::Admitted))
         {
             let plain = v.text.replace('|', "");
-            if target_text.contains(&plain)
-                || target_text
-                    .to_lowercase()
-                    .contains(&plain.to_lowercase())
-            {
+            if plain.trim().is_empty() {
+                continue;
+            }
+            let case_sensitive =
+                v.match_mode == TermMatchMode::Exact || v.status == TermStatus::DoNotTranslate;
+            if contains_word_or_cjk(target_text, &plain, case_sensitive) {
                 return TermMatchOutcome::ExactMatch(plain);
             }
         }
@@ -295,8 +317,14 @@ impl Glossary {
                 }
             }
 
+            // Stable hash-based concept_id so inserting a CSV row never shifts downstream concept IDs!
+            let stable_hash = sha256_str(&format!(
+                "{}|{}",
+                src.to_lowercase(),
+                domain.as_deref().unwrap_or("")
+            ));
             concepts.push(GlossaryConcept {
-                concept_id: format!("c-{:04}", concepts.len() + 1),
+                concept_id: format!("c-{}", stable_hash.short()),
                 domain,
                 pos: None,
                 definition: None,
@@ -404,7 +432,9 @@ impl Glossary {
                                 let tblock = &lblock[ts..ts + te_rel + term_close.len()];
                                 tcur = ts + te_rel + term_close.len();
                                 if let Some(raw_term) = extract_tag_text(tblock, "term") {
-                                    let note = extract_tag_text(tblock, "termNote").unwrap_or_default();
+                                    let note = extract_admin_status_note(tblock)
+                                        .or_else(|| extract_tag_text(tblock, "termNote"))
+                                        .unwrap_or_default();
                                     let status = if note.contains("deprecated") || note.contains("forbidden") {
                                         TermStatus::Forbidden
                                     } else if note.contains("doNotTranslate") {
@@ -758,13 +788,17 @@ fn parse_csv_line(line: &str, delimiter: char) -> Vec<String> {
     fields
 }
 
-fn csv_escape_safe(s: &str) -> String {
+pub fn csv_escape_safe(s: &str) -> String {
     let neutralized = if starts_with_formula_trigger(s) {
         format!("'{s}")
     } else {
         s.to_string()
     };
-    if neutralized.contains(',') || neutralized.contains('"') || neutralized.contains('\n') {
+    if neutralized.contains(',')
+        || neutralized.contains('"')
+        || neutralized.contains('\n')
+        || neutralized.contains('\r')
+    {
         format!("\"{}\"", neutralized.replace('"', "\"\""))
     } else {
         neutralized
@@ -772,10 +806,16 @@ fn csv_escape_safe(s: &str) -> String {
 }
 
 pub fn starts_with_formula_trigger(s: &str) -> bool {
-    let trimmed = s.trim_start();
+    // Check raw leading control triggers (\t, \r, \n) BEFORE stripping whitespace or BOM/zero-width chars!
+    if matches!(s.chars().next(), Some('\t' | '\r' | '\n')) {
+        return true;
+    }
+    let trimmed = s.trim_start_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '\u{FEFF}' | '\u{200B}' | '\u{200C}' | '\u{200D}')
+    });
     matches!(
         trimmed.chars().next(),
-        Some('=' | '+' | '-' | '@' | '\t' | '\r' | '\n' | '＝' | '＋' | '－' | '＠')
+        Some('=' | '+' | '-' | '@' | '＝' | '＋' | '－' | '＠')
     )
 }
 
@@ -804,6 +844,22 @@ fn extract_xml_attr(tag_slice: &str, attr: &str) -> Option<String> {
     let start = open.find(&needle)? + needle.len();
     let end = open[start..].find('"')?;
     Some(xml_unescape(&open[start..start + end]))
+}
+
+fn extract_admin_status_note(tblock: &str) -> Option<String> {
+    let mut cursor = 0usize;
+    while let Some(rel) = tblock[cursor..].find("<termNote") {
+        let start = cursor + rel;
+        let open_end = tblock[start..].find('>')? + start;
+        let open_tag = &tblock[start..=open_end];
+        let close_rel = tblock[open_end + 1..].find("</termNote>")?;
+        let text = xml_unescape(tblock[open_end + 1..open_end + 1 + close_rel].trim());
+        if open_tag.contains("administrativeStatus") {
+            return Some(text);
+        }
+        cursor = open_end + 1 + close_rel + "</termNote>".len();
+    }
+    None
 }
 
 fn extract_tag_text(xml: &str, tag: &str) -> Option<String> {

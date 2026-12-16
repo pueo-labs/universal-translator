@@ -27,15 +27,19 @@ impl StagedOutput {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("output");
-        let staged_name = format!(".{file_name}.ut-tmp.{}", job_id.as_str());
+        let nonce = ut_core::csprng_hex(4);
+        let staged_name = format!(".{file_name}.ut-tmp.{}.{nonce}", job_id.as_str());
         let staged_path = parent.join(staged_name);
 
         let mut f = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&staged_path)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
+        if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
+            drop(f);
+            let _ = fs::remove_file(&staged_path);
+            return Err(UtError::Io(e));
+        }
         drop(f);
 
         Ok(Self {
@@ -55,7 +59,8 @@ impl StagedOutput {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("output");
-        let staged_name = format!(".{file_name}.ut-tmp.{}", job_id.as_str());
+        let nonce = ut_core::csprng_hex(4);
+        let staged_name = format!(".{file_name}.ut-tmp.{}.{nonce}", job_id.as_str());
         let staged_path = parent.join(staged_name);
 
         let f = OpenOptions::new()

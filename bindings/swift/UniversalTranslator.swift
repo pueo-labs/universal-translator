@@ -5,6 +5,7 @@ import CUniversalTranslator
 public enum UniversalTranslatorError: Error, LocalizedError, Sendable {
     case nullPointer
     case invalidUTF8
+    case invalidArgument(String)
     case engineError(code: String, message: String)
 
     public var errorDescription: String? {
@@ -13,6 +14,8 @@ public enum UniversalTranslatorError: Error, LocalizedError, Sendable {
             return "Universal Translator FFI returned a null pointer."
         case .invalidUTF8:
             return "Universal Translator FFI returned invalid UTF-8."
+        case let .invalidArgument(message):
+            return "Invalid FFI argument: \(message)"
         case let .engineError(code, message):
             return "[\(code)] \(message)"
         }
@@ -48,16 +51,23 @@ public struct UniversalTranslatorClient: Sendable {
         try consumeOwnedCString(ut_version_json())
     }
 
+    /// Pin the isolated worker executable path once at native app startup.
+    public func configureWorkerExeJSON(workerExePath: String) throws -> String {
+        try withValidatedCString(workerExePath) { cPath in
+            try consumeOwnedCString(ut_configure_worker_exe(cPath))
+        }
+    }
+
     /// Detect dominant language of UTF-8 text locally (zero network or model calls).
     public func detectLanguageJSON(text: String) throws -> String {
-        try text.withCString { cText in
+        try withValidatedCString(text) { cText in
             try consumeOwnedCString(ut_detect_language_json(cText))
         }
     }
 
     /// Inspect a local document or audio file without starting any worker or network.
     public func inspectFileJSON(path: String) throws -> String {
-        try path.withCString { cPath in
+        try withValidatedCString(path) { cPath in
             try consumeOwnedCString(ut_inspect_file_json(cPath))
         }
     }
@@ -69,10 +79,10 @@ public struct UniversalTranslatorClient: Sendable {
         targetLang: String,
         backendSpec: String
     ) throws -> String {
-        try text.withCString { cText in
-            try sourceLang.withCString { cSrc in
-                try targetLang.withCString { cTgt in
-                    try backendSpec.withCString { cBackend in
+        try withValidatedCString(text) { cText in
+            try withValidatedCString(sourceLang) { cSrc in
+                try withValidatedCString(targetLang) { cTgt in
+                    try withValidatedCString(backendSpec) { cBackend in
                         try consumeOwnedCString(
                             ut_translate_text_json(cText, cSrc, cTgt, cBackend)
                         )
@@ -87,10 +97,12 @@ public struct UniversalTranslatorClient: Sendable {
         requestJSON: String,
         cancelToken: UTCancelToken? = nil
     ) throws -> String {
-        try requestJSON.withCString { cReq in
-            try consumeOwnedCString(
-                ut_translate_file_json(cReq, cancelToken?.raw)
-            )
+        try withExtendedLifetime(cancelToken) {
+            try withValidatedCString(requestJSON) { cReq in
+                try consumeOwnedCString(
+                    ut_translate_file_json(cReq, cancelToken?.raw)
+                )
+            }
         }
     }
 
@@ -116,7 +128,7 @@ public struct UniversalTranslatorClient: Sendable {
     /// Load reviewable segments and provenance badges for a stored `docRevId`.
     public func loadReviewRowsJSON(dbPath: String? = nil, docRevId: String) throws -> String {
         try withOptionalCString(dbPath) { cDb in
-            try docRevId.withCString { cRev in
+            try withValidatedCString(docRevId) { cRev in
                 try consumeOwnedCString(ut_load_review_rows_json(cDb, cRev))
             }
         }
@@ -131,8 +143,8 @@ public struct UniversalTranslatorClient: Sendable {
         commitToTM: Bool
     ) throws -> String {
         try withOptionalCString(dbPath) { cDb in
-            try docRevId.withCString { cRev in
-                try segId.withCString { cSeg in
+            try withValidatedCString(docRevId) { cRev in
+                try withValidatedCString(segId) { cSeg in
                     try withOptionalCString(editedWire) { cEdited in
                         try consumeOwnedCString(
                             ut_approve_segment_json(cDb, cRev, cSeg, cEdited, commitToTM ? 1 : 0)
@@ -150,8 +162,8 @@ public struct UniversalTranslatorClient: Sendable {
         outPath: String
     ) throws -> String {
         try withOptionalCString(dbPath) { cDb in
-            try docRevId.withCString { cRev in
-                try outPath.withCString { cOut in
+            try withValidatedCString(docRevId) { cRev in
+                try withValidatedCString(outPath) { cOut in
                     try consumeOwnedCString(ut_export_reviewed_doc_json(cDb, cRev, cOut))
                 }
             }
@@ -174,12 +186,24 @@ public struct UniversalTranslatorClient: Sendable {
         return str
     }
 
+    private func withValidatedCString<R>(
+        _ value: String,
+        _ body: (UnsafePointer<CChar>) throws -> R
+    ) throws -> R {
+        if value.utf8.contains(0) {
+            throw UniversalTranslatorError.invalidArgument(
+                "C-ABI string arguments cannot contain interior NUL bytes."
+            )
+        }
+        return try value.withCString(body)
+    }
+
     private func withOptionalCString<R>(
         _ value: String?,
         _ body: (UnsafePointer<CChar>?) throws -> R
-    ) rethrows -> R {
+    ) throws -> R {
         if let value {
-            return try value.withCString { try body($0) }
+            return try withValidatedCString(value) { try body($0) }
         } else {
             return try body(nil)
         }

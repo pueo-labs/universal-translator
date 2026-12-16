@@ -20,7 +20,7 @@ where
     let bytes = src.as_bytes();
     let mut i = 0usize;
     let mut skip_depth: usize = 0;
-    let mut skip_tag_stack: Vec<String> = Vec::new();
+    let mut skip_tag_stack: Vec<(String, usize)> = Vec::new();
     let mut translated_count = 0usize;
     let is_rtl = matches!(
         primary_lang(target_lang).to_ascii_lowercase().as_str(),
@@ -36,7 +36,7 @@ where
                 i = end;
                 continue;
             }
-            let Some(gt_rel) = src[i..].find('>') else {
+            let Some(gt_rel) = find_html_tag_end(&src[i..]) else {
                 out.push_str(&src[i..]);
                 break;
             };
@@ -56,9 +56,15 @@ where
                     .next()
                     .unwrap_or("")
                     .to_ascii_lowercase();
-                if skip_tag_stack.last().is_some_and(|top| top == &name) {
-                    skip_tag_stack.pop();
-                    skip_depth = skip_depth.saturating_sub(1);
+                if let Some((top, depth)) = skip_tag_stack.last_mut()
+                    && top == &name
+                {
+                    if *depth > 1 {
+                        *depth -= 1;
+                    } else {
+                        skip_tag_stack.pop();
+                        skip_depth = skip_depth.saturating_sub(1);
+                    }
                 }
                 out.push_str(tag_str);
                 i += gt_rel + 1;
@@ -72,6 +78,28 @@ where
                 .to_ascii_lowercase();
             let self_closing = trimmed.ends_with('/') || is_html_void_element(&tag_name);
 
+            // HTML5 raw text elements (`<script>`, `<style>`): scan directly for `</script` / `</style`
+            // so `if (x < 10)` inside JS never swallows `</script>`!
+            if matches!(tag_name.as_str(), "script" | "style") && !self_closing {
+                out.push_str(tag_str);
+                i += gt_rel + 1;
+                let close_needle = format!("</{tag_name}");
+                let lower_rest = src[i..].to_ascii_lowercase();
+                if let Some(close_rel) = lower_rest.find(&close_needle) {
+                    let close_start = i + close_rel;
+                    let close_end = src[close_start..]
+                        .find('>')
+                        .map(|p| close_start + p + 1)
+                        .unwrap_or(bytes.len());
+                    out.push_str(&src[i..close_end]);
+                    i = close_end;
+                } else {
+                    out.push_str(&src[i..]);
+                    i = bytes.len();
+                }
+                continue;
+            }
+
             let lower_tag = tag_str.to_ascii_lowercase();
             let is_non_translatable = matches!(
                 tag_name.as_str(),
@@ -80,9 +108,16 @@ where
                 || lower_tag.contains("translate='no'")
                 || has_notranslate_class(&lower_tag);
 
-            if is_non_translatable && !self_closing {
-                skip_depth += 1;
-                skip_tag_stack.push(tag_name.clone());
+            if !self_closing {
+                if let Some((top, depth)) = skip_tag_stack.last_mut()
+                    && top == &tag_name
+                {
+                    // Nested same-named element inside an already-skipped element (e.g. `<div translate="no"><div>...</div>...</div>`)
+                    *depth += 1;
+                } else if is_non_translatable {
+                    skip_depth += 1;
+                    skip_tag_stack.push((tag_name.clone(), 1usize));
+                }
             }
 
             let mut rewritten_tag = tag_str.to_string();
@@ -118,7 +153,8 @@ where
                 let trail_len = text.len() - text.trim_end().len();
                 let lead = &text[..lead_len];
                 let trail = &text[text.len() - trail_len..];
-                let tx = translate_fn(text.trim())?;
+                let decoded = html_unescape_basic(text.trim());
+                let tx = translate_fn(&decoded)?;
                 let escaped = tx
                     .replace('&', "&amp;")
                     .replace('<', "&lt;")
@@ -143,6 +179,29 @@ fn has_notranslate_class(lower_tag: &str) -> bool {
         }
     }
     false
+}
+
+fn find_html_tag_end(s: &str) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (idx, &b) in s.as_bytes().iter().enumerate() {
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(idx),
+            None => {}
+        }
+    }
+    None
+}
+
+fn html_unescape_basic(s: &str) -> String {
+    s.replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 fn is_html_void_element(tag: &str) -> bool {
@@ -240,7 +299,8 @@ where
     if let Some((val_start, val_end, quote)) = find_html_attr_value_span(tag, attr) {
         let val = &tag[val_start..val_end];
         if !val.trim().is_empty() {
-            let tx = translate_fn(val)?;
+            let decoded = html_unescape_basic(val);
+            let tx = translate_fn(&decoded)?;
             let mut escaped = tx
                 .replace('&', "&amp;")
                 .replace('<', "&lt;")
@@ -261,7 +321,12 @@ where
 }
 
 fn update_html_root_attrs(tag: &str, lang: &str, is_rtl: bool) -> String {
-    let mut s = set_or_insert_attr(tag, "lang", lang);
+    let safe_lang = lang
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let mut s = set_or_insert_attr(tag, "lang", &safe_lang);
     s = set_or_insert_attr(&s, "dir", if is_rtl { "rtl" } else { "ltr" });
     s
 }
@@ -332,5 +397,19 @@ mod tests {
         assert!(out.contains("content=\"Literal brand tagline\""));
         assert!(out.contains("data-alt=\"keep-internal\""));
         assert!(out.contains("alt=\"[de] Quarterly chart\""));
+    }
+
+    #[test]
+    fn html_handles_script_less_than_nested_translate_no_and_no_entity_double_escape() {
+        let html = concat!(
+            "<html lang=\"en\"><head><script>if (x < 10 && y > 2) console.log(x);</script></head>",
+            "<body><div translate=\"no\"><div>Inner</div>Must stay literal</div>",
+            "<p>R&amp;D Report</p></body></html>"
+        );
+        let (out, count) = translate_html_surgical(html, "de", |s| Ok(format!("[de] {s}"))).expect("html");
+        assert_eq!(count, 1, "only <p>R&amp;D Report</p> should translate:\n{out}");
+        assert!(out.contains("if (x < 10 && y > 2)"));
+        assert!(out.contains("Must stay literal"));
+        assert!(out.contains("<p>[de] R&amp;D Report</p>"), "must not double-escape &amp;: {out}");
     }
 }

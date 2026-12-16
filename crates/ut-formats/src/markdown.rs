@@ -1,14 +1,14 @@
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use ut_core::UtResult;
 
 /// Byte-span surgical Markdown translator (`pulldown-cmark` `into_offset_iter()`).
-/// Preserves YAML/TOML frontmatter, fenced & indented code blocks, inline `code`,
-/// link URLs, reference IDs, HTML blocks, and author formatting trivia untouched!
+/// Preserves YAML/TOML frontmatter (including UTF-8 BOM), fenced & indented code blocks, inline `code`,
+/// autolinks, link URLs, reference IDs, HTML blocks, and author formatting trivia untouched!
 pub fn translate_markdown_surgical<F>(src: &str, mut translate_fn: F) -> UtResult<(String, usize)>
 where
     F: FnMut(&str) -> UtResult<String>,
 {
-    // Skip leading YAML (`---`) or TOML (`+++`) frontmatter untouched
+    // Skip leading UTF-8 BOM + YAML (`---`) or TOML (`+++`) frontmatter untouched
     let body_start = find_frontmatter_end(src);
     let body = &src[body_start..];
 
@@ -19,6 +19,7 @@ where
 
     let mut in_code_block = false;
     let mut in_html_block = false;
+    let mut in_autolink = false;
     let mut patches: Vec<(usize, usize, String)> = Vec::new();
 
     for (event, range) in Parser::new_ext(body, opts).into_offset_iter() {
@@ -27,7 +28,12 @@ where
             Event::End(TagEnd::CodeBlock) => in_code_block = false,
             Event::Start(Tag::HtmlBlock) => in_html_block = true,
             Event::End(TagEnd::HtmlBlock) => in_html_block = false,
-            Event::Text(_) if !in_code_block && !in_html_block => {
+            Event::Start(Tag::Link {
+                link_type: LinkType::Autolink | LinkType::Email,
+                ..
+            }) => in_autolink = true,
+            Event::End(TagEnd::Link) => in_autolink = false,
+            Event::Text(_) if !in_code_block && !in_html_block && !in_autolink => {
                 let raw_slice = &body[range.clone()];
                 // Skip static-site shortcodes like `{{< ... >}}` or `{% ... %}`
                 let trimmed = raw_slice.trim();
@@ -56,10 +62,12 @@ where
 }
 
 fn find_frontmatter_end(src: &str) -> usize {
+    let bom_len = if src.starts_with('\u{FEFF}') { 3 } else { 0 };
+    let trimmed = &src[bom_len..];
     for delim in ["---\n", "---\r\n", "+++\n", "+++\r\n"] {
-        if let Some(rest) = src.strip_prefix(delim) {
+        if let Some(rest) = trimmed.strip_prefix(delim) {
             let close_marker = &delim[..3];
-            let mut offset = delim.len();
+            let mut offset = bom_len + delim.len();
             for line in rest.split_inclusive('\n') {
                 offset += line.len();
                 if line.trim() == close_marker {

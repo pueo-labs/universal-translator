@@ -420,7 +420,7 @@ impl UtStore {
             .conn
             .prepare(
                 "SELECT job_id, project_id, kind, source_path, source_sha256, output_path, staged_path, source_lang, target_lang, model_id, state, receipt_json, created_at, updated_at
-                 FROM jobs ORDER BY created_at DESC LIMIT ?1",
+                 FROM jobs ORDER BY created_at DESC, rowid DESC LIMIT ?1",
             )
             .map_err(|e| UtError::Storage(e.to_string()))?;
         let rows = stmt
@@ -747,7 +747,7 @@ impl UtStore {
             .conn
             .prepare(
                 "SELECT tm_entry_id, tm_id, source_ir_json, source_plain, target_ir_json, target_plain, source_norm_hash, prev_seg_hash, next_seg_hash, container_role, style_profile_hash, approval_provenance, origin_project_id, approved_at
-                 FROM tm_entries WHERE tm_id = ?1 ORDER BY approved_at DESC",
+                 FROM tm_entries WHERE tm_id = ?1 ORDER BY approved_at DESC, rowid DESC",
             )
             .map_err(|e| UtError::Storage(e.to_string()))?;
         let rows = stmt
@@ -833,7 +833,7 @@ impl UtStore {
         let json: Option<String> = self
             .conn
             .query_row(
-                "SELECT glossary_json FROM glossaries WHERE project_id = ?1 ORDER BY updated_at DESC LIMIT 1",
+                "SELECT glossary_json FROM glossaries WHERE project_id = ?1 ORDER BY updated_at DESC, rowid DESC LIMIT 1",
                 params![project_id],
                 |r| r.get(0),
             )
@@ -882,35 +882,43 @@ impl UtStore {
     /// Export project TM as standard TMX 1.4b XML (preserving context & provenance properties).
     pub fn export_tmx_14b(&self, project_id: &str, src_lang: &str, tgt_lang: &str) -> UtResult<String> {
         let entries = self.list_project_tm(project_id)?;
+        let src_esc = xml_esc(src_lang);
+        let tgt_esc = xml_esc(tgt_lang);
         let mut out = String::new();
         out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
         out.push_str("<tmx version=\"1.4\">\n");
         out.push_str(&format!(
-            "  <header creationtool=\"UniversalTranslator\" creationtoolversion=\"0.1.0\" datatype=\"PlainText\" segtype=\"sentence\" adminlang=\"en\" srclang=\"{src_lang}\" o-tmf=\"ut-ir\"/>\n"
+            "  <header creationtool=\"UniversalTranslator\" creationtoolversion=\"0.1.0\" datatype=\"PlainText\" segtype=\"sentence\" adminlang=\"en\" srclang=\"{src_esc}\" o-tmf=\"ut-ir\"/>\n"
         ));
         out.push_str("  <body>\n");
         for e in entries {
             out.push_str("    <tu>\n");
             out.push_str(&format!(
                 "      <prop type=\"x-ut-provenance\">{}</prop>\n",
-                e.approval_provenance
+                xml_esc(&e.approval_provenance)
             ));
             out.push_str(&format!(
                 "      <prop type=\"x-ut-container-role\">{}</prop>\n",
-                e.container_role
+                xml_esc(&e.container_role)
             ));
             if let Some(p) = &e.prev_seg_hash {
-                out.push_str(&format!("      <prop type=\"x-ut-context-pre\">{p}</prop>\n"));
+                out.push_str(&format!(
+                    "      <prop type=\"x-ut-context-pre\">{}</prop>\n",
+                    xml_esc(p)
+                ));
             }
             if let Some(n) = &e.next_seg_hash {
-                out.push_str(&format!("      <prop type=\"x-ut-context-post\">{n}</prop>\n"));
+                out.push_str(&format!(
+                    "      <prop type=\"x-ut-context-post\">{}</prop>\n",
+                    xml_esc(n)
+                ));
             }
             out.push_str(&format!(
-                "      <tuv xml:lang=\"{src_lang}\"><seg>{}</seg></tuv>\n",
+                "      <tuv xml:lang=\"{src_esc}\"><seg>{}</seg></tuv>\n",
                 xml_esc(&e.source_plain)
             ));
             out.push_str(&format!(
-                "      <tuv xml:lang=\"{tgt_lang}\"><seg>{}</seg></tuv>\n",
+                "      <tuv xml:lang=\"{tgt_esc}\"><seg>{}</seg></tuv>\n",
                 xml_esc(&e.target_plain)
             ));
             out.push_str("    </tu>\n");
@@ -1103,7 +1111,7 @@ impl UtStore {
     ) -> UtResult<Option<String>> {
         self.conn
             .query_row(
-                "SELECT doc_rev_id FROM doc_revisions WHERE project_id = ?1 AND source_path = ?2 ORDER BY created_at DESC LIMIT 1",
+                "SELECT doc_rev_id FROM doc_revisions WHERE project_id = ?1 AND source_path = ?2 ORDER BY created_at DESC, rowid DESC LIMIT 1",
                 params![project_id, source_path],
                 |r| r.get(0),
             )
@@ -1115,7 +1123,7 @@ impl UtStore {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT doc_rev_id, project_id, source_path, created_at FROM doc_revisions ORDER BY created_at DESC LIMIT ?1",
+                "SELECT doc_rev_id, project_id, source_path, created_at FROM doc_revisions ORDER BY created_at DESC, rowid DESC LIMIT ?1",
             )
             .map_err(|e| UtError::Storage(e.to_string()))?;
         let rows = stmt
@@ -1151,6 +1159,8 @@ fn xml_esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 fn extract_tmx_lang(tuv: &str) -> Option<String> {

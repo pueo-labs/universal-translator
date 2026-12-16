@@ -1,14 +1,36 @@
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ut_core::{CancelToken, ModelExecutionInfo, PromptConfig, TranslationRequest, UtError, UtResult};
 
 use crate::protocol::{WorkerRequest, WorkerResponse};
+
+const MAX_IPC_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+fn read_bounded_line(reader: &mut impl BufRead, max_bytes: usize) -> UtResult<Option<String>> {
+    let mut buf = Vec::new();
+    let mut limited = reader.take((max_bytes + 1) as u64);
+    let n = limited
+        .read_until(b'\n', &mut buf)
+        .map_err(|e| UtError::Worker(format!("worker pipe read failed: {e}")))?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.len() > max_bytes {
+        return Err(UtError::SecurityRefusal {
+            code: "IPC_LINE_TOO_LARGE".into(),
+            message: format!("Worker IPC response exceeded {max_bytes} byte limit"),
+        });
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|e| UtError::Worker(format!("non-UTF-8 worker IPC response: {e}")))
+}
 
 #[derive(Debug, Clone)]
 pub struct WorkerConfig {
@@ -46,21 +68,30 @@ impl WorkerSupervisor {
             cmd.arg("--expected-sha256").arg(sha);
         }
 
-        // Deny proxy/cloud env variables inside the worker
+        // Deny proxy/cloud env variables inside the worker (both uppercase and lowercase variants)
         cmd.env_remove("HTTP_PROXY")
             .env_remove("HTTPS_PROXY")
             .env_remove("ALL_PROXY")
+            .env_remove("NO_PROXY")
+            .env_remove("http_proxy")
+            .env_remove("https_proxy")
+            .env_remove("all_proxy")
+            .env_remove("no_proxy")
             .env("UT_NETWORK_EGRESS", "denied");
 
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
+            #[cfg(target_os = "linux")]
             // SAFETY: `getpid` is always safe to call on Linux.
             let parent_pid = unsafe { libc::getpid() };
-            // SAFETY: async-signal-safe `prctl`, `getppid`, and `_exit` before exec.
+            // SAFETY: async-signal-safe `setpgid` (and `prctl`/`getppid`/`_exit` on Linux) before exec.
             unsafe {
                 cmd.pre_exec(move || {
-                    unsafe {
+                    // Place worker in its own process group so cancel/drop reaps grandchild sidecars too!
+                    libc::setpgid(0, 0);
+                    #[cfg(target_os = "linux")]
+                    {
                         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
                         if libc::getppid() != parent_pid {
                             libc::_exit(1);
@@ -118,13 +149,7 @@ impl WorkerSupervisor {
                 sup.model_info.execution_mode = execution_mode;
                 Ok(sup)
             }
-            WorkerResponse::Error { code, message } => {
-                if code == "MODEL_NOT_INSTALLED" {
-                    Err(UtError::ModelNotInstalled(message))
-                } else {
-                    Err(UtError::Worker(format!("{code}: {message}")))
-                }
-            }
+            WorkerResponse::Error { code, message } => map_worker_error(code, message),
             other => Err(UtError::Worker(format!("unexpected handshake response: {other:?}"))),
         }
     }
@@ -157,13 +182,7 @@ impl WorkerSupervisor {
                 }
                 Ok((output_wire, prompt_hash, elapsed_ms))
             }
-            WorkerResponse::Error { code, message } => {
-                if code == "MODEL_NOT_INSTALLED" {
-                    Err(UtError::ModelNotInstalled(message))
-                } else {
-                    Err(UtError::Worker(format!("{code}: {message}")))
-                }
-            }
+            WorkerResponse::Error { code, message } => map_worker_error(code, message),
             other => Err(UtError::Worker(format!("unexpected translate response: {other:?}"))),
         }
     }
@@ -188,6 +207,14 @@ impl WorkerSupervisor {
         if let Some(job) = &self.job_guard {
             job.terminate_tree();
         }
+        #[cfg(unix)]
+        {
+            // Kill the entire worker process group (-pid) to reap grandchild sidecars like llama-server!
+            // SAFETY: terminating our own spawned worker process group.
+            unsafe {
+                libc::kill(-(self.child_pid as libc::pid_t), libc::SIGKILL);
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -205,20 +232,21 @@ impl WorkerSupervisor {
     }
 
     fn roundtrip(&mut self, req: &WorkerRequest) -> UtResult<WorkerResponse> {
-        self.send_raw(req)?;
-        let mut line = String::new();
-        let n = self
-            .stdout
-            .read_line(&mut line)
-            .map_err(|e| UtError::Worker(format!("worker pipe read failed: {e}")))?;
-        if n == 0 {
-            let status = self.child.try_wait().ok().flatten();
-            return Err(UtError::Worker(format!(
-                "isolated worker exited unexpectedly (status: {status:?}) — completed segments remain safely persisted"
-            )));
+        let write_err = self.send_raw(req).err();
+        // Even if write_all hit BrokenPipe (e.g. fast worker init error), still read buffered Error JSON from stdout!
+        match read_bounded_line(&mut self.stdout, MAX_IPC_LINE_BYTES)? {
+            Some(line) => serde_json::from_str(&line)
+                .map_err(|e| UtError::Worker(format!("malformed worker response JSON: {e}"))),
+            None => {
+                if let Some(err) = write_err {
+                    return Err(err);
+                }
+                let status = self.child.try_wait().ok().flatten();
+                Err(UtError::Worker(format!(
+                    "isolated worker exited unexpectedly (status: {status:?}) — completed segments remain safely persisted"
+                )))
+            }
         }
-        serde_json::from_str(&line)
-            .map_err(|e| UtError::Worker(format!("malformed worker response JSON: {e}")))
     }
 
     /// Blocking IPC round-trip armed with an immediate mid-generation cancellation watcher:
@@ -229,7 +257,7 @@ impl WorkerSupervisor {
         req: &WorkerRequest,
         cancel: &CancelToken,
     ) -> UtResult<WorkerResponse> {
-        self.send_raw(req)?;
+        let write_err = self.send_raw(req).err();
 
         let done = Arc::new(AtomicBool::new(false));
         let done_watch = Arc::clone(&done);
@@ -251,8 +279,10 @@ impl WorkerSupervisor {
                     }
                     #[cfg(unix)]
                     {
-                        // SAFETY: terminating our own spawned worker child PID on explicit cancellation.
+                        // Kill entire process group (-pid) first, then direct pid fallback
+                        // SAFETY: terminating our own spawned worker process group on explicit cancellation.
                         unsafe {
+                            libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
                             libc::kill(pid as libc::pid_t, libc::SIGKILL);
                         }
                     }
@@ -262,39 +292,53 @@ impl WorkerSupervisor {
             }
         });
 
-        let mut line = String::new();
-        let read_res = self.stdout.read_line(&mut line);
+        let read_res = read_bounded_line(&mut self.stdout, MAX_IPC_LINE_BYTES);
         done.store(true, Ordering::Release);
         let _ = watcher.join();
 
         if cancel.is_cancelled() {
-            let _ = self.child.wait();
+            // Always kill_now() so a worker that responded just before cancel never deadlocks child.wait()!
+            self.kill_now();
             return Err(UtError::Cancelled);
         }
 
-        let n = read_res.map_err(|e| UtError::Worker(format!("worker pipe read failed: {e}")))?;
-        if n == 0 {
-            let status = self.child.try_wait().ok().flatten();
-            return Err(UtError::Worker(format!(
-                "isolated worker exited unexpectedly (status: {status:?}) — completed segments remain safely persisted"
-            )));
+        match read_res? {
+            Some(line) => serde_json::from_str(&line)
+                .map_err(|e| UtError::Worker(format!("malformed worker response JSON: {e}"))),
+            None => {
+                if let Some(err) = write_err {
+                    return Err(err);
+                }
+                let status = self.child.try_wait().ok().flatten();
+                Err(UtError::Worker(format!(
+                    "isolated worker exited unexpectedly (status: {status:?}) — completed segments remain safely persisted"
+                )))
+            }
         }
-        serde_json::from_str(&line)
-            .map_err(|e| UtError::Worker(format!("malformed worker response JSON: {e}")))
+    }
+}
+
+fn map_worker_error<T>(code: String, message: String) -> UtResult<T> {
+    match code.as_str() {
+        "MODEL_NOT_INSTALLED" => Err(UtError::ModelNotInstalled(message)),
+        "MODEL_DIGEST_MISMATCH" | "INVALID_REGISTRY_IDENTIFIER" | "INVALID_BLOB_DIGEST"
+        | "IPC_LINE_TOO_LARGE" => Err(UtError::SecurityRefusal { code, message }),
+        _ => Err(UtError::Worker(format!("{code}: {message}"))),
     }
 }
 
 impl Drop for WorkerSupervisor {
     fn drop(&mut self) {
         let _ = self.send_raw(&WorkerRequest::Shutdown);
-        if self.child.try_wait().ok().flatten().is_none() {
-            #[cfg(windows)]
-            if let Some(job) = &self.job_guard {
-                job.terminate_tree();
+        // Give worker up to 250ms to run backend Drop cleanup (e.g. shutting down managed llama-server)
+        let deadline = Instant::now() + Duration::from_millis(250);
+        while Instant::now() < deadline {
+            if self.child.try_wait().ok().flatten().is_some() {
+                return;
             }
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            thread::sleep(Duration::from_millis(15));
         }
+        self.kill_now();
     }
 }
 

@@ -68,7 +68,8 @@ fn decode_via_symphonia(path: &Path) -> Result<DecodedAudio, String> {
     let sample_rate = track
         .codec_params
         .sample_rate
-        .ok_or_else(|| "missing sample rate metadata".to_string())?;
+        .filter(|&sr| sr > 0)
+        .ok_or_else(|| "missing or zero sample rate metadata".to_string())?;
     let channels = track
         .codec_params
         .channels
@@ -133,12 +134,16 @@ pub fn decode_audio_via_ffmpeg(path: &Path) -> UtResult<DecodedAudio> {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from("ffmpeg"));
 
+    // Restrict FFmpeg strictly to local `file,pipe` protocols (zero network egress / HLS / HTTP playlist SSRF!)
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let out = Command::new(&bin)
         .arg("-nostdin")
         .arg("-v")
         .arg("error")
+        .arg("-protocol_whitelist")
+        .arg("file,pipe")
         .arg("-i")
-        .arg(path)
+        .arg(&canonical)
         .arg("-ac")
         .arg("1")
         .arg("-ar")
@@ -184,7 +189,7 @@ pub fn decode_audio_via_ffmpeg(path: &Path) -> UtResult<DecodedAudio> {
 
 /// Pure-Rust windowed linear+lowpass resampling to 16 kHz mono f32 (zero C library dependency).
 pub fn resample_mono_16k(samples: &[f32], src_rate: u32) -> Vec<f32> {
-    if src_rate == TARGET_SAMPLE_RATE || samples.is_empty() {
+    if src_rate == 0 || src_rate == TARGET_SAMPLE_RATE || samples.is_empty() {
         return samples.to_vec();
     }
     let ratio = src_rate as f64 / TARGET_SAMPLE_RATE as f64;

@@ -12,7 +12,10 @@ pub use glossary::{
     Glossary, GlossaryConcept, StyleProfile, TermMatchMode, TermMatchOutcome, TermStatus,
     TermVariant,
 };
-pub use ids::{CancelToken, ContentHash, JobId, sha256_bytes, sha256_file, sha256_str};
+pub use ids::{
+    CancelToken, ContentHash, JobId, csprng_hex, fill_os_random, sanitize_terminal_text,
+    sha256_bytes, sha256_file, sha256_str, validate_lang_code,
+};
 pub use ir::{
     AutofitMode, ContainerRole, InlineTag, InlineTagKind, InlineToken, LayoutBoxSpec, Locator,
     Segment, SegmentIr, TagValidationError,

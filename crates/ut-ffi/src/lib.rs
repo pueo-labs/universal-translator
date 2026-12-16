@@ -6,12 +6,15 @@
 
 use std::ffi::{CStr, CString, c_char};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde::Deserialize;
 use ut_core::{CancelToken, CollisionPolicy, Glossary, StyleProfile};
 use ut_engine::{SubtitleMode, TranslateJobOptions};
 use ut_ooxml::OoxmlPolicy;
 use ut_store::UtStore;
+
+static CONFIGURED_WORKER_EXE: OnceLock<PathBuf> = OnceLock::new();
 
 /// Opaque cancellation token handle for native UI Cancel buttons across threads.
 pub struct UtCancelHandle {
@@ -21,13 +24,57 @@ pub struct UtCancelHandle {
 /// Return version & ABI metadata JSON.
 #[unsafe(no_mangle)]
 pub extern "C" fn ut_version_json() -> *mut c_char {
-    into_c_string(
+    let result = std::panic::catch_unwind(|| {
         serde_json::json!({
             "schema_version": ut_core::SCHEMA_VERSION,
             "crate_version": env!("CARGO_PKG_VERSION"),
             "network_egress": "denied"
         })
-        .to_string(),
+        .to_string()
+    });
+    into_c_string(
+        result.unwrap_or_else(|_| error_json("PANIC", "internal panic caught at FFI boundary")),
+    )
+}
+
+/// Pin the isolated worker executable path once at native host startup.
+/// Once configured, per-request `worker_exe` overrides in `ut_translate_file_json` are refused.
+///
+/// # Safety
+/// `path_utf8` must be a valid null-terminated UTF-8 C string pointing to an existing regular executable file.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ut_configure_worker_exe(path_utf8: *const c_char) -> *mut c_char {
+    let result = std::panic::catch_unwind(|| {
+        let Some(raw) = read_c_str(path_utf8) else {
+            return error_json("USAGE", "null or invalid UTF-8 worker_exe path");
+        };
+        let canon = match validate_worker_exe_path(&raw) {
+            Ok(p) => p,
+            Err((code, msg)) => return error_json(&code, &msg),
+        };
+        if let Some(existing) = CONFIGURED_WORKER_EXE.get() {
+            if existing != &canon {
+                return error_json(
+                    "ALREADY_CONFIGURED",
+                    "worker_exe was already pinned by host startup and cannot be rebound",
+                );
+            }
+            return serde_json::json!({
+                "ok": true,
+                "worker_exe": existing.display().to_string()
+            })
+            .to_string();
+        }
+        let _ = CONFIGURED_WORKER_EXE.set(canon.clone());
+        let active = CONFIGURED_WORKER_EXE.get().unwrap_or(&canon);
+        serde_json::json!({
+            "ok": true,
+            "worker_exe": active.display().to_string()
+        })
+        .to_string()
+    });
+    into_c_string(
+        result.unwrap_or_else(|_| error_json("PANIC", "internal panic caught at FFI boundary")),
     )
 }
 
@@ -126,7 +173,16 @@ pub unsafe extern "C" fn ut_translate_text_json(
         ) else {
             return error_json("USAGE", "null or invalid UTF-8 argument");
         };
-        let worker = TranslateJobOptions::default_worker_exe();
+        if let Err(e) = ut_core::validate_lang_code(&src, true) {
+            return error_json("USAGE", &e.to_string());
+        }
+        if let Err(e) = ut_core::validate_lang_code(&tgt, false) {
+            return error_json("USAGE", &e.to_string());
+        }
+        let worker = match resolve_ffi_worker_exe(None) {
+            Ok(p) => p,
+            Err((code, msg)) => return error_json(&code, &msg),
+        };
         let style = StyleProfile::default_for(&tgt);
         match ut_engine::translate_text(
             &text,
@@ -211,6 +267,16 @@ pub unsafe extern "C" fn ut_translate_file_json(
             Ok(r) => r,
             Err(e) => return error_json("USAGE", &format!("invalid request JSON: {e}")),
         };
+        if let Err(e) = ut_core::validate_lang_code(&req.source_lang, true) {
+            return error_json("USAGE", &e.to_string());
+        }
+        if let Err(e) = ut_core::validate_lang_code(&req.target_lang, false) {
+            return error_json("USAGE", &e.to_string());
+        }
+        let worker_exe = match resolve_ffi_worker_exe(req.worker_exe.as_deref()) {
+            Ok(p) => p,
+            Err((code, msg)) => return error_json(&code, &msg),
+        };
         let collision = match req.collision.as_deref() {
             Some("next-available") => CollisionPolicy::NextAvailable,
             Some("overwrite") => CollisionPolicy::Overwrite,
@@ -242,10 +308,7 @@ pub unsafe extern "C" fn ut_translate_file_json(
             target_lang: req.target_lang.clone(),
             backend_spec: req.backend_spec,
             asr_spec: req.asr_spec,
-            worker_exe: req
-                .worker_exe
-                .map(PathBuf::from)
-                .unwrap_or_else(TranslateJobOptions::default_worker_exe),
+            worker_exe,
             project_id: req.project_id,
             db_path: req.db_path.map(PathBuf::from),
             glossary,
@@ -288,7 +351,7 @@ pub unsafe extern "C" fn ut_list_jobs_json(
         let db = read_c_str(db_path_utf8)
             .map(PathBuf::from)
             .unwrap_or_else(ut_engine::default_db_path);
-        match UtStore::open(&db).and_then(|s| s.list_jobs(limit.max(1) as usize)) {
+        match UtStore::open(&db).and_then(|s| s.list_jobs(limit.clamp(1, 10_000) as usize)) {
             Ok(jobs) => serde_json::to_string(&jobs)
                 .unwrap_or_else(|e| error_json("SERIALIZE", &e.to_string())),
             Err(e) => error_json(&format!("EXIT_{}", e.exit_code()), &e.to_string()),
@@ -410,8 +473,10 @@ pub unsafe extern "C" fn ut_export_reviewed_doc_json(
 #[unsafe(no_mangle)]
 pub extern "C" fn ut_first_contact_benchmark_json(seeds: u32, budget: u32) -> *mut c_char {
     let result = std::panic::catch_unwind(|| {
-        let card =
-            ut_first_contact::run_synthetic_benchmark(seeds.max(1) as usize, budget.max(1) as usize);
+        let card = ut_first_contact::run_synthetic_benchmark(
+            seeds.clamp(1, 5_000) as usize,
+            budget.clamp(1, 500) as usize,
+        );
         serde_json::to_string(&card).unwrap_or_else(|e| error_json("SERIALIZE", &e.to_string()))
     });
     into_c_string(
@@ -431,6 +496,60 @@ pub unsafe extern "C" fn ut_free_string(ptr: *mut c_char) {
             let _ = CString::from_raw(ptr);
         }
     }
+}
+
+fn validate_worker_exe_path(raw: &str) -> Result<PathBuf, (String, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || trimmed.starts_with(r"\\")
+        || trimmed.starts_with("//")
+        || trimmed.starts_with(r"\?\")
+        || trimmed.starts_with(r"\.\")
+    {
+        return Err((
+            "INVALID_WORKER_EXE".into(),
+            "worker_exe must be a local file path (UNC/device/control paths refused)".into(),
+        ));
+    }
+    let canon = std::fs::canonicalize(trimmed).map_err(|e| {
+        (
+            "INVALID_WORKER_EXE".into(),
+            format!("worker_exe cannot be resolved: {e}"),
+        )
+    })?;
+    let meta = std::fs::metadata(&canon).map_err(|e| {
+        (
+            "INVALID_WORKER_EXE".into(),
+            format!("worker_exe metadata error: {e}"),
+        )
+    })?;
+    if !meta.is_file() {
+        return Err((
+            "INVALID_WORKER_EXE".into(),
+            "worker_exe must point to an existing regular file".into(),
+        ));
+    }
+    Ok(canon)
+}
+
+fn resolve_ffi_worker_exe(req_override: Option<&str>) -> Result<PathBuf, (String, String)> {
+    if let Some(pinned) = CONFIGURED_WORKER_EXE.get() {
+        if let Some(raw) = req_override {
+            let requested = validate_worker_exe_path(raw)?;
+            if &requested != pinned {
+                return Err((
+                    "WORKER_OVERRIDE_DENIED".into(),
+                    "worker_exe is pinned by host via ut_configure_worker_exe and cannot be overridden per request".into(),
+                ));
+            }
+        }
+        return Ok(pinned.clone());
+    }
+    if let Some(raw) = req_override {
+        return validate_worker_exe_path(raw);
+    }
+    Ok(TranslateJobOptions::default_worker_exe())
 }
 
 fn read_c_str(ptr: *const c_char) -> Option<String> {
@@ -497,6 +616,22 @@ mod tests {
             assert!(!h.is_null());
             ut_cancel_token_cancel(h);
             ut_cancel_token_free(h);
+
+            // Adversarial FFI checks: reject UNC worker_exe and path-traversal target_lang!
+            let unc = CString::new(r"\\attacker\share\evil.exe").expect("unc");
+            let unc_ptr = ut_configure_worker_exe(unc.as_ptr());
+            let unc_json = CStr::from_ptr(unc_ptr).to_str().expect("utf8").to_string();
+            ut_free_string(unc_ptr);
+            assert!(unc_json.contains("INVALID_WORKER_EXE"), "got: {unc_json}");
+
+            let bad_req = CString::new(
+                r#"{"input_path":"sample.docx","target_lang":"../../evil","backend_spec":"fake"}"#,
+            )
+            .expect("bad req");
+            let bad_ptr = ut_translate_file_json(bad_req.as_ptr(), std::ptr::null());
+            let bad_json = CStr::from_ptr(bad_ptr).to_str().expect("utf8").to_string();
+            ut_free_string(bad_ptr);
+            assert!(bad_json.contains("\"code\":\"USAGE\""), "got: {bad_json}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

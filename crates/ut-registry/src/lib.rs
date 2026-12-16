@@ -35,6 +35,29 @@ pub struct VerifyReport {
     pub mismatched_files: Vec<String>,
 }
 
+fn validate_registry_ident(field: &str, value: &str) -> UtResult<()> {
+    if value.is_empty()
+        || value.len() > 128
+        || matches!(value, "." | "..")
+        || value.contains("..")
+        || !value
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(UtError::SecurityRefusal {
+            code: "INVALID_REGISTRY_IDENTIFIER".into(),
+            message: format!(
+                "Invalid model registry {field} '{value}': only ASCII [A-Za-z0-9._-] without traversal allowed"
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Content-addressed offline model pack store (`blobs/sha256/<hex>` + `manifests/<pack>/<ver>.json`).
 /// Zero network code: importing/verifying/removing packs works completely air-gapped.
 pub struct ModelRegistry {
@@ -74,6 +97,19 @@ impl ModelRegistry {
         self.root.join("blobs").join("sha256").join(sha256.as_str())
     }
 
+    pub fn blob_path_checked(&self, sha256: &ContentHash) -> UtResult<PathBuf> {
+        if !sha256.is_valid_sha256_hex() {
+            return Err(UtError::SecurityRefusal {
+                code: "INVALID_BLOB_DIGEST".into(),
+                message: format!(
+                    "Invalid SHA-256 blob digest '{}': expected 64 lowercase hex characters",
+                    sha256.short()
+                ),
+            });
+        }
+        Ok(self.blob_path(sha256))
+    }
+
     /// Air-gapped local model import: hashes file with SHA-256, stores immutable blob, writes manifest atomically.
     #[allow(clippy::too_many_arguments)]
     pub fn import_local_file(
@@ -86,6 +122,8 @@ impl ModelRegistry {
         min_ram_bytes: u64,
         source_file: &Path,
     ) -> UtResult<ModelPackManifest> {
+        validate_registry_ident("pack_id", pack_id)?;
+        validate_registry_ident("version", version)?;
         if !source_file.exists() {
             return Err(UtError::ModelNotInstalled(format!(
                 "Source weight file does not exist: {}",
@@ -180,7 +218,13 @@ impl ModelRegistry {
             let mut missing = Vec::new();
             let mut mismatched = Vec::new();
             for f in &pack.files {
-                let p = self.blob_path(&f.sha256);
+                let p = match self.blob_path_checked(&f.sha256) {
+                    Ok(p) => p,
+                    Err(_) => {
+                        mismatched.push(format!("{} (invalid sha256 format)", f.filename));
+                        continue;
+                    }
+                };
                 if !p.exists() {
                     missing.push(f.filename.clone());
                 } else {
@@ -208,6 +252,7 @@ impl ModelRegistry {
 
     /// Resolve a pack's primary weights blob path ONLY after verifying its SHA-256 digest!
     pub fn resolve_verified_weights(&self, pack_id: &str) -> UtResult<(PathBuf, ContentHash)> {
+        validate_registry_ident("pack_id", pack_id)?;
         let packs = self.list_packs()?;
         let pack = packs
             .into_iter()
@@ -222,7 +267,7 @@ impl ModelRegistry {
             .iter()
             .find(|f| f.role == "weights")
             .ok_or_else(|| UtError::Internal(format!("Pack '{pack_id}' manifest has no weights file")))?;
-        let path = self.blob_path(&wf.sha256);
+        let path = self.blob_path_checked(&wf.sha256)?;
         if !path.exists() {
             return Err(UtError::ModelNotInstalled(format!(
                 "Blob missing for pack '{pack_id}' ({})",
@@ -245,9 +290,25 @@ impl ModelRegistry {
 
     /// Remove a model pack manifest and garbage-collect unreferenced blobs.
     pub fn remove_pack(&self, pack_id: &str) -> UtResult<usize> {
-        let pack_dir = self.root.join("manifests").join(pack_id);
+        validate_registry_ident("pack_id", pack_id)?;
+        let manifests_root = fs::canonicalize(self.root.join("manifests"))?;
+        let pack_dir = manifests_root.join(pack_id);
         if pack_dir.exists() {
-            fs::remove_dir_all(&pack_dir)?;
+            let meta = fs::symlink_metadata(&pack_dir)?;
+            if meta.file_type().is_symlink() {
+                return Err(UtError::SecurityRefusal {
+                    code: "SYMLINK_REFUSED".into(),
+                    message: format!("Refusing to remove symlinked pack directory '{pack_id}'"),
+                });
+            }
+            let pack_canon = fs::canonicalize(&pack_dir)?;
+            if !pack_canon.starts_with(&manifests_root) {
+                return Err(UtError::SecurityRefusal {
+                    code: "INVALID_REGISTRY_IDENTIFIER".into(),
+                    message: format!("Pack directory '{pack_id}' resolves outside registry manifests"),
+                });
+            }
+            fs::remove_dir_all(&pack_canon)?;
         }
         let referenced: HashSet<String> = self
             .list_packs()?
@@ -308,6 +369,22 @@ mod tests {
 
         let gc_count = reg.remove_pack("index-translate-9b-q4").expect("gc");
         assert_eq!(gc_count, 1);
+
+        // Adversarial path traversal / absolute path deletion attempts MUST be refused!
+        for bad in ["../..", "..\\outside", "/etc/passwd", "C:\\Windows", "a/b", "."] {
+            let r = reg.remove_pack(bad);
+            assert!(
+                matches!(r, Err(UtError::SecurityRefusal { .. })),
+                "remove_pack('{bad}') must refuse with SecurityRefusal, got {r:?}"
+            );
+            let imp = reg.import_local_file(bad, "1.0.0", "llama_gguf", "Apache-2.0", vec![], 0, &fake_weights);
+            assert!(
+                matches!(imp, Err(UtError::SecurityRefusal { .. })),
+                "import_local_file('{bad}') must refuse with SecurityRefusal"
+            );
+        }
+        assert!(reg.blob_path_checked(&ContentHash("../../etc/passwd".into())).is_err());
+
         let _ = fs::remove_dir_all(&root);
     }
 }

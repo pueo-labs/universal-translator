@@ -243,8 +243,15 @@ impl SessionBundle {
                 .map(|id| id.to_string())
                 .unwrap_or_default();
             csv.push_str(&format!(
-                "{},{:?},\"{}\",\"{}\",\"{}\",\"{}\",{:?},{}\n",
-                ev.event_id, ev.direction, toks, acts, objs, pair, ev.segmentation_source, sup
+                "{},{:?},{},{},{},{},{:?},{}\n",
+                ev.event_id,
+                ev.direction,
+                ut_core::glossary::csv_escape_safe(&toks),
+                ut_core::glossary::csv_escape_safe(&acts),
+                ut_core::glossary::csv_escape_safe(&objs),
+                ut_core::glossary::csv_escape_safe(&pair),
+                ev.segmentation_source,
+                sup
             ));
         }
 
@@ -286,9 +293,13 @@ impl SessionBundle {
                 slots.push_str(&format!(
                     "    <TIME_SLOT TIME_SLOT_ID=\"{s2}\" TIME_VALUE=\"{end_ms}\"/>\n"
                 ));
+                let escaped_tokens = tokens
+                    .join(" ")
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;");
                 annos.push_str(&format!(
-                    "    <ANNOTATION><ALIGNABLE_ANNOTATION ANNOTATION_ID=\"a{ann_idx}\" TIME_SLOT_REF1=\"{s1}\" TIME_SLOT_REF2=\"{s2}\"><ANNOTATION_VALUE>{}</ANNOTATION_VALUE></ALIGNABLE_ANNOTATION></ANNOTATION>\n",
-                    tokens.join(" ")
+                    "    <ANNOTATION><ALIGNABLE_ANNOTATION ANNOTATION_ID=\"a{ann_idx}\" TIME_SLOT_REF1=\"{s1}\" TIME_SLOT_REF2=\"{s2}\"><ANNOTATION_VALUE>{escaped_tokens}</ANNOTATION_VALUE></ALIGNABLE_ANNOTATION></ANNOTATION>\n"
                 ));
                 ann_idx += 1;
             }

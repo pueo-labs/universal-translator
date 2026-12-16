@@ -448,37 +448,23 @@ fn plan_docx_part<R: Read + Seek>(
                 }
             }
         }
-        // Check data-bound or locked Content Controls (w:sdt)
-        if let Some(sdt) = find_ancestor_named(node, "sdt") {
-            if let Some(sdt_pr) = sdt.children().find(|c| c.has_tag_name("sdtPr")) {
-                let has_binding = sdt_pr
-                    .descendants()
-                    .any(|d| d.is_element() && d.tag_name().name() == "dataBinding");
-                let has_lock = sdt_pr.descendants().any(|d| {
-                    d.is_element()
-                        && d.tag_name().name() == "lock"
-                        && attr_by_local(d, "val")
-                            .map(|v| v == "sdtContentLocked" || v == "contentLocked")
-                            .unwrap_or(false)
-                });
-                if has_binding || has_lock {
-                    skipped_count += 1;
-                    warnings.push(Warning {
-                        code: WarningCode::ContentControlLocked,
-                        severity: Severity::Warning,
-                        locator: Some(Locator {
-                            part_path: part_path.to_string(),
-                            paragraph_index: Some(para_idx),
-                            display: format!("{part_path}#p{para_idx}"),
-                            ..Default::default()
-                        }),
-                        message: "Skipped data-bound or locked content control (w:sdt) — Word reverts direct edits to customXml-bound controls".into(),
-                        detail: None,
-                    });
-                    para_idx += 1;
-                    continue;
-                }
-            }
+        // Check ALL ancestor Content Controls (w:sdt) for data-binding or lock (catches nested unlocked-inside-locked SDTs!)
+        if has_locked_or_bound_sdt_ancestor(node) {
+            skipped_count += 1;
+            warnings.push(Warning {
+                code: WarningCode::ContentControlLocked,
+                severity: Severity::Warning,
+                locator: Some(Locator {
+                    part_path: part_path.to_string(),
+                    paragraph_index: Some(para_idx),
+                    display: format!("{part_path}#p{para_idx}"),
+                    ..Default::default()
+                }),
+                message: "Skipped data-bound or locked content control (w:sdt) — Word reverts direct edits to customXml-bound controls".into(),
+                detail: None,
+            });
+            para_idx += 1;
+            continue;
         }
         // Skip empty vertical-merge continuation cells
         if let Some(tc) = find_ancestor_named(node, "tc") {
@@ -497,7 +483,7 @@ fn plan_docx_part<R: Read + Seek>(
         para_idx += 1;
     }
 
-    // Alt text on wp:docPr/@descr
+    // Alt text on wp:docPr/@descr (skip any docPr strictly nested inside a planned paragraph range to avoid overlapping byte patches!)
     if policy.translate_alt_text {
         let mut alt_idx = 0u32;
         for node in doc
@@ -505,6 +491,13 @@ fn plan_docx_part<R: Read + Seek>(
             .filter(|n| n.is_element() && n.tag_name().name() == "docPr")
         {
             if has_ancestor_named(node, "Fallback") {
+                continue;
+            }
+            let nr = node.range();
+            let overlaps_planned_para = paragraphs
+                .iter()
+                .any(|p| nr.start < p.xml_range.end && nr.end > p.xml_range.start);
+            if overlaps_planned_para {
                 continue;
             }
             if let Some(descr) = node.attribute("descr") {
@@ -570,9 +563,13 @@ fn extract_docx_paragraph(
     let role = infer_docx_role(part_path, p, p_pr_node);
     let native_anchor = attr_by_local(p, "paraId").map(ToString::to_string);
 
-    // Determine dominant (most frequent by char count) visual rPr to hoist to paragraph base style!
-    let mut rpr_counts: HashMap<String, (usize, String)> = HashMap::new();
+    // Determine dominant (most frequent by char count, deterministic tie-break by first-seen order) visual rPr!
+    let mut rpr_counts: BTreeMap<String, (usize, usize, String)> = BTreeMap::new();
+    let mut seen_order = 0usize;
     for child in p.children().filter(|c| c.is_element() && c.tag_name().name() == "r") {
+        if run_is_hidden_vanish(child) {
+            continue;
+        }
         let txt = collect_run_text(child);
         if txt.is_empty() {
             continue;
@@ -583,17 +580,21 @@ fn extract_docx_paragraph(
             .map(|n| xml[n.range()].to_string())
             .unwrap_or_default();
         let norm_key = normalize_visual_rpr(&raw_rpr);
-        let entry = rpr_counts.entry(norm_key).or_insert((0, raw_rpr));
+        let entry = rpr_counts.entry(norm_key).or_insert_with(|| {
+            let ord = seen_order;
+            seen_order += 1;
+            (0, ord, raw_rpr)
+        });
         entry.0 += txt.chars().count();
     }
     let dominant_key = rpr_counts
         .iter()
-        .max_by_key(|(_, (count, _))| *count)
+        .max_by(|(_, (c1, o1, _)), (_, (c2, o2, _))| c1.cmp(c2).then_with(|| o2.cmp(o1)))
         .map(|(k, _)| k.clone())
         .unwrap_or_default();
     let base_rpr_xml = rpr_counts
         .get(&dominant_key)
-        .map(|(_, raw)| raw.clone())
+        .map(|(_, _, raw)| raw.clone())
         .filter(|s| !s.is_empty());
 
     let mut tokens: Vec<InlineToken> = Vec::new();
@@ -603,8 +604,8 @@ fn extract_docx_paragraph(
     let mut preserved_suffix_xml = String::new();
     let mut next_tag_id = 1u32;
 
-    // Track complex field state (`w:fldChar` begin -> separate -> end)
-    let mut in_complex_field = false;
+    // Track nested complex field depth (`w:fldChar` begin -> separate -> end)
+    let mut complex_field_depth: usize = 0;
     let mut complex_field_raw = String::new();
 
     // Coalesce adjacent text runs with identical visual style
@@ -631,40 +632,44 @@ fn extract_docx_paragraph(
             continue;
         }
 
-        // Complex field handling across runs
+        // Nested complex field handling across runs (depth counter prevents inner fields from clobbering outer fields!)
         if name == "r" {
             let fld_type = child
                 .children()
                 .find(|c| c.is_element() && c.tag_name().name() == "fldChar")
                 .and_then(|fc| attr_by_local(fc, "fldCharType"));
             if fld_type == Some("begin") {
-                close_active_style(&mut active_style_id, &mut tokens);
-                in_complex_field = true;
-                complex_field_raw.clear();
+                if complex_field_depth == 0 {
+                    close_active_style(&mut active_style_id, &mut tokens);
+                    complex_field_raw.clear();
+                }
+                complex_field_depth += 1;
                 complex_field_raw.push_str(&xml[child.range()]);
                 continue;
             }
-            if in_complex_field {
+            if complex_field_depth > 0 {
                 complex_field_raw.push_str(&xml[child.range()]);
                 if fld_type == Some("end") {
-                    in_complex_field = false;
-                    let id = next_tag_id;
-                    next_tag_id += 1;
-                    let key = format!("ph_{id}");
-                    original_data.insert(key.clone(), std::mem::take(&mut complex_field_raw));
-                    tags.insert(
-                        id,
-                        InlineTag {
+                    complex_field_depth -= 1;
+                    if complex_field_depth == 0 {
+                        let id = next_tag_id;
+                        next_tag_id += 1;
+                        let key = format!("ph_{id}");
+                        original_data.insert(key.clone(), std::mem::take(&mut complex_field_raw));
+                        tags.insert(
                             id,
-                            kind: InlineTagKind::Placeholder,
-                            can_reorder: true,
-                            can_copy: false,
-                            can_delete: false,
-                            original_data_ref: key,
-                            label: Some("field".into()),
-                        },
-                    );
-                    tokens.push(InlineToken::Placeholder(id));
+                            InlineTag {
+                                id,
+                                kind: InlineTagKind::Placeholder,
+                                can_reorder: true,
+                                can_copy: false,
+                                can_delete: false,
+                                original_data_ref: key,
+                                label: Some("field".into()),
+                            },
+                        );
+                        tokens.push(InlineToken::Placeholder(id));
+                    }
                 }
                 continue;
             }
@@ -707,12 +712,30 @@ fn extract_docx_paragraph(
         if name == "hyperlink" {
             close_active_style(&mut active_style_id, &mut tokens);
             let h_slice = &xml[child.range()];
-            let Some(h_open_end) = h_slice.find('>') else {
+            let Some(h_open_end) = crate::patch::find_opening_tag_end(h_slice) else {
                 continue;
             };
             let h_open = h_slice[..=h_open_end].to_string();
             let link_text = collect_plain_text(child);
             if link_text.is_empty() {
+                // Preserve image-only / empty-text hyperlink intact as opaque placeholder instead of dropping!
+                let id = next_tag_id;
+                next_tag_id += 1;
+                let key = format!("ph_{id}");
+                original_data.insert(key.clone(), h_slice.to_string());
+                tags.insert(
+                    id,
+                    InlineTag {
+                        id,
+                        kind: InlineTagKind::Placeholder,
+                        can_reorder: true,
+                        can_copy: false,
+                        can_delete: false,
+                        original_data_ref: key,
+                        label: Some("hyperlink_object".into()),
+                    },
+                );
+                tokens.push(InlineToken::Placeholder(id));
                 continue;
             }
             let inner_rpr = child
@@ -724,7 +747,9 @@ fn extract_docx_paragraph(
             let id = next_tag_id;
             next_tag_id += 1;
             let key = format!("link_{id}");
-            original_data.insert(key.clone(), format!("LINK|{h_open}|{inner_rpr}"));
+            // Length-prefixed encoding is immune to `|`, quotes, or any character inside `w:tooltip` / anchors!
+            let encoded = format!("LINKLEN:{}:{h_open}{inner_rpr}", h_open.len());
+            original_data.insert(key.clone(), encoded);
             tags.insert(
                 id,
                 InlineTag {
@@ -744,15 +769,8 @@ fn extract_docx_paragraph(
         }
 
         if name == "r" {
-            let has_opaque = child.children().any(|c| {
-                c.is_element()
-                    && matches!(
-                        c.tag_name().name(),
-                        "drawing" | "pict" | "footnoteReference" | "endnoteReference" | "br" | "tab" | "sym"
-                    )
-            });
-            let txt = collect_run_text(child);
-            if has_opaque && txt.is_empty() {
+            // Quarantine hidden runs (`<w:vanish/>` / `<w:webHidden/>`) as opaque placeholders so invisible prompt-injection never reaches the LLM!
+            if run_is_hidden_vanish(child) {
                 close_active_style(&mut active_style_id, &mut tokens);
                 let id = next_tag_id;
                 next_tag_id += 1;
@@ -767,13 +785,10 @@ fn extract_docx_paragraph(
                         can_copy: false,
                         can_delete: false,
                         original_data_ref: key,
-                        label: Some("inline_object".into()),
+                        label: Some("hidden_run".into()),
                     },
                 );
                 tokens.push(InlineToken::Placeholder(id));
-                continue;
-            }
-            if txt.is_empty() {
                 continue;
             }
 
@@ -784,40 +799,117 @@ fn extract_docx_paragraph(
                 .unwrap_or_default();
             let norm_key = normalize_visual_rpr(&raw_rpr);
 
-            if norm_key == dominant_key {
-                close_active_style(&mut active_style_id, &mut tokens);
-                push_merged_text(&mut tokens, txt);
-            } else {
-                let tag_id = if let Some(&existing) = style_id_by_norm.get(&norm_key) {
-                    existing
+            // Walk run children in exact document order so mixed runs (`<w:t>Line 1</w:t><w:br/><w:t>Line 2</w:t>`)
+            // NEVER silently drop `<w:br/>`, `<w:tab/>`, `<w:drawing>`, or `<w:footnoteReference>`!
+            for rchild in child.children().filter(|c| c.is_element()) {
+                let cname = rchild.tag_name().name();
+                if cname == "rPr" {
+                    continue;
+                }
+                if cname == "t" {
+                    let txt = rchild.text().unwrap_or("");
+                    if txt.is_empty() {
+                        continue;
+                    }
+                    if norm_key == dominant_key {
+                        close_active_style(&mut active_style_id, &mut tokens);
+                        push_merged_text(&mut tokens, txt.to_string());
+                    } else {
+                        let tag_id = if let Some(&existing) = style_id_by_norm.get(&norm_key) {
+                            existing
+                        } else {
+                            let id = next_tag_id;
+                            next_tag_id += 1;
+                            let key = format!("rpr_{id}");
+                            original_data.insert(key.clone(), raw_rpr.clone());
+                            tags.insert(
+                                id,
+                                InlineTag {
+                                    id,
+                                    kind: InlineTagKind::Paired,
+                                    can_reorder: true,
+                                    can_copy: true,
+                                    can_delete: false,
+                                    original_data_ref: key,
+                                    label: Some("style".into()),
+                                },
+                            );
+                            style_id_by_norm.insert(norm_key.clone(), id);
+                            id
+                        };
+                        if active_style_id != Some(tag_id) {
+                            close_active_style(&mut active_style_id, &mut tokens);
+                            tokens.push(InlineToken::Open(tag_id));
+                            active_style_id = Some(tag_id);
+                        }
+                        push_merged_text(&mut tokens, txt.to_string());
+                    }
                 } else {
+                    // Opaque inline run child (<w:br/>, <w:tab/>, <w:drawing>, <w:footnoteReference>, <w:sym>, etc.)
+                    close_active_style(&mut active_style_id, &mut tokens);
                     let id = next_tag_id;
                     next_tag_id += 1;
-                    let key = format!("rpr_{id}");
-                    original_data.insert(key.clone(), raw_rpr);
+                    let key = format!("ph_{id}");
+                    let wrapped = format!("<w:r>{raw_rpr}{}</w:r>", &xml[rchild.range()]);
+                    original_data.insert(key.clone(), wrapped);
                     tags.insert(
                         id,
                         InlineTag {
                             id,
-                            kind: InlineTagKind::Paired,
+                            kind: InlineTagKind::Placeholder,
                             can_reorder: true,
-                            can_copy: true,
+                            can_copy: false,
                             can_delete: false,
                             original_data_ref: key,
-                            label: Some("style".into()),
+                            label: Some(cname.to_string()),
                         },
                     );
-                    style_id_by_norm.insert(norm_key, id);
-                    id
-                };
-                if active_style_id != Some(tag_id) {
-                    close_active_style(&mut active_style_id, &mut tokens);
-                    tokens.push(InlineToken::Open(tag_id));
-                    active_style_id = Some(tag_id);
+                    tokens.push(InlineToken::Placeholder(id));
                 }
-                push_merged_text(&mut tokens, txt);
             }
+            continue;
         }
+
+        // Preserve any other paragraph child elements (<w:fldSimple>, run-level <w:sdt>, <w:ins>/<w:del>) verbatim!
+        close_active_style(&mut active_style_id, &mut tokens);
+        let id = next_tag_id;
+        next_tag_id += 1;
+        let key = format!("ph_{id}");
+        original_data.insert(key.clone(), xml[child.range()].to_string());
+        tags.insert(
+            id,
+            InlineTag {
+                id,
+                kind: InlineTagKind::Placeholder,
+                can_reorder: true,
+                can_copy: false,
+                can_delete: false,
+                original_data_ref: key,
+                label: Some(name.to_string()),
+            },
+        );
+        tokens.push(InlineToken::Placeholder(id));
+    }
+
+    // Flush any unclosed multi-paragraph complex field buffer so `<w:fldChar begin/>` is never deleted!
+    if !complex_field_raw.is_empty() {
+        close_active_style(&mut active_style_id, &mut tokens);
+        let id = next_tag_id;
+        let key = format!("ph_{id}");
+        original_data.insert(key.clone(), std::mem::take(&mut complex_field_raw));
+        tags.insert(
+            id,
+            InlineTag {
+                id,
+                kind: InlineTagKind::Placeholder,
+                can_reorder: true,
+                can_copy: false,
+                can_delete: false,
+                original_data_ref: key,
+                label: Some("unclosed_field".into()),
+            },
+        );
+        tokens.push(InlineToken::Placeholder(id));
     }
     close_active_style(&mut active_style_id, &mut tokens);
 
@@ -905,31 +997,26 @@ fn rebuild_docx_paragraph(
     for tok in &target.tokens {
         match tok {
             InlineToken::Open(id) => {
-                if let Some(tag) = target.tags.get(id) {
-                    if let Some(orig) = target.original_data.get(&tag.original_data_ref) {
-                        if let Some(rest) = orig.strip_prefix("LINK|") {
-                            if let Some((h_open, _)) = rest.split_once('|') {
-                                out.push_str(h_open);
-                                in_hyperlink = true;
-                            }
-                        }
-                    }
+                if let Some(tag) = target.tags.get(id)
+                    && let Some(orig) = target.original_data.get(&tag.original_data_ref)
+                    && let Some((h_open, _)) = decode_link_data(orig)
+                {
+                    out.push_str(&h_open);
+                    in_hyperlink = true;
                 }
                 open_stack.push(*id);
             }
             InlineToken::Close(id) => {
                 open_stack.pop();
-                if in_hyperlink {
-                    if let Some(tag) = target.tags.get(id) {
-                        if target
-                            .original_data
-                            .get(&tag.original_data_ref)
-                            .is_some_and(|o| o.starts_with("LINK|"))
-                        {
-                            out.push_str("</w:hyperlink>");
-                            in_hyperlink = false;
-                        }
-                    }
+                if in_hyperlink
+                    && let Some(tag) = target.tags.get(id)
+                    && target
+                        .original_data
+                        .get(&tag.original_data_ref)
+                        .is_some_and(|o| decode_link_data(o).is_some())
+                {
+                    out.push_str("</w:hyperlink>");
+                    in_hyperlink = false;
                 }
             }
             InlineToken::Placeholder(id) => {
@@ -944,19 +1031,23 @@ fn rebuild_docx_paragraph(
                     continue;
                 }
                 let run_rpr = if let Some(top_id) = open_stack.last() {
-                    let raw = target
+                    let owned_rpr = target
                         .tags
                         .get(top_id)
                         .and_then(|t| target.original_data.get(&t.original_data_ref))
                         .map(|s| {
-                            if let Some(rest) = s.strip_prefix("LINK|") {
-                                rest.split_once('|').map(|(_, r)| r).unwrap_or("")
+                            if let Some((_, r)) = decode_link_data(s) {
+                                r
                             } else {
-                                s.as_str()
+                                s.clone()
                             }
                         })
                         .filter(|s| !s.is_empty());
-                    inject_docx_lang_and_rtl(raw.or(plan.base_rpr_xml.as_deref()), target_lang, rtl)
+                    inject_docx_lang_and_rtl(
+                        owned_rpr.as_deref().or(plan.base_rpr_xml.as_deref()),
+                        target_lang,
+                        rtl,
+                    )
                 } else {
                     base_rpr.clone()
                 };
@@ -973,8 +1064,61 @@ fn rebuild_docx_paragraph(
     out
 }
 
+fn decode_link_data(raw: &str) -> Option<(String, String)> {
+    if let Some(rest) = raw.strip_prefix("LINKLEN:") {
+        let (len_str, payload) = rest.split_once(':')?;
+        let open_len: usize = len_str.parse().ok()?;
+        if open_len <= payload.len() && payload.is_char_boundary(open_len) {
+            return Some((payload[..open_len].to_string(), payload[open_len..].to_string()));
+        }
+        None
+    } else if let Some(rest) = raw.strip_prefix("LINK|") {
+        rest.split_once('|')
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+    } else {
+        None
+    }
+}
+
+fn run_is_hidden_vanish(run: Node<'_, '_>) -> bool {
+    let Some(rpr) = run
+        .children()
+        .find(|c| c.is_element() && c.tag_name().name() == "rPr")
+    else {
+        return false;
+    };
+    rpr.children().any(|c| {
+        c.is_element()
+            && matches!(c.tag_name().name(), "vanish" | "webHidden")
+            && !matches!(attr_by_local(c, "val"), Some("0" | "false" | "off"))
+    })
+}
+
+fn has_locked_or_bound_sdt_ancestor(node: Node<'_, '_>) -> bool {
+    for anc in node.ancestors().skip(1) {
+        if anc.is_element() && anc.tag_name().name() == "sdt" {
+            if let Some(sdt_pr) = anc.children().find(|c| c.has_tag_name("sdtPr")) {
+                let has_binding = sdt_pr
+                    .descendants()
+                    .any(|d| d.is_element() && d.tag_name().name() == "dataBinding");
+                let has_lock = sdt_pr.descendants().any(|d| {
+                    d.is_element()
+                        && d.tag_name().name() == "lock"
+                        && attr_by_local(d, "val")
+                            .map(|v| v == "sdtContentLocked" || v == "contentLocked")
+                            .unwrap_or(false)
+                });
+                if has_binding || has_lock {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn inject_docx_lang_and_rtl(existing_rpr: Option<&str>, target_lang: &str, rtl: bool) -> String {
-    let bcp47 = normalize_ooxml_locale(target_lang);
+    let bcp47 = crate::patch::escape_xml_attr(&normalize_ooxml_locale(target_lang));
     let lang_el = if rtl {
         format!("<w:lang w:val=\"{bcp47}\" w:bidi=\"{bcp47}\"/>")
     } else if matches!(
@@ -990,7 +1134,7 @@ fn inject_docx_lang_and_rtl(existing_rpr: Option<&str>, target_lang: &str, rtl: 
     match existing_rpr {
         None | Some("") => format!("<w:rPr>{rtl_el}{lang_el}</w:rPr>"),
         Some(rpr) => {
-            // Strip any existing `<w:lang .../>` so we don't duplicate
+            // Strip any existing `<w:lang .../>` or `<w:lang ...></w:lang>` using XML-aware removal!
             let cleaned = strip_self_closing_tag(rpr, "w:lang");
             if let Some(idx) = cleaned.rfind("</w:rPr>") {
                 let mut s = String::with_capacity(cleaned.len() + 64);
@@ -1008,17 +1152,37 @@ fn inject_docx_lang_and_rtl(existing_rpr: Option<&str>, target_lang: &str, rtl: 
     }
 }
 
+/// Remove XML elements matching `tag_name` (both self-closing `<w:lang .../>` and paired `<w:lang ...></w:lang>`)
+/// safely using `roxmltree` so sibling tags like `<w:b/>` are never corrupted!
 pub(crate) fn strip_self_closing_tag(xml: &str, tag_name: &str) -> String {
-    let needle = format!("<{tag_name}");
-    let mut out = xml.to_string();
-    while let Some(start) = out.find(&needle) {
-        if let Some(end_rel) = out[start..].find("/>") {
-            out.replace_range(start..start + end_rel + 2, "");
-        } else {
-            break;
+    let local = tag_name.split(':').next_back().unwrap_or(tag_name);
+    let wrapped = format!(
+        "<_r xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">{xml}</_r>"
+    );
+    let prefix_len = wrapped.find('>').map(|i| i + 1).unwrap_or(0);
+    if let Ok(doc) = roxmltree::Document::parse(&wrapped) {
+        let mut ranges: Vec<std::ops::Range<usize>> = doc
+            .descendants()
+            .filter(|n| n.is_element() && n.tag_name().name() == local)
+            .map(|n| n.range())
+            .filter(|r| r.start >= prefix_len && r.end <= prefix_len + xml.len())
+            .map(|r| (r.start - prefix_len)..(r.end - prefix_len))
+            .collect();
+        if !ranges.is_empty() {
+            ranges.sort_by_key(|r| r.start);
+            let mut out = String::with_capacity(xml.len());
+            let mut cur = 0usize;
+            for r in ranges {
+                if r.start >= cur {
+                    out.push_str(&xml[cur..r.start]);
+                    cur = r.end;
+                }
+            }
+            out.push_str(&xml[cur..]);
+            return out;
         }
     }
-    out
+    xml.to_string()
 }
 
 pub(crate) fn normalize_ooxml_locale(lang: &str) -> String {

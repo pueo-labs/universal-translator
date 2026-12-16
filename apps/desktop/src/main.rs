@@ -75,6 +75,23 @@ fn apply_filter_to_review_ui(ui: &MainWindow, all_rows: &[ReviewSegmentRow]) {
     )));
 }
 
+fn sync_selected_segment_with_rows(ui: &MainWindow, all_rows: &[ReviewSegmentRow]) {
+    let selected_id = ui.get_selected_seg_id();
+    if selected_id.is_empty() {
+        return;
+    }
+    if let Some(updated) = all_rows.iter().find(|r| r.seg_id == selected_id) {
+        ui.set_selected_seg_source(updated.source_wire.clone());
+        ui.set_selected_seg_target(updated.target_wire.clone());
+        ui.set_selected_seg_badge(updated.badge.clone());
+    } else {
+        ui.set_selected_seg_id(SharedString::default());
+        ui.set_selected_seg_source(SharedString::default());
+        ui.set_selected_seg_target(SharedString::default());
+        ui.set_selected_seg_badge(SharedString::default());
+    }
+}
+
 fn populate_review_ui(
     ui: &MainWindow,
     doc_rev_id: &str,
@@ -97,6 +114,7 @@ fn populate_review_ui(
             if let Ok(mut guard) = cache.lock() {
                 *guard = ui_rows.clone();
             }
+            sync_selected_segment_with_rows(ui, &ui_rows);
             apply_filter_to_review_ui(ui, &ui_rows);
             ui.set_review_status(SharedString::from(format!(
                 "Loaded {count} segment(s) from {doc_rev_id} (shared SQLite WAL)"
@@ -105,6 +123,75 @@ fn populate_review_ui(
         Err(e) => {
             ui.set_review_status(SharedString::from(format!("Failed to load revision: {e}")));
         }
+    }
+}
+
+fn apply_inspect_result(ui: &MainWindow, res: ut_core::UtResult<ut_core::InspectReport>) {
+    match res {
+        Ok(rep) => {
+            ui.set_inspect_summary(SharedString::from(format!(
+                "Format: {} | Supported: {} | Segments: {} | Parts: {} | Blockers: {} | Warnings: {}",
+                rep.format,
+                rep.supported,
+                rep.translatable_segments,
+                rep.parts_inspected,
+                rep.blockers.len(),
+                rep.warnings.len()
+            )));
+            let mut rows = Vec::new();
+            for w in rep.blockers.iter().chain(rep.warnings.iter()) {
+                rows.push(WarningRow {
+                    code: SharedString::from(format!("{:?}", w.code)),
+                    severity: SharedString::from(format!("{:?}", w.severity)),
+                    locator: SharedString::from(
+                        w.locator
+                            .as_ref()
+                            .map(|l| l.display.clone())
+                            .unwrap_or_default(),
+                    ),
+                    message: SharedString::from(w.message.clone()),
+                });
+            }
+            ui.set_warnings(ModelRc::new(VecModel::from(rows)));
+        }
+        Err(e) => {
+            ui.set_inspect_summary(SharedString::from(format!("Inspect failed: {e}")));
+        }
+    }
+}
+
+fn derive_reviewed_export_name(doc_rev_id: &str) -> (String, String) {
+    if let Ok(store) = UtStore::open(&default_db_path())
+        && let Ok(Some(doc_rev)) = store.get_doc_revision(doc_rev_id)
+    {
+        let p = Path::new(&doc_rev.source_path);
+        let stem = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("reviewed-copy");
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .filter(|e| matches!(e.as_str(), "docx" | "pptx" | "xlsx"))
+            .unwrap_or_else(|| "docx".into());
+        return (format!("{stem}.reviewed.{ext}"), ext);
+    }
+    ("reviewed-copy.docx".into(), "docx".into())
+}
+
+fn register_cancel_token(slot: &Arc<Mutex<Option<CancelToken>>>) -> CancelToken {
+    let cancel = CancelToken::new();
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(cancel.clone());
+    }
+    cancel
+}
+
+fn clear_cancel_token(slot: &Arc<Mutex<Option<CancelToken>>>) {
+    if let Ok(mut guard) = slot.lock() {
+        *guard = None;
     }
 }
 
@@ -310,7 +397,7 @@ fn main() {
         });
     }
 
-    // Inspect locally (zero worker, zero network)
+    // Inspect locally on background thread (zero worker, zero network, never freezes UI)
     {
         let ui_weak = ui.as_weak();
         ui.on_inspect_clicked(move || {
@@ -318,37 +405,18 @@ fn main() {
                 return;
             };
             let path = PathBuf::from(ui.get_selected_file().as_str());
-            match inspect_file(&path, &OoxmlPolicy::default()) {
-                Ok(rep) => {
-                    ui.set_inspect_summary(SharedString::from(format!(
-                        "Format: {} | Supported: {} | Segments: {} | Parts: {} | Blockers: {} | Warnings: {}",
-                        rep.format,
-                        rep.supported,
-                        rep.translatable_segments,
-                        rep.parts_inspected,
-                        rep.blockers.len(),
-                        rep.warnings.len()
-                    )));
-                    let mut rows = Vec::new();
-                    for w in rep.blockers.iter().chain(rep.warnings.iter()) {
-                        rows.push(WarningRow {
-                            code: SharedString::from(format!("{:?}", w.code)),
-                            severity: SharedString::from(format!("{:?}", w.severity)),
-                            locator: SharedString::from(
-                                w.locator
-                                    .as_ref()
-                                    .map(|l| l.display.clone())
-                                    .unwrap_or_default(),
-                            ),
-                            message: SharedString::from(w.message.clone()),
-                        });
+            ui.set_is_busy(true);
+            ui.set_inspect_summary(SharedString::from("Inspecting file structure locally…"));
+            let ui_cb = ui_weak.clone();
+            thread::spawn(move || {
+                let res = inspect_file(&path, &OoxmlPolicy::default());
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_cb.upgrade() {
+                        ui.set_is_busy(false);
+                        apply_inspect_result(&ui, res);
                     }
-                    ui.set_warnings(ModelRc::new(VecModel::from(rows)));
-                }
-                Err(e) => {
-                    ui.set_inspect_summary(SharedString::from(format!("Inspect failed: {e}")));
-                }
-            }
+                });
+            });
         });
     }
 
@@ -469,9 +537,11 @@ fn main() {
                                 .collect();
                             ui.set_warnings(ModelRc::new(VecModel::from(rows)));
                             populate_review_ui(&ui, &rev_id, &cache_cb);
+                            ui.invoke_refresh_jobs();
                         }
                         Err(e) => {
                             ui.set_status_line(SharedString::from(format!("Error: {e}")));
+                            ui.invoke_refresh_jobs();
                         }
                     }
                 });
@@ -481,12 +551,16 @@ fn main() {
 
     // Cancel active job cleanly
     {
+        let ui_weak = ui.as_weak();
         let cancel_slot = Arc::clone(&active_cancel);
         ui.on_cancel_clicked(move || {
             if let Ok(guard) = cancel_slot.lock()
                 && let Some(tok) = guard.as_ref()
             {
                 tok.cancel();
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_status_line(SharedString::from("Cancelling active worker…"));
             }
         });
     }
@@ -652,6 +726,7 @@ fn main() {
     {
         let ui_weak = ui.as_weak();
         let cache = Arc::clone(&review_cache);
+        let cancel_slot = Arc::clone(&active_cancel);
         ui.on_retry_segment_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
@@ -662,9 +737,11 @@ fn main() {
             let glossary_path = ui.get_glossary_file().to_string();
             let src_lang = ui.get_source_lang().to_string();
             let tgt_lang = ui.get_target_lang().to_string();
+            let cancel = register_cancel_token(&cancel_slot);
             ui.set_is_busy(true);
             let ui_cb = ui_weak.clone();
             let cache_cb = Arc::clone(&cache);
+            let cancel_done = Arc::clone(&cancel_slot);
             thread::spawn(move || {
                 let glossary = load_glossary_auto(&glossary_path, &src_lang, &tgt_lang);
                 let res = retry_review_segment(
@@ -675,8 +752,9 @@ fn main() {
                     &TranslateJobOptions::default_worker_exe(),
                     glossary.as_ref(),
                     None,
-                    &CancelToken::new(),
+                    &cancel,
                 );
+                clear_cancel_token(&cancel_done);
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = ui_cb.upgrade() else {
                         return;
@@ -685,6 +763,7 @@ fn main() {
                     match res {
                         Ok((wire, warns)) => {
                             ui.set_selected_seg_target(SharedString::from(wire));
+                            ui.set_selected_seg_badge(SharedString::from("[FRESH MT]"));
                             ui.set_review_status(SharedString::from(format!(
                                 "Retried single segment '{seg_id}' ({} QA warning(s))",
                                 warns.len()
@@ -701,6 +780,7 @@ fn main() {
     {
         let ui_weak = ui.as_weak();
         let cache = Arc::clone(&review_cache);
+        let cancel_slot = Arc::clone(&active_cancel);
         ui.on_polish_segment_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
@@ -711,9 +791,11 @@ fn main() {
             let glossary_path = ui.get_glossary_file().to_string();
             let src_lang = ui.get_source_lang().to_string();
             let tgt_lang = ui.get_target_lang().to_string();
+            let cancel = register_cancel_token(&cancel_slot);
             ui.set_is_busy(true);
             let ui_cb = ui_weak.clone();
             let cache_cb = Arc::clone(&cache);
+            let cancel_done = Arc::clone(&cancel_slot);
             thread::spawn(move || {
                 let glossary = load_glossary_auto(&glossary_path, &src_lang, &tgt_lang);
                 let res = polish_review_segment(
@@ -723,8 +805,9 @@ fn main() {
                     &backend,
                     &TranslateJobOptions::default_worker_exe(),
                     glossary.as_ref(),
-                    &CancelToken::new(),
+                    &cancel,
                 );
+                clear_cancel_token(&cancel_done);
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = ui_cb.upgrade() else {
                         return;
@@ -808,26 +891,44 @@ fn main() {
                 return;
             };
             let rev_id = ui.get_review_doc_rev_id().to_string();
+            let (default_name, ext) = derive_reviewed_export_name(&rev_id);
             if let Some(save_path) = rfd::FileDialog::new()
-                .add_filter("Office Document", &["docx", "pptx", "xlsx"])
-                .set_file_name("reviewed-copy.docx")
+                .add_filter("Office Document", &[ext.as_str(), "docx", "pptx", "xlsx"])
+                .set_file_name(&default_name)
                 .save_file()
             {
-                match export_reviewed_document(
-                    &default_db_path(),
-                    &rev_id,
-                    &save_path,
-                    CollisionPolicy::NextAvailable,
-                ) {
-                    Ok(written) => {
-                        ui.set_last_output_path(SharedString::from(written.display().to_string()));
-                        ui.set_review_status(SharedString::from(format!(
-                            "Exported reviewed clean copy (0 LLM calls) -> {}",
-                            written.display()
-                        )));
-                    }
-                    Err(e) => ui.set_review_status(SharedString::from(format!("Export error: {e}"))),
-                }
+                ui.set_is_busy(true);
+                ui.set_review_status(SharedString::from(
+                    "Re-emitting clean reviewed document (0 LLM calls)…",
+                ));
+                let ui_cb = ui_weak.clone();
+                thread::spawn(move || {
+                    let res = export_reviewed_document(
+                        &default_db_path(),
+                        &rev_id,
+                        &save_path,
+                        CollisionPolicy::NextAvailable,
+                    );
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_cb.upgrade() {
+                            ui.set_is_busy(false);
+                            match res {
+                                Ok(written) => {
+                                    ui.set_last_output_path(SharedString::from(
+                                        written.display().to_string(),
+                                    ));
+                                    ui.set_review_status(SharedString::from(format!(
+                                        "Exported reviewed clean copy (0 LLM calls) -> {}",
+                                        written.display()
+                                    )));
+                                }
+                                Err(e) => ui.set_review_status(SharedString::from(format!(
+                                    "Export error: {e}"
+                                ))),
+                            }
+                        }
+                    });
+                });
             }
         });
     }
@@ -855,9 +956,17 @@ fn main() {
             };
             let audio_path = PathBuf::from(ui.get_audio_file().as_str());
             let src_lang = ui.get_source_lang().to_string();
+            let asr_spec = ui.get_audio_asr_spec().trim().to_string();
+            let asr_spec = if asr_spec.is_empty() {
+                "fake".to_string()
+            } else {
+                asr_spec
+            };
             let allow_ff = ui.get_audio_allow_ffmpeg();
             ui.set_is_busy(true);
-            ui.set_audio_status(SharedString::from("Transcribing audio locally…"));
+            ui.set_audio_status(SharedString::from(format!(
+                "Transcribing audio locally ({asr_spec})…"
+            )));
             let ui_cb = ui_weak.clone();
             let tr_done = Arc::clone(&tr_slot);
             thread::spawn(move || {
@@ -865,7 +974,8 @@ fn main() {
                     "ut-desktop-tr-{}.ut-transcript.json",
                     ut_core::JobId::new()
                 ));
-                let res = transcribe_audio_file(&audio_path, &tmp_json, &src_lang, "fake", allow_ff);
+                let res =
+                    transcribe_audio_file(&audio_path, &tmp_json, &src_lang, &asr_spec, allow_ff);
                 let _ = std::fs::remove_file(&tmp_json);
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = ui_cb.upgrade() else {
@@ -915,6 +1025,7 @@ fn main() {
     {
         let ui_weak = ui.as_weak();
         let tr_slot = Arc::clone(&active_transcript);
+        let cancel_slot = Arc::clone(&active_cancel);
         ui.on_translate_audio_subtitles_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
@@ -930,6 +1041,12 @@ fn main() {
             let src_lang = ui.get_source_lang().to_string();
             let tgt_lang = ui.get_target_lang().to_string();
             let backend = ui.get_backend_spec().to_string();
+            let asr_spec = ui.get_audio_asr_spec().trim().to_string();
+            let asr_spec = if asr_spec.is_empty() {
+                "fake".to_string()
+            } else {
+                asr_spec
+            };
             let bilingual = ui.get_audio_bilingual();
             let maybe_tr = tr_slot.lock().ok().and_then(|g| g.clone());
             let Some(mut tr) = maybe_tr else {
@@ -959,8 +1076,10 @@ fn main() {
                 }
             }
 
+            let cancel = register_cancel_token(&cancel_slot);
             ui.set_is_busy(true);
             let ui_cb = ui_weak.clone();
+            let cancel_done = Arc::clone(&cancel_slot);
             thread::spawn(move || {
                 let tmp_tr = std::env::temp_dir().join(format!(
                     "ut-desktop-ed-{}.ut-transcript.json",
@@ -976,7 +1095,7 @@ fn main() {
                             source_lang: src_lang,
                             target_lang: tgt_lang.clone(),
                             backend_spec: backend,
-                            asr_spec: "fake".into(),
+                            asr_spec,
                             worker_exe: TranslateJobOptions::default_worker_exe(),
                             project_id: "desktop".into(),
                             db_path: None,
@@ -990,9 +1109,10 @@ fn main() {
                             ooxml_policy: OoxmlPolicy::default(),
                             revise_from_doc_rev_id: None,
                         };
-                        translate_file(&opts, &CancelToken::new())
+                        translate_file(&opts, &cancel)
                     });
                 let _ = std::fs::remove_file(&tmp_tr);
+                clear_cancel_token(&cancel_done);
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = ui_cb.upgrade() else {
                         return;
@@ -1031,6 +1151,7 @@ fn main() {
 
     {
         let ui_weak = ui.as_weak();
+        let cancel_slot = Arc::clone(&active_cancel);
         ui.on_translate_text_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
@@ -1040,8 +1161,10 @@ fn main() {
             let tgt_lang = ui.get_target_lang().to_string();
             let backend = ui.get_backend_spec().to_string();
             let gloss_path = ui.get_glossary_file().to_string();
+            let cancel = register_cancel_token(&cancel_slot);
             ui.set_is_busy(true);
             let ui_cb = ui_weak.clone();
+            let cancel_done = Arc::clone(&cancel_slot);
             thread::spawn(move || {
                 let glossary = load_glossary_auto(&gloss_path, &src_lang, &tgt_lang);
                 let res = translate_text(
@@ -1052,8 +1175,9 @@ fn main() {
                     &TranslateJobOptions::default_worker_exe(),
                     glossary.as_ref(),
                     &StyleProfile::default_for(&tgt_lang),
-                    &CancelToken::new(),
+                    &cancel,
                 );
+                clear_cancel_token(&cancel_done);
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = ui_cb.upgrade() else {
                         return;
@@ -1110,6 +1234,7 @@ fn main() {
                 let rev_id = format!("rev:{job_id}");
                 ui.set_review_doc_rev_id(SharedString::from(rev_id.clone()));
                 populate_review_ui(&ui, &rev_id, &cache);
+                ui.set_active_tab(1);
                 ui.set_status_line(SharedString::from(format!(
                     "Loaded {rev_id} into Review tab."
                 )));
@@ -1119,14 +1244,17 @@ fn main() {
 
     {
         let ui_weak = ui.as_weak();
+        let cancel_slot = Arc::clone(&active_cancel);
         ui.on_resume_job_clicked(move |job_id| {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
             let jid = job_id.to_string();
             let backend = ui.get_backend_spec().to_string();
+            let cancel = register_cancel_token(&cancel_slot);
             ui.set_is_busy(true);
             let ui_cb = ui_weak.clone();
+            let cancel_done = Arc::clone(&cancel_slot);
             thread::spawn(move || {
                 let res = resume_job(
                     &jid,
@@ -1135,20 +1263,27 @@ fn main() {
                     Some(&backend),
                     None,
                     CollisionPolicy::NextAvailable,
-                    &CancelToken::new(),
+                    &cancel,
                 );
+                clear_cancel_token(&cancel_done);
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = ui_cb.upgrade() else {
                         return;
                     };
                     ui.set_is_busy(false);
                     match res {
-                        Ok(r) => ui.set_status_line(SharedString::from(format!(
-                            "Resumed job {} -> {}",
-                            r.job_id,
-                            r.output_path.unwrap_or_default()
-                        ))),
-                        Err(e) => ui.set_status_line(SharedString::from(format!("Resume failed: {e}"))),
+                        Ok(r) => {
+                            ui.set_status_line(SharedString::from(format!(
+                                "Resumed job {} -> {}",
+                                r.job_id,
+                                r.output_path.unwrap_or_default()
+                            )));
+                            ui.invoke_refresh_jobs();
+                        }
+                        Err(e) => {
+                            ui.set_status_line(SharedString::from(format!("Resume failed: {e}")));
+                            ui.invoke_refresh_jobs();
+                        }
                     }
                 });
             });
@@ -1240,18 +1375,34 @@ fn main() {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
-            match ModelRegistry::open(ModelRegistry::default_root())
-                .and_then(|reg| reg.verify_all())
-            {
-                Ok(reports) => {
-                    let ok_cnt = reports.iter().filter(|r| r.verified).count();
-                    let bad_cnt = reports.len() - ok_cnt;
-                    ui.set_models_status(SharedString::from(format!(
-                        "SHA-256 verification complete: {ok_cnt} verified, {bad_cnt} tampered/missing."
-                    )));
-                }
-                Err(e) => ui.set_models_status(SharedString::from(format!("Verify error: {e}"))),
-            }
+            ui.set_is_busy(true);
+            ui.set_models_status(SharedString::from(
+                "Verifying SHA-256 digests of all local CAS model blobs…",
+            ));
+            let ui_cb = ui_weak.clone();
+            thread::spawn(move || {
+                let res = ModelRegistry::open(ModelRegistry::default_root())
+                    .and_then(|reg| reg.verify_all());
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_cb.upgrade() {
+                        ui.set_is_busy(false);
+                        match res {
+                            Ok(reports) => {
+                                let ok_cnt = reports.iter().filter(|r| r.verified).count();
+                                let bad_cnt = reports.len() - ok_cnt;
+                                ui.set_models_status(SharedString::from(format!(
+                                    "SHA-256 verification complete: {ok_cnt} verified, {bad_cnt} tampered/missing."
+                                )));
+                            }
+                            Err(e) => {
+                                ui.set_models_status(SharedString::from(format!(
+                                    "Verify error: {e}"
+                                )));
+                            }
+                        }
+                    }
+                });
+            });
         });
     }
 
@@ -1513,8 +1664,13 @@ fn main() {
         ui.set_active_tab(idx);
     }
     if let Some(open_path) = arg_val("--open") {
+        let p = PathBuf::from(&open_path);
         ui.set_selected_file(SharedString::from(open_path));
-        ui.invoke_inspect_clicked();
+        if headless_window.is_some() {
+            apply_inspect_result(&ui, inspect_file(&p, &OoxmlPolicy::default()));
+        } else {
+            ui.invoke_inspect_clicked();
+        }
     }
     if let Some(rev_id) = arg_val("--rev") {
         ui.set_review_doc_rev_id(SharedString::from(rev_id.clone()));

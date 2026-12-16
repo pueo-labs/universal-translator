@@ -68,6 +68,7 @@ export component MainWindow inherits Window {
 
     // Audio Transcript tab state
     in-out property <string> audio-file: "";
+    in-out property <string> audio-asr-spec: "fake";
     in-out property <bool> audio-allow-ffmpeg: false;
     in-out property <bool> audio-bilingual: false;
     in-out property <string> audio-transcript-text: "";
@@ -144,18 +145,46 @@ export component MainWindow inherits Window {
 
         HorizontalBox {
             spacing: 12px;
+            padding: 0px;
             Text {
                 text: "Universal Translator";
                 font-size: 20px;
                 font-weight: 700;
                 vertical-alignment: center;
             }
+            Rectangle {
+                border-radius: 11px;
+                background: #13733322;
+                border-width: 1px;
+                border-color: #13733366;
+                height: 24px;
+                width: 162px;
+                Text {
+                    text: "OFFLINE · ZERO EGRESS";
+                    font-size: 11px;
+                    font-weight: 700;
+                    color: #137333;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
             Text {
                 text: root.status-line;
                 font-size: 13px;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
+                overflow: elide;
             }
+            if root.is-busy: Button {
+                text: "Cancel Worker";
+                height: 28px;
+                clicked => { root.cancel-clicked(); }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: #80808033;
         }
 
         TabWidget {
@@ -250,9 +279,19 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    Text {
-                        text: root.inspect-summary;
-                        wrap: word-wrap;
+                    Rectangle {
+                        border-radius: 6px;
+                        background: #80808014;
+                        border-width: 1px;
+                        border-color: #80808026;
+                        HorizontalBox {
+                            padding: 8px;
+                            Text {
+                                text: root.inspect-summary;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                            }
+                        }
                     }
 
                     Text {
@@ -260,14 +299,33 @@ export component MainWindow inherits Window {
                         font-weight: 600;
                     }
 
+                    Rectangle {
+                        height: 26px;
+                        border-radius: 4px;
+                        background: #8080801a;
+                        HorizontalBox {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-top: 2px;
+                            padding-bottom: 2px;
+                            spacing: 8px;
+                            Text { text: "Severity / Code"; font-size: 12px; font-weight: 700; width: 220px; vertical-alignment: center; }
+                            Text { text: "Locator"; font-size: 12px; font-weight: 700; width: 220px; vertical-alignment: center; }
+                            Text { text: "Details"; font-size: 12px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                        }
+                    }
+
                     ListView {
                         vertical-stretch: 1;
-                        for w in root.warnings: HorizontalBox {
-                            spacing: 8px;
-                            padding: 4px;
-                            Text { text: "[" + w.severity + "] " + w.code; font-weight: 600; width: 220px; }
-                            Text { text: w.locator; width: 220px; }
-                            Text { text: w.message; wrap: word-wrap; horizontal-stretch: 1; }
+                        for w[idx] in root.warnings: Rectangle {
+                            background: Math.mod(idx, 2) == 0 ? transparent : #8080800d;
+                            HorizontalBox {
+                                spacing: 8px;
+                                padding: 4px;
+                                Text { text: "[" + w.severity + "] " + w.code; font-weight: 600; width: 220px; vertical-alignment: center; }
+                                Text { text: w.locator; width: 220px; vertical-alignment: center; }
+                                Text { text: w.message; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                            }
                         }
                     }
                 }
@@ -337,23 +395,66 @@ export component MainWindow inherits Window {
                         wrap: word-wrap;
                     }
 
+                    Rectangle {
+                        height: 26px;
+                        border-radius: 4px;
+                        background: #8080801a;
+                        HorizontalBox {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-top: 2px;
+                            padding-bottom: 2px;
+                            spacing: 8px;
+                            Text { text: "Action"; font-size: 12px; font-weight: 700; width: 64px; vertical-alignment: center; }
+                            Text { text: "Provenance"; font-size: 12px; font-weight: 700; width: 130px; vertical-alignment: center; }
+                            Text { text: "Locator"; font-size: 12px; font-weight: 700; width: 165px; vertical-alignment: center; }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                Text { width: 100%; height: 100%; text: "Source Segment (IR Wire)"; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-alignment: left; }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                Text { width: 100%; height: 100%; text: "Target Translation (IR Wire)"; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-alignment: left; }
+                            }
+                        }
+                    }
+
                     ListView {
                         vertical-stretch: 1;
-                        for r in root.review-rows: HorizontalBox {
-                            spacing: 8px;
-                            padding: 4px;
-                            Button {
-                                text: "Edit";
-                                width: 64px;
-                                height: 30px;
-                                clicked => {
-                                    root.select-review-segment(r.seg_id, r.source_wire, r.target_wire, r.badge);
+                        for r[idx] in root.review-rows: Rectangle {
+                            background: r.seg_id == root.selected-seg-id ? #0078d41f : (Math.mod(idx, 2) == 0 ? transparent : #8080800d);
+                            HorizontalBox {
+                                spacing: 8px;
+                                padding: 4px;
+                                Button {
+                                    text: "Edit";
+                                    width: 64px;
+                                    height: 30px;
+                                    clicked => {
+                                        root.select-review-segment(r.seg_id, r.source_wire, r.target_wire, r.badge);
+                                    }
+                                }
+                                Text { text: r.badge; font-weight: 700; width: 130px; vertical-alignment: center; horizontal-alignment: left; }
+                                Text { text: r.locator; width: 165px; vertical-alignment: center; horizontal-alignment: left; }
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    min-height: src-txt.preferred-height;
+                                    src-txt := Text { width: 100%; height: 100%; text: r.source_wire; vertical-alignment: center; horizontal-alignment: left; wrap: word-wrap; }
+                                }
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    min-height: tgt-txt.preferred-height;
+                                    tgt-txt := Text { width: 100%; height: 100%; text: r.target_wire; vertical-alignment: center; horizontal-alignment: left; wrap: word-wrap; }
                                 }
                             }
-                            Text { text: r.badge; font-weight: 700; width: 130px; vertical-alignment: center; horizontal-alignment: left; }
-                            Text { text: r.locator; width: 165px; vertical-alignment: center; horizontal-alignment: left; }
-                            Text { text: r.source_wire; horizontal-stretch: 1; vertical-alignment: center; horizontal-alignment: left; wrap: word-wrap; }
-                            Text { text: r.target_wire; horizontal-stretch: 1; vertical-alignment: center; horizontal-alignment: left; wrap: word-wrap; }
                         }
                     }
 
@@ -446,6 +547,12 @@ export component MainWindow inherits Window {
 
                     HorizontalBox {
                         spacing: 8px;
+                        Text { text: "ASR:"; vertical-alignment: center; }
+                        LineEdit {
+                            text <=> root.audio-asr-spec;
+                            placeholder-text: "fake | whisper-cli:<model.bin>";
+                            width: 210px;
+                        }
                         Button {
                             text: "Transcribe Locally";
                             primary: true;
@@ -461,6 +568,7 @@ export component MainWindow inherits Window {
                             text: root.audio-status;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
+                            overflow: elide;
                         }
                     }
 
@@ -540,28 +648,48 @@ export component MainWindow inherits Window {
                             vertical-alignment: center;
                         }
                     }
+                    Rectangle {
+                        height: 26px;
+                        border-radius: 4px;
+                        background: #8080801a;
+                        HorizontalBox {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-top: 2px;
+                            padding-bottom: 2px;
+                            spacing: 8px;
+                            Text { text: "State"; font-size: 12px; font-weight: 700; width: 150px; vertical-alignment: center; }
+                            Text { text: "Langs"; font-size: 12px; font-weight: 700; width: 64px; vertical-alignment: center; }
+                            Text { text: "Backend"; font-size: 12px; font-weight: 700; width: 130px; vertical-alignment: center; }
+                            Text { text: "Source File"; font-size: 12px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                            Text { text: "Actions"; font-size: 12px; font-weight: 700; width: 220px; vertical-alignment: center; }
+                        }
+                    }
                     ListView {
                         vertical-stretch: 1;
-                        for j in root.jobs: HorizontalBox {
-                            spacing: 8px;
-                            padding: 4px;
-                            Text { text: j.state; font-weight: 600; width: 150px; vertical-alignment: center; }
-                            Text { text: j.langs; width: 64px; vertical-alignment: center; }
-                            Text { text: j.model; width: 130px; vertical-alignment: center; }
-                            Text { text: j.source; horizontal-stretch: 1; vertical-alignment: center; }
-                            Button {
-                                text: "Review";
-                                clicked => { root.open-job-review(j.job_id); }
-                            }
-                            Button {
-                                text: "Resume";
-                                enabled: !root.is-busy;
-                                clicked => { root.resume-job-clicked(j.job_id); }
-                            }
-                            Button {
-                                text: "Retry Save";
-                                enabled: !root.is-busy;
-                                clicked => { root.retry-save-clicked(j.job_id); }
+                        for j[idx] in root.jobs: Rectangle {
+                            background: Math.mod(idx, 2) == 0 ? transparent : #8080800d;
+                            HorizontalBox {
+                                spacing: 8px;
+                                padding: 4px;
+                                Text { text: j.state; font-weight: 600; width: 150px; vertical-alignment: center; }
+                                Text { text: j.langs; width: 64px; vertical-alignment: center; }
+                                Text { text: j.model; width: 130px; vertical-alignment: center; }
+                                Text { text: j.source; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                                Button {
+                                    text: "Review";
+                                    clicked => { root.open-job-review(j.job_id); }
+                                }
+                                Button {
+                                    text: "Resume";
+                                    enabled: !root.is-busy;
+                                    clicked => { root.resume-job-clicked(j.job_id); }
+                                }
+                                Button {
+                                    text: "Retry Save";
+                                    enabled: !root.is-busy;
+                                    clicked => { root.retry-save-clicked(j.job_id); }
+                                }
                             }
                         }
                     }

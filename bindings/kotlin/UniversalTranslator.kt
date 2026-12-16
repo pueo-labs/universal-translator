@@ -3,6 +3,10 @@ package io.universaltranslator.ffi
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 /**
  * Low-level JNA mapping of `crates/ut-ffi/include/universal_translator.h` (`libut_ffi.so`).
@@ -10,6 +14,7 @@ import com.sun.jna.Pointer
  */
 interface UtFfiNative : Library {
     fun ut_version_json(): Pointer?
+    fun ut_configure_worker_exe(pathUtf8: ByteArray): Pointer?
     fun ut_cancel_token_new(): Pointer?
     fun ut_cancel_token_cancel(handle: Pointer?)
     fun ut_cancel_token_free(handle: Pointer?)
@@ -48,21 +53,37 @@ interface UtFfiNative : Library {
 
 /**
  * Thread-safe native cancellation handle for Android Jetpack Compose / ViewModel scopes.
+ * Uses a read-write lock so `close()` waits for any in-flight FFI call to finish before freeing the pointer.
  */
 class UtCancelToken(
     private val native: UtFfiNative = UtFfiNative.INSTANCE
 ) : AutoCloseable {
-    internal var raw: Pointer? = native.ut_cancel_token_new()
-        private set
+    private val lock = ReentrantReadWriteLock()
+    private val closed = AtomicBoolean(false)
+    private var raw: Pointer? = native.ut_cancel_token_new()
+        ?: throw IllegalStateException("ut_cancel_token_new returned null")
+
+    internal inline fun <R> withHandle(block: (Pointer) -> R): R = lock.read {
+        val ptr = raw ?: throw IllegalStateException("UtCancelToken has already been closed")
+        block(ptr)
+    }
 
     fun cancel() {
-        raw?.let { native.ut_cancel_token_cancel(it) }
+        lock.read {
+            if (!closed.get()) {
+                raw?.let { native.ut_cancel_token_cancel(it) }
+            }
+        }
     }
 
     override fun close() {
-        raw?.let {
-            native.ut_cancel_token_free(it)
-            raw = null
+        if (closed.compareAndSet(false, true)) {
+            lock.write {
+                raw?.let {
+                    native.ut_cancel_token_free(it)
+                    raw = null
+                }
+            }
         }
     }
 }
@@ -74,6 +95,9 @@ class UniversalTranslatorClient(
     private val native: UtFfiNative = UtFfiNative.INSTANCE
 ) {
     fun versionJson(): String = consumeOwned(native.ut_version_json())
+
+    fun configureWorkerExeJson(workerExePath: String): String =
+        consumeOwned(native.ut_configure_worker_exe(workerExePath.toUtf8CString()))
 
     fun detectLanguageJson(text: String): String =
         consumeOwned(native.ut_detect_language_json(text.toUtf8CString()))
@@ -95,11 +119,21 @@ class UniversalTranslatorClient(
         )
     )
 
-    fun translateFileJson(requestJson: String, cancelToken: UtCancelToken? = null): String =
-        consumeOwned(native.ut_translate_file_json(requestJson.toUtf8CString(), cancelToken?.raw))
+    fun translateFileJson(requestJson: String, cancelToken: UtCancelToken? = null): String {
+        val reqBytes = requestJson.toUtf8CString()
+        return if (cancelToken != null) {
+            cancelToken.withHandle { ptr ->
+                consumeOwned(native.ut_translate_file_json(reqBytes, ptr))
+            }
+        } else {
+            consumeOwned(native.ut_translate_file_json(reqBytes, null))
+        }
+    }
 
-    fun listJobsJson(dbPath: String? = null, limit: Int = 50): String =
-        consumeOwned(native.ut_list_jobs_json(dbPath?.toUtf8CString(), limit))
+    fun listJobsJson(dbPath: String? = null, limit: Int = 50): String {
+        require(limit > 0) { "limit must be positive" }
+        return consumeOwned(native.ut_list_jobs_json(dbPath?.toUtf8CString(), limit))
+    }
 
     fun loadReviewRowsJson(dbPath: String? = null, docRevId: String): String =
         consumeOwned(native.ut_load_review_rows_json(dbPath?.toUtf8CString(), docRevId.toUtf8CString()))
@@ -129,8 +163,10 @@ class UniversalTranslatorClient(
             )
         )
 
-    fun firstContactBenchmarkJson(seeds: Int = 20, budget: Int = 10): String =
-        consumeOwned(native.ut_first_contact_benchmark_json(seeds, budget))
+    fun firstContactBenchmarkJson(seeds: Int = 20, budget: Int = 10): String {
+        require(seeds > 0 && budget > 0) { "seeds and budget must be positive" }
+        return consumeOwned(native.ut_first_contact_benchmark_json(seeds, budget))
+    }
 
     private fun consumeOwned(ptr: Pointer?): String {
         requireNotNull(ptr) { "ut_ffi returned null pointer" }
@@ -142,6 +178,7 @@ class UniversalTranslatorClient(
     }
 
     private fun String.toUtf8CString(): ByteArray {
+        require(!contains('\u0000')) { "C-ABI string arguments cannot contain interior NUL characters" }
         val utf8 = toByteArray(Charsets.UTF_8)
         val out = ByteArray(utf8.size + 1)
         utf8.copyInto(out)

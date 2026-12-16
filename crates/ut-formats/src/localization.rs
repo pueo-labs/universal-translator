@@ -86,8 +86,12 @@ fn xliff_inline_to_wire(s: &str) -> String {
             if let Some(gt) = rest.find('>') {
                 let open = &rest[..gt + 1];
                 let id = attr_val(open, "id").unwrap_or_else(|| "1".into());
-                out.push_str(&format!("<g{id}>"));
-                stack.push(id);
+                if open.ends_with("/>") {
+                    out.push_str(&format!("<g{id}></g{id}>"));
+                } else {
+                    out.push_str(&format!("<g{id}>"));
+                    stack.push(id);
+                }
                 i += gt + 1;
                 continue;
             }
@@ -104,6 +108,28 @@ fn xliff_inline_to_wire(s: &str) -> String {
                 i += gt + 2;
                 continue;
             }
+        }
+        // Unescape XML entities strictly AFTER recognizing real XLIFF inline tags (and `&amp;` LAST!)
+        if rest.starts_with("&lt;") {
+            out.push('<');
+            i += 4;
+            continue;
+        } else if rest.starts_with("&gt;") {
+            out.push('>');
+            i += 4;
+            continue;
+        } else if rest.starts_with("&quot;") {
+            out.push('"');
+            i += 6;
+            continue;
+        } else if rest.starts_with("&apos;") {
+            out.push('\'');
+            i += 6;
+            continue;
+        } else if rest.starts_with("&amp;") {
+            out.push('&');
+            i += 5;
+            continue;
         }
         let ch = rest.chars().next().unwrap_or('\0');
         out.push(ch);
@@ -153,17 +179,21 @@ fn attr_val(s: &str, name: &str) -> Option<String> {
 }
 
 fn inner_xml_text(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}>");
+    let prefix = format!("<{tag}");
+    let mut cursor = 0usize;
+    let start_tag = loop {
+        let rel = xml[cursor..].find(&prefix)?;
+        let abs = cursor + rel;
+        let next = xml.as_bytes().get(abs + prefix.len()).copied();
+        if matches!(next, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')) {
+            break abs;
+        }
+        cursor = abs + prefix.len();
+    };
+    let open_end = xml[start_tag..].find('>')? + start_tag + 1;
     let close = format!("</{tag}>");
-    let s = xml.find(&open)? + open.len();
-    let e = xml[s..].find(&close)? + s;
-    Some(
-        xml[s..e]
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&amp;", "&")
-            .replace("&quot;", "\""),
-    )
+    let end = xml[open_end..].find(&close)? + open_end;
+    Some(xml[open_end..end].to_string())
 }
 
 fn render_xliff_inline(ir: &SegmentIr) -> String {
@@ -179,40 +209,48 @@ fn render_xliff_inline(ir: &SegmentIr) -> String {
     out
 }
 
-/// Translate GNU gettext `.po` preserving headers, comments, `msgctxt`, and expanding target CLDR plural slots.
+/// Translate GNU gettext `.po` preserving headers, comments, `msgctxt`, Windows CRLF,
+/// multiline wrapped `msgid`/`msgstr`, and expanding target CLDR plural slots.
 pub fn translate_po<F>(src: &str, target_lang: &str, mut translate_fn: F) -> UtResult<(String, usize)>
 where
     F: FnMut(&str) -> UtResult<String>,
 {
+    let norm = src.replace("\r\n", "\n");
     let plural_count = cldr_plural_categories(target_lang).len();
-    let mut out = String::with_capacity(src.len() + 256);
+    let mut out = String::with_capacity(norm.len() + 256);
     let mut translated = 0usize;
-    let blocks: Vec<&str> = src.split("\n\n").collect();
+    let blocks: Vec<&str> = norm.split("\n\n").collect();
 
     for (bi, block) in blocks.iter().enumerate() {
-        let mut msgid = None;
-        let mut msgid_plural = None;
+        let mut msgid = None::<String>;
+        let mut msgid_plural = None::<String>;
         let mut lines_out = Vec::new();
         let mut skip_old_plurals = false;
+        let mut active_field: u8 = 0; // 0=none, 1=msgid, 2=msgid_plural, 3=replaced_msgstr
 
         for line in block.lines() {
             if let Some(val) = parse_po_quoted(line, "msgid ") {
                 msgid = Some(val);
+                active_field = 1;
                 lines_out.push(line.to_string());
             } else if let Some(val) = parse_po_quoted(line, "msgid_plural ") {
                 msgid_plural = Some(val);
+                active_field = 2;
                 lines_out.push(line.to_string());
             } else if line.starts_with("msgstr ") {
-                if let Some(ref src_id) = msgid {
-                    if !src_id.is_empty() {
-                        let tx = translate_fn(src_id)?;
-                        lines_out.push(format!("msgstr \"{}\"", escape_po(&tx)));
-                        translated += 1;
-                        continue;
-                    }
+                if let Some(ref src_id) = msgid
+                    && !src_id.is_empty()
+                {
+                    let tx = translate_fn(src_id)?;
+                    lines_out.push(format!("msgstr \"{}\"", escape_po(&tx)));
+                    translated += 1;
+                    active_field = 3;
+                    continue;
                 }
+                active_field = 0;
                 lines_out.push(line.to_string());
             } else if line.starts_with("msgstr[") {
+                active_field = 3;
                 if !skip_old_plurals {
                     skip_old_plurals = true;
                     let singular = msgid.as_deref().unwrap_or("");
@@ -228,7 +266,27 @@ where
                     }
                     translated += 1;
                 }
+            } else if let Some(cont) = parse_po_quoted(line, "") {
+                match active_field {
+                    1 => {
+                        if let Some(ref mut s) = msgid {
+                            s.push_str(&cont);
+                        }
+                        lines_out.push(line.to_string());
+                    }
+                    2 => {
+                        if let Some(ref mut s) = msgid_plural {
+                            s.push_str(&cont);
+                        }
+                        lines_out.push(line.to_string());
+                    }
+                    3 => {
+                        // Drop old wrapped continuation lines from replaced msgstr / msgstr[N]
+                    }
+                    _ => lines_out.push(line.to_string()),
+                }
             } else {
+                active_field = 0;
                 lines_out.push(line.to_string());
             }
         }
@@ -245,7 +303,27 @@ where
 fn parse_po_quoted(line: &str, prefix: &str) -> Option<String> {
     let rest = line.strip_prefix(prefix)?.trim();
     let inner = rest.strip_prefix('"')?.strip_suffix('"')?;
-    Some(inner.replace("\\\"", "\"").replace("\\n", "\n"))
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
 }
 
 fn escape_po(s: &str) -> String {
@@ -333,7 +411,14 @@ where
         if open_tag.contains("translatable=\"false\"") || body.trim().is_empty() {
             out.push_str(body);
         } else {
-            let unescaped = body.replace("\\'", "'").replace("\\\"", "\"");
+            let unescaped = body
+                .replace("\\'", "'")
+                .replace("\\\"", "\"")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&");
             let tx = translate_fn(&unescaped)?;
             let android_safe = esc_text(&tx).replace('\'', "\\'").replace('"', "\\\"");
             out.push_str(&android_safe);
@@ -472,13 +557,42 @@ where
         return Ok((tx, usize::from(!src.trim().is_empty())));
     }
 
+    let mut plain_buf = String::new();
+    let flush_plain = |buf: &mut String,
+                       out: &mut String,
+                       count: &mut usize,
+                       tfn: &mut F|
+     -> UtResult<()> {
+        if buf.is_empty() {
+            return Ok(());
+        }
+        let seg = std::mem::take(buf);
+        if seg.trim().is_empty() {
+            out.push_str(&seg);
+            return Ok(());
+        }
+        let lead_len = seg.len() - seg.trim_start().len();
+        let trail_len = seg.len() - seg.trim_end().len();
+        let lead = &seg[..lead_len];
+        let trail = &seg[seg.len() - trail_len..];
+        let core = seg.trim();
+        let masks = find_brace_placeholders(core, false);
+        let tx = translate_with_masks(core, &masks, tfn)?;
+        out.push_str(lead);
+        out.push_str(&tx);
+        out.push_str(trail);
+        *count += 1;
+        Ok(())
+    };
+
     while i < bytes.len() {
         if bytes[i] == b'{' {
             if let Some(close) = find_matching_brace(src, i) {
                 let inner = &src[i + 1..close];
                 if let Some((var, kind, branches_str)) = split_icu_complex_arg(inner) {
+                    flush_plain(&mut plain_buf, &mut out, &mut count, translate_fn)?;
                     let is_plural = kind == "plural" || kind == "selectordinal";
-                    let branches = parse_icu_branches(branches_str);
+                    let (offset_prefix, branches) = parse_icu_branches(branches_str);
                     let mut rendered_branches: Vec<(String, String)> = Vec::new();
                     let mut other_src: Option<String> = None;
                     let mut seen_keys: Vec<String> = Vec::new();
@@ -501,7 +615,6 @@ where
                                     let (tx_body, n) =
                                         translate_icu_mf1(&fallback_body, target_lang, translate_fn)?;
                                     count += n;
-                                    // Insert newly expanded categories right before `other`
                                     let insert_pos = rendered_branches
                                         .iter()
                                         .position(|(k, _)| k == "other")
@@ -517,6 +630,10 @@ where
                     out.push_str(", ");
                     out.push_str(kind.trim());
                     out.push_str(", ");
+                    if let Some(off) = offset_prefix {
+                        out.push_str(&off);
+                        out.push(' ');
+                    }
                     for (idx, (k, b)) in rendered_branches.iter().enumerate() {
                         if idx > 0 {
                             out.push(' ');
@@ -533,9 +650,10 @@ where
             }
         }
         let ch = src[i..].chars().next().unwrap_or('\0');
-        out.push(ch);
+        plain_buf.push(ch);
         i += ch.len_utf8();
     }
+    flush_plain(&mut plain_buf, &mut out, &mut count, translate_fn)?;
     Ok((out, count))
 }
 
@@ -575,7 +693,8 @@ fn is_icu_complex_arg(inner: &str) -> bool {
     split_icu_complex_arg(inner).is_some()
 }
 
-fn parse_icu_branches(s: &str) -> Vec<(String, String)> {
+fn parse_icu_branches(s: &str) -> (Option<String>, Vec<(String, String)>) {
+    let mut offset_prefix = None;
     let mut branches = Vec::new();
     let bytes = s.as_bytes();
     let mut i = 0usize;
@@ -591,6 +710,10 @@ fn parse_icu_branches(s: &str) -> Vec<(String, String)> {
             i += 1;
         }
         let key = s[key_start..i].trim().to_string();
+        if key.starts_with("offset:") {
+            offset_prefix = Some(key);
+            continue;
+        }
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
@@ -606,7 +729,7 @@ fn parse_icu_branches(s: &str) -> Vec<(String, String)> {
         }
         break;
     }
-    branches
+    (offset_prefix, branches)
 }
 
 fn find_brace_placeholders(s: &str, mask_hash: bool) -> Vec<(std::ops::Range<usize>, String)> {

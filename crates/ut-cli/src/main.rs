@@ -44,7 +44,7 @@ fn main() -> StdExitCode {
                 });
                 println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
             } else {
-                eprintln!("error: {err}");
+                eprintln!("error: {}", ut_core::sanitize_terminal_text(&err.to_string()));
             }
             StdExitCode::from(code as u8)
         }
@@ -58,6 +58,22 @@ fn run_cli(args: &[String], json_mode: bool) -> UtResult<()> {
     };
     if matches!(cmd, "-h" | "--help" | "help") {
         print_help();
+        return Ok(());
+    }
+    if matches!(cmd, "-V" | "--version" | "version") {
+        if json_mode {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "name": "universal-translator",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "schema_version": ut_core::SCHEMA_VERSION,
+                    "network_egress": "denied"
+                })
+            );
+        } else {
+            println!("universal-translator {}", env!("CARGO_PKG_VERSION"));
+        }
         return Ok(());
     }
 
@@ -122,10 +138,18 @@ fn cmd_inspect(args: &[String], json_mode: bool) -> UtResult<()> {
             report.warnings.len()
         );
         for b in &report.blockers {
-            println!("  BLOCKER [{:?}] {}", b.code, b.message);
+            println!(
+                "  BLOCKER [{:?}] {}",
+                b.code,
+                ut_core::sanitize_terminal_text(&b.message)
+            );
         }
         for w in &report.warnings {
-            println!("  WARN    [{:?}] {}", w.code, w.message);
+            println!(
+                "  WARN    [{:?}] {}",
+                w.code,
+                ut_core::sanitize_terminal_text(&w.message)
+            );
         }
     }
     if !report.supported {
@@ -320,9 +344,13 @@ fn print_receipt(receipt: &ut_core::TranslationReceipt, json_mode: bool) -> UtRe
             let loc = w
                 .locator
                 .as_ref()
-                .map(|l| format!(" [{}]", l.display))
+                .map(|l| format!(" [{}]", ut_core::sanitize_terminal_text(&l.display)))
                 .unwrap_or_default();
-            println!("  [{:?}]{loc} {}", w.code, w.message);
+            println!(
+                "  [{:?}]{loc} {}",
+                w.code,
+                ut_core::sanitize_terminal_text(&w.message)
+            );
         }
     }
     Ok(())
@@ -363,9 +391,13 @@ fn cmd_text(args: &[String], json_mode: bool) -> UtResult<()> {
             }))?
         );
     } else {
-        println!("{translated}");
+        println!("{}", ut_core::sanitize_terminal_text(&translated));
         for w in warnings {
-            eprintln!("warn [{:?}]: {}", w.code, w.message);
+            eprintln!(
+                "warn [{:?}]: {}",
+                w.code,
+                ut_core::sanitize_terminal_text(&w.message)
+            );
         }
     }
     Ok(())
@@ -696,7 +728,11 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
                 for r in rows {
                     println!(
                         "{}  [{:?}]  {}\n    SRC: {}\n    TGT: {}",
-                        r.seg_id, r.provenance, r.locator_display, r.source_wire, r.target_wire
+                        ut_core::sanitize_terminal_text(&r.seg_id),
+                        r.provenance,
+                        ut_core::sanitize_terminal_text(&r.locator_display),
+                        ut_core::sanitize_terminal_text(&r.source_wire),
+                        ut_core::sanitize_terminal_text(&r.target_wire)
                     );
                 }
             }
@@ -999,7 +1035,8 @@ fn cmd_mcp_serve(args: &[String]) -> UtResult<()> {
             "mcp-serve requires explicit --allow-root <dir> (refuses unconfined filesystem access)".into(),
         )
     })?;
-    mcp::run_mcp_stdio_server(Path::new(&root))
+    let pinned_backend = flag_value(args, "--backend");
+    mcp::run_mcp_stdio_server(Path::new(&root), pinned_backend.as_deref())
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1259,10 +1296,12 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
         "benchmark" => {
             let seeds: usize = flag_value(args, "--seeds")
                 .and_then(|s| s.parse().ok())
-                .unwrap_or(50);
+                .unwrap_or(50)
+                .clamp(1, 5_000);
             let budget: usize = flag_value(args, "--budget")
                 .and_then(|s| s.parse().ok())
-                .unwrap_or(10);
+                .unwrap_or(10)
+                .clamp(1, 500);
             let card = ut_first_contact::run_synthetic_benchmark(seeds, budget);
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&card)?);
@@ -1427,7 +1466,8 @@ USAGE:
   translator glossary convert|import <csv|tbx> --from <src> --to <tgt> [--format tbx|csv] [--project <id>] [--db <path>]
   translator review revisions|list|approve|retry|polish|reject-polish|export-xliff|import-xliff|export-doc|align [--db <path>] [--json]
   translator eval run --backend <spec> [--compare <spec_b>] [--cesa-out <file.jsonl>] [--json]
-  translator mcp-serve --allow-root <dir>
+  translator mcp-serve --allow-root <dir> [--backend <spec>]
+  translator --version | -V
   translator first-contact init|propose|observe|interpret|compose|export <session.json> [--json]
   translator first-contact benchmark|contamination [--seeds N] [--budget N] [--json]
   translator fixtures generate <out_dir>"
