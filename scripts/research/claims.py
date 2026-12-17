@@ -150,13 +150,38 @@ def grade(candidate, examples, tests):
     }
 
 
+def local_request(path, body, limit):
+    # Fixed loopback connection, no automatic redirects, proxies or retries.
+    conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=180)
+    try:
+        conn.request(
+            "POST", path, json.dumps(body), {"Content-Type": "application/json"}
+        )
+        response = conn.getresponse()
+        if response.status != 200:
+            raise ValueError(
+                f"Request failed (HTTP {response.status}). Stopped without retry."
+            )
+        raw = response.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError("Response too large")
+        return json.loads(raw)
+    finally:
+        conn.close()
+
+
 def send_chat(provider, model, prompt):
-    # Fixed destinations, no redirects, no proxy discovery, no retries.
     if provider == "ollama":
         if model not in LOCAL_MODELS:
             raise ValueError("Use an installed local model from the allowlist")
-        conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=180)
-        path = "/api/chat"
+        info = local_request("/api/show", {"model": model}, 256 * 1024)
+        if (
+            info.get("details", {}).get("format") != "gguf"
+            or info.get("remote_host")
+            or info.get("remote_model")
+            or re.search(r"(?im)^\s*REMOTE\b", info.get("modelfile", ""))
+        ):
+            raise ValueError("Expected installed local GGUF weights")
         segment = {"type": "string", "pattern": "^[a-z]{0,3}$"}
         schema = {
             "type": "object",
@@ -172,27 +197,14 @@ def send_chat(provider, model, prompt):
             "stream": False,
             "format": schema,
             "think": False,
-            "options": {"temperature": 0, "num_predict": 192},
+            # Match the app worker even on runtimes that default to 256K.
+            "keep_alive": "30s",
+            "options": {"temperature": 0, "num_predict": 192, "num_ctx": 4096},
         }
     else:
         raise ValueError("Unknown API route")
     body.update(model=model, messages=[{"role": "user", "content": prompt}])
-    try:
-        conn.request(
-            "POST", path, json.dumps(body), {"Content-Type": "application/json"}
-        )
-        response = conn.getresponse()
-        if response.status != 200:
-            raise ValueError(
-                f"Request failed (HTTP {response.status}). Stopped without retry."
-            )
-        raw = response.read(65537)
-        if len(raw) > 65536:
-            raise ValueError("Response too large")
-        data = json.loads(raw)
-        return data["message"]["content"]
-    finally:
-        conn.close()
+    return local_request("/api/chat", body, 65536)["message"]["content"]
 
 
 def proposal(args, examples):

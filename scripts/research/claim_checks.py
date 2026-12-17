@@ -84,7 +84,60 @@ def require_failure(call):
     raise RuntimeError("Expected a refusal")
 
 
+def check_runtime_limits():
+    # Simulate a server with a remote alias or missing metadata. No prompt may be sent.
+    def chat():
+        return c.send_chat("ollama", c.LOCAL_MODELS[0], "synthetic")
+
+    for extra in (
+        {"remote_host": "external"},
+        {"remote_model": "external"},
+        {"modelfile": "REMOTE external"},
+    ):
+        with patch.object(
+            c, "local_request", return_value={"details": {"format": "gguf"}, **extra}
+        ) as request:
+            require_failure(chat)
+            request.assert_called_once_with(
+                "/api/show", {"model": c.LOCAL_MODELS[0]}, 256 * 1024
+            )
+    with patch.object(c, "local_request", return_value={}) as request:
+        require_failure(chat)
+        request.assert_called_once()
+    with patch.object(
+        c,
+        "local_request",
+        side_effect=[
+            {"details": {"format": "gguf"}},
+            {"message": {"content": "reply"}},
+        ],
+    ) as request:
+        require_failure(lambda: c.send_chat("ollama", "other", "synthetic"))
+        require_failure(lambda: c.send_chat("unknown", c.LOCAL_MODELS[0], "synthetic"))
+        request.assert_not_called()
+        if chat() != "reply" or request.call_count != 2:
+            raise ValueError("Unexpected call count or result")
+        path, body, limit = request.call_args.args
+        if (
+            path != "/api/chat"
+            or body["options"]["num_ctx"] != 4096
+            or body["options"]["num_predict"] != 192
+            or body["keep_alive"] != "30s"
+            or body["stream"]
+            or limit != 65536
+        ):
+            raise ValueError("Missing inference limits")
+    with patch.object(c.http.client, "HTTPConnection") as create:
+        conn = create.return_value
+        conn.getresponse.return_value.status = 302
+        require_failure(chat)
+        create.assert_called_once_with("127.0.0.1", 11434, timeout=180)
+        conn.request.assert_called_once()
+        conn.close.assert_called_once()
+
+
 def test():
+    check_runtime_limits()
     for seed in range(1000):
         pairs, tests = c.trial(seed)
         rule = c.parse(c.local(pairs))
