@@ -50,7 +50,10 @@ def exercise(exe, root, seeds, interrupt):
             [exe, "explore", *map(str, args), "--json"], cwd=root,
             env=env, capture_output=True, encoding="utf-8", timeout=180,
         )
-        check(result.returncode == 0, (args, result.stderr))
+        if result.returncode:
+            # A batch can return a nonzero status with per-file errors in JSON.
+            detail = result.stderr.strip() or result.stdout[:2048]
+            raise RuntimeError((args, result.returncode, detail))
         return json.loads(result.stdout)
 
     curve = cli("lab", "--seed", 2049, "--seeds", seeds, "--out-dir", "generated")

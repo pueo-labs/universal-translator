@@ -1,27 +1,34 @@
-Preview 8 adds word pattern discovery, source worksheets and repeatable local validation. The unsigned archives include the CLI, desktop and libraries for Windows x64, Apple silicon, Linux x64 and Linux ARM64.
+Preview 9 fixes a Windows save failure in deep folders and adds repeatable tests for translation context and word forms. The unsigned archives include the CLI, desktop and libraries for Windows x64, Apple silicon, Linux x64 and Linux ARM64.
 
 ### Try it
 
 1. Download your archive and `SHA256SUMS.txt`. Compare its SHA-256 against the matching row with `Get-FileHash`, `shasum -a 256` or `sha256sum`.
-2. Extract the whole archive and open `bin/ut-desktop` or `bin/ut-desktop.exe`. Windows users can also [install for one account](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.8/docs/windows.md). **Try sample** and **Run demo** show scripted output.
-3. Follow [model and voice setup](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.8/docs/local-models.md) to use installed models. Weights, inference runtimes and the optional Python speech environment come separately.
+2. Extract the whole archive and open `bin/ut-desktop` or `bin/ut-desktop.exe`. Windows users can also [install for one account](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.9/docs/windows.md). **Try sample** and **Run demo** show scripted output.
+3. Follow [model and voice setup](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.9/docs/local-models.md) to use installed models. Weights, inference runtimes and the optional Python speech environment come separately.
 
-### Changes
+### Changes in Preview 9
 
-- Open **Discover → Word patterns** to follow a wrong Swahili prediction, add counterexamples and see which new forms the evidence supports. [Reproduce the steps in the CLI](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.8/docs/word-patterns.md).
-- Select **Allow exceptions** to test rules on larger word sets. Inspect supporting lines and exceptions. [Compare published noun forms](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.8/docs/word-patterns.md#independent-noun-forms) with held-out references.
+- Checkpoints and exports use short temporary names. Long Windows paths work with both create and replace. A local test recovered the original failed study and reused a 324-character checkpoint path. [Reproduce the recovery checks](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.9/docs/preview-validation.md#preview-9-checkpoint-recovery).
+- The research runner now reports batch errors even when the CLI returned them in JSON. Use the same CLI version to reuse checkpoints. A version change can require recomputation.
+- [Compare 33 English to German outputs](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.9/docs/field-experiments.md#translation-in-context) and run a controlled study of Finnish plurals. The recorded translation cases use Preview 8 and include failures with no warnings. The Finnish corpus is a separate download.
+- Read [how linguists and translators work](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.9/docs/field-and-translation-methods.md), from testing a possible meaning to reviewing a final file.
+
+### Also included from Preview 8
+
+- Open **Discover → Word patterns** to follow a wrong Swahili prediction, add counterexamples and see which new forms the evidence supports. [Reproduce the steps in the CLI](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.9/docs/word-patterns.md).
+- Select **Allow exceptions** to test rules on larger word sets. Inspect supporting lines and exceptions. [Compare published noun forms](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.9/docs/word-patterns.md#independent-noun-forms) with held-out references.
 - Export a line-aligned worksheet, fill in a few readings or grammar notes and import them atomically. A changed source, line or token fails validation.
-- [Check rule candidates](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.8/docs/research-families.md) locally. Included tests use Python and the native CLI. External provider labels only exchange files. Optional Ollama experiments check for local weights and cap the context at 4,096 tokens.
+- [Check rule candidates](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.9/docs/research-families.md) locally. Included tests use Python and the native CLI. External provider labels only exchange files. Optional Ollama experiments check for local weights and cap the context at 4,096 tokens.
 
-### Also included from preview 7
+### Also included from Preview 7
 
-- Generate text and printed symbol systems, select teaching examples and measure unseen combinations and abstention. [Run the experiment](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.8/docs/language-lab.md) without weights or network access.
+- Generate text and printed symbol systems, select teaching examples and measure unseen combinations and abstention. [Run the experiment](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.9/docs/language-lab.md) without weights or network access.
 - Resume document translation or compare a directory of transcriptions against frozen evidence. Inspect failed items, duplicates and conflicting readings before adding evidence.
-- [Review a document](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.8/docs/guide.md#review-a-document) with original warnings, draft and warning filters, stale approval protection and partial export details. Drafts last for the session.
+- [Review a document](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.9/docs/guide.md#review-a-document) with original warnings, draft and warning filters, stale approval protection and partial export details. Drafts last for the session.
 
 ### Limits
 
-The word learner covers changes at one end of a word and cannot establish meaning. The synthetic composition learner assumes four fixed roles. The Maya and Navajo checks cover cited transcriptions and words only. The speech checks used synthetic audio. Live microphones, speakers, spontaneous conversation and overlapping speakers still need testing. Names and amounts can be misheard. Generated grammar explanations can be wrong. The French voice uses France French. Office documents may contain protected or untranslated content. PDF support covers structural inspection. See the [roadmap](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.8/ROADMAP.md).
+The word learner covers changes at one end of a word and cannot establish meaning. The synthetic composition learner assumes four fixed roles. The Maya and Navajo checks cover cited transcriptions and words only. The speech checks used synthetic audio. Live microphones, speakers, spontaneous conversation and overlapping speakers still need testing. Names and amounts can be misheard. Generated grammar explanations can be wrong. The French voice uses France French. Office documents may contain protected or untranslated content. PDF support covers structural inspection. See the [roadmap](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.9/ROADMAP.md).
 
 ### Linux compatibility
 
@@ -34,4 +41,4 @@ cargo build --locked --release -p ut-cli
 ./target/release/translator --version
 ```
 
-The CLI built from this revision with Rust 1.100.1 passed the [isolated CLI checks](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.8/scripts/test-offline.sh) under WSL on glibc 2.31. This test covered the CLI only.
+The CLI built from this revision with Rust 1.100.1 passed the [isolated CLI checks](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.9/scripts/test-offline.sh) under WSL on glibc 2.31. This test covered the CLI only.

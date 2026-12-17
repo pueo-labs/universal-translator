@@ -1,10 +1,12 @@
 # Delivery waves and qualification
 
-Updated December 17, 2026 against [Preview 8](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.8). The [roadmap](../ROADMAP.md) sets priorities. The first paragraph of each issue records existing evidence. The following paragraphs describe the next experiment and its rationale. The linked issues retain the full acceptance criteria.
+Updated December 17, 2026 for [Preview 9](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The first paragraph of each issue records existing evidence. The following paragraphs describe the next experiment and its rationale. The linked issues retain the full acceptance criteria.
 
-## Sequence after preview 8
+## Sequence after Preview 9
 
 A person should be able to find the original passage, correct it and see exactly which outputs changed. A passage might be a slide shape, a paragraph, an interval of speech or a region of a scan. Keep the original, the proposed interpretation and the user's decision distinct. [Field methods and professional revision](field-and-translation-methods.md) explain the distinction.
+
+[Preview 9 checkpoint recovery](preview-validation.md#preview-9-checkpoint-recovery) covers a long path failure and an interrupted 512-file study for #5 and #11. File recovery and linguistic accuracy need separate checks.
 
 Start clean-profile and input tests immediately. Run the [language experiments](field-experiments.md) independently on CPU. Reuse the same corrections to compare document delivery, visual regions and model choices. Time translation in a busy session before committing live speech to playback. Keep the optional system shortcut behind the ordinary desktop workflow.
 

@@ -1,6 +1,6 @@
 # Roadmap
 
-**Updated December 17, 2026.** [Preview 8](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.8) is the current downloadable build. [Delivery tests](docs/delivery-waves.md) map all eleven open issues to evidence, research and remaining work. [Previous plans](docs/roadmap-history.md) preserve the engineering history and older estimates.
+**Updated December 17, 2026.** [Preview 9](docs/release-notes.md) fixes checkpoint recovery in deep Windows folders and includes the field experiments. [Delivery tests](docs/delivery-waves.md) map all eleven open issues to evidence, research and remaining work. [Previous plans](docs/roadmap-history.md) preserve the engineering history and older estimates.
 
 The [goal](VISION.md) is a local translator that can follow a passage from its source to a usable result. For unfamiliar material it should show what an interpretation rests on, where it fails and which example would help next.
 

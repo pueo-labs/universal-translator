@@ -17,51 +17,25 @@ pub struct StagedOutput {
 impl StagedOutput {
     /// Create and atomically sync a staged copy alongside `target_path`.
     pub fn write_bytes(target_path: &Path, job_id: &JobId, bytes: &[u8]) -> UtResult<Self> {
-        let parent = target_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent)?;
-
-        let file_name = target_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("output");
-        let nonce = ut_core::csprng_hex(4);
-        let staged_name = format!(".{file_name}.ut-tmp.{}.{nonce}", job_id.as_str());
-        let staged_path = parent.join(staged_name);
-
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&staged_path)?;
+        let (staged, mut f) = Self::open_writer(target_path, job_id)?;
         if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
             drop(f);
-            let _ = fs::remove_file(&staged_path);
+            let _ = fs::remove_file(&staged.staged_path);
             return Err(UtError::Io(e));
         }
-        drop(f);
-
-        Ok(Self {
-            staged_path,
-            target_path: target_path.to_path_buf(),
-        })
+        Ok(staged)
     }
 
-    pub fn open_writer(target_path: &Path, job_id: &JobId) -> UtResult<(Self, File)> {
+    pub fn open_writer(target_path: &Path, _job_id: &JobId) -> UtResult<(Self, File)> {
         let parent = target_path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         fs::create_dir_all(parent)?;
 
-        let file_name = target_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("output");
-        let nonce = ut_core::csprng_hex(4);
-        let staged_name = format!(".{file_name}.ut-tmp.{}.{nonce}", job_id.as_str());
-        let staged_path = parent.join(staged_name);
+        // Recovery records the exact path. Do not duplicate a long destination
+        // name or interpret a caller-supplied job identifier as a path.
+        let staged_path = parent.join(format!(".ut-tmp.{}", ut_core::csprng_hex(16)));
 
         let f = OpenOptions::new()
             .write(true)
@@ -200,19 +174,33 @@ fn is_windows_lock_error(_err: &std::io::Error) -> bool {
 }
 
 #[cfg(windows)]
-fn to_wide_null(path: &Path) -> Vec<u16> {
+fn to_wide_null(path: &Path) -> std::io::Result<Vec<u16>> {
     use std::os::windows::ffi::OsStrExt;
-    path.as_os_str()
+    if path.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    // MoveFileExW needs extended-length syntax even when Rust's File::create
+    // succeeded. Resolve only the existing directory, never the final entry.
+    let full = std::path::absolute(path)?;
+    let normalized = if full.as_os_str().encode_wide().count() >= 260 {
+        let parent = full.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+        let name = full.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+        fs::canonicalize(parent)?.join(name)
+    } else {
+        full
+    };
+    Ok(normalized
+        .as_os_str()
         .encode_wide()
         .chain(std::iter::once(0))
-        .collect()
+        .collect())
 }
 
 #[cfg(windows)]
 fn atomic_move_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
-    let src_w = to_wide_null(src);
-    let dst_w = to_wide_null(dst);
+    let src_w = to_wide_null(src)?;
+    let dst_w = to_wide_null(dst)?;
     // SAFETY: valid null-terminated UTF-16 paths passed to Win32 MoveFileExW.
     let ok = unsafe { MoveFileExW(src_w.as_ptr(), dst_w.as_ptr(), MOVEFILE_WRITE_THROUGH) };
     if ok != 0 {
@@ -227,8 +215,8 @@ fn atomic_move_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{
         MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
     };
-    let src_w = to_wide_null(src);
-    let dst_w = to_wide_null(dst);
+    let src_w = to_wide_null(src)?;
+    let dst_w = to_wide_null(dst)?;
     // SAFETY: valid null-terminated UTF-16 paths passed to Win32 MoveFileExW.
     let ok = unsafe {
         MoveFileExW(
@@ -259,6 +247,42 @@ fn atomic_move_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_checkpoint_paths_commit_without_exposing_the_target_name() {
+        let root = std::env::temp_dir().join(format!("ut_paths_{}", JobId::new()));
+        let dir = root
+            .join("study ".repeat(18) + "資料")
+            .join("observations".repeat(9));
+        let dest = dir.join(format!("{}.json", "a".repeat(220)));
+        let job = JobId::new();
+        let first = StagedOutput::write_bytes(&dest, &job, b"first").expect("write long path");
+        let (next, mut stream) =
+            StagedOutput::open_writer(&dest, &job).expect("stage concurrently");
+        assert_eq!(first.staged_path.parent(), Some(dir.as_path()));
+        assert_ne!(first.staged_path, next.staged_path);
+        assert!(first.staged_path.file_name().expect("stage name").len() <= 48);
+        stream.write_all(b"second").expect("write stream");
+        stream.sync_all().expect("flush stream");
+        drop(stream);
+        commit_staged_file(&first.staged_path, &dest, CollisionPolicy::Fail).expect("create");
+        assert_eq!(fs::read(&dest).expect("first contents"), b"first");
+        commit_staged_file(&next.staged_path, &dest, CollisionPolicy::Overwrite).expect("replace");
+        assert_eq!(fs::read(&dest).expect("replacement contents"), b"second");
+        assert_eq!(fs::read_dir(&dir).expect("remaining files").count(), 1);
+        fs::remove_dir_all(&root).expect("clean up long path");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_move_rejects_embedded_nul() {
+        assert_eq!(
+            to_wide_null(Path::new("before\0after"))
+                .expect_err("nul")
+                .kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
 
     #[test]
     fn collision_policies_never_silently_overwrite_and_next_available_increments() {

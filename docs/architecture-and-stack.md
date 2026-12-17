@@ -126,7 +126,7 @@ universal-translator/
 
 ### Atomic Output & Windows Office Lock Recovery
 
-- Stage translated files in the **same directory** as the final destination (`.Quarterly plan.de.docx.ut-tmp.<job_id>`), never `/tmp` or `%TEMP%` (avoids cross-device `EXDEV` non-atomic fallback).
+- Stage files in the **same directory** as the destination to allow an atomic move. Preview 9 uses an exclusive `.ut-tmp.<random>` file with 128 bits of randomness. The recorded path supports retry without copying a long target name into the temporary filename.
 - Verify ZIP/XML integrity on the staged file, `sync_all()`, then commit atomically according to collision policy:
   - `fail` (explicit `--out` default): Unix `hard_link` + `unlink` (`EEXIST`); Windows `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` (`ERROR_ALREADY_EXISTS`).
   - `next-available` (desktop drop default): atomic non-clobbering loop (`Quarterly plan.de (2).docx`).

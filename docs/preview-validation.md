@@ -1,5 +1,23 @@
 # Reproducing the local preview
 
+## Preview 9 checkpoint recovery
+
+On Windows, Preview 8 returned error 3 when publishing the first Palenque comparison in a nested history folder. The final file would fit, but the staged path repeated the full destination name and job ID. The JSON report identified the failure while the test printed only empty standard error.
+
+Preview 9 uses short random names in the destination directory. For long paths, it resolves the parent directory and leaves the final entry intact when calling [MoveFileExW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw). The test runner now includes the beginning of the structured report when standard error is empty.
+
+The Windows build completed the previously failed comparison, then reused it on the second run. A separate directory containing accented and CJK characters produced a 324-character checkpoint path and reused it successfully. The frozen packet hash stayed unchanged. The interrupted test reused one completed result and computed the other 511. The number finished before termination can vary.
+
+```powershell
+cargo test --locked -p ut-store atomic::
+$history = Join-Path $env:LOCALAPPDATA 'Universal Translator\Experiments\Field methods\Checkpoint recovery\Replays'
+python -I -B scripts/research/repeat.py --translator target/release/translator.exe --history $history --seed 721170 --count 256 --interrupt
+```
+
+Build the CLI first or give the runner the extracted executable path. The interruption test targets a disposable child process. Use the same version when testing reuse because version changes can invalidate comparison keys. Checkpoints are distinct from user files. Other editors and filesystems can impose different limits.
+
+## Earlier preview checks
+
 The [research test loop](word-patterns.md#repeat-a-complete-local-run) uses only Python and the native CLI. It exercises three Swahili stages, independent scoring of generated word forms, printed symbols, held-out documents, retractions, fixed regression cases, record replay and optional interruption. Linux CI runs this suite in an isolated network namespace. The Windows package check reopens a saved study and drives all three stages and undo through the desktop.
 
 For preview 3, see the [new model checks](model-trials.md) and [desktop workflows](guide.md). The package script also verifies attaching a deck and rejecting a non-HTTPS shortcut.
