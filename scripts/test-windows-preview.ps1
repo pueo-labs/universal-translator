@@ -106,6 +106,8 @@ try {
     if ($jump.tab -ne 1 -or !$jump.revision -or $jump.segment -ne 'ppt/slides/slide1.xml:sp:2:p:0' -or !(Test-Path -LiteralPath $jump.output_path)) {
         throw 'Deck warning did not open the matching shape'
     }
+    $draft = Invoke-PreviewDesktop draft --rev $jump.revision --tab review --locate 'slide:1/shape:2/p:0' --review-draft 'Kurzer <g1>Statusbericht</g1>'
+    if ($draft.drafts -ne 1 -or $draft.segment -ne $jump.segment -or $draft.place -notlike 'Slide 1*') { throw 'Review lost the passage or edit' }
     $attachment = Invoke-PreviewDesktop attachment --attach $deckPath --from en --to de --backend fake
     if ($attachment.attachment -ne 'document' -or $attachment.tab -ne 3 -or $attachment.output_path) { throw 'File drop did not prepare an unsaved draft' }
     $shortcut = Join-Path $inputs 'link.url'
@@ -165,5 +167,5 @@ if ($Office) {
 $report = [ordered]@{schema_version=1; version=$version.version; archive=$name; sha256=$actual;
     os=[Environment]::OSVersion.VersionString; arch=$env:PROCESSOR_ARCHITECTURE; backend=$route; quick=$quick.samples;
     documents=$results; windows_locked_save='passed'; office_reopen=$Office.IsPresent;
-    desktop=@('first-run','sample','dark','passages','short','missing','discovery','overflow','attachment','shortcut','gap','captions','install','split','practice'); network='not measured'; folder=$dir}
+    desktop=@('first-run','sample','dark','passages','short','missing','discovery','overflow','draft','attachment','shortcut','gap','captions','install','split','practice'); network='not measured'; folder=$dir}
 $report | ConvertTo-Json -Depth 10 | Tee-Object -FilePath (Join-Path $dir 'qualification.json')

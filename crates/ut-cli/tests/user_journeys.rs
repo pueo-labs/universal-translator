@@ -244,7 +244,40 @@ fn resume_review_and_export_keep_original_scope_after_another_job() {
         "--feedback",
         "Use the approved term",
     ]);
-    p.json(&["review", "approve", &rev, seg, "--text", "Budgetprüfung"]);
+    let fresh = p.json(&["review", "list", &rev]);
+    let current = fresh
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|r| r["seg_id"] == seg)
+        .expect("journey fixture")["active_rev_id"]
+        .as_str()
+        .expect("journey fixture");
+    p.json(&[
+        "review",
+        "approve",
+        &rev,
+        seg,
+        "--text",
+        "Budgetprüfung",
+        "--if-current",
+        current,
+    ]);
+    p.run(
+        &[
+            "review",
+            "approve",
+            &rev,
+            seg,
+            "--text",
+            "Old window",
+            "--if-current",
+            current,
+        ],
+        2,
+    );
+    p.run(&["review", "reject-polish", &rev, seg], 2);
+    p.run(&["review", "approve", &rev, seg, "--text", "  "], 2);
     p.ok(&["review", "list", &rev]);
     p.ok(&["review", "export-xliff", &rev, "--out", "review.xlf"]);
     let xml = fs::read_to_string(p.0.join("review.xlf")).expect("xliff");
@@ -263,7 +296,9 @@ fn resume_review_and_export_keep_original_scope_after_another_job() {
         "informal",
         "--mark-stale",
     ]);
-    p.json(&["review", "export-doc", &rev, "--out", "edited.docx"]);
+    p.run(&["review", "export-doc", &rev, "--out", "wrong.pptx"], 2);
+    let export = p.json(&["review", "export-doc", &rev, "--out", "edited.docx"]);
+    assert!(export["warnings"].is_array(), "{export}");
     assert!(
         p.json(&["inspect", "edited.docx"])["supported"]
             .as_bool()
@@ -1669,4 +1704,181 @@ fn reject_demo_captions_with_real_backends_and_untrusted_tutor_specs() {
     assert!(!fail.status.success());
     assert!(String::from_utf8_lossy(&fail.stdout).contains("Parakeet"));
     assert!(!p.0.join("default.vtt").exists());
+}
+
+#[test]
+fn frozen_studies_resume_repair_and_rank_unique_evidence() {
+    let p = Profile::new();
+    let put = |name: &str, s: &str| fs::write(p.0.join(name), s).expect("journey fixture");
+    fs::create_dir_all(p.0.join("incoming/sub")).expect("journey fixture");
+    put("training.txt", "ki no ra");
+    put("incoming/a.txt", "\u{feff}ki ra ?? mi");
+    put("incoming/b.txt", "ki  ra \n?? mi");
+    put("incoming/sub/c.TXT", "ki mi no");
+    fs::write(p.0.join("incoming/bad.txt"), [0xff]).expect("journey fixture");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(p.0.join("training.txt"), p.0.join("incoming/link.txt"))
+        .expect("journey fixture");
+    let packet = "p.json";
+    p.json(&["explore", "new", packet, "--file", "training.txt"]);
+    let anchor = |signal: &str, meaning: &str| {
+        p.json(&[
+            "explore",
+            "anchor",
+            packet,
+            "--document",
+            "1",
+            "--line",
+            "1",
+            "--kind",
+            "glossary",
+            "--signal",
+            signal,
+            "--meaning",
+            meaning,
+        ]);
+    };
+    anchor("ki", "cloud");
+    anchor("ki", "ash");
+    anchor("ra", "blue");
+    let frozen = fs::read(p.0.join(packet)).expect("journey fixture");
+    let run = |extra: &[&str], code| -> Value {
+        let args = [
+            &[
+                "explore",
+                "batch",
+                packet,
+                "--input-dir",
+                "incoming",
+                "--out-dir",
+                "work",
+                "--recursive",
+                "--json",
+            ][..],
+            extra,
+        ]
+        .concat();
+        serde_json::from_str(&p.run(&args, code)).expect("journey fixture")
+    };
+    let first = run(&["--limit", "1"], 4);
+    assert_eq!(first["computed"], 1);
+    assert_eq!(first["pending"], 2);
+    assert_eq!(first["failed"], 1);
+    let batch = run(&["--resume"], 4);
+    assert_eq!(batch["reused"], 1);
+    assert_eq!(batch["duplicates"], 1);
+    assert_eq!(batch["damaged"], 1);
+    assert_eq!(batch["next_evidence"][0]["status"], "conflict");
+    assert_eq!(batch["next_evidence"][0]["documents"], 2);
+    assert_eq!(batch["next_evidence"][1]["signal"], "mi");
+    let result = p.0.join("work").join(
+        first["files"][0]["result"]
+            .as_str()
+            .expect("journey fixture"),
+    );
+    fs::write(result, b"partial write").expect("journey fixture");
+    put("incoming/bad.txt", "ra no");
+    let fixed = run(&["--resume"], 0);
+    assert_eq!(fixed["computed"], 2);
+    assert_eq!(fixed["reused"], 2);
+    assert_eq!(fs::read(p.0.join(packet)).expect("journey fixture"), frozen);
+    anchor("no", "on");
+    assert_eq!(run(&["--resume"], 0)["reused"], 0);
+    p.ok(&[
+        "explore",
+        "new",
+        "restricted.json",
+        "--file",
+        "training.txt",
+        "--no-export",
+    ]);
+    p.run(
+        &[
+            "explore",
+            "batch",
+            "restricted.json",
+            "--input-dir",
+            "incoming",
+            "--out-dir",
+            "leak",
+        ],
+        4,
+    );
+    assert!(!p.0.join("leak").exists());
+    p.run(
+        &[
+            "explore",
+            "batch",
+            packet,
+            "--input-dir",
+            "incoming",
+            "--out-dir",
+            "work",
+        ],
+        2,
+    );
+}
+
+#[test]
+fn batch_resume_binds_settings_and_both_hashes_and_survives_bad_first_file() {
+    let p = Profile::new();
+    fs::create_dir(p.0.join("files")).expect("journey fixture");
+    fs::write(p.0.join("files/0.docx"), "bad zip").expect("journey fixture");
+    for f in ["a", "b"] {
+        fs::write(
+            p.0.join(format!("files/{f}.txt")),
+            format!("Read this sentence {f}."),
+        )
+        .expect("journey fixture");
+    }
+    let batch = |lang: &str, code| -> Value {
+        serde_json::from_str(&p.run(
+            &[
+                "batch",
+                "files",
+                "--out-dir",
+                "results",
+                "--backend",
+                "fake:glossary",
+                "--from",
+                "en",
+                "--to",
+                lang,
+                "--limit",
+                "1",
+                "--resume",
+                "--json",
+            ],
+            code,
+        ))
+        .expect("journey fixture")
+    };
+    let first = batch("de", 4);
+    assert_eq!(first["failed"], 1, "{first}");
+    assert_eq!(first["pending"], 1);
+    let next = batch("de", 4);
+    assert_eq!(next["reused"], 1);
+    assert_eq!(next["pending"], 0);
+    fs::remove_file(p.0.join("files/0.docx")).expect("journey fixture");
+    let cached = batch("de", 0);
+    assert_eq!(cached["reused"], 2);
+    let summary: Value = serde_json::from_slice(
+        &fs::read(p.0.join("results/.ut-resume/summary.json")).expect("summary"),
+    )
+    .expect("JSON");
+    assert_eq!(summary, cached);
+    assert_eq!(cached["files"][0]["job_id"], first["files"][1]["job_id"]);
+    fs::write(
+        p.0.join(
+            cached["files"][0]["output_path"]
+                .as_str()
+                .expect("journey fixture"),
+        ),
+        "manual edit",
+    )
+    .expect("journey fixture");
+    assert_eq!(batch("de", 0)["reused"], 1);
+    fs::write(p.0.join("files/b.txt"), "Source changed").expect("journey fixture");
+    assert_eq!(batch("de", 0)["reused"], 1);
+    assert_eq!(batch("es", 0)["reused"], 0);
 }

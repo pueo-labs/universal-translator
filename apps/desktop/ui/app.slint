@@ -12,6 +12,7 @@ export struct WarningRow {
 }
 
 export struct JobRow {
+    reviewable: bool,
     job_id: string,
     state: string,
     source: string,
@@ -20,6 +21,7 @@ export struct JobRow {
 }
 
 export struct ReviewSegmentRow {
+    active_id: string, place: string, warning: string, preview: string,
     seg_id: string,
     locator: string,
     badge: string,
@@ -320,6 +322,20 @@ export component MainWindow inherits Window {
     in-out property <string> selected-seg-target: "";
     in-out property <string> selected-seg-badge: "";
     in-out property <string> selected-seg-base: "";
+    in-out property <string> loaded-review;
+    in-out property <string> review-title;
+    in-out property <string> review-detail;
+    in-out property <string> selected-location;
+    in-out property <string> selected-warning;
+    in-out property <string> saved-text;
+    in-out property <string> saved-version;
+    in-out property <string> selected-version;
+    in-out property <bool> has-markers;
+    in-out property <bool> selected-dirty;
+    in-out property <bool> has-unsaved-edits;
+    in-out property <int> draft-count;
+    property <bool> can-review: !root.is-busy && root.review-doc-rev-id != "";
+    property <bool> can-approve: root.can-review && root.selected-seg-id != "" && root.selected-seg-target != "" && root.saved-version == root.selected-version;
     in-out property <string> retry-feedback: "";
 
     // Audio Transcript tab state
@@ -451,7 +467,9 @@ export component MainWindow inherits Window {
     callback load-review-revision(string);
     callback apply-review-filter();
     callback load-stress-5000();
-    callback select-review-segment(string, string, string, string, string);
+    callback select-review-segment(ReviewSegmentRow);
+    callback has-draft(string) -> bool;
+    callback draft-action(string,string);
     callback step-review-segment(int);
     callback preview-glossary-impact();
     callback detect-quick-lang();
@@ -501,7 +519,7 @@ export component MainWindow inherits Window {
                     root.translate-file-clicked();
                     return accept;
                 }
-                if (root.active-tab == 1 && !root.is-busy && root.selected-seg-id != "") {
+                if (root.active-tab == 1 && root.can-approve) {
                     root.approve-segment-clicked(false);
                     return accept;
                 }
@@ -709,13 +727,13 @@ export component MainWindow inherits Window {
                                 Text { text: "[" + w.severity + "] " + w.code; font-weight: 600; width: 215px; vertical-alignment: center; }
                                 Text { text: w.locator; width: 210px; vertical-alignment: center; }
                                 Text { text: w.message; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
-                                if w.locator != "" && root.review-doc-rev-id != "": Button {
+                                if w.locator != "" && root.warning-revision != "": Button {
                                     text: "Jump →";
                                     width: 72px;
                                     height: 26px;
                                     clicked => { root.jump-to-warning-locator(w.locator); }
                                 }
-                                if w.locator == "" || root.review-doc-rev-id == "": Rectangle {
+                                if w.locator == "" || root.warning-revision == "": Rectangle {
                                     width: 72px;
                                 }
                             }
@@ -723,240 +741,106 @@ export component MainWindow inherits Window {
                     }
                 }
 
-            if root.active-tab == 1: VerticalBox {
-                    spacing: 8px;
-                    padding: 8px;
-
-                    HorizontalBox {
-                        spacing: 8px;
-                        Text { text: "Revision:"; vertical-alignment: center; }
-                        LineEdit {
-                            text <=> root.review-doc-rev-id;
-                            placeholder-text: "rev:<job_id>";
-                            horizontal-stretch: 1;
-                        }
-                        Button {
-                            text: "Latest";
-                            clicked => { root.load-latest-revision(); }
-                        }
-                        Button {
-                            text: "Load";
-                            enabled: root.review-doc-rev-id != "";
-                            clicked => { root.load-review-revision(root.review-doc-rev-id); }
-                        }
-                        Button {
-                            text: "Check glossary";
-                            enabled: root.review-doc-rev-id != "";
-                            clicked => { root.preview-glossary-impact(); }
-                        }
-                        Button {
-                            text: "Export XLIFF 2.2…";
-                            enabled: root.review-doc-rev-id != "";
-                            clicked => { root.export-xliff-clicked(); }
-                        }
-                        Button {
-                            text: "Export copy…";
-                            primary: true;
-                            enabled: root.review-doc-rev-id != "";
-                            clicked => { root.export-clean-copy-clicked(); }
-                        }
+            if root.active-tab == 1: VerticalLayout {
+                spacing: 12px;
+                padding: 14px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        Text { text: root.review-title == "" ? "Review a document" : root.review-title; font-size: 20px; font-weight: 650; color: Ink.text; overflow: elide; }
+                        Text { text: root.review-detail; font-size: 13px; color: Ink.muted; overflow: elide; }
                     }
-
-                    HorizontalBox {
+                    Action { label: "Latest"; enabled: !root.is-busy; clicked => { root.load-latest-revision(); } }
+                    Action { label: "Reload"; enabled: root.can-review; clicked => { root.load-review-revision(root.review-doc-rev-id); } }
+                    Action { label: "Check glossary"; enabled: root.can-review; clicked => { root.preview-glossary-impact(); } }
+                    Action { label: "XLIFF"; framed: true; enabled: root.can-review && root.draft-count == 0; clicked => { root.export-xliff-clicked(); } }
+                    Action { label: "Export copy"; primary: true; enabled: root.can-review && root.draft-count == 0; clicked => { root.export-clean-copy-clicked(); } }
+                }
+                HorizontalLayout {
+                    spacing: 14px;
+                    VerticalLayout {
+                        width: min(350px, root.width * 0.29);
                         spacing: 8px;
-                        Text { text: "Filter:"; vertical-alignment: center; }
                         LineEdit {
-                            text <=> root.review-filter-query;
-                            placeholder-text: "Search text or location…";
-                            horizontal-stretch: 1;
+                            text <=> root.review-filter-query; placeholder-text: "Search passages or locations";
+                            accessible-label: "Search passages or locations"; edited(_) => { root.apply-review-filter(); }
                         }
                         ComboBox {
-                            model: ["All", "Approved", "Exact match", "Edited", "Translated", "Polished", "Similar match", "Imported", "Untranslated"];
-                            current-value <=> root.review-filter-badge;
-                            width: 152px;
+                            model: ["All", "Drafts", "Warnings", "Approved", "Exact match", "Edited", "Translated", "Polished", "Similar match", "Imported", "Untranslated"];
+                            current-value <=> root.review-filter-badge; accessible-label: "Passage filter";
+                            selected(value) => { root.review-filter-badge = value; root.apply-review-filter(); }
                         }
-                        Button {
-                            text: "Apply";
-                            clicked => { root.apply-review-filter(); }
-                        }
-                        Button {
-                            text: "Try sample rows";
-                            clicked => { root.load-stress-5000(); }
-                        }
-                    }
-
-                    Text {
-                        text: root.review-status;
-                        wrap: word-wrap;
-                    }
-
-                    Rectangle {
-                        height: 26px;
-                        border-radius: 4px;
-                        background: Ink.hover;
-                        HorizontalBox {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            padding-top: 2px;
-                            padding-bottom: 2px;
-                            spacing: 8px;
-                            Text { text: "Action"; font-size: 12px; font-weight: 700; width: 64px; vertical-alignment: center; }
-                            Text { text: "Origin"; font-size: 12px; font-weight: 700; width: 130px; vertical-alignment: center; }
-                            Text { text: "Location"; font-size: 12px; font-weight: 700; width: 165px; vertical-alignment: center; }
-                            Rectangle {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                Text { width: 100%; height: 100%; text: "Original"; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-alignment: left; }
-                            }
-                            Rectangle {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                Text { width: 100%; height: 100%; text: "Translation"; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-alignment: left; }
-                            }
-                        }
-                    }
-
-                    ListView {
-                        vertical-stretch: 1;
-                        for r[idx] in root.review-rows: Rectangle {
-                            background: r.seg_id == root.selected-seg-id ? Ink.active : (Math.mod(idx, 2) == 0 ? transparent : Ink.panel);
-                            HorizontalBox {
-                                spacing: 8px;
-                                padding: 4px;
-                                Button {
-                                    text: "Edit";
-                                    width: 64px;
-                                    height: 30px;
-                                    clicked => {
-                                        root.select-review-segment(r.seg_id, r.source_wire, r.target_wire, r.badge, r.base_target_wire);
+                        ListView {
+                            vertical-stretch: 1;
+                            for r in root.review-rows: Rectangle {
+                                height: 70px;
+                                background: r.seg_id == root.selected-seg-id ? Ink.active : tap.has-hover ? Ink.hover : transparent;
+                                border-radius: 10px;
+                                accessible-role: button;
+                                accessible-label: r.place + " " + r.preview;
+                                accessible-action-default => { root.select-review-segment(r); }
+                                VerticalLayout {
+                                    padding: 11px;
+                                    HorizontalLayout {
+                                        spacing: 4px;
+                                        Text { text: r.place; color: Ink.muted; font-size: 12px; overflow: elide; horizontal-stretch: 1; }
+                                        Text { text: r.warning != "" ? "Warning" : r.badge; color: r.warning != "" ? Ink.warning : Ink.muted; font-size: 12px; }
                                     }
+                                    Text { text: r.preview; color: Ink.text; font-size: 15px; overflow: elide; }
                                 }
-                                Text { text: r.badge; font-weight: 700; width: 130px; vertical-alignment: center; horizontal-alignment: left; }
-                                Text { text: r.locator; width: 165px; vertical-alignment: center; horizontal-alignment: left; }
-                                Rectangle {
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    preferred-width: 0px;
-                                    min-height: src-txt.preferred-height;
-                                    src-txt := Text { width: 100%; height: 100%; text: r.source_wire; vertical-alignment: center; horizontal-alignment: left; wrap: word-wrap; }
-                                }
-                                Rectangle {
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    preferred-width: 0px;
-                                    min-height: tgt-txt.preferred-height;
-                                    tgt-txt := Text { width: 100%; height: 100%; text: r.target_wire; vertical-alignment: center; horizontal-alignment: left; wrap: word-wrap; }
-                                }
+                                tap := TouchArea { clicked => { root.select-review-segment(r); } }
                             }
                         }
                     }
-
-                    VerticalBox {
-                        vertical-stretch: 0;
-                        padding: 0px;
-                        spacing: 6px;
-                        HorizontalBox {
-                            vertical-stretch: 0;
-                            padding: 0px;
-                            spacing: 8px;
-                            Button {
-                                text: "← Prev";
-                                height: 30px;
-                                enabled: root.review-rows.length > 0;
-                                clicked => { root.step-review-segment(-1); }
-                            }
-                            Button {
-                                text: "Next →";
-                                height: 30px;
-                                enabled: root.review-rows.length > 0;
-                                clicked => { root.step-review-segment(1); }
-                            }
-                            Text {
-                                text: root.selected-seg-id == "" ? "Select a segment above to approve, edit, retry, or polish." : "Segment: " + root.selected-seg-id + "  " + root.selected-seg-badge;
-                                font-weight: 600;
-                                horizontal-stretch: 1;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                            Button {
-                                text: "Approve here";
-                                accessible-label: "Approve this document only";
-                                primary: true;
-                                height: 30px;
-                                enabled: !root.is-busy && root.selected-seg-id != "";
-                                clicked => { root.approve-segment-clicked(false); }
-                            }
-                            Button {
-                                text: "Save to project";
-                                accessible-label: "Approve and add to project translation memory";
-                                enabled: !root.is-busy && root.selected-seg-id != "";
-                                clicked => { root.approve-segment-clicked(true); }
-                            }
-                            Button {
-                                text: "Retry";
-                                height: 30px;
-                                enabled: !root.is-busy && root.selected-seg-id != "";
-                                clicked => { root.retry-segment-clicked(); }
-                            }
-                            Button {
-                                text: "Polish";
-                                height: 30px;
-                                enabled: !root.is-busy && root.selected-seg-id != "";
-                                clicked => { root.polish-segment-clicked(); }
-                            }
-                            Button {
-                                text: "Undo polish";
-                                height: 30px;
-                                enabled: !root.is-busy && root.selected-seg-id != "";
-                                clicked => { root.reject-polish-clicked(); }
-                            }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        background: Ink.panel;
+                        border-radius: 16px;
+                        border-width: 1px;
+                        border-color: Ink.rule;
+                        if root.selected-seg-id == "": VerticalLayout {
+                            alignment: center; spacing: 14px;
+                            Text { text: root.review-doc-rev-id == "" ? "Open a translation from Jobs or choose Latest." : "No passages match these filters."; horizontal-alignment: center; color: Ink.muted; }
                         }
-                        if root.selected-seg-base != "": Rectangle {
-                            border-radius: 4px;
-                            background: #b0600018;
-                            border-width: 1px;
-                            border-color: #b0600044;
-                            HorizontalBox {
-                                padding: 6px;
-                                Text {
-                                    text: "Before polish   " + root.selected-seg-base;
-                                    font-size: 12px;
-                                    wrap: word-wrap;
-                                    horizontal-stretch: 1;
-                                }
+                        if root.selected-seg-id != "": VerticalLayout {
+                            padding: 18px; spacing: 10px;
+                            HorizontalLayout {
+                                Text { text: root.selected-location + "   ·   " + root.selected-seg-badge; color: Ink.text; font-weight: 600; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                Action { label: "Previous"; clicked => {root.step-review-segment(-1);} }
+                                Action { label: "Next"; clicked => {root.step-review-segment(1);} }
                             }
-                        }
-                        HorizontalBox {
-                            vertical-stretch: 0;
-                            padding: 0px;
-                            spacing: 8px;
-                            Text { text: "Instructions"; font-size: 12px; vertical-alignment: center; }
-                            LineEdit {
-                                text <=> root.retry-feedback;
-                                placeholder-text: "Optional instructions for Retry, such as “Shorten this for a slide”";
-                                horizontal-stretch: 1;
+                            if root.selected-warning != "": Text { text: "Original warning   " + root.selected-warning; color: Ink.warning; wrap: word-wrap; max-height: 60px; overflow: elide; }
+                            Text { text: root.has-markers ? "Original   ·   Keep the formatting tags in your translation" : "Original"; color: Ink.muted; font-size: 13px; }
+                            TextEdit { text: root.selected-seg-source; read-only: true; accessible-label: "Original passage"; font-size: 17px; vertical-stretch: 1; }
+                            if root.selected-seg-base != "" && root.selected-seg-base != root.saved-text: Text { text: "Previous version   " + root.selected-seg-base; color: Ink.muted; overflow: elide; }
+                            HorizontalLayout {
+                                Text { text: root.selected-dirty ? "Translation   ·   Unsaved edit" : "Translation"; color: root.selected-dirty ? Ink.accent : Ink.muted; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
+                                if root.selected-dirty: Action { label: "Discard edit"; size: 26px; clicked => { root.draft-action("discard", ""); root.apply-review-filter(); } }
                             }
-                        }
-                        HorizontalBox {
-                            vertical-stretch: 0;
-                            padding: 0px;
-                            spacing: 8px;
+                            if root.selected-version != root.saved-version: Text { color: Ink.warning; text: "This passage changed. Copy your edit before discarding it to see the saved version."; wrap: word-wrap; }
                             TextEdit {
-                                text: root.selected-seg-source;
-                                read-only: true;
-                                height: 74px;
-                                horizontal-stretch: 1;
+                                text <=> root.selected-seg-target; accessible-label: "Edit translation"; font-size: 18px;
+                                read-only: !root.can-review; vertical-stretch: 2;
+                                edited(value) => { root.draft-action("edit", value); }
                             }
-                            TextEdit {
-                                text <=> root.selected-seg-target;
-                                height: 74px;
-                                horizontal-stretch: 1;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                LineEdit { text <=> root.retry-feedback; placeholder-text: "Optional instructions for retry"; accessible-label: "Instructions for retry"; horizontal-stretch: 1; }
+                                Action { label: "Retry"; enabled: root.can-review && !root.selected-dirty; clicked => {root.retry-segment-clicked();} }
+                                Action { label: root.selected-seg-badge == "Polished" ? "Undo polish" : "Polish"; enabled: root.can-review && !root.selected-dirty; clicked => { if root.selected-seg-badge == "Polished" { root.reject-polish-clicked(); } else { root.polish-segment-clicked(); } } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: root.draft-count > 0 ? root.draft-count + " unsaved" : ""; color: Ink.muted; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                Action { label: "Approve and save to project"; framed: true; enabled: root.can-approve; clicked => {root.approve-segment-clicked(true);} }
+                                Action { label: "Approve here"; primary: true; enabled: root.can-approve; clicked => {root.approve-segment-clicked(false);} }
                             }
                         }
                     }
                 }
+                Text { text: root.review-status; wrap: word-wrap; max-height: 68px; overflow: elide; color: Ink.muted; }
+            }
 
             if root.active-tab == 2: VerticalBox {
                 HorizontalBox {
@@ -1395,6 +1279,7 @@ export component MainWindow inherits Window {
                                 Text { text: j.source; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
                                 Button {
                                     text: "Review";
+                                    enabled: j.reviewable && !root.is-busy;
                                     clicked => { root.open-job-review(j.job_id); }
                                 }
                                 Button {

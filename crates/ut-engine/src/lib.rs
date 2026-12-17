@@ -3,11 +3,13 @@ pub mod captions;
 pub mod discovery;
 pub mod doctor;
 mod hardware;
+pub mod language_lab;
 mod quick;
 pub mod speech;
 pub mod track;
 pub mod vision;
 pub use quick::{QuickResult, QuickSession, QuickTiming};
+mod batch;
 mod recovery;
 use recovery::*;
 
@@ -107,6 +109,10 @@ pub struct BatchReport {
     pub input_dir: String,
     pub output_dir: String,
     pub total_files: usize,
+    #[serde(default)]
+    pub reused: usize,
+    #[serde(default)]
+    pub pending: usize,
     pub succeeded: usize,
     pub failed: usize,
     pub elapsed_ms: u64,
@@ -657,14 +663,14 @@ impl<'a> WorkerSegmentBridge<'a> {
         target_ir: &SegmentIr,
         provenance: SegmentProvenance,
         glossary_deps: &[(String, String)],
-    ) {
+    ) -> UtResult<()> {
         let (Some(store), Some(rev_id)) = (self.store.as_deref_mut(), self.doc_rev_id.as_deref())
         else {
-            return;
+            return Ok(());
         };
         let db_seg_id = format!("{rev_id}::{}", segment.id);
         let seg_rev_id = format!("sr:{}", JobId::new());
-        let _ = store.save_segment_revision(
+        store.save_segment_revision(
             &seg_rev_id,
             &db_seg_id,
             target_ir,
@@ -673,7 +679,7 @@ impl<'a> WorkerSegmentBridge<'a> {
             &self.style_hash,
             &[],
             glossary_deps,
-        );
+        )
     }
 
     fn translate_plain_str(
@@ -841,11 +847,12 @@ impl SegmentTranslator for WorkerSegmentBridge<'_> {
         Ok(out)
     }
 
-    fn on_segment_accepted(&mut self, segment: &Segment, target_ir: &SegmentIr) {
+    fn on_segment_accepted(&mut self, segment: &Segment, target_ir: &SegmentIr) -> UtResult<()> {
         if let Some((provenance, glossary_deps)) = self.pending_checkpoints.remove(&segment.id) {
-            self.checkpoint_segment(segment, target_ir, provenance, &glossary_deps);
+            self.checkpoint_segment(segment, target_ir, provenance, &glossary_deps)?;
         }
         self.push_past_context(segment.source_plain.clone(), target_ir.plain_text());
+        Ok(())
     }
 }
 
@@ -999,6 +1006,19 @@ pub fn translate_batch_directory(
     opts: &BatchJobOptions,
     cancel: &CancelToken,
 ) -> UtResult<BatchReport> {
+    run_batch(opts, cancel, false, usize::MAX)
+}
+
+/// Resume validates completed work independently of the final manifest.
+pub fn run_batch(
+    opts: &BatchJobOptions,
+    cancel: &CancelToken,
+    resume: bool,
+    limit: usize,
+) -> UtResult<BatchReport> {
+    if limit == 0 {
+        return Err(UtError::Usage("Use a positive file limit.".into()));
+    }
     ut_core::validate_lang_code(&opts.source_lang, true)?;
     ut_core::validate_lang_code(&opts.target_lang, false)?;
     let started = Instant::now();
@@ -1012,7 +1032,19 @@ pub fn translate_batch_directory(
         });
     }
     fs::create_dir_all(&opts.output_dir)?;
-    let out_dir_canon = fs::canonicalize(&opts.output_dir).ok();
+    discovery::study::plain(&opts.input_dir)?;
+    discovery::study::plain(&opts.output_dir)?;
+    let root = fs::canonicalize(&opts.output_dir)?;
+    if root == fs::canonicalize(&opts.input_dir)? {
+        return Err(UtError::Usage("Use a separate output directory.".into()));
+    }
+    let state = if resume {
+        Some(batch::Run::open(&opts.output_dir)?)
+    } else {
+        None
+    };
+    let out_dir_canon = Some(root.clone());
+    let (mut reused, mut pending, mut published) = (0, 0, 0);
 
     let allowed_exts: HashSet<String> = if opts.extensions.is_empty() {
         [
@@ -1068,10 +1100,6 @@ pub fn translate_batch_directory(
         let rel = src.strip_prefix(&opts.input_dir).unwrap_or(&src);
         let rel_out = derive_output_path(rel, &opts.target_lang);
         let dest = opts.output_dir.join(rel_out);
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
         let job_opts = TranslateJobOptions {
             input_path: src.clone(),
             output_path: Some(dest),
@@ -1092,8 +1120,58 @@ pub fn translate_batch_directory(
             ooxml_policy: OoxmlPolicy::default(),
             revise_from_doc_rev_id: None,
         };
-        match translate_file(&job_opts, cancel) {
-            Ok(rec) => {
+        let mut process = || -> UtResult<Option<TranslationReceipt>> {
+            let dest = job_opts
+                .output_path
+                .as_ref()
+                .ok_or_else(|| UtError::Internal("Missing destination".into()))?;
+            if let Some(parent) = dest.parent() {
+                let mut current = opts.output_dir.clone();
+                for part in parent
+                    .strip_prefix(&opts.output_dir)
+                    .map_err(|_| UtError::Usage("Invalid output path.".into()))?
+                    .components()
+                {
+                    current.push(part);
+                    if !current.try_exists()? {
+                        fs::create_dir(&current)?;
+                    }
+                    if !discovery::study::plain(&current)?.is_dir()
+                        || !fs::canonicalize(&current)?.starts_with(&root)
+                    {
+                        return Err(UtError::Usage(
+                            "Expected an output folder without links.".into(),
+                        ));
+                    }
+                }
+            }
+            if let Some(rec) = state.as_ref().and_then(|run| run.cached(&job_opts)) {
+                reused += 1;
+                return Ok(Some(rec));
+            }
+            if published >= limit {
+                return Ok(None);
+            }
+            let rec = translate_file(&job_opts, cancel)?;
+            if let Some(run) = &state {
+                run.record(&job_opts, &rec)?;
+            }
+            published += 1;
+            Ok(Some(rec))
+        };
+        match process() {
+            Ok(None) => {
+                pending += 1;
+                files.push(BatchFileOutcome {
+                    source_path: src.display().to_string(),
+                    status: "pending".into(),
+                    output_path: None,
+                    job_id: None,
+                    warnings_count: 0,
+                    error: None,
+                });
+            }
+            Ok(Some(rec)) => {
                 succeeded += 1;
                 files.push(BatchFileOutcome {
                     source_path: src.display().to_string(),
@@ -1124,11 +1202,17 @@ pub fn translate_batch_directory(
         input_dir: opts.input_dir.display().to_string(),
         output_dir: opts.output_dir.display().to_string(),
         total_files: files.len(),
+        reused,
+        pending,
         succeeded,
         failed,
         elapsed_ms: started.elapsed().as_millis() as u64,
         files,
     };
+    if let Some(run) = &state {
+        run.finish(&report)?;
+        return Ok(report);
+    }
     let manifest_path = opts.output_dir.join("batch-summary.json");
     let summary = StagedOutput::write_bytes(
         &manifest_path,
@@ -1153,9 +1237,10 @@ fn collect_batch_files(
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        let meta = match fs::symlink_metadata(&path) {
+        let meta = match discovery::study::plain(&path) {
             Ok(m) => m,
-            Err(_) => continue,
+            Err(UtError::Usage(_)) => continue,
+            Err(e) => return Err(e),
         };
         if meta.file_type().is_symlink() {
             continue;
@@ -1934,22 +2019,7 @@ fn translate_file_internal(
         return Err(UtError::Cancelled);
     }
     let output_sha256 = sha256_bytes(&staged_bytes);
-    let status = if coverage.inaccessible > 0
-        || warnings.iter().any(|w| {
-            w.severity == Severity::Blocking
-                || matches!(
-                    w.code,
-                    WarningCode::ImageTextUnhandled
-                        | WarningCode::SmartArtSkipped
-                        | WarningCode::ChartSkipped
-                )
-        }) {
-        "partial"
-    } else if !warnings.is_empty() {
-        "completed_with_warnings"
-    } else {
-        "completed"
-    };
+    let status = output_status(coverage.inaccessible, &warnings);
 
     let receipt = TranslationReceipt {
         schema_version: SCHEMA_VERSION,
@@ -2371,6 +2441,26 @@ pub fn approve_review_segment(
     edited_target_wire: Option<&str>,
     commit_to_tm: bool,
 ) -> UtResult<(String, Option<String>)> {
+    approve_visible_segment(
+        db_path,
+        doc_rev_id,
+        seg_id,
+        edited_target_wire,
+        commit_to_tm,
+        None,
+    )
+}
+
+/// A UI that has shown a passage passes its active revision, or the empty string
+/// for an untranslated row. A caller without a preview can approve the latest.
+pub fn approve_visible_segment(
+    db_path: &Path,
+    doc_rev_id: &str,
+    seg_id: &str,
+    edited_target_wire: Option<&str>,
+    commit_to_tm: bool,
+    expected: Option<&str>,
+) -> UtResult<(String, Option<String>)> {
     let mut store = UtStore::open(db_path)?;
     let doc_rev = store
         .get_doc_revision(doc_rev_id)?
@@ -2379,6 +2469,15 @@ pub fn approve_review_segment(
     let stored = find_stored_segment(&store, doc_rev_id, seg_id)?;
     let active = store.load_active_revision(&stored.seg_id)?;
 
+    let current = active.as_ref().map(|r| r.seg_rev_id.as_str());
+    if expected.is_some_and(|id| id != current.unwrap_or_default()) {
+        return Err(UtError::Usage("This passage changed elsewhere. Copy your draft, reload the document and compare before approving.".into()));
+    }
+    if edited_target_wire.is_some_and(|text| text.trim().is_empty()) {
+        return Err(UtError::Usage(
+            "Enter a translation before approving this passage.".into(),
+        ));
+    }
     let target_ir = match edited_target_wire {
         Some(wire) => stored.segment.ir.parse_wire_output(wire).map_err(|errs| {
             let msg = errs
@@ -2395,29 +2494,14 @@ pub fn approve_review_segment(
     };
 
     let new_rev_id = format!("app:{}", JobId::new());
-    store.save_segment_revision(
+    let tm_id = store.approve_revision(
+        &stored,
         &new_rev_id,
-        &stored.seg_id,
         &target_ir,
-        SegmentProvenance::HumanApproved,
-        active.as_ref().map(|r| r.seg_rev_id.as_str()),
+        current,
         &project.style_profile_hash,
-        &[],
-        &[],
+        commit_to_tm.then_some(doc_rev.project_id.as_str()),
     )?;
-
-    let tm_id = if commit_to_tm {
-        Some(store.commit_tm_entry(
-            &doc_rev.project_id,
-            &stored.segment,
-            &target_ir,
-            &project.style_profile_hash,
-            SegmentProvenance::HumanApproved,
-        )?)
-    } else {
-        None
-    };
-
     Ok((new_rev_id, tm_id))
 }
 
@@ -2597,10 +2681,15 @@ pub fn reject_polish_segment(db_path: &Path, doc_rev_id: &str, seg_id: &str) -> 
     let active = store
         .load_active_revision(&stored.seg_id)?
         .ok_or_else(|| UtError::Usage("No active revision to revert".into()))?;
+    if active.provenance != SegmentProvenance::PolishedDraft {
+        return Err(UtError::Usage(
+            "Only a pending polish can be undone. The saved translation was left unchanged.".into(),
+        ));
+    }
     let base_id = active
         .base_rev_id
         .ok_or_else(|| UtError::Usage("Active revision has no prior base revision".into()))?;
-    store.revert_to_revision(&stored.seg_id, &base_id)
+    store.revert_if_current(&stored.seg_id, &base_id, &active.seg_rev_id)
 }
 
 /// Export an entire stored document revision as OASIS XLIFF 2.2.
@@ -2700,16 +2789,59 @@ pub fn export_reviewed_document(
     output_path: &Path,
     collision: CollisionPolicy,
 ) -> UtResult<PathBuf> {
+    Ok(export_reviewed_copy(db_path, doc_rev_id, output_path, collision)?.output_path)
+}
+
+fn output_status(inaccessible: usize, warnings: &[Warning]) -> &'static str {
+    if inaccessible > 0
+        || warnings.iter().any(|w| {
+            w.severity == Severity::Blocking
+                || matches!(
+                    w.code,
+                    WarningCode::ImageTextUnhandled
+                        | WarningCode::SmartArtSkipped
+                        | WarningCode::ChartSkipped
+                )
+        })
+    {
+        "partial"
+    } else if !warnings.is_empty() {
+        "completed_with_warnings"
+    } else {
+        "completed"
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReviewedCopy {
+    pub output_path: PathBuf,
+    pub warnings: Vec<Warning>,
+    pub status: &'static str,
+    pub skipped: usize,
+    pub inaccessible: usize,
+    pub missing: usize,
+}
+
+/// Rebuild with the original policy and report the warnings for the new bytes.
+pub fn export_reviewed_copy(
+    db_path: &Path,
+    doc_rev_id: &str,
+    output_path: &Path,
+    collision: CollisionPolicy,
+) -> UtResult<ReviewedCopy> {
     let store = UtStore::open(db_path)?;
     let doc_rev = store
         .get_doc_revision(doc_rev_id)?
         .ok_or_else(|| UtError::Usage(format!("Document revision '{doc_rev_id}' not found")))?;
     let project = revision_project(&store, &doc_rev)?;
     let segs = store.load_doc_segments(doc_rev_id)?;
+    let mut missing = 0;
     let mut targets = HashMap::with_capacity(segs.len());
     for s in segs {
         if let Some(rev) = store.load_active_revision(&s.seg_id)? {
             targets.insert(s.segment.id, rev.target_ir.to_wire_string());
+        } else {
+            missing += 1;
         }
     }
     let glossary = revision_glossary(&store, &doc_rev)?;
@@ -2717,8 +2849,17 @@ pub fn export_reviewed_document(
     let mut translator = StoredRevisionTranslator { targets };
     let source = Path::new(&doc_rev.source_path);
     protect_original(source, output_path)?;
-    check_source(source, &doc_rev.source_sha256)?;
-    let src_file = File::open(source)?;
+    if ext_lower(source) != ext_lower(output_path) {
+        return Err(UtError::Usage(format!(
+            "Save the reviewed copy as a .{} file.",
+            ext_lower(source)
+        )));
+    }
+    let mut src_file = File::open(source)?;
+    if ut_core::sha256_reader(&mut src_file)?.as_str() != doc_rev.source_sha256 {
+        return Err(changed_source());
+    }
+    std::io::Seek::rewind(&mut src_file)?;
     let mut out_cursor = Cursor::new(Vec::new());
     let mut export_policy = if let Some(id) = doc_rev_id.strip_prefix("rev:") {
         load_settings(&store, id)?.map_or_else(OoxmlPolicy::default, |s| s.ooxml_policy)
@@ -2726,7 +2867,7 @@ pub fn export_reviewed_document(
         OoxmlPolicy::default()
     };
     export_policy.skip_blocking_qa = true;
-    let _ = translate_stream(
+    let (_, result) = translate_stream(
         src_file,
         &mut out_cursor,
         &project.source_locale,
@@ -2736,9 +2877,19 @@ pub fn export_reviewed_document(
         &mut translator,
     )?;
 
+    // Also catch replacement or edits during XML processing, before publication.
+    check_source(source, &doc_rev.source_sha256)?;
     let job_id = JobId::new();
     let staged = StagedOutput::write_bytes(output_path, &job_id, &out_cursor.into_inner())?;
-    commit_staged_file(&staged.staged_path, output_path, collision)
+    let output_path = commit_staged_file(&staged.staged_path, output_path, collision)?;
+    Ok(ReviewedCopy {
+        output_path,
+        status: output_status(result.inaccessible + missing, &result.warnings),
+        warnings: result.warnings,
+        skipped: result.skipped,
+        inaccessible: result.inaccessible,
+        missing,
+    })
 }
 
 /// Transcribe an audio clip directly into source `.ut-transcript.json`, SRT, or WebVTT (without translating).

@@ -149,6 +149,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --release --locked -p ut-cli -p ut-ffi
+          python3 scripts/test-language-pipeline.py --translator target/release/translator --seeds 12
           bash scripts/test-offline.sh "$PWD/target/release/translator"
 
       - name: Native Slint Desktop Clippy (-D warnings)

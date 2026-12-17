@@ -603,15 +603,83 @@ impl UtStore {
         stale_reasons: &[String],
         glossary_deps: &[(String, String)],
     ) -> UtResult<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        Self::write_revision(
+            &tx,
+            seg_rev_id,
+            seg_id,
+            target_ir,
+            provenance,
+            base_rev_id,
+            style_profile_hash,
+            stale_reasons,
+            glossary_deps,
+        )?;
+        tx.commit().map_err(|e| UtError::Storage(e.to_string()))
+    }
+
+    /// Store the optional project memory in the same transaction as the human decision.
+    pub fn approve_revision(
+        &mut self,
+        stored: &StoredSegment,
+        id: &str,
+        target: &SegmentIr,
+        expected: Option<&str>,
+        style: &str,
+        project: Option<&str>,
+    ) -> UtResult<Option<String>> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        Self::write_revision(
+            &tx,
+            id,
+            &stored.seg_id,
+            target,
+            SegmentProvenance::HumanApproved,
+            expected,
+            style,
+            &[],
+            &[],
+        )?;
+        let entry = project
+            .map(|p| {
+                Self::write_memory(
+                    &tx,
+                    p,
+                    &stored.segment,
+                    target,
+                    style,
+                    SegmentProvenance::HumanApproved,
+                )
+            })
+            .transpose()?;
+        tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
+        Ok(entry)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_revision(
+        tx: &rusqlite::Transaction<'_>,
+        seg_rev_id: &str,
+        seg_id: &str,
+        target_ir: &SegmentIr,
+        provenance: SegmentProvenance,
+        base_rev_id: Option<&str>,
+        style_profile_hash: &str,
+        stale_reasons: &[String],
+        glossary_deps: &[(String, String)],
+    ) -> UtResult<()> {
         let now = unix_now();
         let target_ir_json = serde_json::to_string(target_ir)?;
         let target_plain = target_ir.plain_text();
         let stale_json = serde_json::to_string(stale_reasons)?;
 
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| UtError::Storage(e.to_string()))?;
+        Self::require_current(tx, seg_id, base_rev_id)?;
         tx.execute(
             "UPDATE segment_revisions SET is_active = 0 WHERE seg_id = ?1 AND is_active = 1",
             params![seg_id],
@@ -647,7 +715,27 @@ impl UtStore {
             .map_err(|e| UtError::Storage(e.to_string()))?;
         }
 
-        tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    fn require_current(
+        tx: &rusqlite::Transaction<'_>,
+        seg_id: &str,
+        expected: Option<&str>,
+    ) -> UtResult<()> {
+        let actual: Option<String> = tx
+            .query_row(
+                "SELECT seg_rev_id FROM segment_revisions WHERE seg_id=?1 AND is_active=1",
+                params![seg_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        if actual.as_deref() != expected {
+            return Err(UtError::Usage(
+                "This passage changed elsewhere. Reload the document before saving.".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -787,6 +875,30 @@ impl UtStore {
         style_profile_hash: &str,
         provenance: SegmentProvenance,
     ) -> UtResult<String> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        let entry = Self::write_memory(
+            &tx,
+            project_id,
+            segment,
+            target_ir,
+            style_profile_hash,
+            provenance,
+        )?;
+        tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
+        Ok(entry)
+    }
+
+    fn write_memory(
+        tx: &rusqlite::Transaction<'_>,
+        project_id: &str,
+        segment: &Segment,
+        target_ir: &SegmentIr,
+        style_profile_hash: &str,
+        provenance: SegmentProvenance,
+    ) -> UtResult<String> {
         let approval_str = match provenance {
             SegmentProvenance::HumanApproved => "HumanApproved",
             SegmentProvenance::ImportedExternal => "ImportedExternal",
@@ -806,10 +918,6 @@ impl UtStore {
         let role = format!("{:?}", segment.container_role);
         let now = unix_now();
 
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| UtError::Storage(e.to_string()))?;
         tx.execute(
             "INSERT INTO tm_entries (tm_entry_id, tm_id, source_ir_json, source_plain, target_ir_json, target_plain, source_norm_hash, prev_seg_hash, next_seg_hash, container_role, style_profile_hash, approval_provenance, origin_project_id, approved_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
@@ -836,7 +944,6 @@ impl UtStore {
             params![entry_id, segment.source_plain],
         )
         .map_err(|e| UtError::Storage(e.to_string()))?;
-        tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
         Ok(entry_id)
     }
 
@@ -1195,10 +1302,23 @@ impl UtStore {
     }
 
     pub fn revert_to_revision(&mut self, seg_id: &str, target_seg_rev_id: &str) -> UtResult<()> {
+        let active = self
+            .load_active_revision(seg_id)?
+            .ok_or_else(|| UtError::Usage("No current revision to revert.".into()))?;
+        self.revert_if_current(seg_id, target_seg_rev_id, &active.seg_rev_id)
+    }
+
+    pub fn revert_if_current(
+        &mut self,
+        seg_id: &str,
+        target_seg_rev_id: &str,
+        expected: &str,
+    ) -> UtResult<()> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| UtError::Storage(e.to_string()))?;
+        Self::require_current(&tx, seg_id, Some(expected))?;
         tx.execute(
             "UPDATE segment_revisions SET is_active = 0 WHERE seg_id = ?1",
             params![seg_id],

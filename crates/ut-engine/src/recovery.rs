@@ -100,10 +100,13 @@ pub(super) fn revision_glossary(
     store.load_project_glossary(&rev.project_id)
 }
 
+pub(super) fn changed_source() -> UtError {
+    UtError::UnsupportedInput {code: "SOURCE_CHANGED".into(),
+            message: "The original changed since this job started. Restore the original or start a new revision.".into()}
+}
 pub(super) fn check_source(path: &Path, expected: &str) -> UtResult<()> {
     if sha256_file(path)?.as_str() != expected {
-        return Err(UtError::UnsupportedInput {code: "SOURCE_CHANGED".into(),
-            message: "The original changed since this job started. Restore the original or start a new revision.".into()});
+        return Err(changed_source());
     }
     Ok(())
 }

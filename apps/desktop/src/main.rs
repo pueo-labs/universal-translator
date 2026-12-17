@@ -10,6 +10,7 @@ mod launch;
 mod media;
 mod page;
 mod preferences;
+mod review;
 mod transcript;
 mod voice;
 use preferences::language;
@@ -29,7 +30,7 @@ use ut_audio::Transcript;
 use ut_core::{CancelToken, CollisionPolicy, Glossary, ProjectPreset, StyleProfile};
 use ut_engine::{
     DeviceDoctorReport, QuickSession, ReviewRow, SubtitleMode, TranslateJobOptions,
-    approve_review_segment, default_db_path, export_review_xliff, export_reviewed_document,
+    approve_visible_segment, default_db_path, export_review_xliff, export_reviewed_copy,
     inspect_file, load_review_rows, polish_review_segment, preview_revision_impact,
     reject_polish_segment, resume_job, retry_review_segment, retry_save_job, run_doctor,
     translate_file,
@@ -100,19 +101,31 @@ fn apply_filter_to_review_ui(ui: &MainWindow, all_rows: &[ReviewSegmentRow]) {
     let filtered: Vec<ReviewSegmentRow> = all_rows
         .iter()
         .filter(|r| {
-            let badge_ok = badge == "All" || r.badge.as_str() == badge;
+            let badge_ok = badge == "All"
+                || r.badge.as_str() == badge
+                || (badge == "Warnings" && !r.warning.is_empty())
+                || (badge == "Drafts" && ui.invoke_has_draft(r.seg_id.clone()));
             let query_ok = q.is_empty()
+                || r.preview.to_lowercase().contains(&q)
                 || r.source_wire.to_lowercase().contains(&q)
                 || r.target_wire.to_lowercase().contains(&q)
+                || r.place.to_lowercase().contains(&q)
+                || r.warning.to_lowercase().contains(&q)
                 || r.locator.to_lowercase().contains(&q);
             badge_ok && query_ok
         })
         .cloned()
         .collect();
     let shown = filtered.len();
+    if !filtered
+        .iter()
+        .any(|r| r.seg_id == ui.get_selected_seg_id())
+    {
+        review::select(ui, &filtered.first().cloned().unwrap_or_default());
+    }
     ui.set_review_rows(ModelRc::new(VecModel::from(filtered)));
     ui.set_review_status(SharedString::from(format!(
-        "Showing {shown} of {} segment(s)",
+        "{shown} of {} passages",
         all_rows.len()
     )));
 }
@@ -195,25 +208,6 @@ fn format_doctor_report(rep: &DeviceDoctorReport) -> String {
     out
 }
 
-fn sync_selected_segment_with_rows(ui: &MainWindow, all_rows: &[ReviewSegmentRow]) {
-    let selected_id = ui.get_selected_seg_id();
-    if selected_id.is_empty() {
-        return;
-    }
-    if let Some(updated) = all_rows.iter().find(|r| r.seg_id == selected_id) {
-        ui.set_selected_seg_source(updated.source_wire.clone());
-        ui.set_selected_seg_target(updated.target_wire.clone());
-        ui.set_selected_seg_badge(updated.badge.clone());
-        ui.set_selected_seg_base(updated.base_target_wire.clone());
-    } else {
-        ui.set_selected_seg_id(SharedString::default());
-        ui.set_selected_seg_source(SharedString::default());
-        ui.set_selected_seg_target(SharedString::default());
-        ui.set_selected_seg_badge(SharedString::default());
-        ui.set_selected_seg_base(SharedString::default());
-    }
-}
-
 fn populate_review_ui(
     ui: &MainWindow,
     doc_rev_id: &str,
@@ -222,10 +216,24 @@ fn populate_review_ui(
     let db = default_db_path();
     match load_review_rows(&db, doc_rev_id) {
         Ok(rows) => {
-            let count = rows.len();
+            let warnings = review::describe(ui, doc_rev_id);
+            if ui.get_loaded_review().as_str() != doc_rev_id {
+                ui.set_loaded_review(doc_rev_id.into());
+                ui.set_review_filter_query(SharedString::default());
+                ui.set_review_filter_badge("All".into());
+            }
             let ui_rows: Vec<ReviewSegmentRow> = rows
                 .into_iter()
-                .map(|r: ReviewRow| ReviewSegmentRow {
+                .enumerate()
+                .map(|(index, r): (usize, ReviewRow)| ReviewSegmentRow {
+                    place: review::place(&r.locator_display, index),
+                    preview: r.source_plain.into(),
+                    warning: warnings
+                        .get(&r.locator_display)
+                        .cloned()
+                        .unwrap_or_default()
+                        .into(),
+                    active_id: r.active_rev_id.unwrap_or_default().into(),
                     seg_id: SharedString::from(r.seg_id),
                     locator: SharedString::from(r.locator_display),
                     badge: SharedString::from(provenance_badge(&r.provenance)),
@@ -237,22 +245,23 @@ fn populate_review_ui(
             if let Ok(mut guard) = cache.lock() {
                 *guard = ui_rows.clone();
             }
-            sync_selected_segment_with_rows(ui, &ui_rows);
+            if let Some(r) = ui_rows
+                .iter()
+                .find(|r| r.seg_id == ui.get_selected_seg_id())
+            {
+                review::select(ui, r);
+            }
             apply_filter_to_review_ui(ui, &ui_rows);
-            ui.set_review_status(SharedString::from(format!(
-                "Loaded {count} passages from {doc_rev_id}"
-            )));
         }
         Err(e) => {
             if let Ok(mut guard) = cache.lock() {
                 guard.clear();
             }
             ui.set_review_rows(ModelRc::new(VecModel::from(Vec::new())));
-            ui.set_selected_seg_id(SharedString::default());
-            ui.set_selected_seg_source(SharedString::default());
-            ui.set_selected_seg_target(SharedString::default());
-            ui.set_selected_seg_base(SharedString::default());
-            ui.set_selected_seg_badge(SharedString::default());
+            ui.set_review_doc_rev_id(SharedString::default());
+            ui.set_review_title(SharedString::default());
+            ui.set_review_detail(SharedString::default());
+            review::select(ui, &ReviewSegmentRow::default());
             ui.set_review_status(SharedString::from(format!("Failed to load revision: {e}")));
         }
     }
@@ -508,6 +517,7 @@ fn main() {
             .map(|pair| pair[1].as_str()),
     );
     discover::install(&ui);
+    review::install(&ui);
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     ui.set_sample_text("Hi Maya,\n\nOur train leaves at 09:30 from platform 4. Please bring the tickets and a jacket.\n\nIf it rains, we can meet inside the station instead.".into());
     let active_cancel: Arc<Mutex<Option<CancelToken>>> = Arc::new(Mutex::new(None));
@@ -919,11 +929,7 @@ fn main() {
                     ui.set_review_filter_badge(SharedString::from("All"));
                     ui.set_review_filter_query(locator.clone());
                     apply_filter_to_review_ui(&ui, &guard);
-                    ui.set_selected_seg_id(m.seg_id.clone());
-                    ui.set_selected_seg_source(m.source_wire.clone());
-                    ui.set_selected_seg_target(m.target_wire.clone());
-                    ui.set_selected_seg_badge(m.badge.clone());
-                    ui.set_selected_seg_base(m.base_target_wire.clone());
+                    review::select(&ui, m);
                     ui.set_active_tab(1);
                     ui.set_status_line(SharedString::from(format!("Reviewing {locator}.")));
                     return;
@@ -987,6 +993,10 @@ fn main() {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
+            ui.set_review_doc_rev_id(SharedString::default());
+            ui.set_loaded_review(SharedString::default());
+            ui.set_review_title("Sample passages".into());
+            ui.set_review_detail(SharedString::default());
             let samples = [
                 (
                     "Exact match",
@@ -1013,6 +1023,10 @@ fn main() {
             for i in 0..5000usize {
                 let (badge, src, tgt) = samples[i % samples.len()];
                 rows.push(ReviewSegmentRow {
+                    place: format!("Sample {}", i + 1).into(),
+                    preview: src.into(),
+                    active_id: SharedString::default(),
+                    warning: SharedString::default(),
                     seg_id: SharedString::from(format!("stress:{i}")),
                     locator: SharedString::from(format!("slide:{}/p:{}", (i / 10) + 1, i % 10)),
                     badge: SharedString::from(badge),
@@ -1037,13 +1051,9 @@ fn main() {
 
     {
         let ui_weak = ui.as_weak();
-        ui.on_select_review_segment(move |seg_id, src, tgt, badge, base| {
+        ui.on_select_review_segment(move |row| {
             if let Some(ui) = ui_weak.upgrade() {
-                ui.set_selected_seg_id(seg_id);
-                ui.set_selected_seg_source(src);
-                ui.set_selected_seg_target(tgt);
-                ui.set_selected_seg_badge(badge);
-                ui.set_selected_seg_base(base);
+                review::select(&ui, &row);
             }
         });
     }
@@ -1072,11 +1082,7 @@ fn main() {
                 None => 0,
             };
             if let Some(r) = model.row_data(next_idx) {
-                ui.set_selected_seg_id(r.seg_id);
-                ui.set_selected_seg_source(r.source_wire);
-                ui.set_selected_seg_target(r.target_wire);
-                ui.set_selected_seg_badge(r.badge);
-                ui.set_selected_seg_base(r.base_target_wire);
+                review::select(&ui, &r);
             }
         });
     }
@@ -1150,14 +1156,16 @@ fn main() {
             let rev_id = ui.get_review_doc_rev_id().to_string();
             let seg_id = ui.get_selected_seg_id().to_string();
             let edited = ui.get_selected_seg_target().to_string();
-            match approve_review_segment(
+            match approve_visible_segment(
                 &default_db_path(),
                 &rev_id,
                 &seg_id,
                 Some(&edited),
                 save_for_project,
+                Some(ui.get_selected_version().as_str()),
             ) {
                 Ok((_, tm_id)) => {
+                    ui.invoke_draft_action("discard".into(), SharedString::default());
                     populate_review_ui(&ui, &rev_id, &cache);
                     let message = if tm_id.is_some() {
                         "Approved and saved to this project's translation memory."
@@ -1218,10 +1226,11 @@ fn main() {
                         return;
                     };
                     ui.set_is_busy(false);
+                    if ui.get_review_doc_rev_id().as_str() != rev_id {
+                        return;
+                    }
                     match res {
-                        Ok((wire, warns)) => {
-                            ui.set_selected_seg_target(SharedString::from(wire));
-                            ui.set_selected_seg_badge(SharedString::from("Translated"));
+                        Ok((_wire, warns)) => {
                             ui.set_review_status(SharedString::from(format!(
                                 "Retried single segment '{seg_id}' ({} QA warning(s))",
                                 warns.len()
@@ -1275,6 +1284,7 @@ fn main() {
                         return;
                     };
                     ui.set_is_busy(false);
+                    if ui.get_review_doc_rev_id().as_str()!=rev_id {return;}
                     match res {
                         Ok((Some(pid), warns)) => {
                             ui.set_review_status(SharedString::from(format!(
@@ -1369,7 +1379,7 @@ fn main() {
                 ));
                 let ui_cb = ui_weak.clone();
                 thread::spawn(move || {
-                    let res = export_reviewed_document(
+                    let res = export_reviewed_copy(
                         &default_db_path(),
                         &rev_id,
                         &save_path,
@@ -1380,13 +1390,15 @@ fn main() {
                             ui.set_is_busy(false);
                             match res {
                                 Ok(written) => {
-                                    ui.set_last_output_path(SharedString::from(
-                                        written.display().to_string(),
-                                    ));
-                                    ui.set_review_status(SharedString::from(format!(
-                                        "Exported reviewed clean copy (0 LLM calls) -> {}",
-                                        written.display()
-                                    )));
+                                    ui.set_last_output_path(written.output_path.display().to_string().into());
+                                    let label=match written.status {
+                                        "partial"=>"Partial copy",
+                                        "completed_with_warnings"=>"Copy saved with warnings",
+                                        _=>"Saved reviewed copy"
+                                    };
+                                    let message=format!("{label}   ·   {} skipped, {} inaccessible, {} missing, {} warnings   ·   {}",written.skipped,written.inaccessible,written.missing,written.warnings.len(),written.output_path.display());
+                                    ui.set_review_status(message.clone().into());
+                                    ui.set_status_line(message.into());
                                 }
                                 Err(e) => ui.set_review_status(SharedString::from(format!(
                                     "Export error: {e}"
@@ -1703,6 +1715,11 @@ fn main() {
                     ui.set_selected_seg_target(SharedString::default());
                     ui.set_selected_seg_badge(SharedString::default());
                     ui.set_review_doc_rev_id(SharedString::default());
+                    ui.set_loaded_review(SharedString::default());
+                    ui.set_review_title(SharedString::default());
+                    ui.set_review_detail(SharedString::default());
+                    ui.invoke_draft_action("clear".into(), SharedString::default());
+                    review::select(&ui, &ReviewSegmentRow::default());
                     ui.set_warning_revision(SharedString::default());
                     ui.invoke_refresh_jobs();
                     ui.set_status_line(SharedString::from(format!(
@@ -1727,6 +1744,9 @@ fn main() {
                 let rows: Vec<JobRow> = jobs
                     .into_iter()
                     .map(|j| JobRow {
+                        reviewable: store
+                            .doc_rev_exists(&format!("rev:{}", j.job_id))
+                            .unwrap_or(false),
                         job_id: SharedString::from(j.job_id.0),
                         state: SharedString::from(j.state),
                         source: SharedString::from(j.source_path),
@@ -1753,7 +1773,8 @@ fn main() {
                 populate_review_ui(&ui, &rev_id, &cache);
                 ui.set_active_tab(1);
                 ui.set_status_line(SharedString::from(format!(
-                    "Loaded {rev_id} into Review tab."
+                    "Reviewing {}",
+                    ui.get_review_title()
                 )));
             }
         });
@@ -1819,10 +1840,10 @@ fn main() {
             );
             ui.invoke_refresh_jobs();
             match result {
-                Ok(p) => ui.set_status_line(SharedString::from(format!(
-                    "Committed staged file -> {}",
-                    p.display()
-                ))),
+                Ok(p) => {
+                    ui.set_last_output_path(p.display().to_string().into());
+                    ui.set_status_line(format!("Saved {}", p.display()).into());
+                }
                 Err(e) => ui.set_status_line(SharedString::from(format!("Retry save error: {e}"))),
             }
         });
@@ -2124,11 +2145,7 @@ fn main() {
                 .find(|r| r.source_wire.contains("<g1>"))
                 .or_else(|| guard.first())
         {
-            ui.set_selected_seg_id(chosen.seg_id.clone());
-            ui.set_selected_seg_source(chosen.source_wire.clone());
-            ui.set_selected_seg_target(chosen.target_wire.clone());
-            ui.set_selected_seg_badge(chosen.badge.clone());
-            ui.set_selected_seg_base(chosen.base_target_wire.clone());
+            review::select(&ui, chosen);
         }
     }
     if args.iter().any(|a| a == "--doctor") {
@@ -2367,7 +2384,35 @@ fn main() {
             }
         }
         if let Some(location) = arg_val("--locate") {
-            ui.invoke_jump_to_warning_locator(location.into());
+            if arg_val("--rev").is_some() {
+                if let Ok(rows) = review_cache.lock()
+                    && let Some(row) = rows.iter().find(|r| r.locator.as_str() == location)
+                {
+                    review::select(&ui, row);
+                    ui.set_active_tab(1);
+                } else {
+                    render_error("Requested location is not editable.");
+                }
+            } else {
+                ui.invoke_jump_to_warning_locator(location.into());
+            }
+        }
+        if let Some(draft) = arg_val("--review-draft") {
+            let current = ui.get_selected_seg_id();
+            let model = ui.get_review_rows();
+            let Some(row) = model.iter().find(|r| r.seg_id == current) else {
+                render_error("Select a review passage.");
+            };
+            let Some(other) = model.iter().find(|r| r.seg_id != current) else {
+                render_error("Choose a document with at least two passages.");
+            };
+            ui.set_selected_seg_target(draft.clone().into());
+            ui.invoke_draft_action("edit".into(), draft.clone().into());
+            ui.invoke_select_review_segment(other);
+            ui.invoke_select_review_segment(row);
+            if !ui.get_selected_dirty() || ui.get_selected_seg_target().as_str() != draft {
+                render_error("Lost review edit across navigation.");
+            }
         }
         if let Err(error) = write_software_screenshot_png(&sw, &out_png, 1710, 1140) {
             render_error(&format!("Cannot save screenshot: {error}"));
@@ -2388,7 +2433,7 @@ fn main() {
                 "ok":ok,"track_status":ui.get_track_status().as_str(),"track_selection":ui.get_track_index(),"passages":ui.get_span_rows().row_count(),"version":env!("CARGO_PKG_VERSION"),"tab":ui.get_active_tab(),
                 "status":ui.get_status_line().as_str(),"quick_status":ui.get_quick_status().as_str(),
                 "target":ui.get_target_lang().as_str(),"revision":ui.get_review_doc_rev_id().as_str(),
-                "segment":ui.get_selected_seg_id().as_str(),"output_path":ui.get_last_output_path().as_str(),
+                "drafts":ui.get_draft_count(),"place":ui.get_selected_location().as_str(),"segment":ui.get_selected_seg_id().as_str(),"output_path":ui.get_last_output_path().as_str(),
                 "result_sha256":ut_core::sha256_str(ui.get_quick_target().as_str())
             })
         );

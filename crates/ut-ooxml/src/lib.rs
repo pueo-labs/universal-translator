@@ -79,7 +79,9 @@ pub trait SegmentTranslator {
 
     /// Invoked ONLY after tag validation and blocking QA checks succeed, so checkpointing and
     /// document context windows never persist rejected/unvalidated LLM outputs.
-    fn on_segment_accepted(&mut self, _segment: &Segment, _target_ir: &SegmentIr) {}
+    fn on_segment_accepted(&mut self, _segment: &Segment, _target_ir: &SegmentIr) -> UtResult<()> {
+        Ok(())
+    }
 }
 
 fn read_archive_bounded<R: Read>(mut reader: R, max_bytes: u64) -> UtResult<Vec<u8>> {
@@ -266,7 +268,7 @@ pub(crate) fn translate_with_validation<T: SegmentTranslator>(
                 }
                 let suspicious = !qa.warnings.is_empty();
                 warnings.extend(qa.warnings);
-                translator.on_segment_accepted(seg, &target_ir);
+                translator.on_segment_accepted(seg, &target_ir)?;
                 return Ok((Some(target_ir), warnings, suspicious));
             }
             Err(tag_errs) => {
@@ -315,7 +317,7 @@ pub(crate) fn translate_with_validation<T: SegmentTranslator>(
                                 .into(),
                         detail: None,
                     });
-                    translator.on_segment_accepted(seg, &degraded);
+                    translator.on_segment_accepted(seg, &degraded)?;
                     return Ok((Some(degraded), warnings, true));
                 }
                 // Strict default: keep original source segment intact!

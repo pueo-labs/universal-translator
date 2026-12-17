@@ -28,7 +28,7 @@ Choose **Translate**, **Make a joke** or **Tutor** below the editor. See [model 
 | --- | --- | --- |
 | Translate a phrase | **Translate** opens with an editable source and result. Paste or type, select the target, then use Ctrl+Enter. | **Try sample** inserts a train message. **Run demo** uses synthetic output. Choose **Settings** for a real local backend and terminology. Esc cancels active work. |
 | Identify a passage | **Identify** lists script evidence and offers individual passages when the text changes script or language. | Set the source explicitly for short or ambiguous text. Check the original and target before translating. |
-| Work on a document | **Files** can inspect a document before loading weights. Choose the output language and translate a separate copy. | **Review** opens the saved revision. Check each warning at its location. **Approve here** affects this document. **Save to project** also adds to approved memory. |
+| Work on a document | **Files** can inspect a document before loading weights. Choose the output language and translate a separate copy. | **Review** opens the saved revision. Check each warning at its location. **Approve here** affects this document. **Approve and save to project** also adds to approved memory. |
 | Resume a job | Open **History** for the saved job and output path. | Retry a locked save to deliver the staged bytes. Restore the matching original before resuming interrupted work. |
 | Translate captions | Open a recording in **Media**, choose a local recognizer and edit the timestamped text. | The default recognizer is a demo. For speech choose an installed model. Export original, translated or bilingual captions separately. |
 | Review a still or clip | Open **Menu** then **Media**. Choose **Open track**, then the annotation JSON and matching original. | Select a line by region or list. Use **Show original** to compare, **Update line** to correct the source and **Export results** for a new text or caption file. |
@@ -115,6 +115,18 @@ These examples show the previous desktop layout. The native Slint app used local
 </details>
 
 Use `--json` for machine-readable results. Exit codes are `0` success, `1` runtime error, `2` usage, `3` missing model, `4` unsupported or blocked input, `5` collision or lock, `6` blocking QA, and `130` cancellation. [Windows preview instructions](preview-validation.md) cover a local unsigned build and checksum verification. Signed installers are planned for Wave 7.
+
+## Review a document
+
+![A translated PowerPoint open in Review, with the original, German translation and passage navigator](screenshots/review-7.png)
+
+Index 9B Q4 translated this generated itinerary on a Windows PC with an RTX 4090. The screenshot shows the unedited result. Short table labels can still miss context. In this run *Platform* became *Plattform* where a railway timetable calls for *Gleis*.
+
+Open a document from **History** or choose **Latest** in Review. Filter by **Warnings** to revisit passages with original warnings. The total can include warnings without an editable location. Keep formatting tags in the translation. Use **Drafts** to find pending edits for this document. Edits survive navigation in this window. Approve or discard each one before export. Closing with pending edits prompts for confirmation.
+
+**Approve here** records the correction in this revision. **Approve and save to project** also updates translation memory. If another window has saved a newer version, copy your text and reload to compare before discarding your draft. For automation, pass the active revision from `review list` to `review approve` using `--if-current`. A partial export reports inaccessible and skipped content.
+
+For large jobs see [resumable batches and evidence studies](language-lab.md).
 
 ## Documentation
 

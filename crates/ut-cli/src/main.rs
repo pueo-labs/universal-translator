@@ -14,11 +14,11 @@ use ut_core::{
     UtResult,
 };
 use ut_engine::{
-    BatchJobOptions, SubtitleMode, TranslateJobOptions, approve_review_segment, default_db_path,
-    export_review_xliff, export_reviewed_document, import_review_xliff, inspect_file,
-    load_review_rows, polish_review_segment, preview_revision_impact, reject_polish_segment,
-    resume_job, retry_review_segment, retry_save_job, run_doctor, transcribe_audio_file,
-    translate_batch_directory, translate_file, translate_text,
+    BatchJobOptions, SubtitleMode, TranslateJobOptions, approve_visible_segment, default_db_path,
+    export_review_xliff, export_reviewed_copy, import_review_xliff, inspect_file, load_review_rows,
+    polish_review_segment, preview_revision_impact, reject_polish_segment, resume_job,
+    retry_review_segment, retry_save_job, run_batch, run_doctor, transcribe_audio_file,
+    translate_file, translate_text,
 };
 use ut_ooxml::{OoxmlPolicy, extract_segments_stream, fixtures};
 use ut_registry::ModelRegistry;
@@ -44,7 +44,7 @@ fn main() -> StdExitCode {
         Err(err) => {
             let code = err.exit_code();
             if json_mode {
-                if !matches!(&err, UtError::UnsupportedInput { code, .. } if code == "INSPECT_BLOCKERS")
+                if !matches!(&err, UtError::UnsupportedInput { code, .. } if code == "INSPECT_BLOCKERS" || code == "BATCH_PARTIAL")
                 {
                     let payload = serde_json::json!({
                         "schema_version": ut_core::SCHEMA_VERSION,
@@ -628,7 +628,11 @@ fn cmd_batch(args: &[String], json_mode: bool) -> UtResult<()> {
         .unwrap_or_else(|| "default".into());
     ut_core::validate_formality(&formality)?;
     let db_path = flag_value(args, "--db").map(PathBuf::from);
-    let collision = parse_collision(args)?;
+    let collision = if has_flag(args, "--resume") && !has_flag(args, "--collision") {
+        CollisionPolicy::NextAvailable
+    } else {
+        parse_collision(args)?
+    };
     let extensions: Vec<String> = flag_value(args, "--ext")
         .map(|s| {
             s.split(',')
@@ -666,21 +670,52 @@ fn cmd_batch(args: &[String], json_mode: bool) -> UtResult<()> {
         allow_ffmpeg: has_flag(args, "--allow-ffmpeg"),
         write_receipt_files: has_flag(args, "--receipt"),
     };
-    let report = translate_batch_directory(&opts, &CancelToken::new())?;
+    let limit = flag_value(args, "--limit")
+        .map(|s| s.parse::<usize>())
+        .transpose()
+        .map_err(|_| UtError::Usage("Use a positive integer with --limit.".into()))?;
+    let resume = has_flag(args, "--resume");
+    if limit.is_some() && !resume {
+        return Err(UtError::Usage(
+            "Use --resume with --limit so the next run can continue.".into(),
+        ));
+    }
+    let report = run_batch(
+        &opts,
+        &CancelToken::new(),
+        resume,
+        limit.unwrap_or(usize::MAX),
+    )?;
     if json_mode {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         println!(
-            "Batch finished: {}/{} succeeded, {} failed ({} ms) -> {}",
+            "Batch {}: {}/{} succeeded, {} failed ({} ms) -> {}",
+            if report.pending > 0 {
+                "paused"
+            } else {
+                "finished"
+            },
             report.succeeded,
             report.total_files,
             report.failed,
             report.elapsed_ms,
-            report.output_dir
+            ut_core::sanitize_terminal_text(&report.output_dir)
         );
+        println!("{} reused, {} pending", report.reused, report.pending);
         for f in &report.files {
-            println!("  [{}] {}", f.status, f.source_path);
+            println!(
+                "  [{}] {}",
+                f.status,
+                ut_core::sanitize_terminal_text(&f.source_path)
+            );
         }
+    }
+    if report.failed > 0 && (resume || has_flag(args, "--strict")) {
+        return Err(UtError::UnsupportedInput {
+            code: "BATCH_PARTIAL".into(),
+            message: "Some files failed. Inspect the batch report.".into(),
+        });
     }
     Ok(())
 }
@@ -1405,12 +1440,13 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
             })?;
             let edited = flag_value(args, "--text");
             let commit_tm = !has_flag(args, "--no-tm");
-            let (rev_id, tm_id) = approve_review_segment(
+            let (rev_id, tm_id) = approve_visible_segment(
                 &db_path,
                 &doc_rev_id,
                 &seg_id,
                 edited.as_deref(),
                 commit_tm,
+                flag_value(args, "--if-current").as_deref(),
             )?;
             if json_mode {
                 println!(
@@ -1544,15 +1580,21 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
             let out = flag_value(args, "--out")
                 .ok_or_else(|| UtError::Usage("review export-doc requires --out <path>".into()))?;
             let collision = parse_collision(args)?;
-            let written =
-                export_reviewed_document(&db_path, &doc_rev_id, Path::new(&out), collision)?;
+            let written = export_reviewed_copy(&db_path, &doc_rev_id, Path::new(&out), collision)?;
             if json_mode {
                 println!(
                     "{}",
-                    serde_json::json!({"ok": true, "output_path": written.display().to_string()})
+                    serde_json::json!({"ok":true,"output_path":written.output_path,"status":written.status,
+                    "warnings":written.warnings,"skipped":written.skipped,"inaccessible":written.inaccessible,"missing":written.missing})
                 );
             } else {
-                println!("Exported reviewed clean copy -> {}", written.display());
+                println!(
+                    "Reviewed copy [{}] with {} warnings and {} untranslated passages -> {}",
+                    written.status,
+                    written.warnings.len(),
+                    written.missing,
+                    written.output_path.display()
+                );
             }
             Ok(())
         }
@@ -2454,6 +2496,10 @@ const VALUE_FLAGS: &[&str] = &[
     "--cesa-out",
     "--revise-from",
     "--out-dir",
+    "--input-dir",
+    "--limit",
+    "--if-current",
+    "--seed",
     "--ext",
     "--allow-root",
     "--actions",
@@ -2583,7 +2629,7 @@ USAGE:
                        [--glossary <csv|tbx>] [--formality default|formal|informal|polite]
                        [--collision fail|next-available|overwrite] [--mirror-vml-fallback] [--translate-comments] [--no-translate-notes]
                        [--subtitle-mode preserve-cues|resegment-turns] [--bilingual] [--receipt] [--project <id>] [--db <path>] [--json]
-  translator batch <input_dir> --to <lang> --out-dir <dir> [--from auto|<lang>] [--preset <file>] [--formality <f>] [--recursive] [--ext docx,pptx,md] [--backend <spec>] [--json]
+  translator batch <input_dir> --to <lang> --out-dir <dir> [--from auto|<lang>] [--preset <file>] [--formality <f>] [--recursive] [--resume] [--limit N] [--strict] [--ext docx,pptx,md] [--backend <spec>] [--json]
   translator joke|tutor [text | --file <document|image.png>] --to <lang> --audience <place-and-style> --backend ollama:<model> [--feedback <request>] [--previous <reply>] [--json]
   Tutor options include --tool-budget <0..6> and --tool-model <index:q4|index:q6|hy-mt3:7b|ollama:model>
   translator image <file.png> --to <lang> [--from auto|<lang>] --backend index:q4|index:q6|ollama:<vision-model> [--out <file>] [--json]
@@ -2607,6 +2653,8 @@ USAGE:
   translator --version | -V
   translator replay <track.json> --file <media> --from <lang> --to <lang> --backend <spec> [--glossary <file>] [--block <id> --text <correction>] [--at-ms <ms>] [--out <track.vtt>] [--json]
   translator explore new|add <packet.json> --file <transcription.txt> [--no-export]
+  translator explore lab [--seed N] [--seeds N] [--out-dir <folder>] [--json]
+  translator explore batch <packet.json> --input-dir <folder> --out-dir <folder> [--recursive] [--resume] [--limit N] [--json]
   translator explore compare <packet.json> --file <separate-transcription.txt> [--json]
   translator explore segment <packet.json> --document 1 --line 1 --signal <token> [--json]
   translator explore anchor <packet.json> --document 1 --line 1 --signal <token> --meaning <reading> --kind name|parallel|glossary|grammar

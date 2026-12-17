@@ -3,7 +3,7 @@
 use super::*;
 use std::collections::BTreeSet;
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Comparison {
     pub query_sha256: ut_core::ContentHash,
     pub tokens: usize,
@@ -12,10 +12,10 @@ pub struct Comparison {
     pub readings: Vec<Reading>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Reading {
     pub signal: String,
-    pub status: &'static str,
+    pub status: String,
     pub occurrences: Vec<[usize; 2]>,
     pub alternatives: BTreeMap<String, BTreeSet<[usize; 2]>>,
 }
@@ -57,8 +57,9 @@ impl Packet {
         self.compare(&read(file, 128 * 1024)?)
     }
 
-    fn compare(&self, query: &str) -> UtResult<Comparison> {
+    pub(super) fn compare(&self, query: &str) -> UtResult<Comparison> {
         self.validate()?;
+        let query = query.trim_start_matches('\u{feff}');
         let tokens = query.split_whitespace().count();
         if !(1..=16384).contains(&tokens) {
             return Err(UtError::Usage(
@@ -114,7 +115,7 @@ impl Packet {
             };
             readings.push(Reading {
                 signal: s.into(),
-                status,
+                status: status.into(),
                 occurrences: locations,
                 alternatives,
             });

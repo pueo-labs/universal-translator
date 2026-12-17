@@ -3,6 +3,39 @@ use ut_engine::discovery::{Kind, Packet};
 
 pub(super) fn run(args: &[String], json: bool) -> UtResult<()> {
     let sub = args.first().map(String::as_str).unwrap_or_default();
+    if sub == "lab" {
+        let integer = |flag: &str, default: u64| {
+            flag_value(args, flag).map_or(Ok(default), |v| {
+                v.parse::<u64>()
+                    .map_err(|_| UtError::Usage(format!("Invalid {flag}")))
+            })
+        };
+        let count = usize::try_from(integer("--seeds", 24)?)
+            .map_err(|_| UtError::Usage("Too many seeds.".into()))?;
+        let result = ut_engine::language_lab::evaluate(
+            integer("--seed", 1)?,
+            count,
+            flag_value(args, "--out-dir").as_deref().map(Path::new),
+        )?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&result)?);
+        } else {
+            println!(
+                "{} generated languages, {} word orders",
+                result["seeds"], result["word_orders"]
+            );
+            for mode in ["text", "printed"] {
+                for n in ["0", "1", "2", "4", "8"] {
+                    let v = &result[mode][n];
+                    println!(
+                        "{mode} after {n} examples | {} correct, {} wrong, {} withheld, {} control guesses",
+                        v["correct"], v["wrong"], v["abstained"], v["controls_guessed"]
+                    );
+                }
+            }
+        }
+        return Ok(());
+    }
     let path = PathBuf::from(
         positional(args.get(1..).unwrap_or_default(), 0)
             .ok_or_else(|| UtError::Usage("explore requires a command and packet path".into()))?,
@@ -54,6 +87,49 @@ pub(super) fn run(args: &[String], json: bool) -> UtResult<()> {
         } else {
             None
         })?,
+        "batch" => {
+            if has_flag(args, "--no-export") || flag_value(args, "--out").is_some() {
+                return Err(UtError::Usage(
+                    "A batch writes local findings. Use an exportable packet and --out-dir.".into(),
+                ));
+            }
+            let limit = if flag_value(args, "--limit").is_some() {
+                index("--limit")?
+            } else {
+                usize::MAX
+            };
+            let report = packet.batch(
+                Path::new(&value("--input-dir")?),
+                Path::new(&value("--out-dir")?),
+                has_flag(args, "--recursive"),
+                has_flag(args, "--resume"),
+                limit,
+                &CancelToken::new(),
+            )?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "{} files, {} computed, {} reused, {} failed, {} pending",
+                    report["total"],
+                    report["computed"],
+                    report["reused"],
+                    report["failed"],
+                    report["pending"]
+                );
+                println!(
+                    "{} provisional, {} withheld. See summary.json for the next evidence to seek.",
+                    report["provisional"], report["withheld"]
+                );
+            }
+            if report["failed"] != 0 {
+                return Err(UtError::UnsupportedInput {
+                    code: "BATCH_PARTIAL".into(),
+                    message: "Some documents could not be processed. See summary.json.".into(),
+                });
+            }
+            return Ok(());
+        }
         "compare" => {
             if flag_value(args, "--out").is_some() || has_flag(args, "--no-export") {
                 return Err(UtError::Usage("Comparison is a read-only query.".into()));
@@ -82,7 +158,8 @@ pub(super) fn run(args: &[String], json: bool) -> UtResult<()> {
         "report" => {}
         _ => {
             return Err(UtError::Usage(
-                "Use explore new, add, import, anchor, segment, compare, undo or report.".into(),
+                "Use explore new, add, import, anchor, segment, compare, batch, undo or report."
+                    .into(),
             ));
         }
     }

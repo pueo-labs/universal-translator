@@ -532,7 +532,11 @@ pub fn install(
     });
     let weak = ui.as_weak();
     ui.window().on_close_requested(move || {
-        if weak.upgrade().is_some_and(|ui| !discard(&ui)) {
+        if weak.upgrade().is_some_and(|ui| {
+            !discard(&ui)
+                || (ui.get_has_unsaved_edits()
+                    && !super::confirm_removal("Discard unsaved review edits and close?".into()))
+        }) {
             slint::CloseRequestResponse::KeepWindowShown
         } else {
             slint::CloseRequestResponse::HideWindow

@@ -18,7 +18,7 @@ pub use glossary::{
 };
 pub use ids::{
     CancelToken, ContentHash, JobId, csprng_hex, fill_os_random, sanitize_terminal_text,
-    sha256_bytes, sha256_file, sha256_str, validate_lang_code,
+    sha256_bytes, sha256_file, sha256_reader, sha256_str, validate_lang_code,
 };
 pub use ir::{
     AutofitMode, ContainerRole, InlineTag, InlineTagKind, InlineToken, LayoutBoxSpec, Locator,

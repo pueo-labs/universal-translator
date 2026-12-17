@@ -130,7 +130,10 @@ pub fn sha256_str(s: &str) -> ContentHash {
 }
 
 pub fn sha256_file(path: &Path) -> std::io::Result<ContentHash> {
-    let mut file = File::open(path)?;
+    sha256_reader(File::open(path)?)
+}
+
+pub fn sha256_reader(mut file: impl Read) -> std::io::Result<ContentHash> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
