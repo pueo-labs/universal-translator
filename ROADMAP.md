@@ -6,7 +6,7 @@ The [vision](VISION.md) is a local translator for text, editable documents and r
 
 [Learn a word pattern](docs/word-patterns.md), see the examples behind it and retract a bad reading. Compare entire unseen documents with line-aligned worksheets. [Repeat local evaluations](docs/word-patterns.md#repeat-a-complete-local-run) and [replay rule candidates](docs/research-families.md) without paid calls.
 
-Next, test unrelated document families, uncertain boundaries and richer morphology. Keep form prediction and interpretation separate until both have independent supporting evidence.
+The [noun inflection checks](docs/word-patterns.md#independent-noun-forms) show where rules still fail. Next, test unrelated document families, uncertain boundaries and changes inside the stem. Keep form prediction and interpretation separate until both have independent supporting evidence.
 
 ## Preview 7
 

@@ -24,9 +24,47 @@ translator explore patterns --examples pairs.txt --queries test.txt --answers an
 
 JSON results record evidence and query hashes, alternative rules, unique test forms, supporting lines and each decision. The learner fits only the examples and fixes its predictions before checking answers. The score includes only distinct, readable test inputs with a reference outside training. For independent scoring, leave answers out of the process entirely. The [cross-check](../scripts/research/claim_checks.py) does that.
 
-The learner looks for changes of up to six grapheme clusters at one end of a word with a nonempty unchanged stem. It needs two distinct examples. If no shared change fits, it can split by the first or last one or two clusters, with two distinct pairs on each side. A prediction requires agreement across all surviving candidates. Exact copies cannot vote twice. Competing outputs for one input block predictions. A question mark, replacement character, open square or ellipsis marks damage. This will be too conservative for scripts that use those signs normally.
+The default strict learner looks for changes of up to six grapheme clusters at one end of a word with a nonempty unchanged stem. It needs two distinct examples. If no shared change fits, it can split by the first or last one or two clusters, with two distinct pairs on each side. A prediction requires agreement across all surviving candidates. Exact copies cannot vote twice. Competing outputs for one input block predictions. A question mark, replacement character, open square or ellipsis marks damage. This will be too conservative for scripts that use those signs normally.
 
 Each field accepts up to 256 entries, 256 KiB in total and 64 grapheme clusters or 512 bytes per form. Files are capped at 1 MiB. Matching preserves spelling, case and combining marks. Internal vowel changes, multiple simultaneous changes and discovery of word boundaries remain open.
+
+## Allow exceptions in a larger study
+
+A single irregular example can defeat the strict rule. In **Word patterns**, select **Allow exceptions** and press **Predict**. This experimental mode can make mistakes. Use it to find a promising next example. Turn the option off to compare with the strict result. Saving a study remembers the mode.
+
+```sh
+translator explore patterns --examples pairs.txt --queries test.txt --adaptive --save grouped.json --json
+translator explore patterns --study grouped.json --strict --json
+```
+
+The learner takes the shortest supported change at an edge of each example. It groups words that share their first or last one to three grapheme clusters. It also builds a class of signs from how often they occur next to one another, using a [Sukhotin-style adjacency heuristic](https://patternplayground.dev/library/algorithm/sukhotins-algorithm?open=computational-science). It tries the first or last member of this class in each word as a clue. This step has no built-in alphabet, vowel list, language label or answer key. The class might have no linguistic significance.
+
+A group needs four examples and unanimous agreement, or at least twelve supporting examples and 92% agreement. A rule across the whole set needs at least twelve examples. The closest observed beginning or ending can block that general rule. If the remaining proposals disagree, the learner withholds the form. The JSON report includes the learned signs, every rule, lines for and against it, and the rule IDs behind each decision. The thresholds are heuristics. They do not give a probability of correctness.
+
+### Independent noun forms
+
+With many examples, the strict learner can stop predicting entirely. We first observed this on a development set with 1,024 query words per language. We then froze a separate implementation of the experimental method, reserved another 512 words per language and compared it with Rust. Both implementations produced the same forms and abstentions on every reserved input.
+
+| Language | Training pairs per split | Matched | Different | Withheld |
+| --- | ---: | ---: | ---: | ---: |
+| English | 32 | 416 | 15 | 81 |
+| English | 192 | 481 | 9 | 22 |
+| Finnish | 32 | 15 | 3 | 494 |
+| Finnish | 192 | 157 | 3 | 352 |
+| Turkish | 32 | 352 | 9 | 151 |
+| Turkish | 192 | 473 | 9 | 30 |
+
+Each row counts the same 512 test words for its language. In strict mode at 32 pairs, English had 116 matches, 12 differences and 384 abstentions. Finnish and Turkish had 512 abstentions each. At 192 pairs strict mode withheld all 512 in each language. More predictions are valuable only when checked. Finnish still had 352 unanswered words in the larger adaptive study.
+
+To reproduce the table, use the original raw UniMorph data files for [English](https://github.com/unimorph/eng/tree/66e0e9e8e2dcd196da081a25a48e5c1fe3d8b49b), [Finnish](https://github.com/unimorph/fin/tree/fe0a2707244ed2ce2fe5d92a4a57c92271b32e1f) and [Turkish](https://github.com/unimorph/tur/tree/6c179ace7d2f3d7f3484020e5304c1544d07bb6b). The repositories list [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). Turkish annotators Omer Goldman and Duygu Ataman flag the noun data as unverified. The scores measure agreement with those files. The test covers a single inflection task and excludes ambiguous entries. It cannot establish translation quality or the meaning of an unfamiliar script.
+
+Place unmodified files named `eng`, `fin.1`, `fin.2` and `tur` in a separate directory. No data ships with the preview. From the extracted preview run the following, adding `.exe` to the binary path on Windows. Use `--language tur` to check just Turkish with a single data file.
+
+```sh
+python -I -B scripts/research/heldout.py --translator ./bin/translator --corpus ./unimorph --out ./noun-results
+```
+
+The [runner](../scripts/research/heldout.py) verifies SHA-256 digests, selects lowercase alphabetic lemma and plural pairs, requires a single eligible plural and prevents any retained surface form from appearing twice. It orders by a reproducible hash of the language and lemma. The first 1,536 pairs supply eight disjoint training blocks of 192 pairs each. Each smaller trial uses the first 32 pairs of the same block. The next 512 words supply eight groups of 64 untouched queries. Two damaged controls accompany each group. The runner scores predictions outside the CLI, then creates `*-review.json` studies with references for the desktop. Keep source attribution with any derived data you share.
 
 ## Compare entire documents
 

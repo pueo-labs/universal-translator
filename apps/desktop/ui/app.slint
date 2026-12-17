@@ -427,6 +427,7 @@ export component MainWindow inherits Window {
     in-out property <string> span-original;
     changed quick-source => { if root.creative && !root.is-busy && root.quick-target != "" {root.quick-target = ""; root.feedback = ""; root.quick-status = "";} if root.span-original != root.quick-source { root.span-index = -1; root.span-rows = []; } }
     in-out property <bool> pattern-mode;
+    in-out property <bool> pattern-adaptive;
     in-out property <bool> can-undo-study;
     in-out property <int> example-step;
     in-out property <string> pairs;
@@ -1405,9 +1406,10 @@ export component MainWindow inherits Window {
                         VerticalBox {
                             spacing: 5px; padding: 0px;
                             Text { text: "How do the words change?"; font-size: 24px; font-weight: 600; color: Ink.text; }
-                            Text { text: "Compare pairs, predict new forms and check them against independent answers."; color: Ink.muted; wrap: word-wrap; }
+                            Text { text: root.pattern-adaptive ? "Test local rules on larger sets. At least four pairs are needed." : "Compare pairs, predict new forms and check them against independent answers."; color: Ink.muted; wrap: word-wrap; }
                         }
                         Rectangle { horizontal-stretch: 1; }
+                        CheckBox { text: "Allow exceptions"; checked <=> root.pattern-adaptive; toggled => { root.stale-pattern(); } }
                         Action { label: root.example-step == 1 ? "Add a counterexample" : root.example-step == 2 ? "Add another pair" : "Try Swahili plurals"; framed: true; clicked => {root.pattern-action(root.example-step > 0 ? "next" : "example");} }
                         Action { label: "Predict"; primary: true; enabled: root.pairs != ""; clicked => {root.pattern-action("check");} }
                     }

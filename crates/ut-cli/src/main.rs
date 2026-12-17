@@ -2659,7 +2659,7 @@ USAGE:
   translator --version | -V
   translator replay <track.json> --file <media> --from <lang> --to <lang> --backend <spec> [--glossary <file>] [--block <id> --text <correction>] [--at-ms <ms>] [--out <track.vtt>] [--json]
   translator explore new|add <packet.json> --file <transcription.txt> [--no-export]
-  translator explore patterns (--example 0|1|2 | --study FILE | --examples FILE --queries FILE [--answers FILE]) [--save FILE] [--json]
+  translator explore patterns (--example 0|1|2 | --study FILE | --examples FILE --queries FILE [--answers FILE]) [--adaptive|--strict] [--save FILE] [--json]
   translator explore lab [--seed N] [--seeds N] [--out-dir <folder>] [--json]
   translator explore batch <packet.json> --input-dir <folder> --out-dir <folder> [--recursive] [--resume] [--limit N] [--json]
   translator explore compare <packet.json> --file <separate-transcription.txt> [--json]

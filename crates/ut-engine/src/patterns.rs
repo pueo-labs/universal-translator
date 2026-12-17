@@ -1,6 +1,9 @@
 //! Inflect opaque forms from a small set of contrasts. The fitter has no access
 //! to queries or answers. Never infer a translation, word class or language name.
+#[path = "adaptive.rs"]
+mod adaptive;
 use crate::discovery::study::plain;
+pub use adaptive::{Context, Hypothesis, Learned};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -12,6 +15,8 @@ use ut_core::{UtError, UtResult, sha256_str};
 #[serde(deny_unknown_fields)]
 pub struct Study {
     pub schema_version: u32,
+    #[serde(default)]
+    pub adaptive: bool,
     pub examples: String,
     pub queries: String,
     #[serde(default)]
@@ -48,6 +53,7 @@ pub struct Split {
 
 #[derive(Serialize)]
 pub struct Prediction {
+    pub hypotheses: Vec<usize>,
     pub form: String,
     pub proposed: Option<String>,
     pub status: &'static str,
@@ -67,6 +73,7 @@ pub struct Report {
     pub conflicts: Vec<usize>,
     pub general: Option<Group>,
     pub splits: Vec<Split>,
+    pub learned: Option<Learned>,
     pub predictions: Vec<Prediction>,
     pub matched: usize,
     pub wrong: usize,
@@ -229,7 +236,7 @@ fn group<'a>(items: impl Iterator<Item = &'a Observation<'a>>) -> Option<Group> 
 }
 
 impl Report {
-    fn fit(pairs: &str) -> UtResult<(Self, BTreeSet<&str>)> {
+    fn fit(pairs: &str, adaptive: bool) -> UtResult<(Self, BTreeSet<&str>)> {
         let mut report = Self {
             schema_version: 1,
             examples_sha256: sha256_str(pairs).0,
@@ -240,6 +247,7 @@ impl Report {
             conflicts: vec![],
             general: None,
             splits: vec![],
+            learned: None,
             predictions: vec![],
             matched: 0,
             wrong: 0,
@@ -271,6 +279,15 @@ impl Report {
         report.distinct = obs.len();
         report.conflicts.sort_unstable();
         report.conflicts.dedup();
+        if adaptive && report.conflicts.is_empty() {
+            report.learned = Some(Learned::fit(&obs));
+            report.advice = if obs.len() < 4 {
+                "Allowing exceptions needs at least four distinct pairs."
+            } else {
+                "Experimental suggestions can be wrong. Check each change against new examples."
+            };
+            return Ok((report, unique.into_keys().collect()));
+        }
         if report.conflicts.is_empty() {
             report.general = group(obs.iter());
             if report.general.is_none() && obs.len() >= 4 {
@@ -364,14 +381,21 @@ impl Report {
                 "outside_rule"
             }
         };
-        Prediction {
+        let mut prediction = Prediction {
+            hypotheses: vec![],
             form: q.into(),
             proposed,
             status,
             lines: lines.into_iter().collect(),
             expected: None,
             check: "unchecked",
+        };
+        if prediction.status == "insufficient"
+            && let Some(learned) = &self.learned
+        {
+            learned.predict(&mut prediction)
         }
+        prediction
     }
 }
 
@@ -386,6 +410,7 @@ impl Study {
         }
         Self {
             schema_version: 1,
+            adaptive: false,
             examples,
             queries: "mtu\nmkulima\nmwalimu\nmwananchi".into(),
             references: "mtu watu\nmkulima wakulima\nmwalimu walimu\nmwananchi wananchi".into(),
@@ -395,7 +420,7 @@ impl Study {
         if self.schema_version != 1 {
             return Err(usage("Unsupported pattern study version."));
         }
-        let (mut report, known) = Report::fit(&self.examples)?;
+        let (mut report, known) = Report::fit(&self.examples, self.adaptive)?;
         report.queries_sha256 = sha256_str(&self.queries).0;
         let mut tested = BTreeSet::new();
         for (_, [query]) in rows::<1>(&self.queries, "Queries")? {
@@ -535,6 +560,21 @@ impl Report {
                 split.otherwise.summary()
             ))
         }
+        if let Some(learned) = &self.learned {
+            let signs = learned
+                .grouped_signs
+                .iter()
+                .take(20)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let more = if learned.grouped_signs.len() > 20 {
+                " …"
+            } else {
+                ""
+            };
+            parts.push(format!("{} possible rules from {} pairs. Signs grouped by neighboring characters    {signs}{more}",learned.hypotheses.len(),self.distinct));
+        }
         parts.push(self.advice.to_owned());
         for p in &self.predictions {
             let reason = match p.status {
@@ -543,6 +583,7 @@ impl Report {
                 "conflict" => "conflicting examples",
                 "insufficient" => "more evidence needed",
                 "outside_rule" => "outside the rule",
+                "local_exception" => "closer examples contradict the general rule",
                 "ambiguous" => "possible rules disagree",
                 _ => match p.check {
                     "match" => "correct",
@@ -565,7 +606,23 @@ impl Report {
             {
                 row.push_str(&format!(", expected {answer}"))
             }
-            if !p.lines.is_empty() {
+            if let Some(learned) = &self.learned {
+                for id in &p.hypotheses {
+                    let h = &learned.hypotheses[*id - 1];
+                    row.push_str(&format!(
+                        "\n{} · {} · lines {}",
+                        h.context.label(),
+                        h.rule.describe(),
+                        line_numbers(&h.support)
+                    ));
+                    if !h.exceptions.is_empty() {
+                        row.push_str(&format!(
+                            "\nExceptions on lines {}",
+                            line_numbers(&h.exceptions)
+                        ))
+                    }
+                }
+            } else if !p.lines.is_empty() {
                 row.push_str(&format!("\nEvidence on lines {}", line_numbers(&p.lines)))
             }
             parts.push(row)
@@ -580,6 +637,7 @@ mod tests {
     fn assess(e: &str, q: &str, a: &str) -> Report {
         Study {
             schema_version: 1,
+            adaptive: false,
             examples: e.into(),
             queries: q.into(),
             references: a.into(),
@@ -664,6 +722,7 @@ mod tests {
             assert!(
                 Study {
                     schema_version: 1,
+                    adaptive: false,
                     examples: examples.into(),
                     queries: queries.into(),
                     references: references.into()

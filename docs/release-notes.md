@@ -9,6 +9,7 @@ Preview 8 adds word pattern discovery, source worksheets and repeatable local va
 ### Changes
 
 - Open **Discover → Word patterns** to follow a wrong Swahili prediction, add counterexamples and see which new forms the evidence supports. [Reproduce the steps in the CLI](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.8/docs/word-patterns.md).
+- Select **Allow exceptions** to test rules on larger word sets. Inspect supporting lines and exceptions. [Compare published noun forms](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.8/docs/word-patterns.md#independent-noun-forms) with held-out references.
 - Export a line-aligned worksheet, fill in a few readings or grammar notes and import them atomically. A changed source, line or token fails validation.
 - [Check rule candidates](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.8/docs/research-families.md) locally. Included tests use Python and the native CLI. External provider labels only exchange files. Optional Ollama experiments check for local weights and cap the context at 4,096 tokens.
 

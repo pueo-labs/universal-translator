@@ -210,12 +210,19 @@ pub(super) fn run(args: &[String], json: bool) -> UtResult<()> {
 fn patterns(args: &[String], json: bool) -> UtResult<()> {
     use ut_engine::patterns::{Study, read_text};
     let usage = || {
-        UtError::Usage("Choose --example 0, 1 or 2, --study FILE, or --examples FILE --queries FILE [--answers FILE]. Add --save FILE for a new copy.".into())
+        UtError::Usage("Choose --example 0, 1 or 2, --study FILE, or --examples FILE --queries FILE [--answers FILE]. Use --adaptive to allow exceptions or --strict for agreement. Add --save FILE for a new copy.".into())
     };
+    let mut mode = None;
     let mut values = std::collections::BTreeMap::new();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         if arg == "--json" {
+            continue;
+        }
+        if matches!(arg.as_str(), "--adaptive" | "--strict") {
+            if mode.replace(arg == "--adaptive").is_some() {
+                return Err(usage());
+            }
             continue;
         }
         let (key, value) = match arg.split_once('=') {
@@ -232,7 +239,7 @@ fn patterns(args: &[String], json: bool) -> UtResult<()> {
             return Err(usage());
         }
     }
-    let study = if let Some(stage) = values.remove("--example") {
+    let mut study = if let Some(stage) = values.remove("--example") {
         Study::example(
             stage
                 .parse::<u8>()
@@ -247,6 +254,7 @@ fn patterns(args: &[String], json: bool) -> UtResult<()> {
         let queries = values.remove("--queries").ok_or_else(usage)?;
         Study {
             schema_version: 1,
+            adaptive: false,
             examples: read_text(Path::new(pairs))?,
             queries: read_text(Path::new(queries))?,
             references: values
@@ -256,6 +264,9 @@ fn patterns(args: &[String], json: bool) -> UtResult<()> {
                 .unwrap_or_default(),
         }
     };
+    if let Some(adaptive) = mode {
+        study.adaptive = adaptive;
+    }
     let save = values.remove("--save");
     if !values.is_empty() {
         return Err(usage());

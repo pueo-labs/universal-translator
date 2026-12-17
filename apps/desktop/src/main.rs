@@ -2136,7 +2136,18 @@ fn main() {
             ui.invoke_inspect_clicked();
         }
     }
-    if let Some(stage) = arg_val("--pattern-example") {
+    if let Some(file) = arg_val("--pattern-study") {
+        ui.set_active_tab(6);
+        ui.set_pattern_mode(true);
+        if let Err(error) = ut_engine::patterns::Study::open(std::path::Path::new(&file))
+            .and_then(|study| patterns::show(&ui, &study))
+        {
+            if headless_window.is_some() {
+                render_error(&error.to_string())
+            }
+            ui.set_pattern_notice(error.to_string().into());
+        }
+    } else if let Some(stage) = arg_val("--pattern-example") {
         ui.set_active_tab(6);
         ui.set_pattern_mode(true);
         ui.invoke_pattern_action("example".into());

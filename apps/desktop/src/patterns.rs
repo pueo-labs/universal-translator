@@ -6,14 +6,16 @@ use ut_engine::patterns::Study;
 fn current(ui: &MainWindow) -> Study {
     Study {
         schema_version: 1,
+        adaptive: ui.get_pattern_adaptive(),
         examples: ui.get_pairs().to_string(),
         queries: ui.get_queries().to_string(),
         references: ui.get_answers().to_string(),
     }
 }
 
-fn show(ui: &MainWindow, study: &Study) -> UtResult<()> {
+pub(super) fn show(ui: &MainWindow, study: &Study) -> UtResult<()> {
     let report = study.evaluate()?;
+    ui.set_pattern_adaptive(study.adaptive);
     ui.set_pairs(study.examples.as_str().into());
     ui.set_queries(study.queries.as_str().into());
     ui.set_answers(study.references.as_str().into());
@@ -44,6 +46,7 @@ fn run(ui: &MainWindow, history: &mut Vec<Study>, action: &str) -> UtResult<()> 
         "undo" => {
             if let Some(prior) = history.pop() {
                 // Preserve incomplete drafts even when they cannot be evaluated.
+                ui.set_pattern_adaptive(prior.adaptive);
                 ui.set_pairs(prior.examples.as_str().into());
                 ui.set_queries(prior.queries.as_str().into());
                 ui.set_answers(prior.references.as_str().into());

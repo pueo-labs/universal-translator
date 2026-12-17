@@ -1957,3 +1957,37 @@ fn pattern_studies_round_trip_across_files_and_examples() {
     );
     assert_eq!(result["predictions"][1]["status"], "unreadable");
 }
+
+#[test]
+fn optional_pattern_mode_persists_and_strict_comparison_remains_available() {
+    let p = Profile::new();
+    let check = p.json(&[
+        "explore",
+        "patterns",
+        "--example",
+        "0",
+        "--adaptive",
+        "--save",
+        "trial.json",
+    ]);
+    assert_eq!(check["abstained"], 4);
+    assert_eq!(
+        check,
+        p.json(&["explore", "patterns", "--study", "trial.json"])
+    );
+    assert_eq!(
+        p.json(&["explore", "patterns", "--study", "trial.json", "--strict"])["wrong"],
+        2
+    );
+    p.run(
+        &[
+            "explore",
+            "patterns",
+            "--example",
+            "1",
+            "--strict",
+            "--adaptive",
+        ],
+        2,
+    );
+}

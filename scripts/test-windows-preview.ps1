@@ -100,6 +100,11 @@ try {
     $firstStudy = Invoke-PreviewCli explore patterns --example 0 --save $patternPath
     $openedStudy = Invoke-PreviewCli explore patterns --study $patternPath
     if ($firstStudy.wrong -ne 2 -or $openedStudy.examples_sha256 -ne $firstStudy.examples_sha256) {throw 'Saved study did not reopen'}
+    $adaptivePath = Join-Path $dir 'Grouped words.json'
+    $studyJSON = @{schema_version=1; examples="bi bix`nki kix`nsi six`nmi mix`nto toz`nno noz`npo poz`nfo foz"; queries="zi`nlo"; references="zi zix`nlo loz"; adaptive=$true}
+    $studyJSON | ConvertTo-Json -Compress | Set-Content -LiteralPath $adaptivePath -Encoding utf8
+    $adaptive = Invoke-PreviewDesktop groups --pattern-study $adaptivePath
+    if ($adaptive.pattern_score -ne '2 correct   /   0 wrong   /   0 withheld') {throw 'Grouped examples did not transfer'}
     $expectedScores = @{'0'='2 correct   /   2 wrong   /   0 withheld'; '1'='0 correct   /   0 wrong   /   3 withheld'; '2'='3 correct   /   0 wrong   /   0 withheld'; 'undo'='0 correct   /   0 wrong   /   3 withheld'}
     foreach ($step in '0','1','2','undo') {
         $study = Invoke-PreviewDesktop "patterns-$step" --pattern-example $step
