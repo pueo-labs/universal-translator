@@ -114,6 +114,48 @@ def validate(data):
         raise RuntimeError("Missing turn control failed")
 
 
+def compare_documents(archive, out, cli):
+    """Predict from frozen, disjoint evidence. No query line or gloss is imported."""
+    rows = archive["witnesses"]
+    query = archive["heldout_line"] - 1
+    evidence = [row for i, row in enumerate(rows) if i != query]
+    if rows[query] in evidence:
+        raise ValueError("Held-out line is present in training")
+    mappings = (dict(), {"selo": "zim", "luki": "tor", "navo": "kei", "tari": "lep"})
+    outcomes = []
+    for trial, mapping in enumerate(mappings):
+        def remap(text):
+            return " ".join(mapping.get(s, s) for s in text.split())
+
+        train = out / f"training-{trial}.txt"
+        test = out / f"separate-{trial}.txt"
+        train.write_bytes("\n".join(map(remap, evidence)).encode())
+        test.write_bytes((remap(rows[query]) + "\nuna [?]").encode())
+        for omit in [None, *range(len(archive["anchors"]))]:
+            packet = out / f"training-{trial}-{omit}.json"
+            cli("explore", "new", packet, "--file", train)
+            omitted = None
+            for i, (number, form, gloss) in enumerate(archive["anchors"]):
+                if number == query + 1:
+                    raise ValueError("Held-out anchor")
+                if i == omit:
+                    omitted = remap(form)
+                    continue
+                cli("explore", "anchor", packet, "--document", 1, "--line", number - (number > query + 1),
+                    "--signal", remap(form), "--meaning", gloss, "--kind", "parallel")
+            frozen = digest(packet)
+            result = cli("explore", "compare", packet, "--file", test)
+            forms = remap(rows[query]).split()
+            expected = [[] if f == omitted else [g] for f, g in zip(forms, archive["expected"])] + [[], []]
+            observed = [sorted(r["alternatives"]) for r in result["readings"]]
+            statuses = [r["status"] for r in result["readings"]]
+            correct = (frozen == digest(packet) and result["query_sha256"] == digest(test)
+                       and expected == observed and statuses[-2:] == ["unseen", "unreadable"]
+                       and result["provisional"] == sum(bool(x) for x in expected))
+            outcomes.append(dict(trial=trial, omitted=omitted, ok=correct, result=result))
+    return outcomes
+
+
 def run_unknown(data, out, cli):
     readings = []
     for case in data["unknown"]:
@@ -164,12 +206,13 @@ def run_unknown(data, out, cli):
     split_ok = (digest(path) == original and splits[0]["alternatives"] == [["ka", "lu"], ["kal", "u"]]
                 and [s["status"] for s in splits] == ["ambiguous", "unresolved", "unreadable"]
                 and not splits[1]["alternatives"] and not splits[2]["alternatives"])
-    ok = (split_ok and all(r["ok"] for r in readings) and evidence_ok and score["restart_and_adapter_swap_invariant"]
+    comparisons = compare_documents(archive, out, cli)
+    ok = (all(c["ok"] for c in comparisons) and split_ok and all(r["ok"] for r in readings) and evidence_ok and score["restart_and_adapter_swap_invariant"]
           and score["tone_modality_verified"] and controls["bijective_relabel_invariance_ok"]
           and controls["negative_markov_abstention_rate"] == controls["isomorphism_abstention_rate"] == 1
           and controls["no_evidence_baseline_accuracy"] == 0
           and all(p["correction_recovery_ok"] and p["wrong_confident_rate"] == 0 for p in score["policies"]))
-    return dict(ok=ok, segmentations=splits, identification=readings, benchmark=score, controls=controls,
+    return dict(ok=ok, comparisons=comparisons, segmentations=splits, identification=readings, benchmark=score, controls=controls,
                 archive=dict(before=before, after=after, conflict=conflict, restored=restored, ok=evidence_ok))
 
 
@@ -228,6 +271,18 @@ def timing_trials(out, cli, engine, gold):
     return {name: row["score"] for name, row in reports.items()}
 
 
+def caption_sample(out):
+    """Make the same three-caption editing exercise from the saved PCM, without re-encoding."""
+    import wave
+    with (out / "Journey.wav").open("xb") as handle, wave.open(handle, "wb") as dst:
+        dst.setparams((1, 2, 16000, 0, "NONE", ""))
+        for name in ("fare", "finance", "gate"):
+            with wave.open(str(out / (name + ".wav")), "rb") as src:
+                if (src.getnchannels(), src.getsampwidth(), src.getframerate()) != (1, 2, 16000):
+                    raise ValueError("Unexpected audio format")
+                dst.writeframes(src.readframes(src.getnframes()) + bytes(19200))
+
+
 def run_voice(data, out, cli, args):
     import numpy as np
     from local_voice import Speech, RATE, ASR, VOICES, save, read_wav
@@ -267,6 +322,8 @@ def run_voice(data, out, cli, args):
         gap = np.zeros(RATE // 4, dtype=np.float32)
         chunks.extend((source, gap))
         offset += len(source) + len(gap)
+    if args.split == "all":
+        caption_sample(out)
     recording = out / "conversation.wav"
     save(recording, np.concatenate(chunks))
     # A separate continuous pass exposes missing turns. No gold words go to the recognizer.

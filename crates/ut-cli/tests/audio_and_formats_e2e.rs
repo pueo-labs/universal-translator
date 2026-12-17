@@ -87,6 +87,21 @@ fn editable_transcript_json_roundtrip_and_fluent_file_translation() {
     };
     let receipt = translate_file(&opts, &CancelToken::new()).expect("translate transcript");
     assert_eq!(receipt.format, "ut-transcript->vtt");
+    let mut auto_path = opts.clone();
+    auto_path.output_path = None;
+    let automatic = translate_file(&auto_path, &CancelToken::new()).expect("auto path");
+    assert!(
+        automatic
+            .output_path
+            .as_deref()
+            .expect("written")
+            .ends_with(".ja.vtt")
+    );
+    let mut blocked = opts.clone();
+    blocked.db_path = Some(dir.join("unopened.utdb"));
+    blocked.backend_spec = "index:q4".into();
+    assert!(translate_file(&blocked, &CancelToken::new()).is_err());
+    assert!(!dir.join("unopened.utdb").exists());
     let vtt_text = fs::read_to_string(&ja_vtt).expect("read vtt");
     assert!(vtt_text.starts_with("WEBVTT"));
     // Japanese CPL line-wrapping may split long Latin tokens across two lines; verify unwrapped cue content!
@@ -172,6 +187,9 @@ fn multicodec_tier1_symphonia_vs_tier2_opt_in_ffmpeg_opus() {
         .output()
         .is_ok_and(|o| o.status.success());
     if ffmpeg_ok {
+        let playlist = dir.join("playlist.wav");
+        fs::write(&playlist, "ffconcat version 1.0\nfile clip.wav\n").expect("local playlist");
+        assert!(decode_audio_file(&playlist, true).is_err());
         let flac = dir.join("clip.flac");
         let mp3 = dir.join("clip.mp3");
         let m4a = dir.join("clip.m4a");

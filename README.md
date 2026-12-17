@@ -20,7 +20,7 @@ Translate text, read a sign, or make an editable copy of a document. Practice a 
 ## Beyond text
 
 - **Files and Review** translate a Word document or PowerPoint deck, flag layout risks and let you correct a passage without starting over. A partial result may still contain untranslated text in images or protected fields.
-- **Pictures and speech** can use a [vision model](docs/screenshots/direct-image.png), a spoken turn or a short WAV. Check the result and read it aloud. Media can [turn a recording into editable timed captions](docs/preview-4.md).
+- **Pictures and speech** can use a [vision model](docs/screenshots/direct-image.png), a spoken turn or a short WAV. Check the result and read it aloud. Media can [replay a line, fix a misheard word and update its subtitles](docs/preview-5.md).
 - **Make a joke** adapts an idea for a particular audience. **Tutor** explains a phrase and can use a second model for examples. Both use an installed chat model.
 - **Discover** keeps unfamiliar text, possible readings and partner agreements separate from your approved translations.
 

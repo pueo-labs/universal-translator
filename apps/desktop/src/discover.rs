@@ -12,7 +12,7 @@ pub fn install(ui: &MainWindow) {
         let result = run(&ui, &mut current, action.as_str());
         match result {
             Ok(Some(message)) => {
-                if action != "segment"
+                if !matches!(action.as_str(), "segment" | "compare")
                     && let Some(p) = current.as_ref()
                 {
                     ui.set_archive_output(p.display().into());
@@ -86,6 +86,20 @@ fn run(ui: &MainWindow, session: &mut Option<Packet>, action: &str) -> UtResult<
                     "Checked the transcription. Identical copies count once."
                 }
             }
+        }
+        "compare" => {
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("Transcription", &["txt", "md"])
+                .pick_file()
+            else {
+                return Ok(None);
+            };
+            let comparison = p.compare_file(&path)?;
+            ui.set_archive_output(format!("{}\n\n{}", comparison.display(), p.display()).into());
+            return Ok(Some(
+                "Only existing citations were used. The separate document stays out of the packet."
+                    .into(),
+            ));
         }
         "save" | "export" => {
             let export = action == "export";

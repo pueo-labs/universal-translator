@@ -54,6 +54,18 @@ pub(super) fn run(args: &[String], json: bool) -> UtResult<()> {
         } else {
             None
         })?,
+        "compare" => {
+            if flag_value(args, "--out").is_some() || has_flag(args, "--no-export") {
+                return Err(UtError::Usage("Comparison is a read-only query.".into()));
+            }
+            let result = packet.compare_file(Path::new(&value("--file")?))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!("{}", ut_core::sanitize_terminal_text(&result.display()));
+            }
+            return Ok(());
+        }
         "segment" => {
             if flag_value(args, "--out").is_some() || has_flag(args, "--no-export") {
                 return Err(UtError::Usage("Segmentation is a read-only query.".into()));
@@ -70,7 +82,7 @@ pub(super) fn run(args: &[String], json: bool) -> UtResult<()> {
         "report" => {}
         _ => {
             return Err(UtError::Usage(
-                "Use explore new, add, import, anchor, segment, undo or report.".into(),
+                "Use explore new, add, import, anchor, segment, compare, undo or report.".into(),
             ));
         }
     }

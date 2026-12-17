@@ -246,13 +246,7 @@ pub fn render_export(mode: Mode, results: &[Reading]) -> String {
                 .translation
                 .clone()
                 .unwrap_or_else(|| format!("[{}]", r.status));
-            let plain = caption
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;");
+            let plain = caption.split_whitespace().collect::<Vec<_>>().join(" ");
             ids.push(block.id.as_str());
             cues.push(SubtitleCue {
                 index: cues.len() + 1,

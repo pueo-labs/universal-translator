@@ -1,4 +1,5 @@
 mod assistant;
+mod captions;
 mod composer;
 mod discover;
 mod encounter;
@@ -16,7 +17,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use transcript::{apply_transcript_edits, format_transcript_text};
+use transcript::apply_transcript_edits;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::{Model, ModelRc, PhysicalSize, Rgb8Pixel, SharedString, VecModel};
@@ -47,7 +48,11 @@ fn confirm_removal(description: String) -> bool {
 
 fn save_new_file(path: &Path, data: &[u8]) -> ut_core::UtResult<PathBuf> {
     let staged = ut_store::StagedOutput::write_bytes(path, &ut_core::JobId::new(), data)?;
-    ut_store::commit_staged_file(&staged.staged_path, path, CollisionPolicy::Fail)
+    let result = ut_store::commit_staged_file(&staged.staged_path, path, CollisionPolicy::Fail);
+    if result.is_err() {
+        let _ = std::fs::remove_file(&staged.staged_path);
+    }
+    result
 }
 
 fn provenance_badge(p: &SegmentProvenance) -> &'static str {
@@ -500,7 +505,6 @@ fn main() {
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     ui.set_sample_text("Hi Maya,\n\nOur train leaves at 09:30 from platform 4. Please bring the tickets and a jacket.\n\nIf it rains, we can meet inside the station instead.".into());
     let active_cancel: Arc<Mutex<Option<CancelToken>>> = Arc::new(Mutex::new(None));
-    let active_transcript: Arc<Mutex<Option<Transcript>>> = Arc::new(Mutex::new(None));
     let review_cache: Arc<Mutex<Vec<ReviewSegmentRow>>> = Arc::new(Mutex::new(Vec::new()));
     encounter::install(&ui);
     media::install(&ui, Arc::clone(&active_cancel));
@@ -723,10 +727,9 @@ fn main() {
             };
             let input_path = PathBuf::from(ui.get_selected_file().as_str());
             if ut_engine::is_recording(&input_path) {
-                ui.set_audio_file(ui.get_selected_file());
+                ui.invoke_open_recording(ui.get_selected_file());
                 ui.set_track_mode(false);
                 ui.set_active_tab(2);
-                ui.set_audio_status("Transcribe this recording and review the words before translating.".into());
                 return;
             }
             let source_lang = ui.get_source_lang().to_string();
@@ -1394,290 +1397,13 @@ fn main() {
     if ut_engine::speech::available() {
         ui.set_audio_recognizer("Parakeet".into());
     }
-    // ---- AUDIO & SUBTITLES TAB CALLBACKS ----
-    {
-        let ui_weak = ui.as_weak();
-        ui.on_choose_audio_file(move || {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter(
-                    "Audio/Media",
-                    &["wav", "flac", "mp3", "m4a", "ogg", "mp4", "mkv"],
-                )
-                .pick_file()
-                && let Some(ui) = ui_weak.upgrade()
-            {
-                ui.set_audio_file(SharedString::from(path.display().to_string()));
-            }
-        });
-    }
-
-    {
-        let ui_weak = ui.as_weak();
-        let tr_slot = Arc::clone(&active_transcript);
-        let voice = voice_session.clone();
-        let slot = active_cancel.clone();
-        ui.on_transcribe_audio_clicked(move || {
-            let Some(ui) = ui_weak.upgrade() else {
-                return;
-            };
-            let audio_path = PathBuf::from(ui.get_audio_file().as_str());
-            let src_lang = ui.get_source_lang().to_string();
-            if ui.get_is_busy() { return; }
-            let asr_spec = ui.get_audio_asr_spec().trim().to_owned();
-            let allow_ff = ui.get_audio_allow_ffmpeg();
-            let token = register_cancel_token(&slot);
-            let session_token=token.clone();
-            let done = slot.clone();
-            ui.set_is_busy(true);
-            ui.set_audio_status(if asr_spec=="fake" { "Preparing demo captions…" } else { "Finding speech and transcribing…" }.into());
-            let ui_cb = ui_weak.clone();
-            let tr_done = Arc::clone(&tr_slot);
-            let task = move || {
-                let result = ut_engine::speech::recognize(&audio_path, &src_lang, &asr_spec, allow_ff, &token);
-                clear_cancel_token(&done);
-                let _ = slint::invoke_from_event_loop(move || {
-                    let Some(ui) = ui_cb.upgrade() else {return;};
-                    ui.set_is_busy(false);
-                    if token.is_cancelled() || Path::new(ui.get_audio_file().as_str()) != audio_path {
-                        ui.set_audio_status("Stopped. Previous captions are unchanged.".into());
-                        return;
-                    }
-                    match result {
-                        Ok(tr) => {
-                            let formatted = format_transcript_text(&tr);
-                            let warn_cnt = tr.warnings.len();
-                            let count=formatted.lines().count();
-                            if let Ok(mut guard) = tr_done.lock() { *guard = Some(tr); }
-                            ui.set_audio_transcript_text(formatted.into());
-                            let label=if asr_spec=="fake" { "Demo" } else { "Transcript" };
-                            let status=if count==0 { "No speech detected.".to_string() } else {
-                                format!("{label} · {count} captions · {warn_cnt} warnings. Check names and amounts before exporting.")
-                            };
-                            ui.set_audio_status(status.into());
-                        }
-                        Err(e) => ui.set_audio_status(format!("Could not transcribe. {e} Previous captions are unchanged.").into()),
-                    }
-                });
-            };
-            if ui.get_audio_recognizer()=="Parakeet" && !allow_ff {
-                voice.launch(session_token,task);
-            } else {
-                thread::spawn(task);
-            }
-        });
-    }
-
-    {
-        let weak = ui.as_weak();
-        let tr_slot = active_transcript.clone();
-        ui.on_use_transcript(move || {
-            let Some(ui)=weak.upgrade().filter(|w|!w.get_is_busy()) else {return;};
-            let Some(mut tr)=tr_slot.lock().ok().and_then(|g|g.clone()) else {return;};
-            if let Err(e)=apply_transcript_edits(&mut tr,ui.get_audio_transcript_text().as_str()){
-                ui.set_audio_status(e.into());return;
-            }
-            if !ui.get_quick_source().is_empty() || !ui.get_quick_target().is_empty() || !matches!(ui.get_attachment_kind().as_str(), ""|"audio"|"speech"){
-                ui.set_audio_status("Choose New in Translate to clear the current draft first. Your transcript will stay here.".into());return;
-            }
-            let text=tr.units.iter().filter(|s|s.kind!=ut_audio::asr::TranscriptUnitKind::Silence)
-                .map(|s|s.text.as_str()).collect::<Vec<_>>().join("\n");
-            ui.invoke_compose_action("detach".into());
-            ui.set_quick_source(text.into());
-            ui.set_quick_status("Review the transcript, then choose a task.".into());
-        });
-    }
-
-    {
-        let ui_weak = ui.as_weak();
-        let tr_slot = Arc::clone(&active_transcript);
-        ui.on_save_transcript_clicked(move || {
-            let Some(ui) = ui_weak.upgrade() else {
-                return;
-            };
-            let maybe_tr = tr_slot.lock().ok().and_then(|g| g.clone());
-            let Some(mut tr) = maybe_tr else {
-                ui.set_audio_status(SharedString::from(
-                    "Open a transcript or transcribe a recording first.",
-                ));
-                return;
-            };
-            if let Err(message) =
-                apply_transcript_edits(&mut tr, ui.get_audio_transcript_text().as_str())
-            {
-                ui.set_audio_status(message.into());
-                return;
-            }
-            if let Ok(mut guard) = tr_slot.lock() {
-                *guard = Some(tr.clone());
-            }
-            if let Some(save_path) = rfd::FileDialog::new()
-                .add_filter("Universal Translator Transcript JSON", &["json"])
-                .set_file_name("transcript.ut-transcript.json")
-                .save_file()
-            {
-                match serde_json::to_string_pretty(&tr)
-                    .map_err(ut_core::UtError::from)
-                    .and_then(|json| Ok(std::fs::write(&save_path, json)?))
-                {
-                    Ok(()) => ui.set_audio_status(SharedString::from(format!(
-                        "Saved transcript to {}",
-                        save_path.display()
-                    ))),
-                    Err(e) => ui.set_audio_status(SharedString::from(format!(
-                        "Transcript save error: {e}"
-                    ))),
-                }
-            }
-        });
-    }
-
-    {
-        let ui_weak = ui.as_weak();
-        let tr_slot = Arc::clone(&active_transcript);
-        ui.on_load_transcript_clicked(move || {
-            let Some(path) = rfd::FileDialog::new()
-                .add_filter("Universal Translator Transcript JSON", &["json"])
-                .pick_file()
-            else {
-                return;
-            };
-            let Some(ui) = ui_weak.upgrade() else {
-                return;
-            };
-            match std::fs::read_to_string(&path)
-                .map_err(ut_core::UtError::from)
-                .and_then(|raw| Ok(serde_json::from_str::<Transcript>(&raw)?))
-            {
-                Ok(tr) => {
-                    let formatted = format_transcript_text(&tr);
-                    let dur = tr.duration_ms;
-                    if let Ok(mut guard) = tr_slot.lock() {
-                        *guard = Some(tr);
-                    }
-                    ui.set_audio_transcript_text(SharedString::from(formatted));
-                    ui.set_audio_status(SharedString::from(format!(
-                        "Loaded transcript ({dur} ms) from {}",
-                        path.display()
-                    )));
-                }
-                Err(e) => {
-                    ui.set_audio_status(SharedString::from(format!("Transcript load error: {e}")))
-                }
-            }
-        });
-    }
-
-    {
-        let ui_weak = ui.as_weak();
-        let tr_slot = Arc::clone(&active_transcript);
-        let cancel_slot = Arc::clone(&active_cancel);
-        ui.on_translate_audio_subtitles_clicked(move || {
-            let Some(ui) = ui_weak.upgrade() else {
-                return;
-            };
-            let edited_text = ui.get_audio_transcript_text().to_string();
-            let src_lang = ui.get_source_lang().to_string();
-            let tgt_lang = ui.get_target_lang().to_string();
-            let formality = ui.get_formality().to_string();
-            let glossary_path = ui.get_glossary_file().to_string();
-            let project_id = ui.get_project_id().to_string();
-            let backend = ui.get_backend_spec().to_string();
-            let asr_spec = ui.get_audio_asr_spec().trim().to_string();
-            let asr_spec = if asr_spec.is_empty() {
-                "fake".to_string()
-            } else {
-                asr_spec
-            };
-            let bilingual = ui.get_audio_bilingual();
-            let subtitle_mode = if ui.get_audio_subtitle_mode().as_str() == "Split long lines" {
-                SubtitleMode::ResegmentTurns
-            } else {
-                SubtitleMode::PreserveCues
-            };
-            let maybe_tr = tr_slot.lock().ok().and_then(|g| g.clone());
-            let Some(mut tr) = maybe_tr else {
-                ui.set_audio_status(SharedString::from("Transcribe or load a transcript first."));
-                return;
-            };
-
-            if let Err(message) = apply_transcript_edits(&mut tr, &edited_text) {
-                ui.set_audio_status(message.into());
-                return;
-            }
-            let Some(save_path) = rfd::FileDialog::new()
-                .add_filter("Subtitles", &["vtt", "srt"])
-                .set_file_name("subtitles.vtt")
-                .save_file()
-            else {
-                return;
-            };
-
-            let cancel = register_cancel_token(&cancel_slot);
-            ui.set_is_busy(true);
-            let ui_cb = ui_weak.clone();
-            let cancel_done = Arc::clone(&cancel_slot);
-            thread::spawn(move || {
-                let glossary = load_glossary_auto(&glossary_path, &src_lang, &tgt_lang);
-                let tmp_tr = std::env::temp_dir().join(format!(
-                    "ut-desktop-ed-{}.ut-transcript.json",
-                    ut_core::JobId::new()
-                ));
-                let res = serde_json::to_string_pretty(&tr)
-                    .map_err(ut_core::UtError::from)
-                    .and_then(|json| Ok(std::fs::write(&tmp_tr, json)?))
-                    .and_then(|()| {
-                        if !glossary_path.is_empty() && glossary.is_none() {
-                            return Err(ut_core::UtError::Usage(
-                                "Cannot read the selected glossary.".into(),
-                            ));
-                        }
-                        let opts = TranslateJobOptions {
-                            input_path: tmp_tr.clone(),
-                            output_path: Some(save_path),
-                            source_lang: src_lang,
-                            target_lang: tgt_lang.clone(),
-                            backend_spec: backend,
-                            asr_spec,
-                            worker_exe: TranslateJobOptions::default_worker_exe(),
-                            project_id: if project_id.trim().is_empty() {
-                                "desktop".into()
-                            } else {
-                                project_id
-                            },
-                            db_path: None,
-                            glossary,
-                            style: style_from_ui(&tgt_lang, &formality),
-                            collision: CollisionPolicy::NextAvailable,
-                            allow_ffmpeg: false,
-                            bilingual_subtitles: bilingual,
-                            subtitle_mode,
-                            write_receipt_file: false,
-                            ooxml_policy: OoxmlPolicy::default(),
-                            revise_from_doc_rev_id: None,
-                        };
-                        translate_file(&opts, &cancel)
-                    });
-                let _ = std::fs::remove_file(&tmp_tr);
-                clear_cancel_token(&cancel_done);
-                let _ = slint::invoke_from_event_loop(move || {
-                    let Some(ui) = ui_cb.upgrade() else {
-                        return;
-                    };
-                    ui.set_is_busy(false);
-                    match res {
-                        Ok(receipt) => ui.set_audio_status(SharedString::from(format!(
-                            "Exported subtitles -> {} ({} warning(s))",
-                            receipt.output_path.unwrap_or_default(),
-                            receipt.warnings.len()
-                        ))),
-                        Err(e) => ui.set_audio_status(SharedString::from(format!(
-                            "Subtitle export error: {e}"
-                        ))),
-                    }
-                });
-            });
-        });
-    }
+    let quick_session = Arc::new(Mutex::new(QuickSession::default()));
+    captions::install(
+        &ui,
+        active_cancel.clone(),
+        quick_session.clone(),
+        voice_session.clone(),
+    );
 
     // ---- QUICK TEXT TAB ----
     {
@@ -1799,7 +1525,6 @@ fn main() {
         });
     }
 
-    let quick_session = Arc::new(Mutex::new(QuickSession::default()));
     composer::install(
         &ui,
         active_cancel.clone(),
@@ -2433,7 +2158,7 @@ fn main() {
         ui.set_audience(audience.into());
     }
     if let Some(file) = arg_val("--recording") {
-        ui.set_audio_file(file.into());
+        ui.invoke_open_recording(file.into());
         ui.set_active_tab(2);
         ui.set_track_mode(false);
         if let Some(spec) = arg_val("--asr") {
@@ -2471,19 +2196,69 @@ fn main() {
                     "Choose --sample, --text, --attach, --track with --media or --open with --run",
                 ),
             }
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-            while ui.get_is_busy() {
-                match inbox.recv_timeout(std::time::Duration::from_millis(50)) {
-                    Ok(f) => f(),
-                    Err(mpsc::RecvTimeoutError::Timeout)
-                        if std::time::Instant::now() < deadline => {}
-                    _ => {
-                        ui.invoke_cancel_clicked();
-                        voice_session.stop();
-                        render_error("Desktop worker did not finish");
+            let wait_for_completion = || {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+                while ui.get_is_busy() {
+                    match inbox.recv_timeout(std::time::Duration::from_millis(50)) {
+                        Ok(f) => f(),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                            if std::time::Instant::now() < deadline => {}
+                        _ => {
+                            ui.invoke_cancel_clicked();
+                            voice_session.stop();
+                            render_error("Desktop worker did not finish");
+                        }
+                    }
+                    slint::platform::update_timers_and_animations();
+                }
+            };
+            wait_for_completion();
+            if args.iter().any(|s| s == "--review-captions") {
+                if arg_val("--backend").is_none() || ui.get_caption_rows().row_count() == 0 {
+                    render_error(&format!(
+                        "Choose --backend and a recording with speech. {}",
+                        ui.get_audio_status()
+                    ));
+                }
+                let update = || {
+                    ui.invoke_translate_audio_subtitles_clicked();
+                    wait_for_completion();
+                    if !ui.get_caption_ready() {
+                        render_error(ui.get_audio_status().as_str());
+                    }
+                };
+                update();
+                if let Some(edit) = arg_val("--correct-caption") {
+                    let Some((number, value)) = edit.split_once('=') else {
+                        render_error("Use --correct-caption 1=words");
+                    };
+                    let index = number
+                        .parse::<i32>()
+                        .ok()
+                        .filter(|v| *v > 0)
+                        .unwrap_or_else(|| render_error("Choose a caption number"))
+                        - 1;
+                    let before = ui.get_caption_rows().iter().collect::<Vec<_>>();
+                    ui.invoke_edit_caption(index, value.into());
+                    if ui.get_caption_ready() || !ui.get_audio_dirty() {
+                        render_error("Choose a changed speech caption");
+                    }
+                    update();
+                    for (i, row) in ui.get_caption_rows().iter().enumerate() {
+                        if i != index as usize
+                            && (before[i].target != row.target || before[i].stamp != row.stamp)
+                        {
+                            render_error("An unrelated caption changed.");
+                        }
                     }
                 }
-                slint::platform::update_timers_and_animations();
+                if let Some(path) = arg_val("--export-captions") {
+                    ui.set_audio_export("Both languages".into());
+                    ui.invoke_export_preview(path.into());
+                    if ui.get_last_output_path().is_empty() {
+                        render_error(ui.get_audio_status().as_str());
+                    }
+                }
             }
         }
         if let Some(location) = arg_val("--locate") {
@@ -2494,14 +2269,14 @@ fn main() {
         }
         let ok = !run
             || (speech && !ui.get_quick_source().is_empty() && ui.get_attachment().is_empty())
-            || !ui.get_audio_transcript_text().is_empty()
+            || ui.get_caption_rows().row_count() > 0
             || ui.get_track_done()
             || !ui.get_quick_target().is_empty()
             || !ui.get_last_output_path().is_empty();
         println!(
             "{}",
             serde_json::json!({
-                "captions":ui.get_audio_transcript_text().lines().count(),"audio_status":ui.get_audio_status().as_str(),"theme":ui.get_appearance().as_str(),"dark":ui.get_dark(),
+                "captions":ui.get_caption_rows().row_count(),"translated_captions":ui.get_caption_ready(),"audio_status":ui.get_audio_status().as_str(),"theme":ui.get_appearance().as_str(),"dark":ui.get_dark(),
                 "source_label":language(ui.get_source_lang().as_str()), "target_label":language(ui.get_target_lang().as_str()),
                 "attachment":ui.get_attachment_kind().as_str(),"details":ui.get_quick_details().as_str(),
                 "ok":ok,"track_status":ui.get_track_status().as_str(),"track_selection":ui.get_track_index(),"passages":ui.get_span_rows().row_count(),"version":env!("CARGO_PKG_VERSION"),"tab":ui.get_active_tab(),

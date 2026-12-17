@@ -52,7 +52,16 @@ pub fn available() -> bool {
     recording_runtime().is_some()
 }
 
-fn run(mut cmd: Command, samples: Vec<f32>, cancel: &CancelToken) -> UtResult<Vec<TimedSpeech>> {
+fn run(cmd: Command, samples: Vec<f32>, cancel: &CancelToken) -> UtResult<Vec<TimedSpeech>> {
+    run_pcm(cmd, samples, cancel, false)
+}
+
+fn run_pcm(
+    mut cmd: Command,
+    samples: Vec<f32>,
+    cancel: &CancelToken,
+    playback: bool,
+) -> UtResult<Vec<TimedSpeech>> {
     if cancel.is_cancelled() {
         return Err(UtError::Cancelled);
     }
@@ -67,7 +76,13 @@ fn run(mut cmd: Command, samples: Vec<f32>, cancel: &CancelToken) -> UtResult<Ve
         cmd.creation_flags(0x08000000);
     }
     let error = || {
-        UtError::Worker("Cannot transcribe this recording. Check the local Parakeet and Silero files and Python environment.".into())
+        if playback {
+            UtError::Worker(
+                "Cannot play this caption. Check the sound output and local voice setup.".into(),
+            )
+        } else {
+            UtError::Worker("Cannot transcribe this recording. Check the local Parakeet and Silero files and Python environment.".into())
+        }
     };
     let mut child = cmd
         .stdin(Stdio::piped())
@@ -95,7 +110,9 @@ fn run(mut cmd: Command, samples: Vec<f32>, cancel: &CancelToken) -> UtResult<Ve
     });
     let begin = Instant::now();
     let status = loop {
-        if cancel.is_cancelled() || begin.elapsed() > Duration::from_secs(1800) {
+        if cancel.is_cancelled()
+            || begin.elapsed() > Duration::from_secs(if playback { 45 } else { 1800 })
+        {
             let _ = child.kill();
             let _ = child.wait();
             break None;
@@ -137,6 +154,28 @@ pub fn recognize(
     if cancel.is_cancelled() {
         return Err(UtError::Cancelled);
     }
+    if !path.is_file() {
+        return Err(UtError::Usage("Choose a regular audio file.".into()));
+    }
+    let digest = sha256_file(path)?;
+    let mut tr = recognize_inner(path, source, spec, ffmpeg, cancel)?;
+    if cancel.is_cancelled() {
+        return Err(UtError::Cancelled);
+    }
+    check_source(path, digest.as_str())?;
+    tr.recording_sha256 = Some(digest);
+    tr.demo = spec == "fake";
+    tr.validate()?;
+    Ok(tr)
+}
+
+fn recognize_inner(
+    path: &Path,
+    source: &str,
+    spec: &str,
+    ffmpeg: bool,
+    cancel: &CancelToken,
+) -> UtResult<Transcript> {
     if spec == "parakeet" {
         let (py, dir, script) = recording_runtime().ok_or_else(|| UtError::ModelNotInstalled(
             "Set up Parakeet and Silero for recordings. Check UT_VOICE_MODELS and UT_VOICE_PYTHON.".into()))?;
@@ -165,9 +204,105 @@ pub fn recognize(
     Ok(transcript)
 }
 
+/// Reopen only a user-chosen recording. A transcript cannot name a file to read.
+pub fn verify_recording(path: &Path, tr: &Transcript) -> UtResult<()> {
+    let expected = tr.recording_sha256.as_ref().ok_or_else(||UtError::Usage("This transcript has no recording fingerprint. Transcribe the original to enable playback.".into()))?;
+    if !path.is_file() || &sha256_file(path)? != expected {
+        return Err(UtError::Usage(
+            "Choose the same recording that produced these captions.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn cue_samples(
+    path: &Path,
+    tr: &Transcript,
+    index: usize,
+    ffmpeg: bool,
+    cancel: &CancelToken,
+) -> UtResult<Vec<f32>> {
+    if cancel.is_cancelled() {
+        return Err(UtError::Cancelled);
+    }
+    tr.validate()?;
+    let cue = tr
+        .units
+        .get(index)
+        .filter(|u| {
+            u.kind != ut_audio::asr::TranscriptUnitKind::Silence && u.end_ms - u.start_ms <= 30_000
+        })
+        .ok_or_else(|| UtError::Usage("Select a caption up to 30 seconds long.".into()))?;
+    verify_recording(path, tr)?;
+    let decoded = decode_audio_file(path, ffmpeg)?;
+    verify_recording(path, tr)?;
+    if cancel.is_cancelled() {
+        return Err(UtError::Cancelled);
+    }
+    decoded
+        .samples_mono_f32
+        .get(cue.start_ms as usize * 16..cue.end_ms as usize * 16)
+        .map(<[f32]>::to_vec)
+        .ok_or_else(|| UtError::Usage("Caption exceeds the recording.".into()))
+}
+
+pub fn play_cue(
+    path: &Path,
+    tr: &Transcript,
+    index: usize,
+    ffmpeg: bool,
+    cancel: &CancelToken,
+) -> UtResult<()> {
+    let (py, dir, script) = runtime().ok_or_else(|| {
+        UtError::ModelNotInstalled("Set up the local voice helper for playback.".into())
+    })?;
+    let samples = cue_samples(path, tr, index, ffmpeg, cancel)?;
+    let mut cmd = Command::new(py);
+    cmd.args(["-I", "-B"])
+        .arg(script)
+        .arg("--models")
+        .arg(dir)
+        .arg("--play-cue");
+    run_pcm(cmd, samples, cancel, true)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn playback_uses_only_verified_original_samples_and_rejects_a_replaced_recording() {
+        let path = std::env::temp_dir().join(format!("{}.wav", JobId::new().as_str()));
+        let mut pcm = vec![0.1; 16000];
+        pcm[1600..4800].fill(0.5);
+        ut_audio::write_wav_16k_mono(&path, &pcm).expect("wave");
+        let mut tr = transcript_from_speech(
+            vec![TimedSpeech {
+                start_ms: 100,
+                end_ms: 300,
+                text: "Hi".into(),
+            }],
+            "en",
+            1000,
+        )
+        .expect("speech");
+        let token = CancelToken::new();
+        assert!(cue_samples(&path, &tr, 1, false, &token).is_err());
+        tr.recording_sha256 = Some(sha256_file(&path).expect("hash"));
+        assert!(cue_samples(&path, &tr, 0, false, &token).is_err());
+        let samples = cue_samples(&path, &tr, 1, false, &token).expect("slice");
+        assert_eq!(samples.len(), 3200);
+        assert!(samples.iter().all(|s| (*s - 0.5).abs() < 0.001));
+        fs::write(&path, b"another recording").expect("replace");
+        assert!(cue_samples(&path, &tr, 1, false, &token).is_err());
+        token.cancel();
+        assert!(matches!(
+            cue_samples(&path, &tr, 1, false, &token),
+            Err(UtError::Cancelled)
+        ));
+        fs::remove_file(path).expect("cleanup");
+    }
+
     #[test]
     fn reject_invalid_audio_before_spawning() {
         let cmd = || Command::new("missing-audio-runtime");

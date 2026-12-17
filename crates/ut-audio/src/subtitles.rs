@@ -309,42 +309,41 @@ pub fn resegment_utterances_to_cues(
         } else {
             tgt_text.trim().to_string()
         };
-        let chunks = split_text_to_cue_chunks(&effective_text, &profile, max_cue_chars);
+        // No readability heuristic may extend a turn into the next speaker.
+        // If there is no room for multiple cues, preserve the entire short turn.
+        let raw_span = unit.end_ms.saturating_sub(unit.start_ms);
+        if raw_span == 0 {
+            continue;
+        }
+        let mut chunks = split_text_to_cue_chunks(&effective_text, &profile, max_cue_chars);
+        if raw_span < chunks.len() as u64 * 100 {
+            chunks = vec![effective_text];
+        }
         let weights: Vec<f64> = chunks
             .iter()
             .map(|c| subtitle_char_units(c, &profile).max(1.0))
             .collect();
-        let total_w: f64 = weights.iter().sum::<f64>().max(1.0);
+        let total_w = weights.iter().sum::<f64>().max(1.0);
         let n_chunks = chunks.len();
-        let raw_span = unit.end_ms.saturating_sub(unit.start_ms);
-        let total_gaps = profile
-            .min_gap_ms
-            .saturating_mul(n_chunks.saturating_sub(1) as u64);
-        let eff_gap = if total_gaps * 2 < raw_span {
+        let total_gaps = profile.min_gap_ms * n_chunks.saturating_sub(1) as u64;
+        let eff_gap = if total_gaps + n_chunks as u64 * 100 <= raw_span {
             profile.min_gap_ms
         } else {
             0
         };
-        let usable_ms = raw_span
-            .saturating_sub(eff_gap * n_chunks.saturating_sub(1) as u64)
-            .max(n_chunks as u64 * 100);
-        let unit_end_bound = unit
-            .start_ms
-            .saturating_add(raw_span.max(n_chunks as u64 * 100));
-
+        let usable_ms = raw_span - eff_gap * n_chunks.saturating_sub(1) as u64;
         let mut cursor_ms = unit.start_ms;
         for (i, chunk) in chunks.into_iter().enumerate() {
             let share = ((usable_ms as f64) * (weights[i] / total_w))
                 .round()
                 .max(100.0) as u64;
-            let remaining_min = ((n_chunks - 1 - i) as u64).saturating_mul(100 + eff_gap);
+            let remaining_min = (n_chunks - 1 - i) as u64 * (100 + eff_gap);
             let end_ms = if i + 1 == n_chunks {
-                unit_end_bound.max(cursor_ms + 100)
+                unit.end_ms
             } else {
-                let max_end = unit_end_bound
-                    .saturating_sub(remaining_min)
-                    .max(cursor_ms + 100);
-                (cursor_ms + share).min(max_end)
+                cursor_ms
+                    .saturating_add(share)
+                    .min(unit.end_ms - remaining_min)
             };
             let mut lines = wrap_balanced_two_lines(&chunk, &profile);
             if profile.is_rtl {
@@ -360,9 +359,7 @@ pub fn resegment_utterances_to_cues(
                 speaker: unit.speaker.clone(),
                 lines,
             });
-            cursor_ms = end_ms
-                .saturating_add(eff_gap)
-                .min(unit_end_bound.saturating_sub(100));
+            cursor_ms = end_ms.saturating_add(eff_gap);
         }
     }
 
@@ -573,6 +570,24 @@ pub fn validate_subtitle_cues(cues: &[SubtitleCue], locale: &str) -> Vec<Warning
     warnings
 }
 
+// Treat model output and imported speaker names as plain text. A line break
+// inside a field must never be able to close a cue or insert a timing block.
+fn plain(text: &str) -> String {
+    text.replace(['\r', '\n', '\0'], " ")
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn body(cue: &SubtitleCue) -> String {
+    cue.lines
+        .iter()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| plain(s))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn emit_srt(cues: &[SubtitleCue], include_speaker_prefix: bool) -> String {
     let mut out = String::new();
     for (i, cue) in cues.iter().enumerate() {
@@ -584,10 +599,10 @@ pub fn emit_srt(cues: &[SubtitleCue], include_speaker_prefix: bool) -> String {
         ));
         if include_speaker_prefix {
             if let Some(spk) = &cue.speaker {
-                out.push_str(&format!("- [{spk}] "));
+                out.push_str(&format!("- [{}] ", plain(spk)));
             }
         }
-        out.push_str(&cue.lines.join("\n"));
+        out.push_str(&body(cue));
         out.push_str("\n\n");
     }
     out
@@ -620,11 +635,11 @@ pub fn emit_webvtt_with_ids(
             format_ts(cue.start_ms, '.'),
             format_ts(cue.end_ms, '.')
         ));
-        let body = cue.lines.join("\n");
+        let body = body(cue);
         if include_voice_tags {
             if let Some(spk) = &cue.speaker {
                 // Include plain `- ` prefix inside `<v>` so VLC/players that strip `<v>` still preserve speaker separation
-                out.push_str(&format!("<v {spk}>- {body}</v>\n\n"));
+                out.push_str(&format!("<v {}>- {body}</v>\n\n", plain(spk)));
                 continue;
             }
         }
@@ -744,6 +759,12 @@ fn parse_timed_blocks(input: &str, is_vtt: bool) -> Vec<SubtitleCue> {
             {
                 *last = stripped.to_string();
             }
+        }
+        for line in text_lines.iter_mut().chain(speaker.iter_mut()) {
+            *line = line
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&");
         }
         cues.push(SubtitleCue {
             index: cues.len() + 1,
@@ -938,6 +959,8 @@ mod tests {
         use crate::asr::{AsrWord, DiarizationSpan, Transcript, assign_speakers_by_word_overlap};
 
         let mut tr = Transcript {
+            recording_sha256: None,
+            demo: false,
             source_lang: "en".into(),
             duration_ms: 4_000,
             units: vec![

@@ -2607,6 +2607,7 @@ USAGE:
   translator --version | -V
   translator replay <track.json> --file <media> --from <lang> --to <lang> --backend <spec> [--glossary <file>] [--block <id> --text <correction>] [--at-ms <ms>] [--out <track.vtt>] [--json]
   translator explore new|add <packet.json> --file <transcription.txt> [--no-export]
+  translator explore compare <packet.json> --file <separate-transcription.txt> [--json]
   translator explore segment <packet.json> --document 1 --line 1 --signal <token> [--json]
   translator explore anchor <packet.json> --document 1 --line 1 --signal <token> --meaning <reading> --kind name|parallel|glossary|grammar
   translator explore import <packet.json> --file <cited-anchors.json>\n  translator explore undo <packet.json> [--anchor-id N]\n  translator explore report <packet.json> [--out <findings.json>] [--json]

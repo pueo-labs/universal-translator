@@ -9,7 +9,7 @@ fn format_ms(ms: u64) -> String {
     format!("{mins:02}:{secs:02}.{rem:03}")
 }
 
-fn prefix(unit: &TranscriptUnit) -> String {
+pub fn prefix(unit: &TranscriptUnit) -> String {
     format!(
         "[{} - {}] ",
         format_ms(unit.start_ms),
@@ -17,13 +17,14 @@ fn prefix(unit: &TranscriptUnit) -> String {
     )
 }
 
-fn visible_text(unit: &TranscriptUnit) -> String {
+pub fn visible_text(unit: &TranscriptUnit) -> String {
     if unit.kind == Kind::Inaudible {
         return "[inaudible]".into();
     }
     unit.text.replace("\r\n", " ").replace(['\r', '\n'], " ")
 }
 
+#[cfg(test)]
 pub fn format_transcript_text(tr: &Transcript) -> String {
     tr.units
         .iter()
@@ -76,6 +77,12 @@ pub fn apply_transcript_edits(tr: &mut Transcript, edited: &str) -> Result<(), S
         unit.text = text.into();
         // The recognizer's original word offsets no longer describe this line.
         unit.words.clear();
+        unit.confidence = 0.0;
+        tr.warnings.retain(|w| {
+            w.code != ut_core::WarningCode::LowAsrConfidence
+                || w.locator.as_ref().and_then(|l| l.timestamp_ms)
+                    != Some((unit.start_ms, unit.end_ms))
+        });
     }
     Ok(())
 }
@@ -117,6 +124,8 @@ mod tests {
             })
             .collect();
         Transcript {
+            recording_sha256: None,
+            demo: false,
             source_lang: "en".into(),
             duration_ms: 4000,
             units,

@@ -162,6 +162,25 @@ fn attach(ui: &MainWindow, path: &Path, image: &RefCell<Vec<u8>>) -> Result<(), 
             ui.set_quick_source(link.into());
             return Ok(());
         }
+        "json"
+            if path
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with(".ut-transcript.json") =>
+        {
+            let (tr, _) = ut_engine::captions::load(path)
+                .map_err(|_| "Check the file size, timing and contents of this transcript.")?;
+            let count = tr
+                .units
+                .iter()
+                .filter(|u| u.kind != ut_audio::asr::TranscriptUnitKind::Silence)
+                .count();
+            detach(ui, image);
+            (
+                "transcript",
+                format!("{count} captions · Review the original words and translation."),
+            )
+        }
         "png" | "jpg" | "jpeg" | "webp" => {
             let (bytes, view, dims) = picture(path)?;
             detach(ui, image);
@@ -176,7 +195,7 @@ fn attach(ui: &MainWindow, path: &Path, image: &RefCell<Vec<u8>>) -> Result<(), 
                 "Parakeet · up to 30 seconds · mono 16 kHz WAV".to_string(),
             )
         }
-        "wav" | "flac" | "mp3" | "m4a" | "ogg" | "mp4" | "webm" | "mkv" => {
+        "wav" | "flac" | "mp3" | "m4a" | "ogg" | "mp4" | "webm" | "mkv" | "opus" | "aac" => {
             detach(ui, image);
             (
                 "audio",
@@ -407,7 +426,7 @@ pub fn install(
                 });
             }
             "captions" => {
-                ui.set_audio_file(ui.get_attached_path());
+                ui.invoke_open_recording(ui.get_attached_path());
                 ui.set_track_mode(false);
                 ui.set_active_tab(2);
             }
@@ -423,8 +442,13 @@ pub fn install(
                     )
                 }
                 "" => ui.invoke_translate_text_clicked(),
+                "transcript" => {
+                    ui.set_active_tab(2);
+                    ui.set_track_mode(false);
+                    ui.invoke_caption_action("attachment".into());
+                }
                 "audio" => {
-                    ui.set_audio_file(ui.get_attached_path());
+                    ui.invoke_open_recording(ui.get_attached_path());
                     ui.set_track_media(ui.get_attached_path());
                     ui.set_track_mode(false);
                     ui.set_active_tab(2);

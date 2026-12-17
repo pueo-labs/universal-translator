@@ -2,6 +2,12 @@
 
 The [vision](VISION.md) is a local translator for text, editable documents and recordings. The [delivery plan](docs/delivery-waves.md) maps all eleven open issues to working features and their next acceptance tests.
 
+## Preview 5
+
+[Correct one spoken line](docs/preview-5.md), compare the translation and export either language or both. Discover also tests cited readings on a separate document without adding it to the evidence.
+
+Next, carry one passage through intake, correction and recovery, measure the model and hardware choices on those same tasks, then extend recorded turns to live dialogue. Archive and encounter controls can run independently. The [ordered work and acceptance tests](docs/delivery-waves.md) cover all eleven open issues.
+
 ## Preview 4
 
 [Measurements and examples](docs/preview-4.md) cover automatic speech intervals, bilingual captions, tutor tool limits, a second local translation model and competing word boundaries. [Model setup](docs/local-models.md) includes CPU, CUDA and ROCm choices. The [delivery plan](docs/delivery-waves.md) tracks remaining acceptance tests for each issue.

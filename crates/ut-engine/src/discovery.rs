@@ -1,4 +1,7 @@
 //! Read a small, movable set of transcriptions. No inference, uploads or TM writes.
+#[path = "comparison.rs"]
+mod comparison;
+pub use comparison::{Comparison, Reading};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::collections::HashSet;

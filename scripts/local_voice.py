@@ -1,4 +1,4 @@
-"""Local Parakeet, Silero and Piper. Only --record and --play use an audio device."""
+"""Local Parakeet, Silero and Piper. Only --record, --play and --play-cue use an audio device."""
 import argparse
 import hashlib
 import json
@@ -157,6 +157,7 @@ if __name__ == "__main__":
     p.add_argument("--models", type=Path, required=True)
     p.add_argument("--lang", choices=VOICES)
     mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--play-cue", action="store_true", help="Play at most 30 seconds of mono float32 LE audio.")
     mode.add_argument("--segments", action="store_true", help="Read mono float32 LE at 16 kHz from stdin.")
     mode.add_argument("--hear", type=Path)
     mode.add_argument("--record", action="store_true", help="Record one deliberate five-second turn.")
@@ -164,15 +165,21 @@ if __name__ == "__main__":
     mode.add_argument("--speak", type=Path, help="New WAV to write. Read UTF-8 text from stdin.")
     args = p.parse_args()
     engine = Speech(args.models)
-    if args.segments:
+    if args.segments or args.play_cue:
         import numpy as np
-        pcm = sys.stdin.buffer.read(PCM_LIMIT + 1)
-        if not pcm or len(pcm) > PCM_LIMIT or len(pcm) % 4:
-            p.error("Expected up to 30 minutes of float32 audio")
+        limit = 30 * RATE * 4 if args.play_cue else PCM_LIMIT
+        pcm = sys.stdin.buffer.read(limit + 1)
+        if not pcm or len(pcm) > limit or len(pcm) % 4:
+            p.error("Expected bounded float32 audio")
         signal = np.frombuffer(pcm, dtype="<f4")
         if not np.isfinite(signal).all():
             p.error("Invalid samples")
-        print(json.dumps(list(engine.segment(signal))))
+        if args.play_cue:
+            import sounddevice as sd
+            sd.play(np.clip(signal, -1, 1), RATE, blocking=True)
+            print("[]")
+        else:
+            print(json.dumps(list(engine.segment(signal))))
     elif args.hear or args.record:
         if args.record:
             import sounddevice as sd

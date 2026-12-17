@@ -59,10 +59,84 @@ pub struct TranscriptUnit {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Transcript {
+    /// Digest of the recording, never a path or permission to open one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_sha256: Option<ut_core::ContentHash>,
+    #[serde(default)]
+    pub demo: bool,
     pub source_lang: String,
     pub duration_ms: u64,
     pub units: Vec<TranscriptUnit>,
     pub warnings: Vec<Warning>,
+}
+
+impl Transcript {
+    pub fn validate(&self) -> UtResult<()> {
+        use TranscriptUnitKind::*;
+        let invalid = |message: String| UtError::UnsupportedInput {
+            code: "INVALID_TRANSCRIPT".into(),
+            message,
+        };
+        ut_core::validate_lang_code(&self.source_lang, true)?;
+        if self.duration_ms == 0
+            || self.duration_ms > 86_400_000
+            || self.units.len() > 16385
+            || self
+                .recording_sha256
+                .as_ref()
+                .is_some_and(|h| !h.is_valid_sha256_hex())
+        {
+            return Err(invalid("Check the audio digest and duration. Use up to 24 hours and 16,385 intervals per transcript.".into()));
+        }
+        let label = |s: &str| s.len() <= 256 && !s.chars().any(char::is_control);
+        let mut seen = std::collections::HashSet::new();
+        let mut previous_start = 0;
+        let mut last_end = 0;
+        for (i, u) in self.units.iter().enumerate() {
+            let bad = || {
+                invalid(format!(
+                    "Check interval {} for duplicate IDs, timing, text or invalid word data.",
+                    i + 1
+                ))
+            };
+            if !label(&u.id)
+                || u.id.trim().is_empty()
+                || !seen.insert(&u.id)
+                || u.start_ms < previous_start
+                || (u.start_ms < last_end && !u.has_overlap)
+                || u.end_ms <= u.start_ms
+                || u.end_ms > self.duration_ms
+                || !(0.0..=1.0).contains(&u.confidence)
+                || !u.speaker.as_deref().is_none_or(label)
+                || u.text.len() > 16384
+                || u.text
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+                || (u.kind != Speech && !u.words.is_empty())
+                || match u.kind {
+                    Silence => !u.text.is_empty(),
+                    Inaudible => !matches!(u.text.as_str(), "" | "[inaudible]"),
+                    Speech => u.text.trim().is_empty(),
+                }
+            {
+                return Err(bad());
+            }
+            for word in &u.words {
+                if word.start_ms < u.start_ms
+                    || word.end_ms <= word.start_ms
+                    || word.end_ms > u.end_ms
+                    || !(0.0..=1.0).contains(&word.confidence)
+                    || !word.speaker.as_deref().is_none_or(label)
+                    || word.text.chars().any(char::is_control)
+                {
+                    return Err(bad());
+                }
+            }
+            previous_start = u.start_ms;
+            last_end = last_end.max(u.end_ms);
+        }
+        Ok(())
+    }
 }
 
 /// Pluggable ASR trait (transcription only — arbitrary target languages always route through UT's text MT engine!).
@@ -345,6 +419,8 @@ pub fn transcribe_pcm_with_guardrails<V: VadEngine + ?Sized, A: AsrBackend + ?Si
     }
 
     Ok(Transcript {
+        recording_sha256: None,
+        demo: false,
         source_lang: source_lang.to_string(),
         duration_ms,
         units,
@@ -533,6 +609,8 @@ pub fn transcript_from_speech(
         push(last, duration_ms, Silence, "");
     }
     Ok(Transcript {
+        recording_sha256: None,
+        demo: false,
         source_lang: source.to_string(),
         duration_ms,
         units,

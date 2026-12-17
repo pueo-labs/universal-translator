@@ -92,6 +92,12 @@ try {
     $recording = Join-Path $inputs 'interview-sample.wav'
     $gap = Invoke-PreviewDesktop gap --run --track $turns --media $recording --at-ms 400 --from en --to de --backend fake
     if ($gap.tab -ne 2 -or $gap.track_selection -ne -1 -or $gap.track_status -notmatch 'Gap') { throw 'Stale caption in a gap' }
+    $saved = Join-Path $inputs 'sample.ut-transcript.json'
+    $sample = Invoke-PreviewCli transcribe $recording --from en --asr fake --out $saved
+    if (!$sample.transcript.recording_sha256 -or !$sample.transcript.demo) { throw 'Unmarked demo transcript' }
+    $captions = Join-Path $inputs 'sample.vtt'
+    $review = Invoke-PreviewDesktop captions --attach $saved --run --from en --to de --backend fake --review-captions --correct-caption '1=Mara pays 12 euros.' --export-captions $captions
+    if (!$review.translated_captions -or $review.tab -ne 2 -or $review.audio_status -notmatch '1 updated' -or (Get-Content -Raw -LiteralPath $captions) -notmatch 'Mara pays 12 euros') {throw 'Caption correction failed'}
     $route = if ($Backend) { $Backend } else { 'fake:expand' }
     $quick = Invoke-PreviewCli eval quick --text 'Review the budget of 125 euros.' --from en --to de --backend $route
     $results = foreach ($item in 'quarterly-plan.docx','product-deck.pptx') {
@@ -132,5 +138,5 @@ if ($Office) {
 $report = [ordered]@{schema_version=1; version=$version.version; archive=$name; sha256=$actual;
     os=[Environment]::OSVersion.VersionString; arch=$env:PROCESSOR_ARCHITECTURE; backend=$route; quick=$quick.samples;
     documents=$results; windows_locked_save='passed'; office_reopen=$Office.IsPresent;
-    desktop=@('first-run','sample','dark','passages','short','missing','discovery','overflow','attachment','shortcut','gap'); network='not measured'; folder=$dir}
+    desktop=@('first-run','sample','dark','passages','short','missing','discovery','overflow','attachment','shortcut','gap','captions'); network='not measured'; folder=$dir}
 $report | ConvertTo-Json -Depth 10 | Tee-Object -FilePath (Join-Path $dir 'qualification.json')

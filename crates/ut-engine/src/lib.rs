@@ -1,4 +1,5 @@
 pub mod assistant;
+pub mod captions;
 pub mod discovery;
 pub mod doctor;
 mod hardware;
@@ -144,7 +145,7 @@ pub fn detect_file_language(path: &Path) -> UtResult<DetectedLanguage> {
 pub fn is_recording(path: &Path) -> bool {
     matches!(
         ext_lower(path).as_str(),
-        "wav" | "flac" | "mp3" | "ogg" | "m4a" | "mp4" | "mkv" | "webm"
+        "wav" | "flac" | "mp3" | "ogg" | "m4a" | "mp4" | "mkv" | "webm" | "opus" | "aac"
     )
 }
 
@@ -221,17 +222,7 @@ pub fn identify_file(path: &Path) -> UtResult<ut_core::Identification> {
             s
         }
         "json" if path.to_string_lossy().ends_with(".ut-transcript.json") => {
-            let mut raw = String::new();
-            File::open(path)?
-                .take(16 * 1024 * 1024 + 1)
-                .read_to_string(&mut raw)?;
-            if raw.len() > 16 * 1024 * 1024 {
-                return Err(UtError::UnsupportedInput {
-                    code: "TRANSCRIPT_TOO_LARGE".into(),
-                    message: "Transcript exceeds 16 MiB.".into(),
-                });
-            }
-            let tr: ut_audio::Transcript = serde_json::from_str(&raw)?;
+            let (tr, _) = captions::load(path)?;
             tr.units
                 .into_iter()
                 .map(|u| u.text)
@@ -400,9 +391,7 @@ pub fn inspect_file(path: &Path, policy: &OoxmlPolicy) -> UtResult<InspectReport
             })
         }
         "json" if path.to_string_lossy().ends_with(".ut-transcript.json") => {
-            let bytes = fs::read(path)?;
-            let sha = sha256_bytes(&bytes);
-            let tr: ut_audio::Transcript = serde_json::from_slice(&bytes)?;
+            let (tr, sha) = captions::load(path)?;
             let speech = tr
                 .units
                 .iter()
@@ -421,7 +410,7 @@ pub fn inspect_file(path: &Path, policy: &OoxmlPolicy) -> UtResult<InspectReport
                 warnings: tr.warnings,
             })
         }
-        "wav" | "flac" | "mp3" | "ogg" | "m4a" | "mp4" | "mkv" | "webm" => {
+        "wav" | "flac" | "mp3" | "ogg" | "m4a" | "mp4" | "mkv" | "webm" | "opus" | "aac" => {
             let sha = sha256_file(path)?;
             Ok(InspectReport {
                 schema_version: SCHEMA_VERSION,
@@ -1213,6 +1202,17 @@ fn translate_file_internal(
         .as_ref()
         .map(std::path::absolute)
         .transpose()?;
+    let imported = if opts
+        .input_path
+        .to_string_lossy()
+        .ends_with(".ut-transcript.json")
+    {
+        let (tr, digest) = captions::load(&effective_opts.input_path)?;
+        captions::check_demo(&tr, &opts.backend_spec)?;
+        Some((tr, digest))
+    } else {
+        None
+    };
     let recording = if is_recording(&opts.input_path) {
         if opts.asr_spec == "fake"
             && opts.backend_spec != "fake"
@@ -1231,7 +1231,10 @@ fn translate_file_internal(
         None
     };
     if effective_opts.source_lang.eq_ignore_ascii_case("auto") {
-        let report = if let Some(tr) = &recording {
+        let report = if let Some(tr) = recording
+            .as_ref()
+            .or_else(|| imported.as_ref().map(|(t, _)| t))
+        {
             ut_core::identify_text(
                 &tr.units
                     .iter()
@@ -1253,13 +1256,23 @@ fn translate_file_internal(
     let is_resume = resume_job_id.is_some();
     let job_id = resume_job_id.unwrap_or_default();
     let doc_rev_id = format!("rev:{}", job_id.as_str());
-    let source_sha256 = sha256_file(&opts.input_path)?;
+    let source_sha256 = match &imported {
+        Some((_, digest)) => digest.clone(),
+        None => sha256_file(&opts.input_path)?,
+    };
     let ext = ext_lower(&opts.input_path);
-    let target_output = opts
-        .output_path
-        .clone()
-        .unwrap_or_else(|| derive_output_path(&opts.input_path, &opts.target_lang));
-
+    let is_caption = recording.is_some() || imported.is_some();
+    let target_output = opts.output_path.clone().unwrap_or_else(|| {
+        let output = derive_output_path(&opts.input_path, &opts.target_lang);
+        if is_caption {
+            output.with_extension("vtt")
+        } else {
+            output
+        }
+    });
+    if is_caption && !matches!(ext_lower(&target_output).as_str(), "vtt" | "srt") {
+        return Err(UtError::Usage("Choose .vtt or .srt for subtitles.".into()));
+    }
     protect_original(&opts.input_path, &target_output)?;
     let db_path = opts.db_path.clone().unwrap_or_else(default_db_path);
     let mut store = UtStore::open(&db_path)?;
@@ -1747,7 +1760,14 @@ fn translate_file_internal(
                             )?;
                             translated_turns.push(tx);
                         }
-                        caption_turns(&turns, &translated_turns, opts)
+                        caption_turns(
+                            &turns,
+                            &translated_turns,
+                            &opts.source_lang,
+                            &opts.target_lang,
+                            opts.bilingual_subtitles,
+                            opts.subtitle_mode,
+                        )
                     }
                 };
                 let rendered = if opts.bilingual_subtitles {
@@ -1833,8 +1853,9 @@ fn translate_file_internal(
                     .to_string_lossy()
                     .ends_with(".ut-transcript.json") =>
             {
-                let raw = fs::read_to_string(&opts.input_path)?;
-                let transcript: ut_audio::Transcript = serde_json::from_str(&raw)?;
+                let (transcript, _) = imported
+                    .as_ref()
+                    .ok_or_else(|| UtError::Internal("Missing transcript".into()))?;
                 let mut bridge = make_plain_bridge(
                     &mut supervisor,
                     project_tm,
@@ -1845,7 +1866,7 @@ fn translate_file_internal(
                     cancel,
                 );
                 let (rendered, cov, warns, out_ext) = translate_transcript_to_subtitles(
-                    &transcript,
+                    transcript,
                     &target_output,
                     opts,
                     &mut bridge,
@@ -2001,22 +2022,24 @@ fn make_plain_bridge<'a>(
 fn caption_turns(
     units: &[ut_audio::TranscriptUnit],
     translations: &[String],
-    opts: &TranslateJobOptions,
+    source_lang: &str,
+    target_lang: &str,
+    bilingual: bool,
+    mode: SubtitleMode,
 ) -> (
     Vec<ut_audio::SubtitleCue>,
     Vec<ut_audio::SubtitleCue>,
     Vec<Warning>,
 ) {
     use ut_audio::asr::TranscriptUnitKind as Kind;
-    if !opts.bilingual_subtitles && opts.subtitle_mode == SubtitleMode::ResegmentTurns {
-        let (target, warnings) =
-            resegment_utterances_to_cues(units, translations, &opts.target_lang);
+    if !bilingual && mode == SubtitleMode::ResegmentTurns {
+        let (target, warnings) = resegment_utterances_to_cues(units, translations, target_lang);
         return (Vec::new(), target, warnings);
     }
     let mut source = Vec::new();
     let mut target = Vec::new();
-    let src_rtl = ut_audio::SubtitleProfile::for_locale(&opts.source_lang).is_rtl;
-    let tgt_rtl = ut_audio::SubtitleProfile::for_locale(&opts.target_lang).is_rtl;
+    let src_rtl = ut_audio::SubtitleProfile::for_locale(source_lang).is_rtl;
+    let tgt_rtl = ut_audio::SubtitleProfile::for_locale(target_lang).is_rtl;
     for (u, tx) in units.iter().zip(translations) {
         if u.kind == Kind::Silence {
             continue;
@@ -2042,12 +2065,12 @@ fn caption_turns(
                 lines: vec![line],
             }
         };
-        if opts.bilingual_subtitles {
+        if bilingual {
             source.push(cue(&u.text, src_rtl));
         }
         target.push(cue(tx, tgt_rtl));
     }
-    let warnings = ut_audio::validate_subtitle_cues(&target, &opts.target_lang);
+    let warnings = ut_audio::validate_subtitle_cues(&target, target_lang);
     (source, target, warnings)
 }
 
@@ -2079,23 +2102,16 @@ fn translate_transcript_to_subtitles(
             }
         }
     }
-    let (src_cues, tgt_cues, mut sub_warns) =
-        caption_turns(&transcript.units, &translated_texts, opts);
-    sub_warns.extend(transcript.warnings.clone());
-
     let out_ext = ext_lower(target_output);
-    let rendered = if opts.bilingual_subtitles {
-        let fmt = if out_ext == "srt" {
-            SubtitleFormat::Srt
-        } else {
-            SubtitleFormat::WebVtt
-        };
-        emit_bilingual_subtitles(&src_cues, &tgt_cues, fmt).0
-    } else if out_ext == "srt" {
-        emit_srt(&tgt_cues, true)
-    } else {
-        emit_webvtt(&tgt_cues, true)
-    };
+    let (rendered, sub_warns) = captions::render(
+        transcript,
+        &translated_texts,
+        &opts.source_lang,
+        &opts.target_lang,
+        opts.bilingual_subtitles,
+        opts.subtitle_mode,
+        &out_ext,
+    )?;
     let cov = Coverage {
         total_segments: tx_count,
         translated: tx_count,
@@ -2742,18 +2758,18 @@ pub fn transcribe_audio_file(
     )?;
     let out_name = output_path.to_string_lossy().to_ascii_lowercase();
     let rendered = if out_name.ends_with(".ut-transcript.json") || out_name.ends_with(".json") {
-        serde_json::to_string_pretty(&transcript)?
+        captions::encode(&transcript)?
     } else {
-        let texts: Vec<String> = transcript.units.iter().map(|u| u.text.clone()).collect();
-        let (cues, _) = resegment_utterances_to_cues(&transcript.units, &texts, source_lang);
-        if ext_lower(output_path) == "srt" {
-            emit_srt(&cues, true)
-        } else {
-            emit_webvtt(&cues, true)
-        }
+        captions::original(
+            &transcript,
+            SubtitleMode::ResegmentTurns,
+            &ext_lower(output_path),
+        )?
+        .0
+        .into_bytes()
     };
     let job_id = JobId::new();
-    let staged = StagedOutput::write_bytes(output_path, &job_id, rendered.as_bytes())?;
+    let staged = StagedOutput::write_bytes(output_path, &job_id, &rendered)?;
     let final_path = commit_staged_file(&staged.staged_path, output_path, CollisionPolicy::Fail)?;
     Ok((transcript, final_path))
 }

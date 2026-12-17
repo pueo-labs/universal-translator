@@ -206,14 +206,20 @@ pub fn decode_audio_via_ffmpeg(path: &Path) -> UtResult<DecodedAudio> {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from("ffmpeg"));
 
-    // Restrict FFmpeg strictly to local `file,pipe` protocols (zero network egress / HLS / HTTP playlist SSRF!)
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // Limit both protocols and demuxers. A local playlist is not permission
+    // to follow references to additional recordings.
+    let canonical = std::fs::canonicalize(path)?;
+    if !canonical.is_file() {
+        return Err(UtError::Usage("Choose a regular audio file.".into()));
+    }
     let mut child = Command::new(&bin)
         .arg("-nostdin")
         .arg("-v")
         .arg("error")
         .arg("-protocol_whitelist")
-        .arg("file,pipe")
+        .arg("file")
+        .arg("-format_whitelist")
+        .arg("wav,flac,mp3,ogg,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,aac,ac3,eac3,mpegts,mpeg,avi,asf,aiff,caf")
         .arg("-i")
         .arg(&canonical)
         .arg("-t").arg((MAX_SECONDS+1).to_string())
