@@ -22,6 +22,30 @@ Expand-Archive -LiteralPath $Archive -DestinationPath $install
 $root = Join-Path $install ([IO.Path]::GetFileNameWithoutExtension($name))
 $bin = Join-Path $root 'bin\translator.exe'
 $desktop = Join-Path $root 'bin\ut-desktop.exe'
+$installer = Join-Path $root 'scripts\install-windows.ps1'
+$testHome = Join-Path $dir 'user profile'
+$installArgs = @{ Archive=$Archive; Checksums=$Checksums; TestRoot=$testHome; Backend='fake' }
+$badSums = Join-Path $dir 'bad.txt'
+('0'*64 + '  ' + $name) | Set-Content -LiteralPath $badSums -Encoding ascii
+try {
+    & $installer -Archive $Archive -Checksums $badSums -TestRoot $testHome
+    throw 'Unexpected checksum acceptance.'
+} catch { if ($_.Exception.Message -notmatch 'SHA-256 does not match') { throw } }
+if (Test-Path -LiteralPath $testHome) {throw 'A bad checksum changed the install folder.'}
+$installedApp = & $installer @installArgs
+$again = & $installer @installArgs
+$shell = New-Object -ComObject WScript.Shell
+$shortcutFile = $shell.CreateShortcut($again.Shortcut)
+if ($shortcutFile.TargetPath -ne $installedApp.Desktop -or $shortcutFile.Arguments -ne '--installed --backend fake' -or
+    (Get-FileHash -LiteralPath $desktop).Hash -ne (Get-FileHash -LiteralPath $installedApp.Desktop).Hash) {throw 'Shortcut verification failed.'}
+$shortcutFile.TargetPath = $bin
+$shortcutFile.Save()
+try {
+    & $installer @installArgs
+    throw 'Overwrote another shortcut.'
+} catch { if ($_.Exception.Message -notmatch 'unrelated shortcut') {throw} }
+if ($shell.CreateShortcut($again.Shortcut).TargetPath -ne $bin) {throw 'Shortcut was changed.'}
+$desktop = $installedApp.Desktop
 $inputs = Join-Path $dir 'inputs'
 $before = @{}
 foreach ($key in 'UT_DB_PATH','UT_MODEL_DIR','PATH') { $before[$key] = [Environment]::GetEnvironmentVariable($key) }
@@ -99,6 +123,9 @@ try {
     $review = Invoke-PreviewDesktop captions --attach $saved --run --from en --to de --backend fake --review-captions --correct-caption '1=Mara pays 12 euros.' --export-captions $captions
     if (!$review.translated_captions -or $review.tab -ne 2 -or $review.audio_status -notmatch '1 updated' -or (Get-Content -Raw -LiteralPath $captions) -notmatch 'Mara pays 12 euros') {throw 'Caption correction failed'}
     $route = if ($Backend) { $Backend } else { 'fake:expand' }
+    $pair = Join-Path $dir 'split.vtt'
+    $split = Invoke-PreviewDesktop split --attach $saved --run --from en --to de --backend fake --review-captions --correct-caption '1=Mara pays. You wait.' --split-caption 1 --check-undo --practice-caption 2 --attempt 'Du wartest.' --return-to-captions --export-captions $pair
+    if ($split.captions -ne 2 -or $split.caption_panel -or $split.audio_status -notmatch '2 updated' -or (Get-Content -Raw -LiteralPath $pair) -notmatch '(?s)Mara pays\..*-->.*You wait\.') { throw 'Caption split or practice failed.' }
     $quick = Invoke-PreviewCli eval quick --text 'Review the budget of 125 euros.' --from en --to de --backend $route
     $results = foreach ($item in 'quarterly-plan.docx','product-deck.pptx') {
         $original = Join-Path $inputs $item
@@ -138,5 +165,5 @@ if ($Office) {
 $report = [ordered]@{schema_version=1; version=$version.version; archive=$name; sha256=$actual;
     os=[Environment]::OSVersion.VersionString; arch=$env:PROCESSOR_ARCHITECTURE; backend=$route; quick=$quick.samples;
     documents=$results; windows_locked_save='passed'; office_reopen=$Office.IsPresent;
-    desktop=@('first-run','sample','dark','passages','short','missing','discovery','overflow','attachment','shortcut','gap','captions'); network='not measured'; folder=$dir}
+    desktop=@('first-run','sample','dark','passages','short','missing','discovery','overflow','attachment','shortcut','gap','captions','install','split','practice'); network='not measured'; folder=$dir}
 $report | ConvertTo-Json -Depth 10 | Tee-Object -FilePath (Join-Path $dir 'qualification.json')

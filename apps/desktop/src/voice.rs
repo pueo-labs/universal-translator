@@ -142,7 +142,8 @@ fn invoke(
 pub fn start(ui: &MainWindow, op: &str, slot: Arc<Mutex<Option<CancelToken>>>, session: &Session) {
     let follow =
         op == "record" && !ui.get_quick_target().is_empty() && ui.get_task_mode() != "Translate";
-    let action = if op == "listen" || op == "original" {
+    let reference = op == "reference";
+    let action = if matches!(op, "listen" | "original" | "reference") {
         "play"
     } else {
         op
@@ -151,6 +152,12 @@ pub fn start(ui: &MainWindow, op: &str, slot: Arc<Mutex<Option<CancelToken>>>, s
     let (lang, input) = match op {
         "original" => (ui.get_source_lang(), ui.get_quick_source()),
         "hear" => (ui.get_source_lang(), ui.get_attached_path()),
+        "reference" => {
+            let Some(row) = ui.get_caption_rows().row_data(ui.get_cue_index() as usize) else {
+                return;
+            };
+            (ui.get_target_lang(), row.target)
+        }
         "listen" => (ui.get_target_lang(), ui.get_quick_target()),
         _ => (SharedString::default(), SharedString::default()),
     };
@@ -166,14 +173,18 @@ pub fn start(ui: &MainWindow, op: &str, slot: Arc<Mutex<Option<CancelToken>>>, s
     let value = input.to_string();
     let token = register_cancel_token(&slot);
     ui.set_is_busy(true);
-    ui.set_quick_status(
-        match action.as_str() {
-            "play" => "Reading aloud…",
-            "record" => "Listening for five seconds, then transcribing…",
-            _ => "Transcribing…",
-        }
-        .into(),
-    );
+    if reference {
+        ui.set_cue_error("".into());
+    } else {
+        ui.set_quick_status(
+            match action.as_str() {
+                "play" => "Reading aloud…",
+                "record" => "Listening for five seconds, then transcribing…",
+                _ => "Transcribing…",
+            }
+            .into(),
+        );
+    }
     let weak = ui.as_weak();
     session.launch(token.clone(), move || {
         let result = invoke(&action, &lang, &value, &token);
@@ -183,6 +194,12 @@ pub fn start(ui: &MainWindow, op: &str, slot: Arc<Mutex<Option<CancelToken>>>, s
                 return;
             };
             ui.set_is_busy(false);
+            if reference {
+                if let Err(e) = result {
+                    ui.set_cue_error(e.into());
+                }
+                return;
+            }
             if token.is_cancelled() {
                 ui.set_quick_status("Stopped.".into());
                 return;

@@ -1,12 +1,12 @@
 # Delivery waves and qualification
 
-Updated December 17, 2026 for preview 5 and all eleven open issues. This is a working sequence for the next increments of [the roadmap](../ROADMAP.md). [Desktop results and GPU measurements](local-validation.md) and [file checks](preview-validation.md) separate observed behavior from planned work.
+Updated December 17, 2026 for preview 6 and all eleven open issues. This is a working sequence for the next increments of [the roadmap](../ROADMAP.md). [Desktop results and GPU measurements](local-validation.md) and [file checks](preview-validation.md) separate observed behavior from planned work.
 
 [Preview 4 trials](preview-4.md) cover Windows and Linux CPU, CUDA, ROCm, memory limits, the tutor tool budget and the continuous speech test. Preview 3 adds [model configuration and assistant tools](local-models.md) and [historical targets](decipherment.md). The row numbers retain their original issue grouping.
 
-## Sequence after preview 5
+## Sequence after preview 6
 
-The unit of work is a passage someone can find again. Its original may be a slide shape, a paragraph, an interval of speech or a region in a scan. Keep the original, the proposed interpretation and the user's decision distinct. A correction should update only dependent outputs and leave a useful way back. [Preview 5](preview-5.md) exercises that rule on a recording and on a separate unknown text.
+The unit of work is a passage someone can find again. Its original may be a slide shape, a paragraph, an interval of speech or a region in a scan. Keep the original, the proposed interpretation and the user's decision distinct. A correction should update only dependent outputs and leave a useful way back. [Preview 5](preview-5.md) exercises that rule on a recording and on a separate unknown text. [Preview 6](preview-6.md) adds a verified Windows installation, caption splitting and a practice view that leaves the composer intact. Next, test correction and recovery on one editable slide, alongside the input and accessibility checks below.
 
 Run the following in order wherever there is a dependency. New tests, corpus work and independent platform checks can proceed alongside the current implementation. Keep failures as fixtures. Record unavailable hardware, missing permissions or unresolved rights against just the affected test. Never grant a recording, selection or export permission to keep a test moving.
 

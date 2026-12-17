@@ -1,8 +1,12 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod assistant;
 mod captions;
 mod composer;
 mod discover;
 mod encounter;
+#[cfg(windows)]
+mod launch;
 mod media;
 mod page;
 mod preferences;
@@ -471,6 +475,8 @@ fn main() {
         std::process::exit(code);
     }
 
+    #[cfg(windows)]
+    launch::configure(&args);
     let render_shot_path = args
         .windows(2)
         .find(|w| w[0] == "--render-screenshot")
@@ -2252,6 +2258,105 @@ fn main() {
                         }
                     }
                 }
+                let number = |v: &str| {
+                    v.parse::<i32>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .unwrap_or_else(|| render_error("Choose a caption number"))
+                        - 1
+                };
+                if let Some(arg) = arg_val("--split-caption") {
+                    let (n, t) = arg.split_once('=').unwrap_or((&arg, ""));
+                    let index = number(n);
+                    let before = ui.get_caption_rows().iter().collect::<Vec<_>>();
+                    ui.invoke_cue_action("split".into(), index);
+                    if ui.get_cue_panel() != "split" {
+                        render_error(ui.get_audio_status().as_str());
+                    }
+                    if !t.is_empty() {
+                        ui.set_cue_time(t.into());
+                    }
+                    if !args.iter().any(|s| s == "--preview-split") {
+                        ui.invoke_cue_action("apply".into(), index);
+                        if ui.get_caption_ready()
+                            || ui.get_caption_rows().row_count() != before.len() + 1
+                        {
+                            render_error(ui.get_cue_error().as_str());
+                        }
+                        update();
+                        if args.iter().any(|s| s == "--check-undo") {
+                            ui.invoke_cue_action("undo".into(), index);
+                            let restored = ui.get_caption_rows();
+                            if !ui.get_caption_ready()
+                                || restored.row_count() != before.len()
+                                || restored.iter().zip(&before).any(|(a, b)| {
+                                    a.source != b.source
+                                        || a.target != b.target
+                                        || a.stamp != b.stamp
+                                })
+                            {
+                                render_error("Undo lost a caption");
+                            }
+                            ui.invoke_cue_action("split".into(), index);
+                            if !t.is_empty() {
+                                ui.set_cue_time(t.into());
+                            }
+                            ui.invoke_cue_action("apply".into(), index);
+                            update();
+                        }
+                        for (i, old) in before.iter().enumerate() {
+                            if i == index as usize {
+                                continue;
+                            }
+                            let row = ui
+                                .get_caption_rows()
+                                .row_data(if i < index as usize { i } else { i + 1 })
+                                .expect("caption");
+                            if old.target != row.target || old.stamp != row.stamp {
+                                render_error("A neighboring caption changed");
+                            }
+                        }
+                    }
+                }
+                if let Some(n) = arg_val("--practice-caption") {
+                    let draft = || {
+                        (
+                            ui.get_quick_source(),
+                            ui.get_quick_target(),
+                            ui.get_attached_path(),
+                            ui.get_task_mode(),
+                            ui.get_backend_spec(),
+                        )
+                    };
+                    let before = draft();
+                    ui.invoke_cue_action("practice".into(), number(&n));
+                    if ui.get_cue_panel() != "practice" {
+                        render_error("Choose a speech caption");
+                    }
+                    if let Some(attempt) = arg_val("--attempt") {
+                        ui.set_cue_attempt(attempt.into());
+                        ui.set_cue_reveal(true);
+                    }
+                    if args.iter().any(|s| s == "--ask-tutor") {
+                        ui.invoke_cue_action("coach".into(), 0);
+                        wait_for_completion();
+                        if ui.get_cue_reply().is_empty() {
+                            render_error(&format!(
+                                "Check the attempt and chat model. {}",
+                                ui.get_cue_error()
+                            ));
+                        }
+                    }
+                    if args.iter().any(|s| s == "--return-to-captions") {
+                        ui.invoke_cue_action("close".into(), 0);
+                        if !ui.get_cue_attempt().is_empty() || !ui.get_cue_reply().is_empty() {
+                            render_error("Practice was not cleared");
+                        }
+                    }
+                    if draft() != before || !ui.get_caption_ready() {
+                        render_error("Practice changed the current draft");
+                    }
+                }
                 if let Some(path) = arg_val("--export-captions") {
                     ui.set_audio_export("Both languages".into());
                     ui.invoke_export_preview(path.into());
@@ -2276,6 +2381,7 @@ fn main() {
         println!(
             "{}",
             serde_json::json!({
+                "caption_panel":ui.get_cue_panel().as_str(),"has_feedback":!ui.get_cue_reply().is_empty(),
                 "captions":ui.get_caption_rows().row_count(),"translated_captions":ui.get_caption_ready(),"audio_status":ui.get_audio_status().as_str(),"theme":ui.get_appearance().as_str(),"dark":ui.get_dark(),
                 "source_label":language(ui.get_source_lang().as_str()), "target_label":language(ui.get_target_lang().as_str()),
                 "attachment":ui.get_attachment_kind().as_str(),"details":ui.get_quick_details().as_str(),

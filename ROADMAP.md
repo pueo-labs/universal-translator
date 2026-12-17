@@ -2,6 +2,12 @@
 
 The [vision](VISION.md) is a local translator for text, editable documents and recordings. The [delivery plan](docs/delivery-waves.md) maps all eleven open issues to working features and their next acceptance tests.
 
+## Preview 6
+
+[Split a caption and practice the line](docs/preview-6.md) inside Media. Try your own translation before revealing a reference. Windows users can [install to Start](docs/windows.md) and switch between verified previews.
+
+Next, carry that same correction workflow into document review. Keep the original visible, let the user check one revised shape in context and return to the warning after reopening the file. Measure language quality, layout and time to recover separately.
+
 ## Preview 5
 
 [Correct one spoken line](docs/preview-5.md), compare the translation and export either language or both. Discover also tests cited readings on a separate document without adding it to the evidence.

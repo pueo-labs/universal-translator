@@ -338,7 +338,24 @@ export component MainWindow inherits Window {
     in-out property <bool> scope-valid;
     in-out property <bool> caption-ready;
     in-out property <[CaptionRow]> caption-rows;
+    callback cue-action(string,int);
+    in-out property <int> cue-index: -1;
+    in-out property <int> cue-anchor;
+    in-out property <bool> can-undo-split;
+    in-out property <bool> cue-reveal;
+    in-out property <string> cue-panel;
+    in-out property <string> cue-language;
+    in-out property <string> cue-error;
+    in-out property <string> cue-left;
+    in-out property <string> cue-right;
+    in-out property <string> cue-time;
+    in-out property <string> cue-range;
+    in-out property <string> cue-chat;
+    in-out property <string> cue-attempt;
+    in-out property <string> cue-reply;
     function reset-translations() {
+        root.can-undo-split = false;
+        if root.cue-panel != "" { root.cue-panel = ""; root.cue-reveal = false; root.cue-attempt = ""; root.cue-reply = ""; }
         if root.had-preview {
             root.scope-valid = false;
             root.caption-ready = false;
@@ -1018,7 +1035,56 @@ export component MainWindow inherits Window {
                         Button { text: root.demo ? "Demo all" : "Translate all"; primary: true; enabled: !root.is-busy; clicked => { root.track-action("all",0); } }
                     }
                 }
-                if !root.track-mode: VerticalBox {
+                if !root.track-mode && root.cue-panel != "": VerticalLayout {
+                    padding-left: max(24px, (root.width - 840px) / 2);
+                    padding-right: max(24px, (root.width - 840px) / 2);
+                    padding-top: 16px; padding-bottom: 18px; spacing: 14px;
+                    HorizontalLayout {
+                        Action { label: "Back to captions"; framed: true; enabled: !root.is-busy; clicked => { root.cue-action("close",0); } }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text { text: root.caption-rows[root.cue-index].stamp; color: Ink.muted; vertical-alignment: center; }
+                        if root.audio-file != "": Action { label: "Play original"; enabled: !root.is-busy; clicked => { root.play-caption(root.cue-index); } }
+                        if root.is-busy: Button { text: "Stop"; clicked => { root.cancel-clicked(); } }
+                    }
+                    Text { text: root.cue-panel == "split" ? "Split caption" : "Practice in " + root.cue-language; font-size: 24px; font-weight: 600; color: Ink.text; }
+                    TextEdit { read-only: true; text: root.caption-rows[root.cue-index].source; font-size: 18px; accessible-label: "Original caption"; max-height: 105px; }
+                    if root.cue-panel == "split": VerticalLayout {
+                        spacing: 10px;
+                        Text { text: "Move words between the two lines to adjust the break."; color: Ink.muted; }
+                        LineEdit { text <=> root.cue-left; accessible-label: "First phrase"; }
+                        LineEdit { text <=> root.cue-right; accessible-label: "Second phrase"; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: "Split at"; vertical-alignment: center; color: Ink.text; }
+                            LineEdit { text <=> root.cue-time; accessible-label: "Split time in milliseconds"; width: 112px; }
+                            Text { text: "ms   ·   Estimate within " + root.cue-range; color: Ink.muted; vertical-alignment: center; horizontal-stretch: 1; }
+                            Action { label: "Split caption"; primary: true; enabled: !root.is-busy; clicked => { root.cue-action("apply",0); } }
+                        }
+                    }
+                    if root.cue-panel == "practice": VerticalLayout {
+                        spacing: 12px;
+                        LineEdit { text <=> root.cue-attempt; font-size: 17px; placeholder-text: "Try your translation"; enabled: !root.is-busy;
+                            edited(value) => { root.cue-reply = ""; root.cue-error = ""; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            if root.scope-valid && root.caption-rows[root.cue-index].target != "": Action {
+                                label: root.cue-reveal ? "Hide reference" : root.demo ? "Reveal demo" : "Reveal translation";
+                                framed: true; enabled: !root.is-busy; clicked => { root.cue-reveal = !root.cue-reveal; }
+                            }
+                            if root.voice-ready && root.cue-reveal && !root.demo: Action { label: "Read aloud"; enabled: !root.is-busy; clicked => { root.cue-action("read",0); } }
+                            Rectangle { horizontal-stretch: 1; }
+                            if root.cue-chat != "": Text { text: root.friendly-model(root.cue-chat); color: Ink.muted; vertical-alignment: center; overflow: elide; }
+                            if root.cue-chat != "": Action { label: "Ask tutor"; primary: true; enabled: !root.is-busy && root.cue-attempt != ""; clicked => { root.cue-action("coach",0); } }
+                        }
+                        if root.cue-reveal: TextEdit { text: root.caption-rows[root.cue-index].target; read-only: true; accessible-label: "Reference translation"; font-size: 17px; max-height: 104px; }
+                        if root.cue-reply != "": TextEdit { text: root.cue-reply; read-only: true; accessible-label: "Tutor feedback"; font-size: 16px; vertical-stretch: 1; }
+                    }
+                    if root.cue-error != "": Text { text: root.cue-error; color: Ink.warning; wrap: word-wrap; }
+                    if root.is-busy: Text { text: "Working…"; color: Ink.muted; }
+                    if root.cue-reply == "": Rectangle { vertical-stretch: 1; }
+                }
+                if !root.track-mode && root.cue-panel == "": VerticalBox {
                     spacing: 10px;
                     padding: 8px;
                     HorizontalBox {
@@ -1062,6 +1128,7 @@ export component MainWindow inherits Window {
                         Text { text: root.audio-file == "" ? "Open a recording or pick up where you left off with a saved transcript." : root.audio-recognizer == "Demo" ? "Demo uses sample words. Choose a speech model to hear what was said." : "Check the recording language, then choose Transcribe."; horizontal-alignment: center; wrap: word-wrap; color: Ink.muted; }
                     }
                     if root.caption-rows.length > 0: ListView {
+                        init => { if root.cue-anchor > 0 { self.ensure-row-visible(min(root.cue-anchor,root.caption-rows.length - 1), ScrollBehavior.instant); } }
                         vertical-stretch: 1;
                         for row[i] in root.caption-rows: Rectangle {
                             height: max(92px,translation.preferred-height + 58px);
@@ -1072,6 +1139,8 @@ export component MainWindow inherits Window {
                                     spacing: 14px;
                                     Text { text: row.stamp; color: Ink.muted; font-size: 13px; vertical-alignment: center; }
                                     Text { text: row.changed ? "Edited" : root.scope-valid ? row.warning : ""; color: Ink.warning; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                    if row.editable: Action { label: "Split"; size: 28px; enabled: !root.is-busy; accessible-label: "Split " + row.stamp; clicked => { root.cue-action("split",i); } }
+                                    if row.editable && root.scope-valid && row.target != "": Action { label: "Practice"; size: 28px; enabled: !root.is-busy; accessible-label: "Practice " + row.stamp; clicked => { root.cue-action("practice",i); } }
                                     if root.audio-file != "": Action { label: "Play original"; icon: "M7 4 L20 12 L7 20 Z"; size: 28px; enabled: !root.is-busy; accessible-label: "Play " + row.stamp; clicked => { root.play-caption(i); } }
                                 }
                                 HorizontalLayout {
@@ -1096,6 +1165,7 @@ export component MainWindow inherits Window {
                     }
                     HorizontalBox {
                         Text { text: root.audio-status; color: Ink.muted; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                        if root.can-undo-split: Action { label: "Undo split"; framed: true; enabled: !root.is-busy; clicked => { root.cue-action("undo",0); } }
                         if root.caption-rows.length > 0: Action { label: "Use text in Translate"; framed: true; enabled: !root.is-busy; clicked => { root.use-transcript(); } }
                     }
                     if root.caption-rows.length > 0: HorizontalBox {

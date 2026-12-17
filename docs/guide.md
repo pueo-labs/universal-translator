@@ -59,7 +59,11 @@ PDF support is structural inspection only. WAV, FLAC, MP3, M4A and Vorbis use th
 
 The command line, native Slint desktop, C API and agent tools share the Rust engine. The engine has no HTTP or TLS crate dependency. Optional local runtimes are separate programs and can have their own network behavior. A runtime policy label cannot establish OS isolation. See [the Linux check](../scripts/test-offline.sh) and [the security notes](evaluation-and-security.md).
 
-For recorded speech, open **Media**, choose **Audio and subtitles** and a recording, then **Parakeet** and **Transcribe**. Select **Play original** on a line to check it. Edit the words and choose **Translate captions** or **Update captions**. Choose **Original**, **Translation** or **Both languages** and export a new VTT or SRT. Save a transcript to keep your edits. Drop it into Translate to resume and link the same recording to listen. See the [worked example](preview-5.md). [Speech setup](local-models.md) lists the two model files and shows how to choose an inference device. For unfamiliar writing, [compare competing splits](preview-4.md) before citing a possible meaning.
+For recorded speech, open **Media**, choose **Audio and subtitles** and a recording, then **Parakeet** and **Transcribe**. Select **Play original** on a line to check it. Edit the words and choose **Translate captions** or **Update captions**. Choose **Original**, **Translation** or **Both languages** and export a new VTT or SRT. Save a transcript to keep your edits. Drop it into Translate to resume and link the same recording to listen. See the [worked example](preview-5.md).
+
+When one line contains two phrases, choose **Split**. Check both phrases and the estimated time from the start of the recording. **Back to captions** cancels. **Split caption** applies the break. Listen to each part. **Undo split** restores the previous timing and translation until you edit, save or change settings. Update captions and save a new transcript. Select **Practice** on a translated line to try your own wording, reveal the model’s answer or ask a configured local tutor. Returning clears the attempt and keeps your draft. [See the result](preview-6.md).
+
+[Speech setup](local-models.md) lists the two model files and shows how to choose an inference device. For unfamiliar writing, [compare competing splits](preview-4.md) before citing a possible meaning.
 
 ## CLI usage
 

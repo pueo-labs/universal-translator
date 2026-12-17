@@ -8,6 +8,17 @@ use ut_engine::captions::{self, Review, Settings};
 struct State {
     original: Option<Transcript>,
     review: Review,
+    undo: Option<Checkpoint>,
+}
+
+struct Checkpoint {
+    transcript: Transcript,
+    rows: Vec<CaptionRow>,
+    review: Review,
+    ready: bool,
+    dirty: bool,
+    valid: bool,
+    preview: bool,
 }
 type Shared = Arc<Mutex<State>>;
 type Slot = Arc<Mutex<Option<CancelToken>>>;
@@ -23,6 +34,9 @@ fn replace(
     title: String,
     recording: SharedString,
 ) {
+    close_panel(ui);
+    ui.set_cue_anchor(0);
+    ui.set_can_undo_split(false);
     let mut rows = vec![];
     if let Some(tr) = &original {
         for (i, u) in tr
@@ -134,6 +148,7 @@ fn save(ui: &MainWindow, shared: &Shared, path: &Path, json: bool) -> UtResult<S
         }
         save_new_file(path, &captions::encode(&tr)?)?;
         ui.set_audio_dirty(false);
+        ui.set_can_undo_split(false);
         return Ok(format!("Saved {}", name(path)));
     }
     let mode = if ui.get_audio_subtitle_mode().as_str() == "Split long lines" {
@@ -307,6 +322,176 @@ fn publish(ui: &MainWindow, shared: &Shared, review: Review) {
     ui.set_caption_ready(true);
 }
 
+fn close_panel(ui: &MainWindow) {
+    ui.set_cue_panel("".into());
+    ui.set_cue_index(-1);
+    ui.set_cue_attempt("".into());
+    ui.set_cue_reply("".into());
+    ui.set_cue_reveal(false);
+    ui.set_cue_error("".into());
+}
+
+fn open_panel(ui: &MainWindow, shared: &Shared, index: i32, panel: SharedString) -> UtResult<()> {
+    let row = ui
+        .get_caption_rows()
+        .row_data(index as usize)
+        .filter(|r| r.editable && !r.source.trim().is_empty())
+        .ok_or_else(|| UtError::Usage("Choose a spoken line.".into()))?;
+    close_panel(ui);
+    if panel == "split" {
+        let tr = snapshot(ui, shared)?;
+        let mut unit = tr.units[row.idx as usize].clone();
+        unit.text = row.source.to_string();
+        let (a, b, t) = captions::suggest_split(&unit)?;
+        ui.set_cue_left(a.into());
+        ui.set_cue_right(b.into());
+        ui.set_cue_time(t.to_string().into());
+        ui.set_cue_range(format!("{} to {} ms", unit.start_ms, unit.end_ms).into());
+    } else {
+        let chat = std::env::var("UT_CHAT_BACKEND")
+            .ok()
+            .filter(|s| s.starts_with("ollama:"))
+            .or_else(|| {
+                ui.get_backend_spec()
+                    .starts_with("ollama:")
+                    .then(|| ui.get_backend_spec().to_string())
+            })
+            .unwrap_or_default();
+        ui.set_cue_language(language(&ui.get_target_lang()).into());
+        ui.set_cue_chat(chat.into());
+    }
+    ui.set_cue_anchor(index);
+    ui.set_cue_index(index);
+    ui.set_cue_panel(panel);
+    Ok(())
+}
+
+fn commit_split(ui: &MainWindow, shared: &Shared) -> UtResult<()> {
+    let index = ui.get_cue_index() as usize;
+    let mut rows = ui.get_caption_rows().iter().collect::<Vec<_>>();
+    let row = rows
+        .get(index)
+        .ok_or_else(|| UtError::Usage("Choose a caption.".into()))?;
+    let idx = row.idx as usize;
+    let time = ui
+        .get_cue_time()
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| UtError::Usage("Enter the split time in milliseconds.".into()))?;
+    let mut before = snapshot(ui, shared)?;
+    before.units[idx].text = row.source.to_string();
+    let after = captions::split(&before, idx, &ui.get_cue_left(), &ui.get_cue_right(), time)?;
+    for row in &mut rows[index + 1..] {
+        row.idx += 1;
+    }
+    rows.splice(
+        index..=index,
+        (idx..=idx + 1).map(|i| {
+            let u = &after.units[i];
+            CaptionRow {
+                idx: i as i32,
+                stamp: (prefix(u) + u.speaker.as_deref().unwrap_or_default()).into(),
+                source: u.text.as_str().into(),
+                editable: true,
+                changed: true,
+                ..Default::default()
+            }
+        }),
+    );
+    {
+        let mut s = shared
+            .lock()
+            .map_err(|_| UtError::Internal("Review unavailable.".into()))?;
+        s.undo = Some(Checkpoint {
+            transcript: before,
+            rows: ui.get_caption_rows().iter().collect(),
+            review: s.review.clone(),
+            ready: ui.get_caption_ready(),
+            dirty: ui.get_audio_dirty(),
+            valid: ui.get_scope_valid(),
+            preview: ui.get_had_preview(),
+        });
+        s.original = Some(after);
+        ui.set_can_undo_split(true);
+        ui.set_cue_anchor(index as i32 + 1);
+    }
+    close_panel(ui);
+    ui.set_caption_rows(ModelRc::new(VecModel::from(rows)));
+    ui.set_audio_dirty(true);
+    ui.set_caption_ready(false);
+    ui.set_audio_status(
+        "Split into two captions. Check the timing and update the translation.".into(),
+    );
+    Ok(())
+}
+
+fn undo_split(ui: &MainWindow, shared: &Shared) {
+    let Ok(mut s) = shared.lock() else {
+        return;
+    };
+    let Some(saved) = s.undo.take() else {
+        return;
+    };
+    s.original = Some(saved.transcript);
+    s.review = saved.review;
+    drop(s);
+    ui.set_caption_rows(ModelRc::new(VecModel::from(saved.rows)));
+    ui.set_caption_ready(saved.ready);
+    ui.set_audio_dirty(saved.dirty);
+    ui.set_had_preview(saved.preview);
+    ui.set_scope_valid(saved.valid);
+    ui.set_can_undo_split(false);
+    ui.set_audio_status("Restored the original caption and timing.".into());
+}
+
+fn coach(ui: &MainWindow, slot: Slot, session: Arc<Mutex<QuickSession>>) {
+    use ut_engine::assistant::{self, AssistantRequest, Purpose, TutorTools};
+    let Some(row) = ui.get_caption_rows().row_data(ui.get_cue_index() as usize) else {
+        return;
+    };
+    let backend = ui.get_cue_chat().to_string();
+    if !backend.starts_with("ollama:") || ui.get_cue_attempt().trim().is_empty() {
+        return;
+    }
+    let request = AssistantRequest {
+        purpose:Purpose::Tutor, input:row.source.to_string(),image:None,
+        source:ui.get_source_lang().to_string(),target:ui.get_target_lang().to_string(),
+        audience:"Give brief feedback on my translation in the source language. Accept natural alternatives. If necessary, give one corrected version and explain one difference.".into(),
+        previous:String::new(),feedback:ui.get_cue_attempt().to_string(),
+        tools:TutorTools {max_calls:0,..Default::default()},
+    };
+    let token = register_cancel_token(&slot);
+    ui.set_is_busy(true);
+    ui.set_cue_reply("".into());
+    ui.set_cue_error("".into());
+    let weak = ui.as_weak();
+    thread::spawn(move || {
+        if let Ok(mut s) = session.lock() {
+            s.clear();
+        }
+        let result = assistant::run(
+            request,
+            &backend,
+            &TranslateJobOptions::default_worker_exe(),
+            &token,
+        );
+        clear_cancel_token(&slot);
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            ui.set_is_busy(false);
+            if token.is_cancelled() || ui.get_cue_panel() != "practice" {
+                return;
+            }
+            match result {
+                Ok(reply) => ui.set_cue_reply(reply.text.into()),
+                Err(e) => ui.set_cue_error(e.to_string().into()),
+            }
+        });
+    });
+}
+
 pub fn install(
     ui: &MainWindow,
     slot: Slot,
@@ -314,6 +499,37 @@ pub fn install(
     voice: Rc<voice::Session>,
 ) {
     let state = Shared::default();
+    let weak = ui.as_weak();
+    let shared = state.clone();
+    let active = slot.clone();
+    let lesson = session.clone();
+    let reader = voice.clone();
+    ui.on_cue_action(move |action, index| {
+        let Some(ui) = weak.upgrade().filter(|u| !u.get_is_busy()) else {
+            return;
+        };
+        match action.as_str() {
+            "split" | "practice" => {
+                if let Err(e) = open_panel(&ui, &shared, index, action) {
+                    ui.set_audio_status(e.to_string().into());
+                }
+            }
+            "apply" if ui.get_cue_panel() == "split" => {
+                if let Err(e) = commit_split(&ui, &shared) {
+                    ui.set_cue_error(e.to_string().into());
+                }
+            }
+            "coach" if ui.get_cue_panel() == "practice" => {
+                coach(&ui, active.clone(), lesson.clone())
+            }
+            "read" if ui.get_cue_reveal() && ui.get_scope_valid() => {
+                voice::start(&ui, "reference", active.clone(), &reader)
+            }
+            "undo" if ui.get_can_undo_split() => undo_split(&ui, &shared),
+            "close" => close_panel(&ui),
+            _ => (),
+        }
+    });
     let weak = ui.as_weak();
     ui.window().on_close_requested(move || {
         if weak.upgrade().is_some_and(|ui| !discard(&ui)) {
@@ -390,6 +606,7 @@ pub fn install(
             .row_data(index as usize)
             .filter(|r| r.editable && r.source != value)
         {
+            ui.set_can_undo_split(false);
             row.source = value;
             row.changed = true;
             row.target = SharedString::default();

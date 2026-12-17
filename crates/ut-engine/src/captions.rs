@@ -36,6 +36,112 @@ pub fn encode(tr: &Transcript) -> UtResult<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Propose a sentence boundary, then a word or grapheme boundary. The time
+/// is only an estimate. The caller must confirm it before changing the track.
+pub fn suggest_split(unit: &ut_audio::TranscriptUnit) -> UtResult<(String, String, u64)> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let text = unit.text.trim();
+    let span = unit.end_ms.saturating_sub(unit.start_ms);
+    let count = text.graphemes(true).count();
+    if unit.kind != Kind::Speech || span < 2 || count < 2 {
+        return Err(UtError::Usage("Choose a longer speech caption.".into()));
+    }
+    let mut previous = "";
+    let (n, (at, _)) = text
+        .grapheme_indices(true)
+        .enumerate()
+        .filter(|(_, (_, g))| !g.trim().is_empty())
+        .map(|pair| {
+            let last = previous;
+            previous = pair.1.1;
+            (pair, last)
+        })
+        .skip(1)
+        .min_by_key(|((i, (at, _)), last)| {
+            let space = text[..*at].ends_with(char::is_whitespace);
+            let sentence = "。？！؟।".contains(*last) || (space && ".?!".contains(*last));
+            (!sentence, !space, (i * 2).abs_diff(count))
+        })
+        .map(|(p, _)| p)
+        .ok_or_else(|| UtError::Usage("Choose two spoken phrases.".into()))?;
+    let left = text[..at].trim_end();
+    let right = &text[at..];
+    let estimate = unit.start_ms + (span * n as u64 / count as u64).clamp(1, span - 1);
+    // Consume each character once, even if an import supplies many word offsets.
+    let mut remaining = left.chars().filter(|c| !c.is_whitespace()).peekable();
+    'alignment: for pair in unit.words.windows(2) {
+        for c in pair[0].text.chars().filter(|c| !c.is_whitespace()) {
+            if remaining.next() != Some(c) {
+                break 'alignment;
+            }
+        }
+        if remaining.peek().is_none() {
+            let boundary = pair[0].end_ms.midpoint(pair[1].start_ms);
+            if pair[0].end_ms <= pair[1].start_ms
+                && boundary > unit.start_ms
+                && boundary < unit.end_ms
+            {
+                return Ok((left.into(), right.into(), boundary));
+            }
+        }
+    }
+    Ok((left.into(), right.into(), estimate))
+}
+
+/// Return a new validated transcript, leaving the old one available for undo.
+pub fn split(
+    tr: &Transcript,
+    index: usize,
+    left: &str,
+    right: &str,
+    time: u64,
+) -> UtResult<Transcript> {
+    use unicode_segmentation::UnicodeSegmentation;
+    tr.validate()?;
+    let unit = tr
+        .units
+        .get(index)
+        .filter(|u| u.kind == Kind::Speech)
+        .ok_or_else(|| UtError::Usage("Select a speech caption.".into()))?;
+    if !(unit.start_ms < time && time < unit.end_ms) {
+        return Err(UtError::Usage(format!(
+            "Enter a time between {} and {} ms.",
+            unit.start_ms, unit.end_ms
+        )));
+    }
+    let left = left.trim();
+    let right = right.trim();
+    let text = unit.text.trim();
+    if left.is_empty()
+        || right.is_empty()
+        || !text
+            .strip_prefix(left)
+            .is_some_and(|s| s.trim_start() == right)
+        || !text.grapheme_indices(true).any(|(i, _)| i == left.len())
+    {
+        return Err(UtError::Usage(
+            "Keep both phrases in order. Make text corrections before splitting.".into(),
+        ));
+    }
+    let mut first = unit.clone();
+    first.words.clear();
+    first.confidence = 0.0;
+    let mut second = first.clone();
+    first.end_ms = time;
+    first.text = left.into();
+    second.id = ut_core::JobId::new().to_string();
+    second.start_ms = time;
+    second.text = right.into();
+    let mut next = tr.clone();
+    next.units.splice(index..=index, [first, second]);
+    next.warnings.retain(|w| {
+        w.code != ut_core::WarningCode::LowAsrConfidence
+            || w.locator.as_ref().and_then(|l| l.timestamp_ms) != Some((unit.start_ms, unit.end_ms))
+    });
+    next.validate()?;
+    Ok(next)
+}
+
 pub(super) fn check_demo(tr: &Transcript, backend: &str) -> UtResult<()> {
     if tr.demo && backend != "fake" && !backend.starts_with("fake:") {
         return Err(UtError::Usage(
@@ -183,7 +289,12 @@ impl Review {
             ..Default::default()
         };
         let mut total = 0;
-        for (i, u) in tr.units.iter().enumerate() {
+        let cache: std::collections::HashMap<_, _> = self
+            .lines
+            .iter()
+            .map(|line| (&line.fingerprint, line))
+            .collect();
+        for u in &tr.units {
             if cancel.is_cancelled() {
                 return Err(UtError::Cancelled);
             }
@@ -193,10 +304,7 @@ impl Review {
                 Kind::Inaudible => ("[inaudible]".into(), vec![]),
                 Kind::Speech => {
                     if self.scope == next.scope
-                        && let Some(saved) = self
-                            .lines
-                            .get(i)
-                            .filter(|line| line.fingerprint == fingerprint)
+                        && let Some(saved) = cache.get(&fingerprint)
                     {
                         next.reused += 1;
                         (saved.text.clone(), saved.warnings.clone())
@@ -330,6 +438,80 @@ mod tests {
                 Ok((format!("Translated {text}"), vec![]))
             })
             .expect("updated")
+    }
+
+    #[test]
+    fn splitting_reuses_shifted_translations_without_reusing_the_old_timing() {
+        let mut tr = sample();
+        tr.units[1].text = "Hello! Come in.".into();
+        tr.units[1].speaker = Some("Alex".into());
+        let old = run(&Review::default(), &tr, &options());
+        let (a, b, time) = suggest_split(&tr.units[1]).expect("valid split fixture");
+        assert_eq!((&*a, &*b), ("Hello!", "Come in."));
+        let next = split(&tr, 1, &a, &b, time).expect("valid split fixture");
+        assert!(
+            old.export(&next, &options(), true, SubtitleMode::PreserveCues, "srt")
+                .is_err()
+        );
+        let new = run(&old, &next, &options());
+        assert_eq!((new.updated, new.reused), (2, 2));
+        assert_eq!(next.units[1].start_ms, 60);
+        assert_eq!(next.units[2].end_ms, 700);
+        assert_eq!(next.units[2].speaker, tr.units[1].speaker);
+        assert_eq!(next.units[3..], tr.units[2..]);
+        let (vtt, _) = new
+            .export(&next, &options(), true, SubtitleMode::PreserveCues, "vtt")
+            .expect("valid split fixture");
+        let cues = parse_webvtt(&vtt);
+        assert_eq!(cues[1].end_ms, time);
+        assert_eq!(cues[2].start_ms, time);
+        assert_eq!(cues[2].lines[0], b);
+    }
+
+    #[test]
+    fn suggest_the_gap_only_when_the_sound_and_words_align() {
+        let mut unit = sample().units[1].clone();
+        unit.text = "Hello! Wait.".into();
+        unit.words = [("Hello!", 60, 210), ("Wait.", 250, 700)]
+            .into_iter()
+            .map(|(text, start_ms, end_ms)| ut_audio::asr::AsrWord {
+                text: text.into(),
+                start_ms,
+                end_ms,
+                speaker: None,
+                confidence: 1.0,
+            })
+            .collect();
+        assert_eq!(suggest_split(&unit).expect("word gap").2, 230);
+        unit.words[0].text = "Hi!".into();
+        assert_ne!(suggest_split(&unit).expect("fallback").2, 230);
+    }
+
+    #[test]
+    fn only_split_inside_speech_without_losing_or_breaking_characters() {
+        let mut tr = sample();
+        for (index, a, b, t) in [
+            (0, "M", "ary", 0),
+            (0, "M", "ary", 60),
+            (0, "M", "ry", 20),
+            (0, "", "Mary", 30),
+            (2, "a", "b", 900),
+            (999, "A", "B", 1),
+        ] {
+            assert!(split(&tr, index, a, b, t).is_err());
+        }
+        tr.units[0].text = "A\u{301}字。明天".into();
+        assert!(split(&tr, 0, "A", "\u{301}字。明天", 30).is_err());
+        let (a, b, t) = suggest_split(&tr.units[0]).expect("valid split fixture");
+        assert_eq!(&b, "明天");
+        assert!(split(&tr, 0, &a, &b, t).is_ok());
+        tr.units[0].text = "أهلا بك".into();
+        assert_eq!(
+            suggest_split(&tr.units[0]).expect("valid split fixture").1,
+            "بك"
+        );
+        tr.units[0].end_ms = 1;
+        assert!(suggest_split(&tr.units[0]).is_err());
     }
 
     #[test]
