@@ -106,6 +106,15 @@ jobs:
           "$STAGE/bin/translator" inspect "$sample/product-deck.pptx" --json > "$sample/inspect.json"
           "$STAGE/bin/translator" translate "$sample/product-deck.pptx" --from en --to de --backend fake:expand --out "$sample/review.pptx"
           "$STAGE/bin/translator" inspect "$sample/review.pptx" --json > "$sample/review.json"
+          # Exercise reuse across two independent desktop callbacks on Linux.
+          if [[ "$TARGET_LABEL" == linux-* ]]; then
+            "$STAGE/bin/translator" transcribe "$sample/interview-sample.wav" --asr fake --from en --out "$sample/demo.ut-transcript.json"
+            "$STAGE/bin/ut-desktop" --attach "$sample/demo.ut-transcript.json" --from en --to de --backend fake --run \
+              --review-captions --correct-caption "1=Mara pays 12 euros." --export-captions "$sample/demo.vtt" \
+              --render-screenshot "$sample/caption.png" > "$sample/caption.json"
+            grep -q '1 updated' "$sample/caption.json"
+            grep -q 'Mara pays 12 euros' "$sample/demo.vtt"
+          fi
           "$STAGE/bin/translator" completions bash > "$STAGE/completions/translator.bash"
           "$STAGE/bin/translator" completions zsh > "$STAGE/completions/_translator"
           "$STAGE/bin/translator" completions fish > "$STAGE/completions/translator.fish"

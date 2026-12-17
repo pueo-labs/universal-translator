@@ -42,10 +42,39 @@ pub struct WorkerConfig {
     pub expected_model_sha256: Option<String>,
 }
 
+// PR_SET_PDEATHSIG follows the particular thread that forked the child.
+// A warm worker crosses GUI callbacks and can outlive any requesting thread.
+// Give it a dedicated spawning thread that exits when its supervisor drops.
+// The process group, cancellation and crash guard all stay in force.
+#[cfg(target_os = "linux")]
+fn spawn_owned(mut cmd: Command) -> UtResult<(Child, std::sync::mpsc::Sender<()>)> {
+    let (ready, child) = std::sync::mpsc::sync_channel(0);
+    let (owner, dropped) = std::sync::mpsc::channel();
+    thread::Builder::new()
+        .name("ut-worker-parent".into())
+        .spawn(move || match ready.send(cmd.spawn()) {
+            Ok(()) => {
+                let _ = dropped.recv();
+            }
+            Err(std::sync::mpsc::SendError(Ok(mut child))) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            Err(_) => {}
+        })?;
+    let child = child
+        .recv()
+        .map_err(|_| UtError::Worker("Worker parent stopped during startup.".into()))?
+        .map_err(|e| UtError::Worker(format!("failed to spawn isolated worker: {e}")))?;
+    Ok((child, owner))
+}
+
 /// Manages an out-of-process, crash-isolated inference worker over anonymous stdin/stdout pipes.
 /// Uses a Windows Job Object (`KILL_ON_JOB_CLOSE`) on Windows and `PR_SET_PDEATHSIG` on Linux
 /// so parent crashes or mid-generation cancels terminate the entire worker tree immediately.
 pub struct WorkerSupervisor {
+    #[cfg(target_os = "linux")]
+    _parent: std::sync::mpsc::Sender<()>,
     child: Child,
     child_pid: u32,
     stdin: ChildStdin,
@@ -111,6 +140,9 @@ impl WorkerSupervisor {
             }
         }
 
+        #[cfg(target_os = "linux")]
+        let (mut child, parent) = spawn_owned(cmd)?;
+        #[cfg(not(target_os = "linux"))]
         let mut child = cmd
             .spawn()
             .map_err(|e| UtError::Worker(format!("failed to spawn isolated worker: {e}")))?;
@@ -131,6 +163,8 @@ impl WorkerSupervisor {
         );
 
         let mut sup = Self {
+            #[cfg(target_os = "linux")]
+            _parent: parent,
             child,
             child_pid,
             stdin,

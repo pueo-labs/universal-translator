@@ -679,6 +679,39 @@ fn quick_refuses_changed_inline_tags_before_publishing() {
 }
 
 #[test]
+fn a_warm_worker_survives_the_thread_that_handled_the_first_caption() {
+    fn translate(session: &mut ut_engine::QuickSession, text: &str) -> ut_engine::QuickResult {
+        session
+            .translate(
+                "recording",
+                text,
+                "en",
+                "de",
+                "fake:stateful-canary",
+                std::path::Path::new(env!("CARGO_BIN_EXE_translator")),
+                None,
+                &ut_core::StyleProfile::default_for("de"),
+                &ut_core::CancelToken::new(),
+            )
+            .expect("caption")
+    }
+    let mut session = std::thread::spawn(|| {
+        let mut session = ut_engine::QuickSession::default();
+        assert!(!translate(&mut session, "CANARY_9F3A").timing.reused);
+        session
+    })
+    .join()
+    .expect("first caption task");
+    // Mirror the gap between a completed GUI action and a later correction.
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    let corrected = translate(&mut session, "The bank closes at noon.");
+    assert!(corrected.timing.reused);
+    assert!(!corrected.translation.contains("CANARY_9F3A"));
+    session.clear();
+    assert!(!translate(&mut session, "New review").timing.reused);
+}
+
+#[test]
 fn quick_worker_flushes_and_never_reuses_failed_or_canceled_streams() {
     use ut_core::{CancelToken, StyleProfile, UtError};
     use ut_engine::QuickSession;

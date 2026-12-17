@@ -46,6 +46,10 @@ python scripts/evaluate.py --translator ./bin/translator --models "$UT_VOICE_MOD
 - The subtitle writer treats user and model text as data and escapes [WebVTT special characters](https://www.w3.org/TR/webvtt1/#webvtt-cue-text). The optional FFmpeg adapter limits both [protocols](https://ffmpeg.org/ffmpeg-protocols.html#Protocol-Options) and [input formats](https://ffmpeg.org/ffmpeg-formats.html#Format-Options) to exclude playlists. External decoders and models still need to come from a trusted installation.
 - Continuous speech is harder. In an additional mixed-language test, two phrases with a 250 ms pause merged and a German line appeared unchanged under an English selection. This editor handles word corrections. It cannot yet split a merged turn manually or establish who's speaking. See the [previous timing experiments](preview-4.md) and [next tests](delivery-waves.md).
 
+### A platform regression
+
+In the first Linux x64 archive test, the initial translation worked and the second request lost its worker. Linux ties its [parent-death signal](https://man7.org/linux/man-pages/man2/PR_SET_PDEATHSIG.2const.html) to the thread that launched the process. The first desktop request had already returned. The worker now has a dedicated parent thread for the lifetime of its supervisor. The [regression test](../crates/ut-cli/tests/user_journeys.rs) ends the first requesting thread before submitting the correction. The Linux archive checks exercise the desktop callbacks as well.
+
 ## A separate document in Discover
 
 **Compare file** checks a new transcription against an open packet without importing it. A proposed reading includes document and line citations. Conflicts retain all alternatives. Tokens with damage, no evidence or no known occurrence receive separate labels. Grammar notes alone do not supply a translation.
