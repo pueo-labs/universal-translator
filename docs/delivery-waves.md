@@ -1,57 +1,104 @@
 # Delivery waves and qualification
 
-Updated December 17, 2026 for preview 7 and all eleven open issues. This is a working sequence for the next increments of [the roadmap](../ROADMAP.md). [Desktop results and GPU measurements](local-validation.md) and [file checks](preview-validation.md) separate observed behavior from planned work.
-
-[Preview 4 trials](preview-4.md) cover Windows and Linux CPU, CUDA, ROCm, memory limits, the tutor tool budget and the continuous speech test. Preview 3 adds [model configuration and assistant tools](local-models.md) and [historical targets](decipherment.md). The row numbers retain their original issue grouping.
+Updated December 17, 2026 against [Preview 8](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.8). The [roadmap](../ROADMAP.md) sets priorities. The first paragraph of each issue records existing evidence. The following paragraphs describe the next experiment and its rationale. The linked issues retain the full acceptance criteria.
 
 ## Sequence after preview 8
 
-[Word patterns and document comparisons](word-patterns.md) exercise #5 on CPU. Line-aligned worksheets, incorrect parallels, an unseen inflection and recovery from a withdrawn citation now run locally. [Research families](research-families.md) separate hypotheses from scored results.
+A person should be able to find the original passage, correct it and see exactly which outputs changed. A passage might be a slide shape, a paragraph, an interval of speech or a region of a scan. Keep the original, the proposed interpretation and the user's decision distinct. [Field methods and professional revision](field-and-translation-methods.md) explain the distinction.
 
-The [language lab and batch runner](language-lab.md) now cover seeded composition, abstention, controlled spelling changes and crash recovery for #5. [Review](guide.md#review-a-document) brings saved warnings, session drafts and conflict checks to #1, #6 and #11.
-
-1. Extend #5 from the synthetic worksheet checks to whole independently sourced families. Track reuse permissions and reserve distinct scribes or collections for evaluation. Measure unsupported readings, lost citations, memory and time after interruption before training or expanding the model list.
-2. For #1, #6, #9 and #11, verify the same correction in a rendered shape and its exported copy. Extend this to image regions. Test keyboard access, large type, right-to-left text and moving between jobs.
-3. For #2, #7 and #10, replay the same corrected examples across CPU and available accelerators. Compare latency, factual accuracy, energy and recovery under contention. Use those measurements for routing and dialogue.
-4. Extend to partner exchanges (#3) and deliberate selection handoff (#4) with independent evidence and privacy tests. Keep automatic regression tests running at every step.
-
-The unit of work is a passage someone can find again. Its original may be a slide shape, a paragraph, an interval of speech or a region in a scan. Keep the original, the proposed interpretation and the user's decision distinct. A correction should update only dependent outputs and leave a useful way back. [Preview 5](preview-5.md) exercises that rule on a recording and on a separate unknown text. [Preview 6](preview-6.md) adds a verified Windows installation, caption splitting and a practice view that leaves the composer intact. Next, test correction and recovery on one editable slide, alongside the input and accessibility checks below.
-
-Run the following in order wherever there is a dependency. New tests, corpus work and independent platform checks can proceed alongside the current implementation. Keep failures as fixtures. Record unavailable hardware, missing permissions or unresolved rights against just the affected test. Never grant a recording, selection or export permission to keep a test moving.
-
-| Order and issues | Next change and reason | Evidence to collect before advertising the capability |
-| --- | --- | --- |
-| 1. Intake and continuity, #6, #8, #11 | Route pasted text, saved transcripts, links and attachments through the same draft. Preserve an unsent question and selected passage across review, tutor and return. Start with a fresh profile and broken model path because a working developer setup hides recovery problems. | Run the extracted archive with no model, wrong model, installed CPU model and offline restart. Repeat the same draft through keyboard, file drop, IME, screen reader and 150% scaling. Record unsupported pairs, ambiguous text and mixed languages separately. Check that opening a link requires the intended action. |
-| 2. Correct one object, #1, #9 | Give every warning the same return path as a caption. Reopen the edited Office shape or image region and compare it to the immutable original. Reuse the existing document revision and visual track IDs. | Render before and after with fixed fonts. Check a changed number, a hyperlink, mixed styling, RTL, a moved region and two identical signs with different meanings. Reopen the edited file and verify the untouched parts. Repeat with a locked destination and a cancelled run. |
-| 3. Choose the route, #7, #2 | Benchmark the same small set of corrected tasks with fresh, warm and evicted workers. Use CPU as the reproducible baseline. Keep CUDA, ROCm and optional user-configured agents independent. Only prefer a larger model when its benefit survives blind comparison. | Per direction and hardware class, log first output, completion p50/p95, peak and idle memory, cancelled work, unexpected tool use, changed names, amounts and negation. Compare Q4, Q6 and Hy on withheld tasks. Give tutor and humor the same source, tool budget and named locale. Score factual grounding separately from explanation or comedy. |
-| 4. Recorded dialogue to live turns, #10, #7 | Replay an unsegmented, consented conversation through the caption editor before enabling a two-person push-to-talk loop. Keep provisional updates separate from committed turns. Offer explicit A/B language choices, replay and correction before speaking. | Test simultaneous speech, accents, pauses, figures, interruptions and disconnects. Measure first useful text, final delay, revisions per word, translation accuracy, voice intelligibility and silence false positives separately. Stop capture on release, cancel, close or device loss. |
-| 5. Unknown writing and interaction, #5, #3 | Run two independent experiments. Cite regions and hold out complete artifacts for archival reading. In an encounter, ask for a distinguishing observation, then support a retraction affecting only that partner. Neither may update approved translation memory. | Start with a rights-cleared solved control such as a Linear B transcription. Split by artifact and duplicate family before annotation. Compare no evidence, relabeling, removed anchors and misleading parallels. Publish coverage, wrong answers and abstentions separately. For an encounter, test a new exchange after a correction, restart and partner switch. Keep the [historical targets](decipherment.md) explicitly experimental. |
-| 6. System selection, #4 | Once the same result and recovery work from the ordinary desktop, make a user-triggered shortcut reuse that draft. | Start with focus loss, sensitive controls, empty selection, clipboard changes and cancellation. No background sampling. Verify preview and explicit insertion separately on each OS. |
-
-### Why this order
-
-- A recording with supplied boundaries omits a difficult part of the task. A [review of simultaneous translation research](https://aclanthology.org/2025.tacl-1.14/) describes how widespread that shortcut is. Retain supplied intervals for diagnosis and publish an independent full-recording score.
-- [COMPASS](https://aclanthology.org/2026.findings-emnlp.2194/) found that speech systems close on translation quality can differ substantially on speaker preservation and naturalness. A text round trip alone cannot validate read-aloud or voice-to-voice quality.
-- [WMT 2026](https://aclanthology.org/2026.wmt-main.48/) compares error spans side by side. For a model change, show reviewers the same document and context with randomized candidate order. Keep the specific disputed spans alongside speed and memory results.
-- [Experiments with Xibe and Chintang](https://aclanthology.org/2026.findings-emnlp.281/) studied reliable grammatical guidance in languages with reference materials. They motivate testing the effect of each piece of evidence. They do not establish that a novel script can be deciphered without external evidence.
+Start clean-profile and input tests immediately. Run the [language experiments](field-experiments.md) independently on CPU. Reuse the same corrections to compare document delivery, visual regions and model choices. Time translation in a busy session before committing live speech to playback. Keep the optional system shortcut behind the ordinary desktop workflow.
 
 ## How to run the work
 
 Start with a new profile and synthetic inputs. Run the shared Rust tests on every change. Keep working on the next independent row if a platform, model, editor or permission is unavailable. Record the missing combination as unverified. Run model-free negative controls in every case. Never substitute a demo for a requested model, obtain weights on startup, collect a recording or publish a release to clear a check.
 
-| Order and scope | Working in this tree | Next work and evidence required |
-| --- | --- | --- |
-| 1. First launch and input, [#11](https://github.com/pueo-labs/universal-translator/issues/11), [#8](https://github.com/pueo-labs/universal-translator/issues/8), [#6](https://github.com/pueo-labs/universal-translator/issues/6) | System, Light and Dark themes, language names, Windows ZIP verification, first screen, labeled demo, file and audio entry, inspect without weights, mixed-language passages, source override and lossless text handoff. The Windows archive check runs eleven native software renders, including an ambiguous input, a missing model and a warning jump. | Automate keyboard-only launch, inspect, missing pack, correction and reopen in the actual desktop. Record clean-machine install, time to usable result, screen reader, scaling and IME separately for each OS. Run the packaged skill in a named host against a synthetic file. |
-| 2. Quick Text, [#7](https://github.com/pueo-labs/universal-translator/issues/7) | One reusable worker per session, flush, idle expiry, cancellation and startup versus compute timings. Twenty trials per worker state on the RTX 4090 with an already resident model. All 40 observed workers exited. | The [repeated model starts](model-trials.md) cover three managed backends. Measure idle memory after eviction and separate OS cache effects. Vary project, glossary, pair, pack and runtime one at a time. Reject stale output. Verify busy state from a second desktop task and cancellation under batch load. |
-| 3. Office, [#1](https://github.com/pueo-labs/universal-translator/issues/1) | Rich DOCX and PPTX, model-free and local model runs, source hashing, saved revision settings, clickable warnings, review, staged retry and Office 16 reopen. | Add pinned renderer comparisons for clipped lines, hyperlink targets, mixed runs, notes and RTL. Rerun in LibreOffice separately. Include editor open without repair and an edit that survives save and reopen. A missing raster translation remains partial. |
-| 4. Model choice, [#2](https://github.com/pueo-labs/universal-translator/issues/2) | Version pinning, pair declarations, integrity checks and [seven prompt fixtures](index-examples.json). | [Q4, Q6 and Hy-MT3 results](model-trials.md) are in. Expand to held-out documents, new pairs and judge disagreement. |
-| 5. Explicit text selection, [#4](https://github.com/pueo-labs/universal-translator/issues/4) | In-app Paste, editable result, explicit Copy and Export. | Bind the active selection to a window, invocation and input digest before adding an OS shortcut. Discard late results after focus or selection changes. Exercise denied access, secure fields, empty selection and unsupported systems. Offer paste on request. Never monitor clipboard changes. |
-| 6. Visual text, [#9](https://github.com/pueo-labs/universal-translator/issues/9) | Direct translation with a vision projector, local Windows still OCR and editable source-linked annotation tracks. Desktop PNG overlay, original reveal, glossary, two distinct readings of “bank”, timed replay, correction by ID, empty gaps and separate VTT export. | Verify keyboard-only editing. Add playback and automatic cut detection. Check two identical words with different contexts and occlusion. Require stable alignment before considering any camera or screen permission. |
-| 7. Conversation, [#10](https://github.com/pueo-labs/universal-translator/issues/10) | [Recorded caption correction and verified replay](preview-5.md), desktop and CLI tracks, explicit A/B direction, correction of one turn, inaudible markers and opt-in caption files. | Automatic intervals matched all 14 synthetic turns. An external Windows dictation trial misheard a name and the currency and inserted speech over noise. The [voice trial](model-trials.md) exercises real models on known boundaries. Test automatic boundaries on spontaneous speech. Measure endpoint delay, first readable caption, final commit, corrections and revisions per word. Exercise names, amounts, noise, dropped devices and stop on close. Qualify the five-second opt-in microphone path on physical devices. |
-| 8a. Encounter, [#3](https://github.com/pueo-labs/universal-translator/issues/3) | Partner-specific session files, observations, possible meanings, explicit agreement, correction, skip, retraction, reopen and consent-limited export. | Verify a new held-out interaction with feedback outside the synthetic world. Report abstentions and confident mistakes separately. |
-| 8b. Archive, [#5](https://github.com/pueo-labs/universal-translator/issues/5) | Movable UTF-8 packets, source hashes, line citations, duplicate suppression, conflicting anchors and reversible history. Desktop and CLI import cited parallel examples. Two synthetic relabelings withheld readings on damaged input and retracted disputed claims. | **Split** compares competing boundaries with line citations. **Compare file** tests a separate transcription using existing anchors. Add region citations, then run blinded predictions on a rights-cleared corpus with and without each parallel example. A proposed reading stays provisional. Keep encounter agreements, archive hypotheses and approved translation memory separate. |
+### First launch and recovery
 
-A deliverable in one row does not close the corresponding issue. Track the exact tested surface and leave remaining acceptance criteria open.
+[Issue #11](https://github.com/pueo-labs/universal-translator/issues/11) · [Preview 8](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.8) has four verified archives. The installed Windows build launched from Start and ran text, image, caption correction, subtitle export and a saved word study with local assets. That machine already had the required runtimes.
+
+Use a clean profile with no developer PATH or models. Inspect a deck, exercise a missing pack, select a pre-staged CPU runtime and produce an editable copy. Interrupt the job, block the destination, retry and reopen in an editor. Record the archive hash, OS, display, dependencies, network condition and what survived restart per platform. Check [Linux runtime requirements](release-notes.md#linux-compatibility) before launch.
+
+A [Windows Sandbox configuration](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-sample-configuration) can disable networking and map an input folder read-only. Keep results in the disposable environment for the test. Separate this clean-profile test from physical audio, GPU and OS accessibility checks.
+
+### Language identification
+
+[Issue #8](https://github.com/pueo-labs/universal-translator/issues/8) · [Source detection and review](guide.md) include mixed passages, explicit override and a handoff to Discover. Recognizing a script still leaves open which language, if any, is present.
+
+Hold out whole language varieties. Stratify by length, script and source. Include names, codes, transliteration, damaged OCR, code-switching and unrelated systems written with the same signs. Publish wrong confident labels, coverage and abstentions by group. Reopen the original bytes and span locations through GUI and CLI after a correction.
+
+[Unicode script properties](https://www.unicode.org/reports/tr24/) describe writing systems. [GlotLID](https://aclanthology.org/2023.findings-emnlp.410/) motivates checking false positives in low-resource settings. A supported script alone cannot authorize a language choice.
+
+### Desktop workflow
+
+[Issue #6](https://github.com/pueo-labs/universal-translator/issues/6) · [The composer and review views](guide.md) support System, Light and Dark themes, language names, attachments and saved passage locations. The [new context cases](eval/context-en-de.json) give concrete examples where reviewing adjacent text matters.
+
+Start with an unsent question, move a selected passage into Review or Media, correct it and return. Preserve the draft and focus, distinguish a session edit from a saved project term, and let the user inspect nearby sentences. Test keyboard, screen reader, IME, long language names and 150% and 200% scaling. Include a worker failure and the last usable result.
+
+Use [WCAG focus visibility](https://www.w3.org/TR/WCAG22/#focus-not-obscured-minimum) and [text resizing](https://www.w3.org/TR/WCAG22/#resize-text) as desktop test prompts. [Game translator workflows](https://aclanthology.org/2025.ctt-1.3/) motivate comparing optional suggestions with starting from a blank draft.
+
+### Editable Office files
+
+[Issue #1](https://github.com/pueo-labs/universal-translator/issues/1) · [Office 16 reopen tests](preview-validation.md) and [passage review](guide.md#review-a-document) cover local translation, warnings, revision history and retry. Protected fields or text in images can still leave a partial result.
+
+Use one deck and one document with a late correction to a name, a hyperlink, mixed fonts, right-to-left text and a narrow box with a final negation. Correct one passage, interrupt, retry into a locked destination, reopen in the editor and save an edit. Compare source hashes, unchanged parts, displayed text, links and reading order. Record Office and LibreOffice separately.
+
+[PowerPoint text bounds](https://learn.microsoft.com/en-us/office/vba/api/powerpoint.textrange.boundheight) measure a box. Render before and after with fixed fonts to catch invisible text. [Bilingual revision](https://www.atanet.org/resources/revision-and-its-kin/) also has to catch a readable sentence with the wrong meaning.
+
+### Text in pictures and clips
+
+[Issue #9](https://github.com/pueo-labs/universal-translator/issues/9) · [Local image tests](model-trials.md#direct-text-and-image-tests) and [Media](guide.md) cover a still, editable regions, timed annotation replay and gaps. Automatic tracking through cuts and occlusion remains unverified.
+
+Use two instances of the same word in different places. Pan, obscure one, cut to an unrelated scene and seek backward. Edit only one occurrence. Check source image hash, box, time, identity switches, gaps, original reveal and exported text separately. Require stale overlays to disappear. Keep camera and screen capture out of the file test.
+
+[Video text detection](https://openaccess.thecvf.com/content/WACV2024/papers/Zhang_Sequential_Transformer_for_End-to-End_Video_Text_Detection_WACV_2024_paper.pdf) highlights motion blur and occlusion. [WebVTT](https://www.w3.org/TR/webvtt1/) supplies timing. Correct words alone cannot establish the right location.
+
+### Model choice
+
+[Issue #2](https://github.com/pueo-labs/universal-translator/issues/2) · [Q4, Q6 and Hy trials](model-trials.md) cover local jobs. [The new English to German cases](field-experiments.md#translation-in-context) caught a silent sense error with Index Q4 even when the next sentence was present. These cases are development material.
+
+Blind the route names and compare fresh passages with early, late, missing and misleading clues. Change only the actor, date, negation or register in paired examples. Score the intended referent, consistency across segments, warning precision, revision time and peak memory separately. Include CPU, then each available accelerator. Retain the existing route unless the tradeoff improves a real job.
+
+[Expert error annotation](https://aclanthology.org/2021.tacl-1.87/) and [a document coherence experiment](https://aclanthology.org/2026.emnlp-main.540/) suggest asking raters about the specific relationship that might fail. A whole-document score can miss it.
+
+### Warm local translation
+
+[Issue #7](https://github.com/pueo-labs/universal-translator/issues/7) · The original per-request worker observation is historical. A reusable session worker, flush, expiry and cancellation now exist. In [five short runs per phase](model-trials.md#reuse-and-document-jobs), Index Q4 medians were 8,143 ms on first use, 132 ms on reuse and 9,129 ms after a restart on one RTX 4090 setup.
+
+Benchmark the same held-out tasks on CPU and available GPUs. Include queueing under a document batch, model verification and loading, first usable output, final QA, cancellation and idle memory after eviction. Vary project, glossary, pair and pack independently. Fail the test on a stale answer. Report sample counts and cold, warm and restarted distributions separately.
+
+[llama-bench](https://github.com/ggml-org/llama.cpp/blob/master/tools/llama-bench/README.md) separates prompt processing and generation. Those operations cover only part of the wait someone experiences.
+
+### Speech and repair
+
+[Issue #10](https://github.com/pueo-labs/universal-translator/issues/10) · [Caption correction](preview-5.md), [splitting and practice](preview-6.md) and [voice trials](model-trials.md) cover recordings and generated speech. The new Thursday to Tuesday [repair case](eval/context-en-de.json) passed in text. Spontaneous conversation and physical audio devices remain separate tests.
+
+Replay continuous speech with two speakers, an interruption, a changed day, a name, an amount and silence. Compare end-of-turn and provisional output. Record time to readable text and final commit, revisions per word, wrong facts, false speech and audible corrections. Verify stop on cancel, device loss and close. Exercise both directions, playback interruption and echo before live use.
+
+[Unsegmented speech research](https://aclanthology.org/2025.tacl-1.14/) and [latency evaluation](https://aclanthology.org/2025.findings-naacl.393/) explain the limits of supplied boundaries. [Interpreting and repair](field-and-translation-methods.md#interpreting-a-correction) adds a listener check for the final intended date.
+
+### Unknown text and word forms
+
+[Issue #5](https://github.com/pueo-labs/universal-translator/issues/5) · [The Finnish study](field-experiments.md#finnish-noun-forms) used the released CLI. On a separate 512-noun sample the dictionary form yielded 162 matches, seven differences and 343 abstentions. Providing a labeled genitive yielded 512 matches. Guessing it produced the original counts. Rotating the noun links produced 512 wrong answers.
+
+Test whether the system can locate the right parallel occurrence when labels are hidden. Withhold entire stem and document families. Include repeated words with different roles, uncertain boundaries, missing signs, compound changes and an incorrect alignment. Compare retrieval with random, absent and rotated evidence. Keep region citations through import, retraction, batch interruption and resume. Score alignment, form prediction and meaning separately.
+
+[Principal parts](https://morphologicaltypology.as.uky.edu/glossary) motivate choosing the most informative observed form. [Linear B and Maya](field-and-translation-methods.md#two-lessons-from-scripts-that-people-can-read) illustrate why a proposed sign value needs independent evidence. A labeled inflection table cannot test decipherment.
+
+### Grounded exchange
+
+[Issue #3](https://github.com/pueo-labs/universal-translator/issues/3) · [First Contact](first-contact.md) stores observations, proposals, agreement, correction and retraction by partner. The [generated trials](language-lab.md) use a known inventory. No independent human exchange has been established.
+
+Run the [cup experiment](field-and-translation-methods.md#how-a-field-linguist-learns-what-a-form-means) with controlled glyphs and tones. Separate number of objects, actors and trips. Compare the next informative demonstration with a fixed order at equal cost. Test an unseen scene, a refusal, a contradictory reply, a restart and a change of partner. Score wrong confident actions as well as success and abstention.
+
+[Storyboards](https://www.totemfieldstoryboards.org/) elicit descriptions without providing a sentence to copy. A skipped demonstration supplies no negative label. Keep partner confirmation separate from model guesses and archival readings.
+
+### Deliberate selection
+
+[Issue #4](https://github.com/pueo-labs/universal-translator/issues/4) · The [ordinary desktop](guide.md) offers paste, edit, copy and export. A system-wide shortcut remains a proposal. It depends on the ordinary recovery path in #6 and #11.
+
+Prototype one explicit invocation with a disposable editor. Reject secure controls before reading content. Handle empty or multiple ranges, access denial and unsupported hosts. Cancel after a selection change, window switch or process exit. Demonstrate preview and explicit insertion separately, with no passive clipboard collection and no stale writes.
+
+Windows [selection ranges](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationtextpattern-getselection) can contain just a caret. [Edit control properties](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-supporteditcontroltype) include a password flag. These platform signals need negative tests and a manual paste fallback.
 
 ## Desktop map and settings
 
@@ -68,7 +115,12 @@ A deliverable in one row does not close the corresponding issue. Track the exact
 
 Device settings cover installed packs and runtimes. Project settings cover terminology and presets. Each job captures effective translation options, source digest and revision. Per-result changes have the smallest scope. Future settings work should expose these scopes before saving, with a reset action at each level. Preserve the original bytes on handoff, even when detection uses a shortened sample.
 
-## Why this order
+## Additional test design
+
+- A recording with supplied boundaries omits a difficult part of the task. A [review of simultaneous translation research](https://aclanthology.org/2025.tacl-1.14/) describes how widespread that shortcut is. Retain supplied intervals for diagnosis and publish an independent full-recording score.
+- [COMPASS](https://aclanthology.org/2026.findings-emnlp.2194/) found that speech systems close on translation quality can differ substantially on speaker preservation and naturalness. A text round trip alone cannot validate read-aloud or voice-to-voice quality.
+- [WMT 2026](https://aclanthology.org/2026.wmt-main.48/) compares error spans side by side. For a model change, show reviewers the same document and context with randomized candidate order. Keep the specific disputed spans alongside speed and memory results.
+- [Experiments with Xibe and Chintang](https://aclanthology.org/2026.findings-emnlp.281/) studied reliable grammatical guidance in languages with reference materials. They motivate testing the effect of each piece of evidence. They do not establish that a novel script can be deciphered without external evidence.
 
 - [Unicode script properties](https://www.unicode.org/reports/tr24/) inform span detection. A writing system can serve multiple languages. Shared punctuation, short input and Han-only text require caution. Validate both abstention and false certainty before adding profiles.
 - [Ollama generation metrics](https://docs.ollama.com/api/generate) distinguish model loading and generation. The app also pays worker startup, input preparation, IPC, flushing and QA. Measure until usable output. A warm process can still pay model loading costs.

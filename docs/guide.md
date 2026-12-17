@@ -133,7 +133,8 @@ For large jobs see [resumable batches and evidence studies](language-lab.md).
 | Document | What it covers |
 |---|---|
 | [Product Vision](../VISION.md) | Target user experience, "DeepL-class quality locally" bar, and explicit non-goals. |
-| [Roadmap](../ROADMAP.md) | Completed & verified foundations (Waves 0–5 + First Contact Phase 1) vs. Next Waves (Waves 6–8 + Phase 2). |
+| [Roadmap](../ROADMAP.md) | Current priorities, open issues, evidence and [previous milestones](roadmap-history.md). |
+| [Field methods and professional translation](field-and-translation-methods.md) | How to gather examples, test an interpretation, adapt a joke and review a translation in context. [Repeat the local experiments](field-experiments.md). |
 | [Architecture & Language Stack](architecture-and-stack.md) | Why Rust wins for the core, 14-crate workspace firewall, Slint 1.19 + `ut-ffi` C-ABI native architecture, worker isolation, SQLite WAL parity, and mobile realities. |
 | [Document Round-Trip & Fidelity](document-roundtrip.md) | Surgical OOXML byte-span patching (`zip` + `roxmltree` + `quick-xml`), DOCX/PPTX/XLSX traps, XLIFF 2.2 inline tag protection, untrusted-file security, overflow checks, and Wave 4/6 format tiers. |
 | [Local Models & Inference Runtimes](models-and-inference.md) | 2025–2026 Apache-2.0 MT models vs. license traps, managed `llama.cpp` sidecar vs. `mistral.rs`/`ort`/FFI, quantization & Gated DeltaNet caching hazards, hardware tiers, and constrained decoding. |

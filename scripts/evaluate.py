@@ -220,7 +220,7 @@ def timing_trials(out, cli, engine, gold):
     """Reuse the original clips in another order, adding French and varying turn gaps."""
     import wave
     import numpy as np
-    from local_voice import RATE, read_wav, save
+    from local_voice import read_wav, save
 
     extra = ["La porte est fermée.", "Le prochain train pour Montréal part à midi.",
              "Je voudrais deux billets pour demain matin, s’il vous plaît.", "Le vol pour Paris est à l’heure."]

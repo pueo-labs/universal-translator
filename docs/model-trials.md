@@ -1,5 +1,7 @@
 # Model trials and the shared evaluation set
 
+The [Preview 8 context experiment](field-experiments.md#translation-in-context) adds eleven English to German observations, including a wrong interpretation that produced no warning.
+
 Windows x64, GeForce RTX 4090, December 16, 2026. These development runs used original synthetic material. They establish a repeatable comparison and expose errors. They cannot establish a universally best model. See [setup](local-models.md) for the runtime and weight pins.
 
 ## Same example, four routes

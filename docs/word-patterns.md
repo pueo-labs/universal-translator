@@ -43,6 +43,8 @@ A group needs four examples and unanimous agreement, or at least twelve supporti
 
 ### Independent noun forms
 
+The [follow-up experiment](field-experiments.md#finnish-noun-forms) asks which additional form would help with Finnish and what happens when it belongs to the wrong noun.
+
 With many examples, the strict learner can stop predicting entirely. We first observed this on a development set with 1,024 query words per language. We then froze a separate implementation of the experimental method, reserved another 512 words per language and compared it with Rust. Both implementations produced the same forms and abstentions on every reserved input.
 
 | Language | Training pairs per split | Matched | Different | Withheld |

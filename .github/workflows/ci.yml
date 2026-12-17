@@ -152,6 +152,7 @@ jobs:
           set -euo pipefail
           cargo build --release --locked -p ut-cli -p ut-ffi
           unshare -rn python3 -I -B scripts/research/repeat.py --translator target/release/translator --count 12 --history "$RUNNER_TEMP/language-runs-$GITHUB_RUN_ID"
+          unshare -rn python3 -I -B scripts/research/principal_parts.py --translator target/release/translator --self-test
           bash scripts/test-offline.sh "$PWD/target/release/translator"
 
       - name: Native Slint Desktop Clippy (-D warnings)

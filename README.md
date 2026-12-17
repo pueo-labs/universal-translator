@@ -2,7 +2,7 @@
 
 Translate text, read a sign, or make an editable copy of a document. Practice a language with a local tutor, rework a joke for a new audience, or investigate writing you don’t recognize.
 
-[Download a preview](https://github.com/pueo-labs/universal-translator/releases) · [User guide and CLI examples](docs/guide.md) · [Roadmap](ROADMAP.md)
+[Download Preview 8](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.8) · [User guide and CLI examples](docs/guide.md) · [Roadmap](ROADMAP.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/quick-text-dark.png">
@@ -24,6 +24,10 @@ Translate text, read a sign, or make an editable copy of a document. Practice a 
 - **Make a joke** adapts an idea for a particular audience. **Tutor** explains a phrase and can use a second model for examples. Both use an installed chat model.
 - **Discover** can [learn a word pattern and revise it when an example contradicts it](docs/word-patterns.md). [Generate a language, test a solver and resume a folder study](docs/language-lab.md) without a model.
 
-[CPU and GPU tests](docs/preview-4.md) · [Shared evaluation set and results](docs/model-trials.md) · [Undeciphered scripts](docs/decipherment.md) · [Delivery waves](docs/delivery-waves.md)
+## How well does it work?
+
+In a local test, the translator read *I saw her duck* as a movement even when the next line described a bird swimming. In a separate Finnish study, looking up another form of a noun helped predict its plural. Guessing that form gave no improvement. [See the failures and repeat both experiments](docs/field-experiments.md).
+
+[How linguists and translators work](docs/field-and-translation-methods.md) · [CPU and GPU trials](docs/model-trials.md) · [Undeciphered scripts](docs/decipherment.md) · [Open work and acceptance tests](docs/delivery-waves.md)
 
 [Architecture](docs/architecture-and-stack.md) · [Security](docs/evaluation-and-security.md) · [Apache 2.0 license](LICENSE)

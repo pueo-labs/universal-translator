@@ -1,0 +1,191 @@
+{
+  "source": "fe0a2707244ed2ce2fe5d92a4a57c92271b32e1f",
+  "license": "https://creativecommons.org/licenses/by-sa/3.0/",
+  "translator_sha256": "42790c37c301d0f1325b3f1bb579473319a67064f0b8cf62a126aa7e9113aa2a",
+  "development": {
+    "N;ACC;SG": {
+      "matched": 158,
+      "different": 3,
+      "withheld": 351
+    },
+    "N;AT+ABL;SG": {
+      "matched": 511,
+      "different": 0,
+      "withheld": 1
+    },
+    "N;AT+ALL;SG": {
+      "matched": 512,
+      "different": 0,
+      "withheld": 0
+    },
+    "N;AT+ESS;SG": {
+      "matched": 511,
+      "different": 0,
+      "withheld": 1
+    },
+    "N;FRML;SG": {
+      "matched": 29,
+      "different": 4,
+      "withheld": 479
+    },
+    "N;GEN;SG": {
+      "matched": 512,
+      "different": 0,
+      "withheld": 0
+    },
+    "N;IN+ABL;SG": {
+      "matched": 511,
+      "different": 0,
+      "withheld": 1
+    },
+    "N;IN+ALL;SG": {
+      "matched": 4,
+      "different": 1,
+      "withheld": 507
+    },
+    "N;IN+ESS;SG": {
+      "matched": 511,
+      "different": 0,
+      "withheld": 1
+    },
+    "N;NOM;SG": {
+      "matched": 158,
+      "different": 3,
+      "withheld": 351
+    },
+    "N;PRIV;SG": {
+      "matched": 511,
+      "different": 0,
+      "withheld": 1
+    },
+    "N;PRT;SG": {
+      "matched": 69,
+      "different": 1,
+      "withheld": 442
+    },
+    "N;TRANS;SG": {
+      "matched": 512,
+      "different": 0,
+      "withheld": 0
+    }
+  },
+  "selected": "N;GEN;SG",
+  "confirmation": {
+    "matched": 512,
+    "different": 0,
+    "withheld": 0
+  },
+  "genitive_trials": {
+    "0": {
+      "lemma": {
+        "matched": 157,
+        "different": 3,
+        "withheld": 352
+      },
+      "append": {
+        "matched": 224,
+        "different": 288,
+        "withheld": 0
+      },
+      "observed": {
+        "matched": 512,
+        "different": 0,
+        "withheld": 0
+      },
+      "rotated": {
+        "matched": 0,
+        "different": 512,
+        "withheld": 0
+      },
+      "guessed": {
+        "matched": 157,
+        "different": 3,
+        "withheld": 352
+      },
+      "in_order": {
+        "matched": 330,
+        "different": 1,
+        "withheld": 181
+      },
+      "unanswered_first": {
+        "matched": 413,
+        "different": 3,
+        "withheld": 96
+      }
+    },
+    "8192": {
+      "lemma": {
+        "matched": 160,
+        "different": 7,
+        "withheld": 345
+      },
+      "append": {
+        "matched": 259,
+        "different": 253,
+        "withheld": 0
+      },
+      "observed": {
+        "matched": 511,
+        "different": 1,
+        "withheld": 0
+      },
+      "rotated": {
+        "matched": 0,
+        "different": 512,
+        "withheld": 0
+      },
+      "guessed": {
+        "matched": 160,
+        "different": 7,
+        "withheld": 345
+      },
+      "in_order": {
+        "matched": 342,
+        "different": 3,
+        "withheld": 167
+      },
+      "unanswered_first": {
+        "matched": 416,
+        "different": 7,
+        "withheld": 89
+      }
+    },
+    "16384": {
+      "lemma": {
+        "matched": 162,
+        "different": 7,
+        "withheld": 343
+      },
+      "append": {
+        "matched": 243,
+        "different": 269,
+        "withheld": 0
+      },
+      "observed": {
+        "matched": 512,
+        "different": 0,
+        "withheld": 0
+      },
+      "rotated": {
+        "matched": 0,
+        "different": 512,
+        "withheld": 0
+      },
+      "guessed": {
+        "matched": 162,
+        "different": 7,
+        "withheld": 343
+      },
+      "in_order": {
+        "matched": 338,
+        "different": 3,
+        "withheld": 171
+      },
+      "unanswered_first": {
+        "matched": 418,
+        "different": 7,
+        "withheld": 87
+      }
+    }
+  }
+}

@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from hashlib import sha256
 from pathlib import Path
 import json
+import io
 import subprocess
 
 import argparse
@@ -31,10 +32,9 @@ def save(path, obj):
     path.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def eligible(code, corpus):
-    _, files, tag = manifest[code]
-    words = defaultdict(set)
-    for f in files:
+def verified_rows(code, corpus):
+    """Parse the same bounded snapshot that passed the published digest check."""
+    for f in manifest[code][1]:
         path = corpus / f
         require(
             path.is_file()
@@ -43,22 +43,25 @@ def eligible(code, corpus):
             f"Expected regular UniMorph input {f}",
         )
         with path.open("rb") as raw:
-            digest = sha256()
-            for block in iter(lambda: raw.read(1048576), b""):
-                digest.update(block)
-            require(
-                digest.hexdigest() == digests[f],
-                f"Unexpected version of {f}. Use the pinned raw file from docs/word-patterns.md.",
-            )
-            raw.seek(0)
-            src = map(lambda line: line.decode("utf-8"), raw)
-            for line in src:
-                cols = line.rstrip("\n").split("\t")
-                if len(cols) != 3 or cols[2] != tag:
-                    continue
-                a, b, _ = cols
-                if all(w.isalpha() and w.islower() and len(w) <= 48 for w in [a, b]):
-                    words[a].add(b)
+            data = raw.read(65000001)
+        require(
+            sha256(data).hexdigest() == digests[f],
+            f"Unexpected version of {f}. Use the pinned raw file from docs/word-patterns.md.",
+        )
+        for line in io.BytesIO(data):
+            cols = line.decode("utf-8").rstrip("\n").split("\t")
+            if len(cols) == 3:
+                yield cols
+        del data
+
+
+def eligible(code, corpus):
+    words = defaultdict(set)
+    for a, b, tag in verified_rows(code, corpus):
+        if tag == manifest[code][2] and all(
+            w.isalpha() and w.islower() and len(w) <= 48 for w in [a, b]
+        ):
+            words[a].add(b)
     allowed = [(a, next(iter(bs))) for a, bs in words.items() if len(bs) == 1]
     allowed.sort(
         key=lambda row: sha256(("round-1|" + code + "|" + row[0]).encode()).digest()
@@ -78,15 +81,16 @@ def pairs(rows):
     return "\n".join(" ".join(p) for p in rows)
 
 
-def run(exe, folder, code, rows):
-    def predict(mode, study):
-        return json.loads(
-            subprocess.check_output(
-                [exe, "explore", "patterns", "--study", study, "--" + mode, "--json"],
-                timeout=60,
-            )
+def predict(exe, mode, study):
+    return json.loads(
+        subprocess.check_output(
+            [exe, "explore", "patterns", "--study", study, "--" + mode, "--json"],
+            timeout=60,
         )
+    )
 
+
+def run(exe, folder, code, rows):
     results = {}
     for n in [32, 192]:
         totals = {}
@@ -106,7 +110,7 @@ def run(exe, folder, code, rows):
                 name = f"{mode}-{n}"
                 blank = part / f"{name}.json"
                 save(blank, study)
-                report = predict(mode, blank)
+                report = predict(exe, mode, blank)
                 preds = report["predictions"]
                 require(
                     [p["form"] for p in preds] == [q for q, _ in query] + ["?", "□"],
