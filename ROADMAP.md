@@ -6,7 +6,7 @@ The [goal](VISION.md) is a local translator that can follow a passage from its s
 
 ## What changed our priorities
 
-- **A fluent passage can be wrong.** The local model interpreted a swimming duck as a person lowering her head, even with the clue in the next sentence. A rewrite recovered the intended reading. [Replay the context cases](docs/field-experiments.md#translation-in-context). Compare decisions across passages and inspect the rendered file.
+- **A fluent passage can be wrong.** Two Index variants interpreted a swimming duck as a person lowering her head. Hy-MT3 recovered the bird. Joining the sentences reversed the result. [Replay the context cases](docs/field-experiments.md#translation-in-context). Compare decisions across passages and inspect the rendered file.
 - **More useful evidence can beat more guesses.** On a separate set of 512 Finnish nouns, the learner matched 162 plurals from dictionary forms. A supplied genitive gave 512 matches. Predicting that extra form gave no improvement. Rotating the links between nouns and forms produced 512 errors. [Reproduce the controls](docs/field-experiments.md#finnish-noun-forms). The next problem is finding a trustworthy link without being given the answer.
 - **Correction is part of the job.** [Field linguists and translators](docs/field-and-translation-methods.md) preserve context, test alternatives and revise at different levels. A spelling edit, an audience preference, a proposed reading and a partner agreement should each affect only the right work.
 

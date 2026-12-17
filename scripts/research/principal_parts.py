@@ -57,13 +57,15 @@ def infer(exe, train, forms):
     seen = {v for pair in train for v in pair}
     counts = Counter(forms)
     valid = [x for x in forms if x and x not in seen and counts[x] == 1]
-    answers = dict(zip(valid, predict(exe, train, valid), strict=True))
+    # predict checks that the CLI returned exactly these forms in order.
+    answers = dict(zip(valid, predict(exe, train, valid)))
     return [answers.get(x) for x in forms]
 
 
 def score(predictions, targets):
+    require(len(predictions) == len(targets), "Unpaired prediction or target")
     counts = dict(matched=0, different=0, withheld=0)
-    for answer, target in zip(predictions, targets, strict=True):
+    for answer, target in zip(predictions, targets):
         counts[
             "withheld"
             if answer is None
@@ -143,7 +145,7 @@ def diagnose(exe, sample, aux):
             selected = indices[: QUIZ // 2]
             extra = infer(exe, pairs, [observed[i] for i in selected])
             updated = direct.copy()
-            for i, value in zip(selected, extra, strict=True):
+            for i, value in zip(selected, extra):
                 if value is not None:
                     updated[i] = value
             predictions[name].extend(updated)
@@ -168,8 +170,7 @@ def study(exe, corpus):
         selected=best,
         confirmation=evaluate_column(exe, samples[-1], forms[best]),
         genitive_trials={
-            str(i): diagnose(exe, s, forms[GENITIVE])
-            for i, s in zip(OFFSETS, samples, strict=True)
+            str(i): diagnose(exe, s, forms[GENITIVE]) for i, s in zip(OFFSETS, samples)
         },
     )
 

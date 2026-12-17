@@ -54,7 +54,7 @@ Use two instances of the same word in different places. Pan, obscure one, cut to
 
 ### Model choice
 
-[Issue #2](https://github.com/pueo-labs/universal-translator/issues/2) · [Q4, Q6 and Hy trials](model-trials.md) cover local jobs. [The new English to German cases](field-experiments.md#translation-in-context) caught a silent sense error with Index Q4 even when the next sentence was present. These cases are development material.
+[Issue #2](https://github.com/pueo-labs/universal-translator/issues/2) · [Q4, Q6 and Hy trials](model-trials.md) cover local jobs. [The new English to German cases](field-experiments.md#translation-in-context) exposed opposite failures. Both Index variants missed the bird with a later clue. Hy-MT3 lost the bird when the sentences were joined. All 33 runs returned no warnings. These cases are development material.
 
 Blind the route names and compare fresh passages with early, late, missing and misleading clues. Change only the actor, date, negation or register in paired examples. Score the intended referent, consistency across segments, warning precision, revision time and peak memory separately. Include CPU, then each available accelerator. Retain the existing route unless the tradeoff improves a real job.
 

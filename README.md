@@ -26,7 +26,7 @@ Translate text, read a sign, or make an editable copy of a document. Practice a 
 
 ## How well does it work?
 
-In a local test, the translator read *I saw her duck* as a movement even when the next line described a bird swimming. In a separate Finnish study, looking up another form of a noun helped predict its plural. Guessing that form gave no improvement. [See the failures and repeat both experiments](docs/field-experiments.md).
+In local tests, three model configurations handled the train's time and platform correctly. They disagreed about a swimming duck. In a separate Finnish study, looking up another form of a noun helped predict its plural. Guessing that form gave no improvement. [Compare all 33 translations and repeat both experiments](docs/field-experiments.md).
 
 [How linguists and translators work](docs/field-and-translation-methods.md) · [CPU and GPU trials](docs/model-trials.md) · [Undeciphered scripts](docs/decipherment.md) · [Open work and acceptance tests](docs/delivery-waves.md)
 

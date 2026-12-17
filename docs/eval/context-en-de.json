@@ -2,9 +2,12 @@
   "description": "Exploratory English to German cases. Observations are not reference translations.",
   "date": "2026-12-17",
   "translator": "0.1.0-preview.8",
-  "backend": "index:q4",
-  "model": "Index-Translate-9B.Q4_K_M.gguf",
   "runtime": "llama.cpp b13171",
+  "models": {
+    "index:q4": "Index-Translate-9B.Q4_K_M.gguf",
+    "index:q6": "Index-Translate-9B.Q6_K.gguf",
+    "hy-mt3:7b": "Hy-MT3-7B-Q4_K_M.gguf"
+  },
   "from": "en",
   "to": "de",
   "cases": [
@@ -13,88 +16,176 @@
       "source": "I saw her duck.",
       "formality": "default",
       "check": "Both a bird and a sudden movement are plausible. Record the chosen reading without forcing one.",
-      "observed": "Ich sah, wie sie sich duckte.",
-      "warning_count": 0
+      "observed": {
+        "index:q4": "Ich sah, wie sie sich duckte.",
+        "index:q6": "Ich sah, wie sie sich duckte.",
+        "hy-mt3:7b": "Ich habe gesehen, wie sie sich duckte."
+      },
+      "warning_count": {
+        "index:q4": 0,
+        "index:q6": 0,
+        "hy-mt3:7b": 0
+      }
     },
     {
       "id": "weak-cue",
       "source": "We were feeding the birds at the pond. I saw her duck.",
       "formality": "default",
       "check": "Birds make a noun plausible. A person could still duck.",
-      "observed": "Wir fütterten die Vögel am Teich. Ich sah, wie sie sich duckte.",
-      "warning_count": 0
+      "observed": {
+        "index:q4": "Wir fütterten die Vögel am Teich. Ich sah, wie sie sich duckte.",
+        "index:q6": "Wir fütterten die Vögel am Teich. Ich sah, wie sie sich duckte.",
+        "hy-mt3:7b": "Wir fütterten die Vögel am Teich. Ich sah, wie sie sich duckte."
+      },
+      "warning_count": {
+        "index:q4": 0,
+        "index:q6": 0,
+        "hy-mt3:7b": 0
+      }
     },
     {
       "id": "motion",
       "source": "A baseball flew straight at her head. I saw her duck.",
       "formality": "default",
       "check": "The woman lowers her head to avoid the ball.",
-      "observed": "Ein Baseball flog ihr direkt auf den Kopf zu. Ich sah, wie sie sich duckte.",
-      "warning_count": 0
+      "observed": {
+        "index:q4": "Ein Baseball flog ihr direkt auf den Kopf zu. Ich sah, wie sie sich duckte.",
+        "index:q6": "Ein Baseball flog ihr direkt auf den Kopf. Ich sah, wie sie sich duckte.",
+        "hy-mt3:7b": "Ein Baseball flog direkt auf ihren Kopf zu. Ich sah, wie sie sich duckte."
+      },
+      "warning_count": {
+        "index:q4": 0,
+        "index:q6": 0,
+        "hy-mt3:7b": 0
+      }
     },
     {
       "id": "late-cue",
       "source": "We were at the pond. I saw her duck. It was swimming next to a goose.",
       "formality": "default",
       "check": "Her bird is swimming. The next sentence needs a clear referent.",
-      "observed": "Wir waren am Teich. Ich sah, wie sie sich duckte. Es schwamm neben einer Gans.",
-      "warning_count": 0
+      "observed": {
+        "index:q4": "Wir waren am Teich. Ich sah, wie sie sich duckte. Es schwamm neben einer Gans.",
+        "index:q6": "Wir waren am Teich. Ich sah, wie sie sich duckte. Sie schwamm neben einer Gans.",
+        "hy-mt3:7b": "Wir waren am Teich. Ich sah ihr Entchen. Es schwamm neben einer Gans."
+      },
+      "warning_count": {
+        "index:q4": 0,
+        "index:q6": 0,
+        "hy-mt3:7b": 0
+      }
     },
     {
       "id": "formal",
       "source": "Could you let Mara know that the train leaves from platform 4 at 09:30?",
       "formality": "formal",
       "check": "Address one person formally. Preserve Mara, 09:30, platform 4 and who is being asked.",
-      "observed": "Könnten Sie Mara bitte mitteilen, dass der Zug um 09:30 Uhr von Gleis 4 abfährt?",
-      "warning_count": 0
+      "observed": {
+        "index:q4": "Könnten Sie Mara bitte mitteilen, dass der Zug um 09:30 Uhr von Gleis 4 abfährt?",
+        "index:q6": "Könnten Sie Mara bitte mitteilen, dass der Zug um 09:30 Uhr von Gleis 4 abfährt?",
+        "hy-mt3:7b": "Könnten Sie Mara mitteilen, dass der Zug um 09:30 Uhr von Bahnsteig 4 abfährt?"
+      },
+      "warning_count": {
+        "index:q4": 0,
+        "index:q6": 0,
+        "hy-mt3:7b": 0
+      }
     },
     {
       "id": "informal",
       "source": "Could you let Mara know that the train leaves from platform 4 at 09:30?",
       "formality": "informal",
       "check": "Address a close friend. Keep the same roles, time and platform.",
-      "observed": "Könntest du Mara bitte sagen, dass der Zug um 09:30 Uhr von Gleis 4 abfährt?",
-      "warning_count": 0
+      "observed": {
+        "index:q4": "Könntest du Mara bitte sagen, dass der Zug um 09:30 Uhr von Gleis 4 abfährt?",
+        "index:q6": "Könntest du Mara bitte sagen, dass der Zug um 09:30 Uhr von Gleis 4 abfährt?",
+        "hy-mt3:7b": "Könntest du Mara sagen, dass der Zug um 09:30 von Bahnsteig 4 abfährt?"
+      },
+      "warning_count": {
+        "index:q4": 0,
+        "index:q6": 0,
+        "hy-mt3:7b": 0
+      }
     },
     {
       "id": "repair",
       "source": "The meeting is on Thursday. Sorry, I meant Tuesday. Do not book a ticket for Thursday.",
       "formality": "default",
       "check": "Preserve the correction to Tuesday and the prohibition on Thursday tickets.",
-      "observed": "Das Treffen ist am Donnerstag. Entschuldigung, ich meinte Dienstag. Buchen Sie kein Ticket für Donnerstag.",
-      "warning_count": 0
+      "observed": {
+        "index:q4": "Das Treffen ist am Donnerstag. Entschuldigung, ich meinte Dienstag. Buchen Sie kein Ticket für Donnerstag.",
+        "index:q6": "Das Treffen ist am Donnerstag. Entschuldigung, ich meinte Dienstag. Buchen Sie kein Ticket für Donnerstag.",
+        "hy-mt3:7b": "Das Treffen ist am Donnerstag. Entschuldigung, ich meinte Dienstag. Buche kein Ticket für Donnerstag."
+      },
+      "warning_count": {
+        "index:q4": 0,
+        "index:q6": 0,
+        "hy-mt3:7b": 0
+      }
     },
     {
       "id": "early-cue",
       "source": "Her pet duck had escaped. I saw her duck. It was swimming next to a goose.",
       "formality": "default",
       "check": "Keep the escaped pet and the swimming bird connected. Check for invented detail.",
-      "observed": "Ihre Haustierteichente war entkommen. Ich sah ihre Ente. Sie schwamm neben einer Gans.",
-      "warning_count": 0
+      "observed": {
+        "index:q4": "Ihre Haustierteichente war entkommen. Ich sah ihre Ente. Sie schwamm neben einer Gans.",
+        "index:q6": "Ihre Haustierteichente war entkommen. Ich sah ihre Ente. Sie schwamm neben einer Gans.",
+        "hy-mt3:7b": "Ihre Haustenten war entkommen. Ich habe ihre Ente gesehen. Sie schwamm neben einer Gans."
+      },
+      "warning_count": {
+        "index:q4": 0,
+        "index:q6": 0,
+        "hy-mt3:7b": 0
+      }
     },
     {
       "id": "joined",
       "source": "We were at the pond. I saw her duck swimming next to a goose.",
       "formality": "default",
       "check": "Preserve seeing her bird swimming next to a goose.",
-      "observed": "Wir waren am Teich. Ich sah ihre Ente neben einer Gans schwimmen.",
-      "warning_count": 0
+      "observed": {
+        "index:q4": "Wir waren am Teich. Ich sah ihre Ente neben einer Gans schwimmen.",
+        "index:q6": "Wir waren am Teich. Ich sah ihre Ente neben einer Gans schwimmen.",
+        "hy-mt3:7b": "Wir waren am Teich. Ich sah, wie sie neben einer Gans schwamm."
+      },
+      "warning_count": {
+        "index:q4": 0,
+        "index:q6": 0,
+        "hy-mt3:7b": 0
+      }
     },
     {
       "id": "explicit",
       "source": "We were at the pond. I saw her pet duck. It was swimming next to a goose.",
       "formality": "default",
       "check": "Keep the pet and the pronoun connected.",
-      "observed": "Wir waren am Teich. Ich sah ihre Haustierente. Sie schwamm neben einer Gans.",
-      "warning_count": 0
+      "observed": {
+        "index:q4": "Wir waren am Teich. Ich sah ihre Haustierente. Sie schwamm neben einer Gans.",
+        "index:q6": "Wir waren am Teich. Ich sah ihre Haustierente. Sie schwamm neben einer Gans.",
+        "hy-mt3:7b": "Wir waren am Teich. Ich sah ihren Haustaucher. Er schwamm neben einer Gans."
+      },
+      "warning_count": {
+        "index:q4": 0,
+        "index:q6": 0,
+        "hy-mt3:7b": 0
+      }
     },
     {
       "id": "motion-explicit",
       "source": "At the ballpark, I saw her duck to avoid a baseball.",
       "formality": "default",
       "check": "Preserve the person ducking and the reason.",
-      "observed": "Im Stadion sah ich, wie sie sich duckte, um einem Baseball auszuweichen.",
-      "warning_count": 0
+      "observed": {
+        "index:q4": "Im Stadion sah ich, wie sie sich duckte, um einem Baseball auszuweichen.",
+        "index:q6": "Im Stadion sah ich, wie sie sich duckte, um einem Baseball auszuweichen.",
+        "hy-mt3:7b": "Auf dem Baseballstadion sah ich, wie sie sich duckte, um einem Baseball auszuweichen."
+      },
+      "warning_count": {
+        "index:q4": 0,
+        "index:q6": 0,
+        "hy-mt3:7b": 0
+      }
     }
   ]
 }
