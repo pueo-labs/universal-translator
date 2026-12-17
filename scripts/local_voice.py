@@ -1,5 +1,6 @@
-"""Run local Parakeet and Piper on short WAV files. No downloads or audio device access."""
+"""Local Parakeet, Silero and Piper. Only --record and --play use an audio device."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import wave
@@ -8,6 +9,9 @@ import numpy as np
 import sherpa_onnx as so
 
 RATE = 16000
+VAD = "silero-vad-v6.3.onnx"
+VAD_SHA = "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
+PCM_LIMIT = 30 * 60 * RATE * 4
 VOICES = {"en": "en_US-lessac-medium", "de": "de_DE-thorsten-medium", "fr": "fr_FR-siwis-medium"}
 ASR = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
 
@@ -52,6 +56,43 @@ class Speech:
         self.asr.decode_stream(stream)
         return stream.result.text.strip()
 
+    def segment(self, samples):
+        """Find boundaries without a transcript or speaker labels. All times refer to the original clip."""
+        model = self.root / VAD
+        with model.open("rb") as f:
+            if hashlib.sha256(f.read(4 * 1024 * 1024)).hexdigest() != VAD_SHA or f.read(1):
+                raise ValueError("Unexpected voice activity model")
+        cfg = so.VadModelConfig()
+        cfg.sample_rate = RATE
+        cfg.silero_vad.model = str(model)
+        cfg.silero_vad.min_silence_duration = 0.30
+        cfg.silero_vad.min_speech_duration = 0.15
+        cfg.silero_vad.max_speech_duration = 20
+        if not cfg.validate():
+            raise ValueError("Invalid detector settings")
+        detector = so.VoiceActivityDetector(cfg, buffer_size_in_seconds=45)
+        bounds = []
+        for i in range(0, len(samples), 512):
+            block = samples[i:i+512]
+            detector.accept_waveform(block if len(block) == 512 else np.pad(block, (0, 512-len(block))))
+            if i + 512 >= len(samples):
+                detector.flush()
+            while not detector.empty():
+                segment = detector.front
+                start = max(0, segment.start)
+                end = min(len(samples), segment.start + len(segment.samples))
+                if end > start:
+                    bounds.append((start, end))
+                detector.pop()
+                if len(bounds) > 8192:
+                    raise ValueError("Too many speech intervals")
+        # Leave brief context for consonants without including another turn.
+        for i, (start, end) in enumerate(bounds):
+            left = (bounds[i-1][1] + start) // 2 if i else 0
+            right = (end + bounds[i+1][0]) // 2 if i+1 < len(bounds) else len(samples)
+            audio = samples[max(left, start-1600):min(end+1600, right)]
+            yield dict(start_ms=start//16, end_ms=end//16, text=self.hear(audio))
+
     def say(self, text, lang):
         if not text.strip() or len(text) > 500:
             raise ValueError("Choose 1 to 500 characters.")
@@ -77,13 +118,22 @@ if __name__ == "__main__":
     p.add_argument("--models", type=Path, required=True)
     p.add_argument("--lang", choices=VOICES)
     mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--segments", action="store_true", help="Read mono float32 LE at 16 kHz from stdin.")
     mode.add_argument("--hear", type=Path)
     mode.add_argument("--record", action="store_true", help="Record one deliberate five-second turn.")
     mode.add_argument("--play", action="store_true", help="Read UTF-8 text from stdin and speak it.")
     mode.add_argument("--speak", type=Path, help="New WAV to write. Read UTF-8 text from stdin.")
     args = p.parse_args()
     engine = Speech(args.models)
-    if args.hear or args.record:
+    if args.segments:
+        pcm = sys.stdin.buffer.read(PCM_LIMIT + 1)
+        if not pcm or len(pcm) > PCM_LIMIT or len(pcm) % 4:
+            p.error("Expected up to 30 minutes of float32 audio")
+        signal = np.frombuffer(pcm, dtype="<f4")
+        if not np.isfinite(signal).all():
+            p.error("Invalid samples")
+        print(json.dumps(list(engine.segment(signal))))
+    elif args.hear or args.record:
         if args.record:
             import sounddevice as sd
             samples = sd.rec(5 * RATE, samplerate=RATE, channels=1, dtype="float32", blocking=True)[:, 0]

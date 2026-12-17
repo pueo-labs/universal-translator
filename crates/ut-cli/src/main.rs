@@ -165,7 +165,23 @@ fn cmd_doctor(args: &[String], json_mode: bool) -> UtResult<()> {
             "Universal Translator Device Doctor ({}/{} · {} threads · {:.1} GiB RAM · network={})",
             report.os, report.arch, report.cpu_threads, report.total_ram_gib, report.network_egress
         );
-        println!("  Recommended tier: {}", report.recommended_tier);
+        println!("  {}", report.recommended_tier);
+        if let Some(n) = report.available_ram_bytes {
+            println!(
+                "  Available system memory: {:.1} GiB",
+                n as f64 / 1073741824.0
+            );
+        }
+        if let Some(n) = report.memory_limit_bytes {
+            println!("  Container limit: {:.1} GiB", n as f64 / 1073741824.0);
+        }
+        for m in &report.specialist_models {
+            println!("  {} [{}] {}", m.backend, m.status, m.advice);
+        }
+        println!(
+            "  Parakeet and Silero files found: {}",
+            report.recording_models_found
+        );
         println!(
             "  Shared SQLite DB: {} (writable={})",
             report.db_path, report.db_writable
@@ -405,7 +421,14 @@ fn cmd_translate(args: &[String], json_mode: bool) -> UtResult<()> {
     let backend_spec = flag_value(args, "--backend")
         .or_else(|| preset_opt.as_ref().and_then(|p| p.backend_spec.clone()))
         .unwrap_or_else(|| "fake".into());
-    let asr_spec = flag_value(args, "--asr").unwrap_or_else(|| "fake".into());
+    let asr_spec = flag_value(args, "--asr").unwrap_or_else(|| {
+        if backend_spec == "fake" || backend_spec.starts_with("fake:") {
+            "fake"
+        } else {
+            "parakeet"
+        }
+        .into()
+    });
     let project_id = flag_value(args, "--project")
         .or_else(|| preset_opt.as_ref().map(|p| p.project_id.clone()))
         .unwrap_or_else(|| "default".into());
@@ -589,7 +612,14 @@ fn cmd_batch(args: &[String], json_mode: bool) -> UtResult<()> {
     let backend_spec = flag_value(args, "--backend")
         .or_else(|| preset_opt.as_ref().and_then(|p| p.backend_spec.clone()))
         .unwrap_or_else(|| "fake".into());
-    let asr_spec = flag_value(args, "--asr").unwrap_or_else(|| "fake".into());
+    let asr_spec = flag_value(args, "--asr").unwrap_or_else(|| {
+        if backend_spec == "fake" || backend_spec.starts_with("fake:") {
+            "fake"
+        } else {
+            "parakeet"
+        }
+        .into()
+    });
     let project_id = flag_value(args, "--project")
         .or_else(|| preset_opt.as_ref().map(|p| p.project_id.clone()))
         .unwrap_or_else(|| "batch".into());
@@ -695,7 +725,7 @@ fn print_receipt(receipt: &ut_core::TranslationReceipt, json_mode: bool) -> UtRe
 }
 
 fn cmd_assist(cmd: &str, args: &[String], json_mode: bool) -> UtResult<()> {
-    use ut_engine::assistant::{self, AssistantRequest, Purpose};
+    use ut_engine::assistant::{self, AssistantRequest, Purpose, TutorTools};
     let backend = flag_value(args, "--backend")
         .ok_or_else(|| UtError::Usage("Choose --backend ollama:<model>.".into()))?;
     let mut input = positional(args, 0).unwrap_or_default();
@@ -718,7 +748,23 @@ fn cmd_assist(cmd: &str, args: &[String], json_mode: bool) -> UtResult<()> {
             input = assistant::file_text(path)?;
         }
     }
+    for flag in ["--tool-budget", "--tool-model"] {
+        if has_flag(args, flag) && flag_value(args, flag).is_none() {
+            return Err(UtError::Usage(format!("Missing value for {flag}")));
+        }
+    }
+    let mut tools = TutorTools::default();
+    if let Some(n) = flag_value(args, "--tool-budget") {
+        if cmd != "tutor" {
+            return Err(UtError::Usage("--tool-budget applies to the tutor.".into()));
+        }
+        tools.max_calls = n
+            .parse()
+            .map_err(|_| UtError::Usage("Choose --tool-budget 0 to 6.".into()))?;
+    }
+    tools.translator = flag_value(args, "--tool-model");
     let req = AssistantRequest {
+        tools: tools.clone(),
         purpose: if cmd == "joke" {
             Purpose::Joke
         } else {
@@ -741,7 +787,7 @@ fn cmd_assist(cmd: &str, args: &[String], json_mode: bool) -> UtResult<()> {
     if json_mode {
         println!(
             "{}",
-            serde_json::json!({"schema_version":1,"purpose":cmd,"backend":backend,"answer":result.text,"steps":result.steps})
+            serde_json::json!({"schema_version":1,"purpose":cmd,"backend":backend,"answer":result.text,"steps":result.steps,"tutor_tools":(cmd=="tutor").then_some(&tools)})
         );
     } else {
         println!("{}", ut_core::sanitize_terminal_text(&result.text));
@@ -909,7 +955,7 @@ fn cmd_transcribe(args: &[String], json_mode: bool) -> UtResult<()> {
         )
     })?;
     let source_lang = flag_value(args, "--from").unwrap_or_else(|| "en".into());
-    let asr_spec = flag_value(args, "--asr").unwrap_or_else(|| "fake".into());
+    let asr_spec = flag_value(args, "--asr").unwrap_or_else(|| "parakeet".into());
     let (transcript, written) = transcribe_audio_file(
         Path::new(&input),
         Path::new(&out),
@@ -2399,6 +2445,8 @@ const VALUE_FLAGS: &[&str] = &[
     "--budget",
     "--expected-sha256",
     "--text",
+    "--tool-budget",
+    "--tool-model",
     "--feedback",
     "--audience",
     "--previous",
@@ -2537,9 +2585,10 @@ USAGE:
                        [--subtitle-mode preserve-cues|resegment-turns] [--bilingual] [--receipt] [--project <id>] [--db <path>] [--json]
   translator batch <input_dir> --to <lang> --out-dir <dir> [--from auto|<lang>] [--preset <file>] [--formality <f>] [--recursive] [--ext docx,pptx,md] [--backend <spec>] [--json]
   translator joke|tutor [text | --file <document|image.png>] --to <lang> --audience <place-and-style> --backend ollama:<model> [--feedback <request>] [--previous <reply>] [--json]
+  Tutor options include --tool-budget <0..6> and --tool-model <index:q4|index:q6|hy-mt3:7b|ollama:model>
   translator image <file.png> --to <lang> [--from auto|<lang>] --backend index:q4|index:q6|ollama:<vision-model> [--out <file>] [--json]
   translator text [<string>|-] --to <lang> [--from <lang>] [--preset <file>] [--formality <f>] [--backend <spec>] [--glossary <csv|tbx>] [--out <path>] [--json]
-  translator transcribe <audio> --out <file.srt|file.vtt|file.ut-transcript.json> [--from <lang>] [--asr fake|whisper-cli:<model.bin>] [--allow-ffmpeg] [--json]
+  translator transcribe <audio> --out <file.srt|file.vtt|file.ut-transcript.json> [--from <lang>] [--asr parakeet|fake|whisper-cli:<model.bin>] [--allow-ffmpeg] [--json]
   translator jobs list [--db <path>] [--json]
   translator jobs resume <job_id> [--db <path>] [--json]
   translator jobs purge <project_id> [--db <path>] [--json]
@@ -2558,6 +2607,7 @@ USAGE:
   translator --version | -V
   translator replay <track.json> --file <media> --from <lang> --to <lang> --backend <spec> [--glossary <file>] [--block <id> --text <correction>] [--at-ms <ms>] [--out <track.vtt>] [--json]
   translator explore new|add <packet.json> --file <transcription.txt> [--no-export]
+  translator explore segment <packet.json> --document 1 --line 1 --signal <token> [--json]
   translator explore anchor <packet.json> --document 1 --line 1 --signal <token> --meaning <reading> --kind name|parallel|glossary|grammar
   translator explore import <packet.json> --file <cited-anchors.json>\n  translator explore undo <packet.json> [--anchor-id N]\n  translator explore report <packet.json> [--out <findings.json>] [--json]
   translator first-contact init|propose|observe|confirm|retract|summary|interpret|compose|export <session.json> [--json]

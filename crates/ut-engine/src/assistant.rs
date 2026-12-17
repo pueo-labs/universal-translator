@@ -1,7 +1,7 @@
 //! Explicit, disposable creative and teaching turns. No translation memory writes.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
-pub use ut_model_ipc::{AssistantReply, AssistantRequest, Purpose};
+pub use ut_model_ipc::{AssistantReply, AssistantRequest, Purpose, TutorTools};
 
 pub fn file_text(path: &Path) -> UtResult<String> {
     let text = match ext_lower(path).as_str() {
@@ -49,7 +49,8 @@ pub fn run(
     worker: &Path,
     cancel: &CancelToken,
 ) -> UtResult<AssistantReply> {
-    if !backend.starts_with("ollama:") || backend.contains("cloud") {
+    req.tools.validate(req.purpose)?;
+    if !backend.starts_with("ollama:") || backend.to_ascii_lowercase().contains("cloud") {
         return Err(UtError::Usage("Choose an installed local Ollama chat model. Use Find models to see available choices.".into()));
     }
     ut_core::validate_lang_code(&req.source, true)?;
@@ -90,6 +91,7 @@ mod tests {
             previous: String::new(),
             feedback: String::new(),
             image: None,
+            tools: TutorTools::default(),
             purpose: Purpose::Joke,
         };
         let p = Path::new("never");

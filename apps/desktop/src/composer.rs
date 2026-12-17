@@ -36,6 +36,33 @@ fn choices() -> Vec<String> {
 
 fn sync(ui: &MainWindow, models: &[String]) {
     let current = ui.get_backend_spec();
+    let selected = ui
+        .get_tutor_specs()
+        .row_data(ui.get_tutor_index() as usize)
+        .unwrap_or_default();
+    let mut specs = vec![SharedString::default()];
+    let mut tutors = vec![SharedString::from("Same as tutor")];
+    for spec in models {
+        let policy = ut_engine::assistant::TutorTools {
+            translator: Some(spec.clone()),
+            ..Default::default()
+        };
+        if spec != current.as_str()
+            && policy
+                .validate(ut_engine::assistant::Purpose::Tutor)
+                .is_ok()
+        {
+            specs.push(spec.as_str().into());
+            tutors.push(ui.invoke_friendly_model(spec.as_str().into()));
+        }
+    }
+    let chosen = specs
+        .iter()
+        .position(|s| s == &selected)
+        .unwrap_or_default();
+    ui.set_tutor_specs(ModelRc::new(VecModel::from(specs)));
+    ui.set_tutor_labels(ModelRc::new(VecModel::from(tutors)));
+    ui.set_tutor_index(chosen as i32);
     let mut labels: Vec<_> = models
         .iter()
         .map(|m| ui.invoke_friendly_model(m.as_str().into()))
@@ -142,7 +169,7 @@ fn attach(ui: &MainWindow, path: &Path, image: &RefCell<Vec<u8>>) -> Result<(), 
             ui.set_attachment_picture(view);
             ("image", dims)
         }
-        "wav" if ui.get_voice_ready() => {
+        "wav" if ui.get_voice_ready() && ut_audio::ingest::is_voice_clip(path) => {
             detach(ui, image);
             (
                 "speech",
@@ -378,6 +405,11 @@ pub fn install(
                         }
                     });
                 });
+            }
+            "captions" => {
+                ui.set_audio_file(ui.get_attached_path());
+                ui.set_track_mode(false);
+                ui.set_active_tab(2);
             }
             "link" => super::page::load(&ui, slot.clone()),
             "submit" => match ui.get_attachment_kind().as_str() {

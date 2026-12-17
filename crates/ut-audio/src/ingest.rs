@@ -1,4 +1,5 @@
 use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -13,12 +14,64 @@ use ut_core::{UtError, UtResult};
 
 pub const TARGET_SAMPLE_RATE: u32 = 16_000;
 
+// Bound decoded size independently of the compressed file size.
+const MAX_SECONDS: usize = 3600;
+const MAX_DECODED: usize = MAX_SECONDS * TARGET_SAMPLE_RATE as usize;
+const TOO_LONG: &str = "Split recordings longer than one hour into shorter clips.";
+
+fn append_samples(dst: &mut Vec<f32>, data: &[f32], limit: usize) -> Result<(), String> {
+    if dst.len().saturating_add(data.len()) > limit {
+        return Err(TOO_LONG.into());
+    }
+    if !data.iter().all(|f| f.is_finite()) {
+        return Err("Invalid audio samples.".into());
+    }
+    dst.try_reserve(data.len())
+        .map_err(|_| "Insufficient memory for recording.")?;
+    dst.extend_from_slice(data);
+    Ok(())
+}
+
+fn read_pcm(mut source: impl Read, limit: usize) -> Result<Vec<f32>, String> {
+    let mut samples = Vec::new();
+    let mut bytes = [0u8; 16384];
+    let mut left = 0;
+    loop {
+        let n = source.read(&mut bytes[left..]).map_err(|e| e.to_string())?;
+        if n == 0 {
+            if left > 0 || samples.is_empty() {
+                return Err("Missing or partial audio samples.".into());
+            }
+            return Ok(samples);
+        }
+        let (chunks, tail) = bytes[..left + n].as_chunks::<4>();
+        let block: Vec<f32> = chunks.iter().map(|&b| f32::from_le_bytes(b)).collect();
+        append_samples(&mut samples, &block, limit)?;
+        left = tail.len();
+        let offset = chunks.len() * 4;
+        bytes.copy_within(offset..offset + left, 0);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DecodedAudio {
     pub sample_rate: u32,
     pub samples_mono_f32: Vec<f32>,
     pub duration_ms: u64,
     pub decoder_used: String,
+}
+
+/// The quick voice helper accepts ordinary short PCM clips. Route longer or
+/// differently encoded recordings to Media for decoding and timed review.
+pub fn is_voice_clip(path: &Path) -> bool {
+    hound::WavReader::open(path).is_ok_and(|reader| {
+        let spec = reader.spec();
+        spec.channels == 1
+            && spec.sample_rate == TARGET_SAMPLE_RATE
+            && spec.bits_per_sample == 16
+            && spec.sample_format == hound::SampleFormat::Int
+            && (1..=30 * TARGET_SAMPLE_RATE).contains(&reader.duration())
+    })
 }
 
 /// Tier 1 built-in pure-Rust audio decoder (`symphonia`) -> 16 kHz mono f32 PCM.
@@ -68,20 +121,23 @@ fn decode_via_symphonia(path: &Path) -> Result<DecodedAudio, String> {
     let sample_rate = track
         .codec_params
         .sample_rate
-        .filter(|&sr| sr > 0)
-        .ok_or_else(|| "missing or zero sample rate metadata".to_string())?;
-    let channels = track
-        .codec_params
-        .channels
-        .map(|c| c.count())
-        .unwrap_or(1)
-        .max(1);
+        .filter(|sr| (1000..=384000).contains(sr))
+        .ok_or_else(|| "expected a sample rate between 1 and 384 kHz".to_string())?;
+    if track.codec_params.channels.is_some_and(|c| c.count() > 32)
+        || track
+            .codec_params
+            .max_frames_per_packet
+            .is_some_and(|n| n > 4_194_304)
+    {
+        return Err("Audio frame exceeds decoder limits.".into());
+    }
 
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
         .map_err(|e| e.to_string())?;
 
-    let mut mono = Vec::new();
+    let mut resampled = Vec::new();
+    let mut mono = Vec::with_capacity(sample_rate as usize);
     loop {
         let packet = match format.next_packet() {
             Ok(p) => p,
@@ -102,13 +158,27 @@ fn decode_via_symphonia(path: &Path) -> Result<DecodedAudio, String> {
             Ok(decoded) => {
                 let spec = *decoded.spec();
                 let frames = decoded.capacity() as u64;
+                let ch = spec.channels.count();
+                if spec.rate != sample_rate
+                    || !(1..=32).contains(&ch)
+                    || frames.saturating_mul(ch as u64) > 4_194_304
+                {
+                    return Err("Invalid audio format or oversized frame.".into());
+                }
                 let mut sample_buf = SampleBuffer::<f32>::new(frames, spec);
                 sample_buf.copy_interleaved_ref(decoded);
                 let data = sample_buf.samples();
-                let ch = spec.channels.count().max(channels);
                 for frame in data.chunks(ch) {
                     let sum: f32 = frame.iter().copied().sum();
                     mono.push(sum / frame.len() as f32);
+                    if mono.len() == sample_rate as usize {
+                        append_samples(
+                            &mut resampled,
+                            &resample_mono_16k(&mono, sample_rate),
+                            MAX_DECODED,
+                        )?;
+                        mono.clear();
+                    }
                 }
             }
             Err(SymphoniaError::DecodeError(_)) => continue,
@@ -116,7 +186,11 @@ fn decode_via_symphonia(path: &Path) -> Result<DecodedAudio, String> {
         }
     }
 
-    let resampled = resample_mono_16k(&mono, sample_rate);
+    append_samples(
+        &mut resampled,
+        &resample_mono_16k(&mono, sample_rate),
+        MAX_DECODED,
+    )?;
     let duration_ms = ((resampled.len() as u64) * 1000) / TARGET_SAMPLE_RATE as u64;
     Ok(DecodedAudio {
         sample_rate: TARGET_SAMPLE_RATE,
@@ -134,7 +208,7 @@ pub fn decode_audio_via_ffmpeg(path: &Path) -> UtResult<DecodedAudio> {
 
     // Restrict FFmpeg strictly to local `file,pipe` protocols (zero network egress / HLS / HTTP playlist SSRF!)
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let out = Command::new(&bin)
+    let mut child = Command::new(&bin)
         .arg("-nostdin")
         .arg("-v")
         .arg("error")
@@ -142,6 +216,7 @@ pub fn decode_audio_via_ffmpeg(path: &Path) -> UtResult<DecodedAudio> {
         .arg("file,pipe")
         .arg("-i")
         .arg(&canonical)
+        .arg("-t").arg((MAX_SECONDS+1).to_string())
         .arg("-ac")
         .arg("1")
         .arg("-ar")
@@ -151,8 +226,8 @@ pub fn decode_audio_via_ffmpeg(path: &Path) -> UtResult<DecodedAudio> {
         .arg("pipe:1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
+        .stderr(Stdio::null())
+        .spawn()
         .map_err(|e| UtError::UnsupportedInput {
             code: "FFMPEG_NOT_AVAILABLE".into(),
             message: format!(
@@ -161,25 +236,23 @@ pub fn decode_audio_via_ffmpeg(path: &Path) -> UtResult<DecodedAudio> {
             ),
         })?;
 
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(UtError::UnsupportedInput {
-            code: "FFMPEG_DECODE_FAILED".into(),
-            message: format!(
-                "ffmpeg failed to decode '{}': {}",
-                path.display(),
-                stderr.trim()
-            ),
-        });
-    }
-
-    let samples: Vec<f32> = out
+    let samples = child
         .stdout
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|&c| f32::from_le_bytes(c))
-        .collect();
+        .take()
+        .ok_or_else(|| "Missing FFmpeg output.".to_owned())
+        .and_then(|pipe| read_pcm(pipe, MAX_DECODED));
+    if samples.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let failed = |message| UtError::UnsupportedInput {
+        code: "FFMPEG_DECODE_FAILED".into(),
+        message,
+    };
+    let samples = samples.map_err(failed)?;
+    if !status.success() {
+        return Err(failed("FFmpeg could not decode the recording.".into()));
+    }
     let duration_ms = ((samples.len() as u64) * 1000) / TARGET_SAMPLE_RATE as u64;
     Ok(DecodedAudio {
         sample_rate: TARGET_SAMPLE_RATE,
@@ -242,4 +315,25 @@ pub fn write_wav_16k_mono(path: &Path, samples: &[f32]) -> UtResult<()> {
         .finalize()
         .map_err(|e| UtError::Internal(format!("wav finalize error: {e}")))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod bounds {
+    use super::*;
+    #[test]
+    fn pipe_rejects_oversize_partial_empty_and_nonfinite_audio() {
+        let frame = 0.5f32.to_le_bytes();
+        assert_eq!(read_pcm(&frame[..], 1).expect("sample"), vec![0.5]);
+        assert!(read_pcm(&frame[..], 0).is_err());
+        assert!(read_pcm(&[][..], 1).is_err());
+        assert!(read_pcm(&frame[..3], 1).is_err());
+        assert!(read_pcm(&f32::NAN.to_le_bytes()[..], 1).is_err());
+        let bytes = frame.repeat(4100);
+        assert_eq!(
+            read_pcm((&bytes[..1]).chain(&bytes[1..]), 4100)
+                .expect("split read")
+                .len(),
+            4100
+        );
+    }
 }

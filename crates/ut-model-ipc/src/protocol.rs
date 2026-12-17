@@ -62,6 +62,56 @@ pub struct AssistantRequest {
     pub previous: String,
     pub feedback: String,
     pub image: Option<String>,
+    #[serde(default)]
+    pub tools: TutorTools,
+}
+
+/// These settings come from the caller. They are never deserialized from a chat response.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TutorTools {
+    pub max_calls: u8,
+    pub translator: Option<String>,
+}
+
+impl Default for TutorTools {
+    fn default() -> Self {
+        Self {
+            max_calls: 4,
+            translator: None,
+        }
+    }
+}
+
+impl TutorTools {
+    pub fn validate(&self, purpose: Purpose) -> ut_core::UtResult<()> {
+        use ut_core::UtError;
+        if self.max_calls > 6 || (purpose != Purpose::Tutor && self.max_calls != 4) {
+            return Err(UtError::Usage(
+                "Choose a tutor tool budget from 0 to 6.".into(),
+            ));
+        }
+        if let Some(name) = &self.translator {
+            let installed = name.strip_prefix("ollama:").is_some_and(|s| {
+                (1..=160).contains(&s.len())
+                    && !s.to_ascii_lowercase().contains("cloud")
+                    && s.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-:/".contains(&c))
+                    && !s.contains("..")
+                    && !s.starts_with('/')
+                    && !s.contains("//")
+            });
+            if purpose != Purpose::Tutor
+                || self.max_calls == 0
+                || !(installed || matches!(name.as_str(), "index:q4" | "index:q6" | "hy-mt3:7b"))
+            {
+                return Err(UtError::Usage(
+                    "Enable tutor tools and choose an installed translation model.".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

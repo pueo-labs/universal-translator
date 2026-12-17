@@ -38,6 +38,40 @@ def missing(case, text):
     return [pattern for pattern in case["checks"] if not re.search(pattern, text, re.I)]
 
 
+def score_segments(gold, detected):
+    """Match by time only. Count unrecognized turns as deletions and extra words as insertions."""
+    turns = [b for b in gold if b["text"]]
+    speech = [b for b in detected if b["kind"] != "silence"]
+
+    def overlap(a, b):
+        return max(0, min(a["end_ms"], b["end_ms"]) - max(a["start_ms"], b["start_ms"]))
+
+    def iou(a, b):
+        span = max(a["end_ms"], b["end_ms"]) - min(a["start_ms"], b["start_ms"])
+        return overlap(a, b) / max(1, span)
+
+    candidates = sorted(((-iou(a, b), i, j) for i, a in enumerate(turns) for j, b in enumerate(speech)))
+    matched, used = {}, set()
+    for score, i, j in candidates:
+        if -score >= 0.5 and i not in matched and j not in used:
+            matched[i] = j
+            used.add(j)
+
+    def delta(key):
+        offsets = sorted(abs(turns[i][key] - speech[j][key]) for i, j in matched.items())
+        if not offsets:
+            return None
+        return {f"p{q}": offsets[(q * len(offsets) - 1) // 100] for q in (50, 95)}
+
+    false_alarms = [a["id"] for a in gold if not a["text"] and any(overlap(a, b) for b in speech)]
+    predicted = " ".join(b["text"] for b in speech if b["kind"] == "speech")
+    return dict(expected=len(turns), observed=len(speech), matched=len(matched),
+                missed=[a["id"] for i, a in enumerate(turns) if i not in matched],
+                extra=len(speech) - len(used), controls_with_activity=false_alarms,
+                start_abs_ms=delta("start_ms"), end_abs_ms=delta("end_ms"),
+                errors=edits(" ".join(a["text"] for a in turns), predicted))
+
+
 def validate(data):
     if data["version"] != 1 or data["directions"] != {"A": ["en", "de"], "B": ["de", "en"]}:
         raise ValueError("Unknown suite version or direction")
@@ -60,6 +94,14 @@ def validate(data):
         sources.add(case["source"])
     if edits("A B", "A C D") != {"edits": 2, "words": 2}:
         raise RuntimeError("Distance control failed")
+    speech = dict(id="s", start_ms=0, end_ms=100, text="a b", kind="speech")
+    blank = dict(id="b", start_ms=100, end_ms=200, text="", kind="silence")
+    found = score_segments([speech, blank], [speech, speech, dict(blank, kind="inaudible")])
+    if (found["matched"], found["extra"], found["controls_with_activity"], found["errors"]["edits"]) != (1, 2, ["b"], 2):
+        raise RuntimeError("Segment precision control failed")
+    empty = score_segments([speech], [blank])
+    if empty["missed"] != ["s"] or empty["end_abs_ms"] is not None or empty["errors"]["edits"] != 2:
+        raise RuntimeError("Missing turn control failed")
 
 
 def run_unknown(data, out, cli):
@@ -102,12 +144,22 @@ def run_unknown(data, out, cli):
     restored = probe()
     evidence_ok = (before == [[], []] and after == [[s] for s in archive["expected"]]
                    and set(conflict[0]) == {"bring", "take"} and restored == after)
-    ok = (all(r["ok"] for r in readings) and evidence_ok and score["restart_and_adapter_swap_invariant"]
+    # An ambiguous, unspaced query, a missing form and an unreadable token.
+    sample, path = out / "splits.txt", out / "splits.json"
+    sample.write_text("kalu\nka lu\nkal u\nkazu\nk?lu", encoding="utf8")
+    cli("explore", "new", path, "--file", sample)
+    original = digest(path)
+    splits = [cli("explore", "segment", path, "--document", 1, "--line", i, "--signal", s)
+              for i, s in [(1, "kalu"), (4, "kazu"), (5, "k?lu")]]
+    split_ok = (digest(path) == original and splits[0]["alternatives"] == [["ka", "lu"], ["kal", "u"]]
+                and [s["status"] for s in splits] == ["ambiguous", "unresolved", "unreadable"]
+                and not splits[1]["alternatives"] and not splits[2]["alternatives"])
+    ok = (split_ok and all(r["ok"] for r in readings) and evidence_ok and score["restart_and_adapter_swap_invariant"]
           and score["tone_modality_verified"] and controls["bijective_relabel_invariance_ok"]
           and controls["negative_markov_abstention_rate"] == controls["isomorphism_abstention_rate"] == 1
           and controls["no_evidence_baseline_accuracy"] == 0
           and all(p["correction_recovery_ok"] and p["wrong_confident_rate"] == 0 for p in score["policies"]))
-    return dict(ok=ok, identification=readings, benchmark=score, controls=controls,
+    return dict(ok=ok, segmentations=splits, identification=readings, benchmark=score, controls=controls,
                 archive=dict(before=before, after=after, conflict=conflict, restored=restored, ok=evidence_ok))
 
 
@@ -154,6 +206,14 @@ def run_voice(data, out, cli, args):
     save(recording, np.concatenate(chunks))
     # A separate continuous pass exposes missing turns. No gold words go to the recognizer.
     continuous = engine.hear(np.concatenate(chunks))
+    automatic = None
+    if args.auto_segments:
+        start = time.perf_counter()
+        transcript = cli("transcribe", recording, "--asr", "parakeet", "--from", "auto",
+                         "--out", out / "automatic.ut-transcript.json")["transcript"]
+        automatic = score_segments(gold, transcript["units"])
+        automatic.update(elapsed_ms=round(1000 * (time.perf_counter() - start)), duration_ms=transcript["duration_ms"])
+        write(out / "automatic.json", automatic)
     ref = " ".join(c["source"] for c in selected if "source" in c)
     for route, blocks in [("text", gold), ("speech", heard)]:
         packet = out / (route + ".json")
@@ -185,7 +245,7 @@ def run_voice(data, out, cli, args):
                 output.update(sha256=digest(dest), readback=decoded, readback_missed=missing(case, decoded),
                               tts_asr=edits(translated, decoded))
     return dict(backend=args.backend, versions={p: version(p) for p in ["numpy", "sherpa-onnx", "piper-tts", "onnxruntime"]},
-                asr=ASR, voices=VOICES, continuous=continuous, continuous_errors=edits(ref, continuous), cases=rows)
+                asr=ASR, voices=VOICES, automatic=automatic, continuous=continuous, continuous_errors=edits(ref, continuous), cases=rows)
 
 
 def main():
@@ -195,7 +255,16 @@ def main():
     parser.add_argument("--models", type=Path)
     parser.add_argument("--backend")
     parser.add_argument("--split", choices=["dev", "test", "all"], default="dev")
+    parser.add_argument("--auto-segments", action="store_true", help="Score automatic boundaries from audio alone")
     args = parser.parse_args()
+    env = None
+    if args.auto_segments:
+        import os
+        import sys
+        if not args.models:
+            parser.error("--auto-segments needs --models and --backend")
+        env = dict(os.environ, UT_VOICE_MODELS=str(args.models.resolve()), UT_VOICE_PYTHON=sys.executable,
+                   UT_VOICE_SCRIPT=str(Path(__file__).resolve().with_name("local_voice.py")))
     if bool(args.models) != bool(args.backend) or (args.backend or "").startswith("fake"):
         parser.error("Specify both --models and a real --backend, or neither for offline checks.")
     data = json.loads(DATA.read_text(encoding="utf8"))
@@ -204,7 +273,7 @@ def main():
     binary = args.translator.resolve(strict=True)
 
     def cli(*params):
-        return json.loads(subprocess.check_output([str(binary), *map(str, params), "--json"], timeout=900))
+        return json.loads(subprocess.check_output([str(binary), *map(str, params), "--json"], timeout=900, env=env))
 
     report = dict(dataset=digest(DATA), binary=digest(binary), unknown=run_unknown(data, args.out, cli))
     write(args.out / "unknown.json", report["unknown"])

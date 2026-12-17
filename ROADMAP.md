@@ -2,6 +2,14 @@
 
 The [vision](VISION.md) is a local translator for text, editable documents and recordings. The [delivery plan](docs/delivery-waves.md) maps all eleven open issues to working features and their next acceptance tests.
 
+## Preview 4
+
+[Measurements and examples](docs/preview-4.md) cover automatic speech intervals, bilingual captions, tutor tool limits, a second local translation model and competing word boundaries. [Model setup](docs/local-models.md) includes CPU, CUDA and ROCm choices. The [delivery plan](docs/delivery-waves.md) tracks remaining acceptance tests for each issue.
+
+1. Measure endpoint delay on spontaneous speech, including overlap and interruptions. Compare other accents, names and amounts with the same controls.
+2. Check tutor examples against learner-selected dictionaries, add optional lesson history and verify the quality of corrections independently.
+3. Add region citations and blinded segmentation tests on rights-cleared texts. Keep structural observations separate from readings.
+
 ## Preview 3
 
 Use one entry point for pasted text and links, dropped files, speech and pictures. Select translation, humor or tutoring below the editor. See [setup](docs/local-models.md), [measured model and voice results](docs/model-trials.md) and the [shared challenge set](docs/eval/v1.json).

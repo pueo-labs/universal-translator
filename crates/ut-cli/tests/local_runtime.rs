@@ -58,6 +58,20 @@ fn session(args: &[&str], spec: &str, exchanges: Vec<(&str, String)>, expected: 
                         assert_eq!(payload["stream"], false);
                         assert_eq!(payload["think"], false);
                         assert!(payload.get("tools").is_none());
+                        let message = &payload["messages"][1]["content"];
+                        if message
+                            .as_str()
+                            .is_some_and(|s| s.contains("machine_example"))
+                        {
+                            let user: Value = serde_json::from_str(message.as_str().expect("user"))
+                                .expect("lesson");
+                            assert_eq!(user["lesson"]["feedback"], "");
+                            assert_eq!(
+                                user["automated_references"]["Translate"]["machine_example"],
+                                "Prüfen Sie die Dateien"
+                            );
+                            assert!(user.get("tools").is_none());
+                        }
                     } else {
                         assert!(
                             payload["prompt"]
@@ -222,6 +236,41 @@ fn assistant_tools_are_bounded_and_revision_is_distinct_from_translation() {
     assert_eq!(result["answer"], "Final joke");
     assert_eq!(result["steps"], serde_json::json!(["Draft", "Edit"]));
     let tutor = ["tutor", "Review the files", "--from", "en"];
+    let quick = session(
+        &["tutor", "Translate this", "--tool-budget", "0"],
+        spec,
+        vec![tags(), chat("One response")],
+        0,
+    );
+    let one: Value = serde_json::from_str(&quick).expect("direct reply");
+    assert_eq!(one["steps"], serde_json::json!([]));
+    let assisted = session(
+        &[
+            "tutor",
+            "Review the files",
+            "--tool-budget",
+            "1",
+            "--tool-model",
+            "ollama:other",
+        ],
+        spec,
+        vec![
+            tags(),
+            (
+                "GET /api/tags",
+                reply(200, r#"{"models":[{"name":"other:latest"}]}"#),
+            ),
+            (
+                "POST /api/generate",
+                reply(200, r#"{"response":"Prüfen Sie die Dateien"}"#),
+            ),
+            chat("Worked example"),
+        ],
+        0,
+    );
+    let result: Value = serde_json::from_str(&assisted).expect("budget");
+    assert_eq!(result["steps"], serde_json::json!(["Translate"]));
+    assert_eq!(result["tutor_tools"]["max_calls"], 1);
     let answer = session(
         &tutor,
         spec,

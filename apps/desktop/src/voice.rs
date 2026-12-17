@@ -7,28 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn runtime() -> Option<(PathBuf, PathBuf, PathBuf)> {
-    let py = PathBuf::from(std::env::var_os("UT_VOICE_PYTHON")?);
-    let dir = PathBuf::from(std::env::var_os("UT_VOICE_MODELS")?);
-    let script = std::env::var_os("UT_VOICE_SCRIPT")
-        .map(PathBuf::from)
-        .or_else(|| {
-            Some(
-                std::env::current_exe()
-                    .ok()?
-                    .parent()?
-                    .parent()?
-                    .join("scripts/local_voice.py"),
-            )
-        })?;
-    (py.is_absolute()
-        && py.is_file()
-        && dir.is_absolute()
-        && dir.is_dir()
-        && script.is_absolute()
-        && script.is_file())
-    .then_some((py, dir, script))
-}
+use ut_engine::speech::runtime;
 
 pub fn available() -> bool {
     runtime().is_some()
@@ -42,7 +21,7 @@ pub struct Session {
 }
 
 impl Session {
-    fn launch(&self, token: CancelToken, work: impl FnOnce() + Send + 'static) {
+    pub fn launch(&self, token: CancelToken, work: impl FnOnce() + Send + 'static) {
         self.stop();
         self.task.replace(Some((token, thread::spawn(work))));
     }

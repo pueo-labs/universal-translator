@@ -1,3 +1,6 @@
+#[cfg(not(target_os = "linux"))]
+use crate::hardware::Memory;
+use crate::hardware::{self, LocalModel};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -39,6 +42,14 @@ pub struct DeviceDoctorReport {
     pub cpu_threads: usize,
     pub total_ram_bytes: u64,
     pub total_ram_gib: f64,
+    #[serde(default)]
+    pub available_ram_bytes: Option<u64>,
+    #[serde(default)]
+    pub memory_limit_bytes: Option<u64>,
+    #[serde(default)]
+    pub specialist_models: Vec<LocalModel>,
+    #[serde(default)]
+    pub recording_models_found: bool,
     pub network_egress: String,
     pub recommended_tier: String,
     pub runtimes: Vec<RuntimeProbe>,
@@ -59,19 +70,13 @@ pub fn run_doctor(verify_models: bool) -> UtResult<DeviceDoctorReport> {
     let cpu_threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
-    let total_ram_bytes = detect_total_ram_bytes();
+    #[cfg(target_os = "linux")]
+    let memory = hardware::memory();
+    #[cfg(not(target_os = "linux"))]
+    let memory = detect_memory();
+    let total_ram_bytes = memory.total;
     let total_ram_gib = (total_ram_bytes as f64) / (1024.0 * 1024.0 * 1024.0);
-
-    let recommended_tier = if total_ram_bytes >= 28 * 1024 * 1024 * 1024 {
-        "quality_local (12B-27B Q4_K_M / full local workstation)".to_string()
-    } else if total_ram_bytes >= 12 * 1024 * 1024 * 1024 {
-        "balanced_local (4B-14B Q4_K_M local)".to_string()
-    } else if total_ram_bytes > 0 {
-        "compact_cpu_local (1B-4B Q4_K_M / CPU-friendly)".to_string()
-    } else {
-        "unknown_ram (verify model memory fit before running)".to_string()
-    };
-
+    let recommended_tier = memory.guidance();
     let llama_server = probe_binary("llama-server", Some("UT_LLAMA_SERVER"));
     let llama_cli = probe_binary("llama-cli", Some("UT_LLAMA_CLI"));
     let whisper_cli = probe_binary("whisper-cli", Some("UT_WHISPER_CLI"));
@@ -97,6 +102,7 @@ pub fn run_doctor(verify_models: bool) -> UtResult<DeviceDoctorReport> {
         },
     };
 
+    let specialist_models = hardware::models(memory, llama_server.available, verify_models);
     let runtimes = vec![llama_server, llama_cli, whisper_cli, ollama_probe, ffmpeg];
 
     let reg_root = ModelRegistry::default_root();
@@ -114,7 +120,7 @@ pub fn run_doctor(verify_models: bool) -> UtResult<DeviceDoctorReport> {
         };
         if let Ok(packs) = reg.list_packs() {
             for p in packs {
-                let fits = total_ram_bytes == 0 || p.min_ram_bytes <= total_ram_bytes;
+                let fits = memory.ceiling() > 0 && p.min_ram_bytes <= memory.ceiling();
                 let key = format!("{}@{}", p.pack_id, p.version);
                 installed_packs.push(InstalledPackStatus {
                     pack_id: p.pack_id,
@@ -133,7 +139,12 @@ pub fn run_doctor(verify_models: bool) -> UtResult<DeviceDoctorReport> {
     let db_path = crate::default_db_path();
     let db_writable = ut_store::UtStore::open(&db_path).is_ok();
 
-    if installed_packs.is_empty() && ollama_local_models.is_empty() {
+    if installed_packs.is_empty()
+        && ollama_local_models.is_empty()
+        && !specialist_models
+            .iter()
+            .any(|m| m.backend != "index:vision" && m.file_bytes.is_some())
+    {
         notes.push(
             "No local model weights detected yet. Import a GGUF explicitly via `translator models import <pack_id> <file.gguf>` or point `--backend` to a local llama-server-gguf / ollama model."
                 .into(),
@@ -152,6 +163,10 @@ pub fn run_doctor(verify_models: bool) -> UtResult<DeviceDoctorReport> {
         arch: std::env::consts::ARCH.to_string(),
         cpu_threads,
         total_ram_bytes,
+        available_ram_bytes: memory.available,
+        memory_limit_bytes: memory.limit,
+        specialist_models,
+        recording_models_found: crate::speech::available(),
         total_ram_gib: (total_ram_gib * 10.0).round() / 10.0,
         network_egress: "denied".into(),
         recommended_tier,
@@ -296,7 +311,7 @@ pub fn probe_loopback_ollama_models(port: u16) -> Vec<String> {
 }
 
 #[cfg(windows)]
-fn detect_total_ram_bytes() -> u64 {
+fn detect_memory() -> Memory {
     #[repr(C)]
     struct MemoryStatusEx {
         dw_length: u32,
@@ -326,31 +341,20 @@ fn detect_total_ram_bytes() -> u64 {
     };
     // SAFETY: `ms` has exact `dw_length` set to `size_of::<MemoryStatusEx>()` as required by Win32.
     let ok = unsafe { GlobalMemoryStatusEx(&mut ms) };
-    if ok != 0 { ms.ull_total_phys } else { 0 }
-}
-
-#[cfg(target_os = "linux")]
-fn detect_total_ram_bytes() -> u64 {
-    let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") else {
-        return 0;
-    };
-    for line in meminfo.lines() {
-        if let Some(rest) = line.strip_prefix("MemTotal:") {
-            if let Some(kb) = rest
-                .split_whitespace()
-                .next()
-                .and_then(|s| s.parse::<u64>().ok())
-            {
-                return kb.saturating_mul(1024);
-            }
+    if ok != 0 {
+        Memory {
+            total: ms.ull_total_phys,
+            available: Some(ms.ull_avail_phys),
+            limit: None,
         }
+    } else {
+        Memory::default()
     }
-    0
 }
 
 #[cfg(target_os = "macos")]
-fn detect_total_ram_bytes() -> u64 {
-    Command::new("sysctl")
+fn detect_memory() -> Memory {
+    let total = Command::new("/usr/sbin/sysctl")
         .args(["-n", "hw.memsize"])
         .output()
         .ok()
@@ -361,12 +365,16 @@ fn detect_total_ram_bytes() -> u64 {
                 .parse::<u64>()
                 .ok()
         })
-        .unwrap_or(0)
+        .unwrap_or(0);
+    Memory {
+        total,
+        ..Memory::default()
+    }
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn detect_total_ram_bytes() -> u64 {
-    0
+fn detect_memory() -> Memory {
+    Memory::default()
 }
 
 #[cfg(test)]

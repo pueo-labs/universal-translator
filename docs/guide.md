@@ -59,6 +59,8 @@ PDF support is structural inspection only. WAV, FLAC, MP3, M4A and Vorbis use th
 
 The command line, native Slint desktop, C API and agent tools share the Rust engine. The engine has no HTTP or TLS crate dependency. Optional local runtimes are separate programs and can have their own network behavior. A runtime policy label cannot establish OS isolation. See [the Linux check](../scripts/test-offline.sh) and [the security notes](evaluation-and-security.md).
 
+For recorded speech, open **Media**, choose **Audio and subtitles** and a recording, then **Parakeet** and **Transcribe**. Edit the words, keep the timestamps and export a copy. [Speech setup](local-models.md) lists the two model files and shows how to choose an inference device. For unfamiliar writing, [compare competing splits](preview-4.md) before citing a possible meaning.
+
 ## CLI usage
 
 Build with `cargo build --release --locked -p ut-cli`. Run `translator` from the release directory or put its directory on PATH. Start with a new `demo` folder. Use `translator inspect --help` or `translator translate --help` for command syntax.
@@ -72,7 +74,7 @@ translator translate "./demo/quarterly-plan.docx" --from en --to de --formality 
 translator eval quick --text "Review the budget of 125 euros." --from en --to de --backend fake --json
 translator replay ./demo/turns.json --file ./demo/interview-sample.wav --from en --to de --backend fake --json
 translator preset init "./demo/client-de.ut-preset.json" --name "Client Formal DE" --project demo --from en --to de --formality formal --glossary "./demo/glossary.csv"
-translator transcribe "./demo/interview-sample.wav" --out "./demo/interview.ut-transcript.json"
+translator transcribe "./demo/interview-sample.wav" --asr fake --out "./demo/interview.ut-transcript.json"
 translator translate "./demo/interview.ut-transcript.json" --to ja --out "./demo/interview.ja.vtt"
 translator translate "./demo/captions.vtt" --to ja --subtitle-mode resegment-turns --out "./demo/captions.ja.vtt"
 translator review list rev:<job_id>

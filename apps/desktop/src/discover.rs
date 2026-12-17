@@ -12,7 +12,9 @@ pub fn install(ui: &MainWindow) {
         let result = run(&ui, &mut current, action.as_str());
         match result {
             Ok(Some(message)) => {
-                if let Some(p) = current.as_ref() {
+                if action != "segment"
+                    && let Some(p) = current.as_ref()
+                {
                     ui.set_archive_output(p.display().into());
                 }
                 ui.set_archive_status(message.into());
@@ -100,12 +102,24 @@ fn run(ui: &MainWindow, session: &mut Option<Packet>, action: &str) -> UtResult<
             p.save(&path, false, export)?;
             return Ok(Some(format!("Saved a new copy at {}", path.display())));
         }
-        "anchor" => {
+        "anchor" | "segment" => {
             let index = |n: SharedString| {
                 n.trim()
                     .parse()
                     .map_err(|_| UtError::Usage("Enter the document and line numbers.".into()))
             };
+            if action == "segment" {
+                let result = p.segment(
+                    index(ui.get_anchor_doc())?,
+                    index(ui.get_anchor_line())?,
+                    ui.get_anchor_signal().trim(),
+                )?;
+                ui.set_archive_output(format!("{}\n\n{}", result.display(), p.display()).into());
+                return Ok(Some(
+                    "Showing possible splits above the original lines. No citations changed."
+                        .into(),
+                ));
+            }
             let kind = match ui.get_anchor_kind().as_str() {
                 "name" => Kind::Name,
                 "parallel" => Kind::Parallel,

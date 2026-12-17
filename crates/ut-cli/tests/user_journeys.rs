@@ -398,12 +398,16 @@ fn clean_profile_and_offline_controls() {
     p.ok(&[
         "transcribe",
         "inputs/interview-sample.wav",
+        "--asr",
+        "fake",
         "--out",
         "clip.ut-transcript.json",
     ]);
     p.json(&[
         "transcribe",
         "inputs/interview-sample.wav",
+        "--asr",
+        "fake",
         "--out",
         "clip.srt",
     ]);
@@ -1566,4 +1570,70 @@ fn long_translations_stay_with_their_speaker_and_inaudible_gaps() {
         assert_eq!(cues.len() == 3, preserve, "{output}");
         assert_eq!(cues.last().expect("reply").start_ms, 6000);
     }
+}
+
+#[test]
+fn reject_demo_captions_with_real_backends_and_untrusted_tutor_specs() {
+    let p = Profile::new();
+    let input = "inputs/interview-sample.wav";
+    let out = p.run(
+        &[
+            "translate",
+            input,
+            "--to",
+            "de",
+            "--asr",
+            "fake",
+            "--backend",
+            "index:q4",
+            "--out",
+            "test.vtt",
+            "--json",
+        ],
+        2,
+    );
+    assert!(out.contains("Demo captions"));
+    assert!(!p.0.join("test.vtt").exists());
+    for (flag, value) in [
+        ("--tool-budget", "7"),
+        ("--tool-budget", "-1"),
+        ("--tool-model", "fake"),
+        ("--tool-model", "llama-cli:sample.gguf"),
+    ] {
+        p.run(
+            &[
+                "tutor",
+                "hello",
+                "--to",
+                "de",
+                "--backend",
+                "ollama:sample",
+                flag,
+                value,
+            ],
+            2,
+        );
+    }
+    p.run(
+        &[
+            "tutor",
+            "hello",
+            "--to",
+            "de",
+            "--backend",
+            "ollama:sample",
+            "--tool-budget",
+        ],
+        2,
+    );
+    let fail = Command::new(env!("CARGO_BIN_EXE_translator"))
+        .current_dir(&p.0)
+        .env_remove("UT_VOICE_PYTHON")
+        .env_remove("UT_VOICE_MODELS")
+        .args(["transcribe", input, "--out", "default.vtt", "--json"])
+        .output()
+        .expect("run");
+    assert!(!fail.status.success());
+    assert!(String::from_utf8_lossy(&fail.stdout).contains("Parakeet"));
+    assert!(!p.0.join("default.vtt").exists());
 }

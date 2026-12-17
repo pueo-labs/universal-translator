@@ -402,3 +402,182 @@ impl Packet {
         text
     }
 }
+
+/// Reconstruct one unspaced form using only intact, separately occurring forms
+/// from other lines. The query and its duplicates never support their own split.
+#[derive(Serialize)]
+pub struct Segmentations {
+    pub document: usize,
+    pub line: usize,
+    pub signal: String,
+    pub status: &'static str,
+    pub truncated: bool,
+    pub alternatives: Vec<Vec<String>>,
+    pub witnesses: BTreeMap<String, Vec<[usize; 2]>>,
+}
+
+impl Segmentations {
+    pub fn display(&self) -> String {
+        use std::fmt::Write;
+        let mut text = match self.status {
+            "unreadable" => "Damaged text. No splits proposed.",
+            "unresolved" => "No complete split supported by other lines.",
+            _ => "Possible boundaries from other lines. Meanings remain unknown.",
+        }
+        .to_owned();
+        for parts in &self.alternatives {
+            let _ = write!(text, "\n{}", parts.join(" | "));
+        }
+        if self.truncated {
+            text.push_str("\nShowing the first eight alternatives.");
+        }
+        for (word, locations) in &self.witnesses {
+            let _ = write!(text, "\n{word}   {locations:?}");
+        }
+        text
+    }
+}
+
+impl Packet {
+    pub fn segment(&self, document: usize, line: usize, signal: &str) -> UtResult<Segmentations> {
+        use unicode_segmentation::UnicodeSegmentation;
+        let source = self
+            .documents
+            .get(document.wrapping_sub(1))
+            .and_then(|s| s.text.lines().nth(line.wrapping_sub(1)))
+            .filter(|row| row.split_whitespace().any(|t| t == signal))
+            .ok_or_else(|| UtError::Usage("Choose an exact token on a cited line.".into()))?;
+        if signal.len() > 512 || signal.graphemes(true).count() > 64 {
+            return Err(UtError::Usage(
+                "Choose a token up to 64 grapheme clusters and 512 UTF-8 bytes.".into(),
+            ));
+        }
+        let mut out = Segmentations {
+            document,
+            line,
+            signal: signal.into(),
+            status: "unreadable",
+            truncated: false,
+            alternatives: vec![],
+            witnesses: BTreeMap::new(),
+        };
+        if damaged(signal) {
+            return Ok(out);
+        }
+        let mut known = BTreeMap::<&str, Vec<[usize; 2]>>::new();
+        for (d, doc) in self.documents.iter().enumerate() {
+            for (l, row) in doc.text.lines().enumerate() {
+                if row.trim() == source.trim() {
+                    continue;
+                }
+                for form in row
+                    .split_whitespace()
+                    .filter(|s| s.len() < signal.len() && !damaged(s))
+                {
+                    let refs = known.entry(form).or_default();
+                    let here = [d + 1, l + 1];
+                    if refs.len() < 4 && refs.last() != Some(&here) {
+                        refs.push(here);
+                    }
+                }
+            }
+        }
+        // Dynamic programming bounds dense strings with exponentially many possible splits.
+        let mut offsets: Vec<_> = signal.grapheme_indices(true).map(|(i, _)| i).collect();
+        offsets.push(signal.len());
+        let n = offsets.len() - 1;
+        let mut paths = vec![Vec::<Vec<&str>>::new(); n + 1];
+        paths[n].push(vec![]);
+        for i in (0..n).rev() {
+            let mut here = Vec::new();
+            'extend: for j in i + 1..=n {
+                let part = &signal[offsets[i]..offsets[j]];
+                if !known.contains_key(part) {
+                    continue;
+                }
+                for rest in &paths[j] {
+                    let mut path = vec![part];
+                    path.extend_from_slice(rest);
+                    here.push(path);
+                    if here.len() == 9 {
+                        break 'extend;
+                    }
+                }
+            }
+            paths[i] = here;
+        }
+        out.truncated = paths[0].len() > 8;
+        for path in paths[0].iter().take(8) {
+            out.alternatives.push(
+                path.iter()
+                    .map(|&part| {
+                        out.witnesses
+                            .entry(part.into())
+                            .or_insert_with(|| known[part].clone());
+                        part.to_owned()
+                    })
+                    .collect(),
+            );
+        }
+        out.status = match out.alternatives.len() {
+            0 => "unresolved",
+            1 => "possible",
+            _ => "ambiguous",
+        };
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod splits {
+    use super::*;
+
+    #[test]
+    fn exact_forms_only_without_glosses_or_splits_inside_graphemes() {
+        let mut p = Packet::empty();
+        p.add_text(
+            "test".into(),
+            "kalu\nka lu lu\nkal u\nk?lu\nkalu\nkazu\nx\u{301}y\nx \u{301}y\n木水\n木 水".into(),
+            None,
+        )
+        .expect("source");
+        let before = p.report();
+        let s = p.segment(1, 1, "kalu").expect("compare");
+        assert_eq!(s.status, "ambiguous");
+        assert_eq!(s.alternatives, [["ka", "lu"], ["kal", "u"]]);
+        assert_eq!(s.witnesses["lu"], [[1, 2]]);
+        assert!(s.display().contains("kal | u"));
+        assert_eq!(
+            p.segment(1, 4, "k?lu").expect("damage").status,
+            "unreadable"
+        );
+        assert_eq!(
+            p.segment(1, 6, "kazu").expect("unknown").status,
+            "unresolved"
+        );
+        assert_eq!(
+            p.segment(1, 7, "x\u{301}y").expect("combining").status,
+            "unresolved"
+        );
+        assert_eq!(p.segment(1, 9, "木水").expect("signs").status, "possible");
+        assert!(p.segment(1, 1, "ka").is_err());
+        assert!(p.segment(0, 1, "kalu").is_err());
+        assert_eq!(p.report(), before);
+    }
+
+    #[test]
+    fn bounded_dense_input() {
+        let mut p = Packet::empty();
+        let dense = "a".repeat(64);
+        p.add_text(
+            "repeat".into(),
+            format!("a aa aaa\n{dense}\n{dense}a"),
+            None,
+        )
+        .expect("source");
+        let s = p.segment(1, 2, &dense).expect("bounded");
+        assert_eq!(s.alternatives.len(), 8);
+        assert!(s.truncated && s.display().contains("eight"));
+        assert!(p.segment(1, 3, &format!("{dense}a")).is_err());
+    }
+}

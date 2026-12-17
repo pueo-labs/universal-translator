@@ -27,7 +27,7 @@ use ut_engine::{
     approve_review_segment, default_db_path, export_review_xliff, export_reviewed_document,
     inspect_file, load_review_rows, polish_review_segment, preview_revision_impact,
     reject_polish_segment, resume_job, retry_review_segment, retry_save_job, run_doctor,
-    transcribe_audio_file, translate_file,
+    translate_file,
 };
 use ut_ooxml::OoxmlPolicy;
 use ut_registry::ModelRegistry;
@@ -120,16 +120,39 @@ fn style_from_ui(target_lang: &str, formality: &str) -> StyleProfile {
 fn format_doctor_report(rep: &DeviceDoctorReport) -> String {
     let mut out = String::new();
     out.push_str(&format!(
-        "{}/{} · {} threads · {:.1} GiB memory · network access {}\nSuggested model size   {}\nProject database   {} ({})\n",
+        "{}/{} · {} threads · {:.1} GiB installed · {}\n{}\nProject database   {} ({})\n",
         rep.os,
         rep.arch,
         rep.cpu_threads,
         rep.total_ram_gib,
-        rep.network_egress,
+        rep.available_ram_bytes.map_or_else(
+            || "Free memory unknown".to_string(),
+            |n| format!("{:.1} GiB available", n as f64 / 1073741824.0)
+        ),
         rep.recommended_tier,
         rep.db_path,
-        if rep.db_writable { "writable" } else { "read only" }
+        if rep.db_writable {
+            "writable"
+        } else {
+            "read only"
+        }
     ));
+    out.push_str("Local models\n");
+    for m in &rep.specialist_models {
+        if let Some(size) = m.file_bytes {
+            out.push_str(&format!(
+                "  {} · {:.2} GiB · {}\n",
+                m.backend,
+                size as f64 / 1073741824.0,
+                m.advice
+            ));
+        }
+    }
+    out.push_str(if rep.recording_models_found {
+        "  Parakeet and Silero files found\n"
+    } else {
+        "  To transcribe recordings, set up Parakeet and Silero or choose Whisper.cpp.\n"
+    });
     out.push_str("Translation tools\n");
     for rt in &rep.runtimes {
         out.push_str(&format!(
@@ -699,6 +722,13 @@ fn main() {
                 return;
             };
             let input_path = PathBuf::from(ui.get_selected_file().as_str());
+            if ut_engine::is_recording(&input_path) {
+                ui.set_audio_file(ui.get_selected_file());
+                ui.set_track_mode(false);
+                ui.set_active_tab(2);
+                ui.set_audio_status("Transcribe this recording and review the words before translating.".into());
+                return;
+            }
             let source_lang = ui.get_source_lang().to_string();
             let target_lang = ui.get_target_lang().to_string();
             let formality = ui.get_formality().to_string();
@@ -1360,6 +1390,10 @@ fn main() {
         });
     }
 
+    let voice_session = Rc::new(voice::Session::default());
+    if ut_engine::speech::available() {
+        ui.set_audio_recognizer("Parakeet".into());
+    }
     // ---- AUDIO & SUBTITLES TAB CALLBACKS ----
     {
         let ui_weak = ui.as_weak();
@@ -1380,54 +1414,76 @@ fn main() {
     {
         let ui_weak = ui.as_weak();
         let tr_slot = Arc::clone(&active_transcript);
+        let voice = voice_session.clone();
+        let slot = active_cancel.clone();
         ui.on_transcribe_audio_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
             let audio_path = PathBuf::from(ui.get_audio_file().as_str());
             let src_lang = ui.get_source_lang().to_string();
-            let asr_spec = ui.get_audio_asr_spec().trim().to_string();
-            let asr_spec = if asr_spec.is_empty() {
-                "fake".to_string()
-            } else {
-                asr_spec
-            };
+            if ui.get_is_busy() { return; }
+            let asr_spec = ui.get_audio_asr_spec().trim().to_owned();
             let allow_ff = ui.get_audio_allow_ffmpeg();
+            let token = register_cancel_token(&slot);
+            let session_token=token.clone();
+            let done = slot.clone();
             ui.set_is_busy(true);
-            ui.set_audio_status(SharedString::from(format!(
-                "Transcribing audio locally ({asr_spec})…"
-            )));
+            ui.set_audio_status(if asr_spec=="fake" { "Preparing demo captions…" } else { "Finding speech and transcribing…" }.into());
             let ui_cb = ui_weak.clone();
             let tr_done = Arc::clone(&tr_slot);
-            thread::spawn(move || {
-                let tmp_json = std::env::temp_dir().join(format!(
-                    "ut-desktop-tr-{}.ut-transcript.json",
-                    ut_core::JobId::new()
-                ));
-                let res =
-                    transcribe_audio_file(&audio_path, &tmp_json, &src_lang, &asr_spec, allow_ff);
-                let _ = std::fs::remove_file(&tmp_json);
+            let task = move || {
+                let result = ut_engine::speech::recognize(&audio_path, &src_lang, &asr_spec, allow_ff, &token);
+                clear_cancel_token(&done);
                 let _ = slint::invoke_from_event_loop(move || {
-                    let Some(ui) = ui_cb.upgrade() else {
-                        return;
-                    };
+                    let Some(ui) = ui_cb.upgrade() else {return;};
                     ui.set_is_busy(false);
-                    match res {
-                        Ok((tr, _)) => {
+                    if token.is_cancelled() || Path::new(ui.get_audio_file().as_str()) != audio_path {
+                        ui.set_audio_status("Stopped. Previous captions are unchanged.".into());
+                        return;
+                    }
+                    match result {
+                        Ok(tr) => {
                             let formatted = format_transcript_text(&tr);
                             let warn_cnt = tr.warnings.len();
-                            if let Ok(mut guard) = tr_done.lock() {
-                                *guard = Some(tr);
-                            }
-                            ui.set_audio_transcript_text(SharedString::from(formatted));
-                            ui.set_audio_status(SharedString::from(format!(
-                                "Transcript ready with {warn_cnt} warnings. Check the text below before export."
-                            )));
+                            let count=formatted.lines().count();
+                            if let Ok(mut guard) = tr_done.lock() { *guard = Some(tr); }
+                            ui.set_audio_transcript_text(formatted.into());
+                            let label=if asr_spec=="fake" { "Demo" } else { "Transcript" };
+                            let status=if count==0 { "No speech detected.".to_string() } else {
+                                format!("{label} · {count} captions · {warn_cnt} warnings. Check names and amounts before exporting.")
+                            };
+                            ui.set_audio_status(status.into());
                         }
-                        Err(e) => ui.set_audio_status(SharedString::from(format!("Transcribe error: {e}"))),
+                        Err(e) => ui.set_audio_status(format!("Could not transcribe. {e} Previous captions are unchanged.").into()),
                     }
                 });
-            });
+            };
+            if ui.get_audio_recognizer()=="Parakeet" && !allow_ff {
+                voice.launch(session_token,task);
+            } else {
+                thread::spawn(task);
+            }
+        });
+    }
+
+    {
+        let weak = ui.as_weak();
+        let tr_slot = active_transcript.clone();
+        ui.on_use_transcript(move || {
+            let Some(ui)=weak.upgrade().filter(|w|!w.get_is_busy()) else {return;};
+            let Some(mut tr)=tr_slot.lock().ok().and_then(|g|g.clone()) else {return;};
+            if let Err(e)=apply_transcript_edits(&mut tr,ui.get_audio_transcript_text().as_str()){
+                ui.set_audio_status(e.into());return;
+            }
+            if !ui.get_quick_source().is_empty() || !ui.get_quick_target().is_empty() || !matches!(ui.get_attachment_kind().as_str(), ""|"audio"|"speech"){
+                ui.set_audio_status("Choose New in Translate to clear the current draft first. Your transcript will stay here.".into());return;
+            }
+            let text=tr.units.iter().filter(|s|s.kind!=ut_audio::asr::TranscriptUnitKind::Silence)
+                .map(|s|s.text.as_str()).collect::<Vec<_>>().join("\n");
+            ui.invoke_compose_action("detach".into());
+            ui.set_quick_source(text.into());
+            ui.set_quick_status("Review the transcript, then choose a task.".into());
         });
     }
 
@@ -1744,7 +1800,6 @@ fn main() {
     }
 
     let quick_session = Arc::new(Mutex::new(QuickSession::default()));
-    let voice_session = Rc::new(voice::Session::default());
     composer::install(
         &ui,
         active_cancel.clone(),
@@ -2377,6 +2432,18 @@ fn main() {
     if let Some(audience) = arg_val("--audience") {
         ui.set_audience(audience.into());
     }
+    if let Some(file) = arg_val("--recording") {
+        ui.set_audio_file(file.into());
+        ui.set_active_tab(2);
+        ui.set_track_mode(false);
+        if let Some(spec) = arg_val("--asr") {
+            match spec.as_str() {
+                "parakeet" => ui.set_audio_recognizer("Parakeet".into()),
+                "fake" => ui.set_audio_recognizer("Demo".into()),
+                _ => render_error("Choose --asr parakeet or --asr fake"),
+            }
+        }
+    }
     if let Some(path) = arg_val("--attach") {
         ui.invoke_compose_attach(path.into());
     }
@@ -2386,10 +2453,15 @@ fn main() {
         let speech = ui.get_attachment_kind() == "speech";
         let run = args.iter().any(|a| a == "--run");
         if run {
-            if arg_val("--backend").is_none_or(|s| s.trim().is_empty()) {
+            if arg_val("--recording").is_none()
+                && arg_val("--backend").is_none_or(|s| s.trim().is_empty())
+            {
                 render_error("Choose --backend for a rendered run");
             }
             match ui.get_active_tab() {
+                2 if !ui.get_track_mode() && !ui.get_audio_file().is_empty() => {
+                    ui.invoke_transcribe_audio_clicked()
+                }
                 2 if ui.get_track_mode() => ui.invoke_track_action("all".into(), 0),
                 3 if !ui.get_quick_source().is_empty() || !ui.get_attachment().is_empty() => {
                     ui.invoke_compose_action("submit".into())
@@ -2422,13 +2494,14 @@ fn main() {
         }
         let ok = !run
             || (speech && !ui.get_quick_source().is_empty() && ui.get_attachment().is_empty())
+            || !ui.get_audio_transcript_text().is_empty()
             || ui.get_track_done()
             || !ui.get_quick_target().is_empty()
             || !ui.get_last_output_path().is_empty();
         println!(
             "{}",
             serde_json::json!({
-                "theme":ui.get_appearance().as_str(),"dark":ui.get_dark(),
+                "captions":ui.get_audio_transcript_text().lines().count(),"audio_status":ui.get_audio_status().as_str(),"theme":ui.get_appearance().as_str(),"dark":ui.get_dark(),
                 "source_label":language(ui.get_source_lang().as_str()), "target_label":language(ui.get_target_lang().as_str()),
                 "attachment":ui.get_attachment_kind().as_str(),"details":ui.get_quick_details().as_str(),
                 "ok":ok,"track_status":ui.get_track_status().as_str(),"track_selection":ui.get_track_index(),"passages":ui.get_span_rows().row_count(),"version":env!("CARGO_PKG_VERSION"),"tab":ui.get_active_tab(),

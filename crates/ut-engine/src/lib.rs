@@ -1,7 +1,9 @@
 pub mod assistant;
 pub mod discovery;
 pub mod doctor;
+mod hardware;
 mod quick;
+pub mod speech;
 pub mod track;
 pub mod vision;
 pub use quick::{QuickResult, QuickSession, QuickTiming};
@@ -139,6 +141,13 @@ pub fn detect_file_language(path: &Path) -> UtResult<DetectedLanguage> {
     Ok(identify_file(path)?.detection)
 }
 
+pub fn is_recording(path: &Path) -> bool {
+    matches!(
+        ext_lower(path).as_str(),
+        "wav" | "flac" | "mp3" | "ogg" | "m4a" | "mp4" | "mkv" | "webm"
+    )
+}
+
 pub fn identify_file(path: &Path) -> UtResult<ut_core::Identification> {
     if !path.exists() {
         return Err(UtError::UnsupportedInput {
@@ -157,6 +166,13 @@ pub fn identify_file(path: &Path) -> UtResult<ut_core::Identification> {
         r.action = action.to_string();
         r
     };
+    if is_recording(path) {
+        return Ok(inspect_only(
+            &ext,
+            "Audio needs a transcript for identification.",
+            "Transcribe the recording or choose a source language.",
+        ));
+    }
     let sample = match ext.as_str() {
         "pdf" => {
             let mut data = Vec::new();
@@ -1197,8 +1213,36 @@ fn translate_file_internal(
         .as_ref()
         .map(std::path::absolute)
         .transpose()?;
+    let recording = if is_recording(&opts.input_path) {
+        if opts.asr_spec == "fake"
+            && opts.backend_spec != "fake"
+            && !opts.backend_spec.starts_with("fake:")
+        {
+            return Err(UtError::Usage("Choose Parakeet or Whisper for this recording. Demo captions require a demo translator.".into()));
+        }
+        Some(speech::recognize(
+            &effective_opts.input_path,
+            &opts.source_lang,
+            &opts.asr_spec,
+            opts.allow_ffmpeg,
+            cancel,
+        )?)
+    } else {
+        None
+    };
     if effective_opts.source_lang.eq_ignore_ascii_case("auto") {
-        let report = identify_file(&effective_opts.input_path)?;
+        let report = if let Some(tr) = &recording {
+            ut_core::identify_text(
+                &tr.units
+                    .iter()
+                    .filter(|u| u.kind == ut_audio::asr::TranscriptUnitKind::Speech)
+                    .map(|u| u.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+        } else {
+            identify_file(&effective_opts.input_path)?
+        };
         effective_opts.source_lang = report.source()?.to_owned();
         if let Some(g) = effective_opts.glossary.as_mut() {
             g.bind_auto_source_locale(&effective_opts.source_lang);
@@ -1813,16 +1857,10 @@ fn translate_file_internal(
                     format!("ut-transcript->{out_ext}"),
                 ))
             }
-            "wav" | "flac" | "mp3" | "ogg" | "m4a" | "mp4" | "mkv" | "webm" => {
-                let decoded = decode_audio_file(&opts.input_path, opts.allow_ffmpeg)?;
-                let vad = EnergySpectralVad::default();
-                let mut asr = build_asr_backend(&opts.asr_spec)?;
-                let transcript = transcribe_pcm_with_guardrails(
-                    &decoded.samples_mono_f32,
-                    &opts.source_lang,
-                    &vad,
-                    asr.as_mut(),
-                )?;
+            _ if recording.is_some() => {
+                let transcript = recording
+                    .as_ref()
+                    .ok_or_else(|| UtError::Internal("Missing recording".into()))?;
                 let mut bridge = make_plain_bridge(
                     &mut supervisor,
                     project_tm,
@@ -1833,7 +1871,7 @@ fn translate_file_internal(
                     cancel,
                 );
                 let (rendered, cov, warns, out_ext) = translate_transcript_to_subtitles(
-                    &transcript,
+                    transcript,
                     &target_output,
                     opts,
                     &mut bridge,
@@ -2695,12 +2733,13 @@ pub fn transcribe_audio_file(
     asr_spec: &str,
     allow_ffmpeg: bool,
 ) -> UtResult<(ut_audio::Transcript, PathBuf)> {
-    ut_core::validate_lang_code(source_lang, true)?;
-    let decoded = decode_audio_file(input_path, allow_ffmpeg)?;
-    let vad = EnergySpectralVad::default();
-    let mut asr = build_asr_backend(asr_spec)?;
-    let transcript =
-        transcribe_pcm_with_guardrails(&decoded.samples_mono_f32, source_lang, &vad, asr.as_mut())?;
+    let transcript = speech::recognize(
+        input_path,
+        source_lang,
+        asr_spec,
+        allow_ffmpeg,
+        &CancelToken::new(),
+    )?;
     let out_name = output_path.to_string_lossy().to_ascii_lowercase();
     let rendered = if out_name.ends_with(".ut-transcript.json") || out_name.ends_with(".json") {
         serde_json::to_string_pretty(&transcript)?
@@ -2732,7 +2771,7 @@ fn build_asr_backend(spec: &str) -> UtResult<Box<dyn AsrBackend>> {
         ))?));
     }
     Err(UtError::ModelNotInstalled(format!(
-        "Unknown ASR backend '{spec}'. Use 'fake' or 'whisper-cli:<model.bin>'."
+        "Unknown ASR backend '{spec}'. Use 'parakeet', 'fake' or 'whisper-cli:<model.bin>'."
     )))
 }
 

@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+unicode-segmentation.workspace = true
 ut-core = { path = "../ut-core" }
 ut-ooxml = { path = "../ut-ooxml" }
 ut-audio = { path = "../ut-audio" }

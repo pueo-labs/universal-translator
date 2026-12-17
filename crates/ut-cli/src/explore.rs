@@ -54,10 +54,23 @@ pub(super) fn run(args: &[String], json: bool) -> UtResult<()> {
         } else {
             None
         })?,
+        "segment" => {
+            if flag_value(args, "--out").is_some() || has_flag(args, "--no-export") {
+                return Err(UtError::Usage("Segmentation is a read-only query.".into()));
+            }
+            let result =
+                packet.segment(index("--document")?, index("--line")?, &value("--signal")?)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!("{}", ut_core::sanitize_terminal_text(&result.display()));
+            }
+            return Ok(());
+        }
         "report" => {}
         _ => {
             return Err(UtError::Usage(
-                "Use explore new, add, import, anchor, undo or report.".into(),
+                "Use explore new, add, import, anchor, segment, undo or report.".into(),
             ));
         }
     }

@@ -271,6 +271,10 @@ export component MainWindow inherits Window {
     in-out property <string> attachment-info;
     in-out property <image> attachment-picture;
     in-out property <[string]> model-labels;
+    in-out property <[string]> tutor-labels;
+    in-out property <[string]> tutor-specs;
+    in-out property <int> tutor-index;
+    in-out property <int> tutor-effort: 1;
     in-out property <int> model-index;
     property <bool> has-content: quick-source != "" || attachment != "";
     property <bool> has-result: quick-target != "" || (same-file && last-output-path != "");
@@ -319,7 +323,10 @@ export component MainWindow inherits Window {
 
     // Audio Transcript tab state
     in-out property <string> audio-file: "";
-    in-out property <string> audio-asr-spec: "fake";
+    callback use-transcript();
+    in-out property <string> audio-recognizer: "Demo";
+    in-out property <string> whisper-path;
+    out property <string> audio-asr-spec: audio-recognizer == "Demo" ? "fake" : audio-recognizer == "Parakeet" ? "parakeet" : "whisper-cli:" + whisper-path;
     in-out property <string> audio-subtitle-mode: "Keep timing";
     in-out property <bool> audio-allow-ffmpeg: false;
     in-out property <bool> audio-bilingual: false;
@@ -995,11 +1002,11 @@ export component MainWindow inherits Window {
                     HorizontalBox {
                         spacing: 8px;
                         Button {
-                            text: "Open audio…";
+                            text: "Open audio…"; enabled: !root.is-busy;
                             clicked => { root.choose-audio-file(); }
                         }
                         LineEdit {
-                            text <=> root.audio-file;
+                            text <=> root.audio-file; enabled: !root.is-busy;
                             placeholder-text: "Audio file or video with sound";
                             horizontal-stretch: 1;
                         }
@@ -1027,22 +1034,26 @@ export component MainWindow inherits Window {
                         Text { text: "To"; vertical-alignment: center; horizontal-stretch: 0; }
                         LanguagePicker { label: "Caption language"; code <=> root.target-lang; enabled: !root.is-busy; }
                         Text { text: "Model"; vertical-alignment: center; }
-                        LineEdit { text <=> root.backend-spec; enabled: !root.is-busy; accessible-label: "Translation model"; }
+                        ComboBox { accessible-label: "Translation model"; enabled: !root.is-busy;
+                            model: root.model-labels; current-index: root.model-index; horizontal-stretch: 1;
+                            selected(_) => { root.compose-model(self.current-index); }
+                        }
                     }
                     HorizontalBox {
                         spacing: 8px;
                         Text { text: "Speech model"; vertical-alignment: center; }
-                        LineEdit {
-                            text <=> root.audio-asr-spec;
-                            placeholder-text: "fake | whisper-cli:<model.bin>";
-                            width: 185px;
+                        ComboBox {
+                            accessible-label: "Speech model"; enabled: !root.is-busy;
+                            model: ["Parakeet","Whisper.cpp","Demo"]; current-value <=> root.audio-recognizer;
+                            width: 142px;
                         }
-                        Button {
-                            text: root.audio-asr-spec == "fake" || root.audio-asr-spec == "" ? "Run demo" : "Transcribe";
+                        if !root.is-busy: Button {
+                            text: root.audio-recognizer == "Demo" ? "Run demo" : "Transcribe";
                             primary: true;
-                            enabled: !root.is-busy && root.audio-file != "";
+                            enabled: root.audio-file != "" && (root.audio-recognizer != "Whisper.cpp" || root.whisper-path != "");
                             clicked => { root.transcribe-audio-clicked(); }
                         }
+                        if root.is-busy: Button { text: "Stop"; clicked => { root.cancel-clicked(); } }
                         Button {
                             text: "Open transcript…"; enabled: !root.is-busy;
                             clicked => { root.load-transcript-clicked(); }
@@ -1059,9 +1070,10 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    Text {
-                        text: root.audio-status;
-                        wrap: word-wrap;
+                    if root.audio-recognizer == "Whisper.cpp": LineEdit { text <=> root.whisper-path; placeholder-text: "Path to Whisper model (.bin)"; enabled: !root.is-busy; }
+                    HorizontalBox {
+                        Text { text: root.audio-status; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
+                        Button { text: "Use text in Translate"; enabled: !root.is-busy && root.audio-transcript-text != ""; clicked => { root.use-transcript(); } }
                     }
 
                     Text {
@@ -1070,7 +1082,7 @@ export component MainWindow inherits Window {
                     }
 
                     TextEdit {
-                        text <=> root.audio-transcript-text;
+                        text <=> root.audio-transcript-text; enabled: !root.is-busy; accessible-label: "Editable timed transcript";
                         vertical-stretch: 1;
                     }
                 }
@@ -1120,6 +1132,7 @@ export component MainWindow inherits Window {
                         HorizontalLayout {
                             height: 40px; spacing: 6px;
                             Action { label: "Attach"; size: 40px; icon: "M21 11 L12 20 A6 6 0 0 1 3.5 11.5 L12.5 2.5 A4 4 0 0 1 18.2 8.2 L9 17.4 A2 2 0 0 1 6.2 14.6 L15 5.8"; enabled: !root.is-busy; clicked => { root.compose-action("pick"); } }
+                            if root.attachment-kind == "speech": Action { label: "Timed captions"; enabled: !root.is-busy; clicked => { root.compose-action("captions"); } }
                             if root.voice-ready && !root.has-content: Action { label: "Speak 5s"; enabled: !root.is-busy; clicked => { root.compose-action("record"); } }
                             if root.voice-ready && root.attachment == "" && root.quick-source != "" && root.width > 980px: Action { label: "Listen"; enabled: !root.is-busy; clicked => { root.compose-action("original"); } }
                             if !root.has-content: Action { label: "Try sample"; enabled: !root.is-busy; clicked => { root.quick-source = root.sample-text; } }
@@ -1173,6 +1186,16 @@ export component MainWindow inherits Window {
                     LineEdit { text <=> root.project-id; width: 116px; enabled: !root.is-busy; accessible-label: "Project"; }
                     Action { label: "Preset"; enabled: !root.is-busy; clicked => { root.load-preset-clicked(); } }
                     CheckBox { text: "Larger text"; checked <=> root.larger-type; }
+                }
+                if root.show-options && root.task-mode == "Tutor": HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Tools"; color: Ink.muted; vertical-alignment: center; }
+                    ComboBox { accessible-label: "Tutor tool budget"; width: 195px; enabled: !root.is-busy;
+                        model: ["Off", "Up to 4 calls", "Up to 6 calls"]; current-index <=> root.tutor-effort; }
+                    Text { text: "Examples"; color: Ink.muted; vertical-alignment: center; }
+                    ComboBox { accessible-label: "Translate examples with"; horizontal-stretch: 1;
+                        enabled: !root.is-busy && root.tutor-effort != 0;
+                        model: root.tutor-labels; current-index <=> root.tutor-index; }
                 }
                 if root.show-options && !root.creative && root.attachment-kind != "image": HorizontalLayout {
                     spacing: 8px;
@@ -1391,6 +1414,7 @@ export component MainWindow inherits Window {
                         LineEdit { text <=> root.anchor-signal; placeholder-text: "Original token"; }
                         ComboBox { model: ["glossary","grammar","parallel","name"]; current-value <=> root.anchor-kind; }
                         LineEdit { text <=> root.anchor-meaning; placeholder-text: "Possible reading"; }
+                        Button { text: "Split"; clicked => { root.archive("segment"); } }
                         Button { text: "Cite"; primary: true; clicked => { root.archive("anchor"); } }
                         Button { text: "Undo"; clicked => { root.archive("undo"); } }
                     }

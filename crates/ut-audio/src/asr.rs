@@ -455,3 +455,124 @@ fn audio_locator(start_ms: u64, end_ms: u64) -> Locator {
         ..Default::default()
     }
 }
+
+/// The helper reports only the observed interval and words, never a speaker or a score.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimedSpeech {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+/// Keep time on the original recording, including gaps. A zero confidence in
+/// this adapter means unscored. No word offsets are synthesized.
+pub fn transcript_from_speech(
+    rows: Vec<TimedSpeech>,
+    source: &str,
+    duration_ms: u64,
+) -> UtResult<Transcript> {
+    use TranscriptUnitKind::{Inaudible, Silence, Speech};
+    let invalid =
+        || UtError::Worker("Invalid or overlapping timing from the speech helper.".into());
+    if rows.len() > 8192 || duration_ms == 0 {
+        return Err(invalid());
+    }
+    let mut units = Vec::new();
+    let mut warnings = Vec::new();
+    let mut last = 0;
+    let mut push = |start_ms, end_ms, kind, text: &str| {
+        units.push(TranscriptUnit {
+            id: format!("u-{:04}", units.len() + 1),
+            start_ms,
+            end_ms,
+            kind,
+            text: text.into(),
+            speaker: None,
+            has_overlap: false,
+            confidence: 0.0,
+            words: vec![],
+        });
+    };
+    for TimedSpeech {
+        start_ms,
+        end_ms,
+        text,
+    } in rows
+    {
+        if start_ms < last
+            || end_ms <= start_ms
+            || end_ms > duration_ms
+            || text.len() > 16384
+            || text.chars().any(char::is_control)
+        {
+            return Err(invalid());
+        }
+        if start_ms > last {
+            push(last, start_ms, Silence, "");
+        }
+        let cleaned = text.trim();
+        if cleaned.is_empty()
+            || estimate_repetition_ratio(cleaned) > 2.4
+            || cleaned == "[inaudible]"
+        {
+            push(start_ms, end_ms, Inaudible, "[inaudible]");
+            warnings.push(Warning {
+                code: WarningCode::InaudibleSpan,
+                severity: Severity::Warning,
+                locator: Some(audio_locator(start_ms, end_ms)),
+                message: "Speech was detected but no reliable words were recovered.".into(),
+                detail: None,
+            });
+        } else {
+            push(start_ms, end_ms, Speech, cleaned);
+        }
+        last = end_ms;
+    }
+    if duration_ms > last {
+        push(last, duration_ms, Silence, "");
+    }
+    Ok(Transcript {
+        source_lang: source.to_string(),
+        duration_ms,
+        units,
+        warnings,
+    })
+}
+
+#[cfg(test)]
+mod timed_tests {
+    use super::*;
+    fn row(start_ms: u64, end_ms: u64, text: &str) -> TimedSpeech {
+        TimedSpeech {
+            start_ms,
+            end_ms,
+            text: text.into(),
+        }
+    }
+    #[test]
+    fn boundaries_preserve_gaps_and_abstention() {
+        let t = transcript_from_speech(vec![row(80, 500, " Hi "), row(600, 950, "")], "en", 1000)
+            .expect("timed");
+        assert_eq!(t.units.len(), 5);
+        assert_eq!(t.units[1].text, "Hi");
+        assert!(t.units[1].words.is_empty());
+        assert!(t.units.windows(2).all(|p| p[0].end_ms == p[1].start_ms));
+        assert_eq!(t.units[3].kind, TranscriptUnitKind::Inaudible);
+        assert_eq!(t.warnings[0].code, WarningCode::InaudibleSpan);
+        let t = transcript_from_speech(vec![], "auto", 1000).expect("silence");
+        assert_eq!(t.units[0].kind, TranscriptUnitKind::Silence);
+    }
+    #[test]
+    fn invalid_timelines_fail_as_a_whole() {
+        for bad in [
+            row(1, 1, "x"),
+            row(8, 7, "x"),
+            row(50, 101, "x"),
+            row(49, 70, "x"),
+            row(50, 60, "line\nbreak"),
+        ] {
+            assert!(transcript_from_speech(vec![row(1, 50, "a"), bad], "en", 100).is_err());
+        }
+    }
+}

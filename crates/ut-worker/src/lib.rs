@@ -945,6 +945,35 @@ pub struct ManagedLlamaServerGgufBackend {
     model_id: String,
 }
 
+fn resource_options(device: Option<&str>, threads: Option<&str>) -> UtResult<Vec<String>> {
+    let mut args = Vec::new();
+    match device.map(str::trim) {
+        None | Some("auto")=>(),
+        Some("cpu")=>args.extend(["--device","none","--gpu-layers","0"].map(String::from)),
+        Some(name) if name.len()<=64 && name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && name.as_bytes().last().is_some_and(u8::is_ascii_digit)
+            && name.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'_'|b'-')) =>{
+            args.extend(["--device".into(),name.into()]);
+        }
+        _=>return Err(UtError::Usage("Set UT_LLAMA_DEVICE to auto, cpu, or a single device from llama-server --list-devices.".into()))
+    }
+    if let Some(s) = threads {
+        let n = s
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (1..=1024).contains(n))
+            .ok_or_else(|| UtError::Usage("Set UT_LLAMA_THREADS between 1 and 1024.".into()))?;
+        args.extend([
+            "--threads".into(),
+            n.to_string(),
+            "--threads-batch".into(),
+            n.to_string(),
+        ]);
+    }
+    Ok(args)
+}
+
 impl ManagedLlamaServerGgufBackend {
     pub fn spawn(model_path: PathBuf, expected_sha256: Option<String>) -> UtResult<Self> {
         Self::launch(model_path, expected_sha256, None, None)
@@ -987,6 +1016,10 @@ impl ManagedLlamaServerGgufBackend {
         let ctx_size = parse_bounded_env_u32("UT_LLAMA_CTX_SIZE", 4096, 512, 131_072);
 
         let mut command = Command::new(&bin);
+        command.args(resource_options(
+            std::env::var("UT_LLAMA_DEVICE").ok().as_deref(),
+            std::env::var("UT_LLAMA_THREADS").ok().as_deref(),
+        )?);
         if specialist.is_some() {
             command.args([
                 "--offline",
@@ -1355,6 +1388,36 @@ fn write_resp(out: &mut impl Write, resp: &WorkerResponse) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_device_and_cpu_budget_are_bounded() {
+        assert!(resource_options(None, None).expect("default").is_empty());
+        assert_eq!(
+            resource_options(Some("cpu"), Some("2")).expect("cpu"),
+            [
+                "--device",
+                "none",
+                "--gpu-layers",
+                "0",
+                "--threads",
+                "2",
+                "--threads-batch",
+                "2"
+            ]
+        );
+        for gpu in ["CUDA0", "ROCm0", "Vulkan0", "Metal0"] {
+            assert_eq!(
+                resource_options(Some(gpu), None).expect("gpu"),
+                ["--device", gpu]
+            );
+        }
+        for invalid in ["", "none", "--help", "CUDA0,CUDA1", "oops 0"] {
+            assert!(resource_options(Some(invalid), None).is_err());
+        }
+        for n in ["0", "-1", "1.4", "1025"] {
+            assert!(resource_options(None, Some(n)).is_err());
+        }
+    }
 
     #[test]
     fn strips_ansi_spinners_and_stray_think_blocks() {

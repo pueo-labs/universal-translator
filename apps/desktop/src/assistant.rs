@@ -1,5 +1,5 @@
 use super::*;
-use ut_engine::assistant::{self, AssistantRequest, Purpose};
+use ut_engine::assistant::{self, AssistantRequest, Purpose, TutorTools};
 
 pub fn submit(
     ui: &MainWindow,
@@ -15,7 +15,22 @@ pub fn submit(
         return;
     }
     let joke = mode == "Make a joke";
+    let mut tools = TutorTools::default();
+    if !joke {
+        tools.max_calls = match ui.get_tutor_effort() {
+            0 => 0,
+            2 => 6,
+            _ => 4,
+        };
+        if tools.max_calls > 0 && ui.get_tutor_index() > 0 {
+            tools.translator = ui
+                .get_tutor_specs()
+                .row_data(ui.get_tutor_index() as usize)
+                .map(|s| s.to_string());
+        }
+    }
     let mut req = AssistantRequest {
+        tools,
         purpose: if joke { Purpose::Joke } else { Purpose::Tutor },
         input: if ui.get_attachment().is_empty() {
             ui.get_quick_source().to_string()
