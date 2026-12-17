@@ -46,6 +46,34 @@ Only the first three kept both slide tags. All four preserved the JSON key and p
 
 On one synthetic two-panel PNG, Index Q4 with its vision projector translated “river bank” as “Flussufer” and the financial institution as “Bank”. Gemma 4 E2B returned “Bistart”. No OCR transcript went to either model. For this example use Index with the verified projector. A single success says little about handwriting, scans, rotation or reading order.
 
+## Reuse and document jobs
+
+On the same 4090, run `translator eval quick --trials 5 --from en --to de --backend index:q4 --text "Review the budget of 125 euros." --json` and repeat with `index:q6` and `hy-mt3:7b`. Each trial starts a worker, reuses it and then starts a replacement. First and restart include verification and loading. Filesystem caches can remain warm. Each of the 30 comparisons within a trial matched its first translation exactly. All 45 requests returned without QA warnings. No managed server remained after each series.
+
+| Model | First p50 / p95 (ms) | Reused p50 / p95 (ms) | Restart p50 / p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Index Q4 | 8,143 / 11,978 | 132 / 166 | 9,129 / 11,553 |
+| Index Q6 | 9,483 / 14,313 | 153 / 189 | 9,957 / 13,503 |
+| Hy-MT3 | 9,148 / 14,825 | 142 / 296 | 9,155 / 10,008 |
+
+For a single short phrase, starting the model dominated latency. These are five samples per phase. The p95 here is the slowest observed request. This test uses the same phrase to check reproducibility. It cannot establish general throughput or latency under contention.
+
+For the documents, generate fixtures, use a fresh database per job, translate from English to German with the same three backends, then approve and export as in the [Office check](preview-validation.md). The table uses CLI receipt times for one job per cell, including startup. Device memory was sampled with `nvidia-smi` about every quarter second during processing. All six jobs started and ended at 798 MiB of total device usage. Samples can miss short peaks.
+
+| Model | quarterly-plan.docx | product-deck.pptx | Highest sample across both |
+| --- | ---: | ---: | ---: |
+| Index Q4 | 8,727 ms | 9,136 ms | 6,312 MiB |
+| Index Q6 | 10,135 ms | 14,020 ms | 7,710 MiB |
+| Hy-MT3 | 7,637 ms | 9,660 ms | 6,724 MiB |
+
+Each model translated seven Word and ten PowerPoint segments. Every receipt remained partial. The Word file has a locked title, a protected equation, a stale fallback and an image. The slides have an image, skipped master and layout content, and an overflow risk. Source hashes were unchanged. Five Word and thirteen PowerPoint package members, including relationships and media, were byte-identical after decompression. The comparison allowed translated descriptions, language metadata and run normalization in the changed XML.
+
+All three flagged slide 1, shape 2, paragraph 0. In PowerPoint 16 each heading used 64.8 pt with 24.75 pt available. Approving `<g1>Status</g1>` reduced it to 21.6 pt. All three reviewed copies of both files survived editing, saving and reopening in Word or PowerPoint 16. Hy-MT3 rendered the Arabic sign “مخرج 7” as “Regisseur 7” (director). The sign context calls for “Ausgang 7” (exit), which both Index models produced. Correcting the Hy-MT3 output in Review also survived reopening. Its polarity warning on “Zero network egress” translated as “Kein Netzwerk-Ausgang” was a false alarm. Both the missed ambiguity and the false warning matter when choosing a model.
+
+## Offline execution
+
+In a Linux network namespace with only loopback enabled and no external routes, a locally compiled CPU build of llama.cpp b13171 completed first, reused and restarted requests with each of the three verified models. Index Q4 also translated seven Word passages in 33,371 ms and the bank image in 40,697 ms. It returned “Das Flussufer ist steil. Die Bank schließt mittags.” The Word source hash was unchanged. The CLI ran from source under WSL. Model files were staged temporarily in memory because launching over the Windows mount exceeded the original 30-second server deadline. With the new 90-second server deadline, a fresh Index Q4 request succeeded directly from the same Windows mount in 81.3 seconds including verification. It preserved the amount of 125 euros and matched the Windows translation. This check covers the subprocess tree inside that namespace. Windows timings above were collected separately.
+
 ## What to compare next
 
 Use [Index-Translate](https://huggingface.co/IndexTeam/Index-Translate-9B-GGUF) with a projector for document images. Compare [Hy-MT3](https://github.com/Tencent-Hunyuan/Hy-MT3) against the earlier [Hy-MT2](https://huggingface.co/tencent/Hy-MT2-7B-GGUF) and [EuroLLM 9B](https://huggingface.co/utter-project/EuroLLM-9B-Instruct-2512) and [22B](https://huggingface.co/utter-project/EuroLLM-22B-Instruct-2512) on real European document pairs. Expand the [Index comparison](index-translate-evaluation.md) to the smaller and larger tiers where memory permits.

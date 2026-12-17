@@ -1031,8 +1031,9 @@ impl ManagedLlamaServerGgufBackend {
                 ))
             })?;
 
-        // Poll strictly local 127.0.0.1:<port>/health (2s per poll, 30s total) verifying Bearer auth & child health
-        let deadline = Instant::now() + Duration::from_secs(30);
+        // Large weights on a mounted volume can need more than 30 seconds after verification.
+        let startup = parse_bounded_env_u32("UT_LLAMA_STARTUP_SECONDS", 90, 5, 300);
+        let deadline = Instant::now() + Duration::from_secs(startup.into());
         while Instant::now() < deadline {
             if let Ok(Some(status)) = child.try_wait() {
                 return Err(UtError::Worker(format!(
@@ -1070,7 +1071,7 @@ impl ManagedLlamaServerGgufBackend {
         let _ = child.kill();
         let _ = child.wait();
         Err(UtError::Worker(format!(
-            "Timed out waiting for managed llama-server on 127.0.0.1:{port} to become healthy"
+            "The local model did not start within {startup} seconds. Check available memory or set UT_LLAMA_STARTUP_SECONDS up to 300 for slow storage."
         )))
     }
 }

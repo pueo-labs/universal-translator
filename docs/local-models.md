@@ -14,6 +14,8 @@ $env:UT_LLAMA_CTX_SIZE = '4096'
 ./bin/ut-desktop.exe --backend index:q4
 ```
 
+The app allows 90 seconds for server startup after verifying the weights. For slower storage, set `UT_LLAMA_STARTUP_SECONDS` between 5 and 300. A missing file, a digest mismatch or a server exit stops the request.
+
 | Selection | Required files |
 | --- | --- |
 | `index:q4` and `index:q6` | Choose `Index-Translate-9B.Q4_K_M.gguf` or `Index-Translate-9B.Q6_K.gguf` from the [pinned Index directory](https://huggingface.co/IndexTeam/Index-Translate-9B-GGUF/tree/645939fbab839a656f1bc39975a872bc8ad749f8). For images add `Index-Translate-9B.mmproj-Q8_0.gguf` beside it. |
@@ -63,6 +65,6 @@ $env:UT_CHAT_BACKEND = 'ollama:gemma4:26b'
 
 The packaged app locates the script beside its bin directory. For a source checkout set `UT_VOICE_SCRIPT` to the absolute path of the trusted script. Only configure executables and model directories you trust. Voice model integrity is checked during manual setup, not on each request.
 
-Choose **Speak 5s** to request five seconds from the default microphone. The helper holds that recording in memory, transcribes it and returns editable text. **Stop** terminates the helper. With a recorded file use mono PCM16 WAV at 16 kHz up to 30 seconds. Choose **Listen** for input text or **Read aloud** for the visible reply. Select the source language if detection is uncertain. The configured voices cover English, German and French. French uses a France voice even for Canadian text. A reply mixing two languages may sound unnatural. Speech synthesis uses the selected target language. This workflow handles one turn at a time.
+Choose **Speak 5s** to request five seconds from the default microphone. The helper holds that recording in memory, transcribes it and returns editable text. **Stop** terminates the helper. Closing the app cancels an active voice task and waits for the helper to exit. With a recorded file use mono PCM16 WAV at 16 kHz up to 30 seconds. Choose **Listen** for input text or **Read aloud** for the visible reply. Select the source language if detection is uncertain. The configured voices cover English, German and French. French uses a France voice even for Canadian text. A reply mixing two languages may sound unnatural. Speech synthesis uses the selected target language. This workflow handles one turn at a time.
 
 To write a WAV without playing it, pipe UTF-8 text to `scripts/local_voice.py --models <folder> --lang de --speak <new.wav>` using the configured Python. Pass `--hear <clip.wav>` to recognize a file. The [evaluation runner](model-trials.md) uses those same model adapters and saves examples for comparison.

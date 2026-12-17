@@ -11,7 +11,7 @@ Preview 3 brings documents, pictures, short speech turns and text into one edito
 - Drag a file, paste text or open a shortcut. **Load page** explicitly contacts the HTTPS site. Check the extracted text before sending. Appearance follows the system by default.
 - Translate with pinned Index 9B Q4 or Q6, or Hy-MT3 7B. Drop a picture for translation with a compatible vision model. The numeric checker now recognizes amounts inside parentheses before a sentence boundary.
 - Select **Make a joke** with an audience or **Tutor** with a learning goal. Both support follow-ups with a local chat model. The Rust tutor can identify, translate and check text.
-- With the voice helper, speak for five seconds or transcribe a short mono WAV. Check the words, translate and read the result aloud. English, German and French voices were exercised with synthetic material.
+- With the voice helper, speak for five seconds or transcribe a short mono WAV. Check the words, translate and read the result aloud. Closing the app stops the voice helper. English, German and French voices were exercised with synthetic material.
 - The [multimodal tests](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.3/docs/model-trials.md) separate transcription mistakes from translation and voice readback. The [research roadmap](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.3/docs/decipherment.md) defines eight historical research targets.
 
 ### Limits

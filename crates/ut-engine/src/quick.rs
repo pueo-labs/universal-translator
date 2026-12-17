@@ -9,7 +9,7 @@ struct SessionKey {
     source: String,
     target: String,
     settings: ut_core::ContentHash,
-    runtime: [Option<std::ffi::OsString>; 6],
+    runtime: [Option<std::ffi::OsString>; 9],
 }
 
 /// One synchronous request at a time. No input, translation, KV or output cache.
@@ -99,6 +99,9 @@ impl QuickSession {
                 "UT_OLLAMA_PORT",
                 "UT_OLLAMA_CTX",
                 "UT_LLAMA_SERVER",
+                "UT_LLAMA_STARTUP_SECONDS",
+                "UT_INDEX_DIR",
+                "UT_HY_DIR",
                 "UT_LLAMA_CLI",
                 "UT_LLAMA_CTX_SIZE",
                 "UT_LLAMA_CACHE_RAM",

@@ -1,8 +1,9 @@
 //! Voice is explicit, short-lived and optional. No discovery of executables from PATH.
 use super::*;
 use std::{
+    cell::RefCell,
     io::{Read, Write},
-    process::Stdio,
+    process::{Child, Stdio},
     time::{Duration, Instant},
 };
 
@@ -31,6 +32,58 @@ fn runtime() -> Option<(PathBuf, PathBuf, PathBuf)> {
 
 pub fn available() -> bool {
     runtime().is_some()
+}
+
+/// The event loop owns this session. A detached thread could leave a microphone
+/// or playback helper running when the last window closes.
+#[derive(Default)]
+pub struct Session {
+    task: RefCell<Option<(CancelToken, thread::JoinHandle<()>)>>,
+}
+
+impl Session {
+    fn launch(&self, token: CancelToken, work: impl FnOnce() + Send + 'static) {
+        self.stop();
+        self.task.replace(Some((token, thread::spawn(work))));
+    }
+
+    pub fn stop(&self) {
+        if let Some((token, handle)) = self.task.take() {
+            token.cancel();
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn wait_for_helper(
+    child: &mut Child,
+    cancel: &CancelToken,
+    limit: Duration,
+    error: &'static str,
+) -> Result<(), &'static str> {
+    let start = Instant::now();
+    loop {
+        if start.elapsed() > limit || cancel.is_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Stopped.");
+        }
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(None) => thread::sleep(Duration::from_millis(40)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        }
+    }
 }
 
 fn invoke(
@@ -80,7 +133,6 @@ fn invoke(
         .spawn()
         .map_err(|_| error)?;
     let limit = if playing { 1800 } else { 90 };
-    let start = Instant::now();
     let mut stdin = child.stdin.take().ok_or(error)?;
     if playing {
         let text = value.to_owned();
@@ -95,22 +147,7 @@ fn invoke(
         let mut out = String::new();
         reader.take(65537).read_to_string(&mut out).map(|_| out)
     });
-    loop {
-        if start.elapsed() > Duration::from_secs(limit) || cancel.is_cancelled() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Stopped.");
-        }
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(None) => thread::sleep(Duration::from_millis(40)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error);
-            }
-        }
-    }
+    wait_for_helper(&mut child, cancel, Duration::from_secs(limit), error)?;
     if playing {
         return Ok(String::new());
     }
@@ -123,7 +160,7 @@ fn invoke(
     Ok(text.to_string())
 }
 
-pub fn start(ui: &MainWindow, op: &str, slot: Arc<Mutex<Option<CancelToken>>>) {
+pub fn start(ui: &MainWindow, op: &str, slot: Arc<Mutex<Option<CancelToken>>>, session: &Session) {
     let follow =
         op == "record" && !ui.get_quick_target().is_empty() && ui.get_task_mode() != "Translate";
     let action = if op == "listen" || op == "original" {
@@ -159,7 +196,7 @@ pub fn start(ui: &MainWindow, op: &str, slot: Arc<Mutex<Option<CancelToken>>>) {
         .into(),
     );
     let weak = ui.as_weak();
-    thread::spawn(move || {
+    session.launch(token.clone(), move || {
         let result = invoke(&action, &lang, &value, &token);
         clear_cancel_token(&slot);
         let _ = slint::invoke_from_event_loop(move || {
@@ -186,4 +223,38 @@ pub fn start(ui: &MainWindow, op: &str, slot: Arc<Mutex<Option<CancelToken>>>) {
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mock_recorder() {
+        if std::env::var_os("UT_TEST_RECORDING_CHILD").is_some() {
+            thread::sleep(Duration::from_secs(10));
+        }
+    }
+
+    #[test]
+    fn closing_session_reaps_active_helper_without_audio_access() {
+        let session = Session::default();
+        let token = CancelToken::new();
+        let (tx, rx) = mpsc::channel();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "voice::tests::mock_recorder"])
+            .env("UT_TEST_RECORDING_CHILD", "1")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(child.try_wait().unwrap().is_none());
+        session.launch(token.clone(), move || {
+            let result = wait_for_helper(&mut child, &token, Duration::from_secs(20), "failed");
+            tx.send((result, child.try_wait().unwrap())).unwrap();
+        });
+        drop(session);
+        let (result, status) = rx.try_recv().unwrap();
+        assert_eq!(result, Err("Stopped."));
+        assert!(!status.unwrap().success());
+    }
 }

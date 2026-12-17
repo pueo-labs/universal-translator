@@ -264,7 +264,13 @@ fn translate_image(ui: &MainWindow, png: Vec<u8>, slot: Slot, session: Session) 
     });
 }
 
-pub fn install(ui: &MainWindow, slot: Slot, session: Session, native: bool) {
+pub fn install(
+    ui: &MainWindow,
+    slot: Slot,
+    session: Session,
+    voice: Rc<super::voice::Session>,
+    native: bool,
+) {
     ui.set_voice_ready(super::voice::available());
     let translation_model = RefCell::new(String::new());
     let image = Rc::new(RefCell::new(Vec::new()));
@@ -332,7 +338,7 @@ pub fn install(ui: &MainWindow, slot: Slot, session: Session, native: bool) {
                 ui.set_audience("".into());
             }
             "original" | "listen" | "record" => {
-                super::voice::start(&ui, action.as_str(), slot.clone())
+                super::voice::start(&ui, action.as_str(), slot.clone(), &voice)
             }
             "new" | "detach" => {
                 detach(&ui, &image);
@@ -375,7 +381,7 @@ pub fn install(ui: &MainWindow, slot: Slot, session: Session, native: bool) {
             }
             "link" => super::page::load(&ui, slot.clone()),
             "submit" => match ui.get_attachment_kind().as_str() {
-                "speech" => super::voice::start(&ui, "hear", slot.clone()),
+                "speech" => super::voice::start(&ui, "hear", slot.clone(), &voice),
                 "" | "document" | "image" if ui.get_task_mode() != "Translate" => {
                     super::assistant::submit(
                         &ui,

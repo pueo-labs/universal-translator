@@ -24,6 +24,10 @@ For a received package, verify against a trusted checksum. Calculating your own 
 
 Use `-Backend ollama:gemma4:e2b` only with that model already installed and running locally. Add `-Office` to open the synthetic reviewed copies, edit, save, reopen and render both slides using installed Word and PowerPoint. The test skips no assertions silently and stops if Office is already in use. The baseline demo uses `fake:expand` and the lock test uses `fake` independently of the selected backend.
 
+## Preview 3 follow-up
+
+The [Windows and isolated Linux results](model-trials.md) cover three translation models, six Office jobs, a sign correction, and slow server startup. The desktop shutdown test uses a child process in place of the recording helper. It verifies that closing the session cancels and reaps the child. It does not open an audio device.
+
 ## Office measurements for preview 2
 
 The desktop test selects `slide:1/shape:2/p:0` and confirms the exact segment in Review. In a separate real-model run PowerPoint 16 measured the translated heading at 64.8 pt with 24.75 pt available inside shape 2. The reviewed title “Status” measured 21.6 pt. The [Office script](../scripts/test-office.ps1) saves both slide renders, `bounds.json`, and a PDF rendered by Word for inspection of the styled paragraph. It also reopens both edited documents. These measurements depend on the fonts, editor, translation and page setup.

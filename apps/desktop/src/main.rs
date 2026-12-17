@@ -1744,10 +1744,12 @@ fn main() {
     }
 
     let quick_session = Arc::new(Mutex::new(QuickSession::default()));
+    let voice_session = Rc::new(voice::Session::default());
     composer::install(
         &ui,
         active_cancel.clone(),
         quick_session.clone(),
+        voice_session.clone(),
         headless_window.is_none(),
     );
     let idle_timer = slint::Timer::default();
@@ -2405,6 +2407,7 @@ fn main() {
                         if std::time::Instant::now() < deadline => {}
                     _ => {
                         ui.invoke_cancel_clicked();
+                        voice_session.stop();
                         render_error("Desktop worker did not finish");
                     }
                 }
@@ -2442,5 +2445,7 @@ fn main() {
         return;
     }
 
-    ui.run().expect("failed to run native desktop event loop");
+    let result = ui.run();
+    voice_session.stop();
+    result.expect("failed to run native desktop event loop");
 }
