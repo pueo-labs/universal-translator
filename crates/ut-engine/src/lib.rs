@@ -1,7 +1,9 @@
+pub mod assistant;
 pub mod discovery;
 pub mod doctor;
 mod quick;
 pub mod track;
+pub mod vision;
 pub use quick::{QuickResult, QuickSession, QuickTiming};
 mod recovery;
 use recovery::*;

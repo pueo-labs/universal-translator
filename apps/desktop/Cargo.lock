@@ -1797,6 +1797,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "62adaabb884c94955b19907d60019f4e145d091c75345379e70d1ee696f7854f"
 
 [[package]]
+name = "html5gum"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "428502d3ec1742c35e015871aef742bc4722a9acfcb616b8ff79b519922e1c36"
+
+[[package]]
 name = "htmlparser"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2328,6 +2334,7 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",
@@ -4225,6 +4232,7 @@ dependencies = [
  "const-field-offset",
  "i-slint-backend-linuxkms",
  "i-slint-backend-selector",
+ "i-slint-backend-winit",
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",
@@ -5129,7 +5137,7 @@ dependencies = [
 
 [[package]]
 name = "ut-audio"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "hound",
  "serde",
@@ -5141,7 +5149,7 @@ dependencies = [
 
 [[package]]
 name = "ut-core"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -5155,14 +5163,17 @@ dependencies = [
 
 [[package]]
 name = "ut-desktop"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "fontique",
+ "html5gum",
+ "image",
  "png",
  "rfd",
  "serde_json",
  "slint",
  "slint-build",
+ "url",
  "ut-audio",
  "ut-core",
  "ut-engine",
@@ -5175,8 +5186,10 @@ dependencies = [
 
 [[package]]
 name = "ut-engine"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
+ "base64 0.22.1",
+ "png",
  "serde",
  "serde_json",
  "ut-audio",
@@ -5191,7 +5204,7 @@ dependencies = [
 
 [[package]]
 name = "ut-first-contact"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "hound",
  "serde",
@@ -5201,7 +5214,7 @@ dependencies = [
 
 [[package]]
 name = "ut-formats"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "pulldown-cmark",
  "serde",
@@ -5212,7 +5225,7 @@ dependencies = [
 
 [[package]]
 name = "ut-model-ipc"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "libc",
  "serde",
@@ -5223,7 +5236,7 @@ dependencies = [
 
 [[package]]
 name = "ut-ooxml"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "quick-xml 0.42.0",
  "roxmltree",
@@ -5235,7 +5248,7 @@ dependencies = [
 
 [[package]]
 name = "ut-registry"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -5244,7 +5257,7 @@ dependencies = [
 
 [[package]]
 name = "ut-review"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "serde",
  "unicode-segmentation",
@@ -5254,7 +5267,7 @@ dependencies = [
 
 [[package]]
 name = "ut-store"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "rusqlite",
  "serde",
@@ -5265,7 +5278,7 @@ dependencies = [
 
 [[package]]
 name = "ut-worker"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 dependencies = [
  "serde",
  "serde_json",

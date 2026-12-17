@@ -1,5 +1,7 @@
 # Index-Translate: candidate and evaluation plan
 
+The [December 16 local trials](model-trials.md) include both Index 9B quantizations and direct image translation. The original trial design follows.
+
 Reviewed 2026-12-15 against publisher artifacts. This is a source review, not a benchmark or a commitment to the inference stack in the research brief.
 
 ## Local adapter check

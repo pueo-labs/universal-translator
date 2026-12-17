@@ -82,6 +82,12 @@ try {
     if ($jump.tab -ne 1 -or !$jump.revision -or $jump.segment -ne 'ppt/slides/slide1.xml:sp:2:p:0' -or !(Test-Path -LiteralPath $jump.output_path)) {
         throw 'Deck warning did not open the matching shape'
     }
+    $attachment = Invoke-PreviewDesktop attachment --attach $deckPath --from en --to de --backend fake
+    if ($attachment.attachment -ne 'document' -or $attachment.tab -ne 3 -or $attachment.output_path) { throw 'File drop did not prepare an unsaved draft' }
+    $shortcut = Join-Path $inputs 'link.url'
+    Set-Content -LiteralPath $shortcut -Value @('[InternetShortcut]','URL=file:///local') -Encoding ascii
+    $unsafe = Invoke-PreviewDesktop shortcut --attach $shortcut
+    if ($unsafe.quick_status -notmatch 'HTTPS' -or $unsafe.output_path) {throw 'Invalid shortcut accepted'}
     $turns = Join-Path $inputs 'turns.json'
     $recording = Join-Path $inputs 'interview-sample.wav'
     $gap = Invoke-PreviewDesktop gap --run --track $turns --media $recording --at-ms 400 --from en --to de --backend fake
@@ -126,5 +132,5 @@ if ($Office) {
 $report = [ordered]@{schema_version=1; version=$version.version; archive=$name; sha256=$actual;
     os=[Environment]::OSVersion.VersionString; arch=$env:PROCESSOR_ARCHITECTURE; backend=$route; quick=$quick.samples;
     documents=$results; windows_locked_save='passed'; office_reopen=$Office.IsPresent;
-    desktop=@('first-run','sample','dark','passages','short','missing','discovery','overflow','gap'); network='not measured'; folder=$dir}
+    desktop=@('first-run','sample','dark','passages','short','missing','discovery','overflow','attachment','shortcut','gap'); network='not measured'; folder=$dir}
 $report | ConvertTo-Json -Depth 10 | Tee-Object -FilePath (Join-Path $dir 'qualification.json')

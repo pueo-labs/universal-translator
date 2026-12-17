@@ -200,6 +200,48 @@ impl WorkerSupervisor {
         }
     }
 
+    pub fn assist(
+        &mut self,
+        req: crate::AssistantRequest,
+        cancel: &CancelToken,
+    ) -> UtResult<crate::AssistantReply> {
+        if cancel.is_cancelled() {
+            return Err(UtError::Cancelled);
+        }
+        let request = WorkerRequest::Assist(Box::new(req));
+        match self.roundtrip_cancellable(&request, cancel)? {
+            WorkerResponse::Answer(reply) if !cancel.is_cancelled() => Ok(reply),
+            WorkerResponse::Answer(_) => Err(UtError::Cancelled),
+            WorkerResponse::Error { code, message } => map_worker_error(code, message),
+            _ => Err(UtError::Worker("Expected an assistant response.".into())),
+        }
+    }
+
+    pub fn translate_image(
+        &mut self,
+        png: String,
+        from: &str,
+        to: &str,
+        cancel: &CancelToken,
+    ) -> UtResult<String> {
+        if cancel.is_cancelled() {
+            return Err(UtError::Cancelled);
+        }
+        let request = WorkerRequest::Image {
+            png,
+            from: from.into(),
+            to: to.into(),
+        };
+        match self.roundtrip_cancellable(&request, cancel)? {
+            WorkerResponse::Translated { output_wire, .. } if !cancel.is_cancelled() => {
+                Ok(output_wire)
+            }
+            WorkerResponse::Translated { .. } => Err(UtError::Cancelled),
+            WorkerResponse::Error { code, message } => map_worker_error(code, message),
+            _ => Err(UtError::Worker("Unexpected response to image.".into())),
+        }
+    }
+
     pub fn flush_state(&mut self) -> UtResult<()> {
         match self.roundtrip(&WorkerRequest::FlushState)? {
             WorkerResponse::Flushed => Ok(()),

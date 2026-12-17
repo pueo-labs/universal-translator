@@ -548,24 +548,28 @@ fn extract_numbers_and_structured(
 
     for raw in norm.split_whitespace() {
         // Markdown emphasis can touch a number without changing its value.
-        let tok = raw.trim_matches('*').trim_matches(|c: char| {
-            matches!(
-                c,
-                '(' | ')'
-                    | '['
-                    | ']'
-                    | '{'
-                    | '}'
-                    | '"'
-                    | '\''
-                    | ';'
-                    | ':'
-                    | '!'
-                    | '?'
-                    | '。'
-                    | '、'
-            )
-        });
+        // Strip nested closing punctuation in one pass, including ($1,250.50).
+        let tok = raw
+            .trim_end_matches(['.', ','])
+            .trim_matches('*')
+            .trim_matches(|c: char| {
+                matches!(
+                    c,
+                    '(' | ')'
+                        | '['
+                        | ']'
+                        | '{'
+                        | '}'
+                        | '"'
+                        | '\''
+                        | ';'
+                        | ':'
+                        | '!'
+                        | '?'
+                        | '。'
+                        | '、'
+                )
+            });
         let tok = tok.trim_end_matches(['.', ',']);
         if tok.is_empty() {
             continue;
@@ -1400,6 +1404,22 @@ mod tests {
         assert!(!warns(price, "อย่าจ่ายเกิน 15 บาท", "th"));
         assert_eq!(count_negation_events("อย่างดี", "th"), 0);
         assert!(warns(price, "จ่าย 15 บาท", "th"));
+    }
+
+    #[test]
+    fn numbers_in_parentheses_before_sentence_end_are_checked() {
+        let source = SegmentIr::plain("Review our portal ($1,250.50).");
+        let cfg = QaConfig::new("en", "de");
+        for (value, mismatch) in [("1.250,50", false), ("125,50", true)] {
+            let target = SegmentIr::plain(format!("Prüfen Sie unser Portal ({value} $)."));
+            let rep = check_segment_qa(&source, &target, None, None, &cfg);
+            assert_eq!(
+                rep.warnings
+                    .iter()
+                    .any(|w| w.code == WarningCode::NumberMismatch),
+                mismatch
+            );
+        }
     }
 
     #[test]

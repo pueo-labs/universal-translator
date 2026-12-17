@@ -4,22 +4,34 @@
 
 ## Make it yours
 
-The app follows your device's appearance. Choose **Light** or **Dark** from **Theme** to override it, or **System** to follow the device again. This setting applies across the desktop and survives a restart. For a one-time override, launch `ut-desktop --theme dark`. See the [light screenshot](screenshots/quick-text.png) and [dark screenshot](screenshots/quick-text-dark.png).
+The app follows your device's appearance. Open **Menu** and choose **Light** or **Dark** from **Theme** to override it, or **System** to follow the device again. This setting applies across the desktop and survives a restart. For a one-time override, launch `ut-desktop --theme dark`. See the [light screenshot](screenshots/quick-text.png) and [dark screenshot](screenshots/quick-text-dark.png).
 
-Choose a language by name, or select **Detect language** for the original. For a regional tag outside the list, choose **Other code** and enter a language code such as `fr-CA`. The menu lists language choices. Each model has its own supported pairs. CLI commands and preset files use language codes.
+Choose a language by name, or select **Detect language** for the original. For a regional tag outside the list, choose **Other code** and enter a language code such as `fr-BE`. The menu lists language choices. Each model has its own supported pairs. CLI commands and preset files use language codes.
 
-**Larger text** increases both editors' type size. **Model and project** includes the model, project, glossary and timing details for the last successful request.
+**Larger text** increases both editors' type size. **Settings** includes the model, project, glossary and timing details for the last successful request.
+
+## One place to start
+
+![The new desktop composer](screenshots/composer.png)
+
+Drop a file, use **Attach** or press Ctrl+O. Type or paste text. Ctrl+Enter submits, Esc stops the worker and Ctrl+N starts a new draft. Open **Menu** for the specialized views. The design draws on [ChatGPT for Windows](https://help.openai.com/en/articles/9982051-using-the-chatgpt-windows-app) and the [Google Translate file and website workflows](https://support.google.com/translate/answer/2534559).
+
+A pasted HTTPS link or Windows internet shortcut stays in the editor. **Load page** sends a request to that site and shows the resulting text for review. Use a public HTTPS domain on port 443 with a direct UTF-8 HTML or plain text response. The app uses the system curl with a pinned public IPv4 address. It does not follow redirects, execute JavaScript or load subresources. The page limit is 1 MiB, with 40 KiB of extracted text. Treat page text as untrusted. A site can see the address you requested, including its query, and your network address.
+
+Choose **Translate**, **Make a joke** or **Tutor** below the editor. See [model setup, voice and chat commands](local-models.md), [trial results](model-trials.md) and [historical script research](decipherment.md). Try the [bank picture](eval/bank.png) with Index and the vision projector. For a recording, check the [recognized words](screenshots/voice-input.png) before translating.
+
+[Canadian French joke example](screenshots/quebec.png) · [Language lesson](screenshots/tutor.png)
 
 ## Choose a workflow
 
 | Task | Where to start | What to check |
 | --- | --- | --- |
-| Translate a phrase | **Translate** opens with an editable source and result. Paste or type, select the target, then use Ctrl+Enter. | **Try sample** inserts a train message. **Run demo** uses synthetic output. Choose **Model and project** for a real local backend and terminology. Esc cancels active work. |
+| Translate a phrase | **Translate** opens with an editable source and result. Paste or type, select the target, then use Ctrl+Enter. | **Try sample** inserts a train message. **Run demo** uses synthetic output. Choose **Settings** for a real local backend and terminology. Esc cancels active work. |
 | Identify a passage | **Identify** lists script evidence and offers individual passages when the text changes script or language. | Set the source explicitly for short or ambiguous text. Check the original and target before translating. |
 | Work on a document | **Files** can inspect a document before loading weights. Choose the output language and translate a separate copy. | **Review** opens the saved revision. Check each warning at its location. **Approve here** affects this document. **Save to project** also adds to approved memory. |
-| Resume a job | Open **Jobs** for the saved job and output path. | Retry a locked save to deliver the staged bytes. Restore the matching original before resuming interrupted work. |
+| Resume a job | Open **History** for the saved job and output path. | Retry a locked save to deliver the staged bytes. Restore the matching original before resuming interrupted work. |
 | Translate captions | Open a recording in **Media**, choose a local recognizer and edit the timestamped text. | The default recognizer is a demo. For speech choose an installed model. Export original, translated or bilingual captions separately. |
-| Review a still or clip | **Image or clip** opens **Media**. Choose **Open track**, then the annotation JSON and matching original. | Select a line by region or list. Use **Show original** to compare, **Update line** to correct the source and **Export results** for a new text or caption file. |
+| Review a still or clip | Open **Menu** then **Media**. Choose **Open track**, then the annotation JSON and matching original. | Select a line by region or list. Use **Show original** to compare, **Update line** to correct the source and **Export results** for a new text or caption file. |
 | Explore unfamiliar text | From Translate, use **Explore**, or add local transcriptions in **Discover**. | Check each token against the cited document and line. A reading stays provisional. Save a session or export findings explicitly. |
 | Record an agreement | Choose **Discover** then **First Contact**. Enter two tokens with a demonstrated action and object. | A demonstration and a confirmed interpretation are separate. Skip adds no evidence. Correct a numbered observation or retract a particular agreement. Changes stay in this encounter. |
 

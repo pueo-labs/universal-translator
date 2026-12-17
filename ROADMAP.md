@@ -2,6 +2,14 @@
 
 The [vision](VISION.md) is a local translator for text, editable documents and recordings. The [delivery plan](docs/delivery-waves.md) maps all eleven open issues to working features and their next acceptance tests.
 
+## Preview 3
+
+Use one entry point for pasted text and links, dropped files, speech and pictures. Select translation, humor or tutoring below the editor. See [setup](docs/local-models.md), [measured model and voice results](docs/model-trials.md) and the [shared challenge set](docs/eval/v1.json).
+
+1. Expand the English and German speech controls to spontaneous multilingual recordings, speaker changes, noise and pronunciation. Compare endpoint accuracy and latency separately. Add longer turns, interruption and additional voices, including Canadian French.
+2. Extend the bounded Rust tutor with learner-controlled lesson history, spaced practice and cited examples from a chosen glossary. Compare humor quality by locale and by audience feedback. Continue testing turns that request unsupported actions.
+3. Build the [decipherment workbench](docs/decipherment.md) for each of the eight historical research targets. Start with known answers, confounded controls and cataloged source regions. Keep unknown meanings provisional.
+
 ## Preview 2
 
 - Translate a three-paragraph sample, review mixed-language passages and send unfamiliar text to Discover. See the [desktop screenshot and RTX 4090 measurements](docs/local-validation.md).
@@ -27,7 +35,7 @@ Section A records earlier milestones. See [historical benchmarks](docs/benchmark
 ### Wave 1 — Isolated Local Workers, Atomic Delivery & Deterministic QA (Done)
 
 - **Out-of-process worker (`ut-model-ipc`, `ut-worker`):** Multi-call `translator __worker` communicates over plain stdio NDJSON pipes with Windows Job Object (`KILL_ON_JOB_CLOSE`), Linux `PR_SET_PDEATHSIG`, Unix process-group kill, proxy env scrubbing, and immediate mid-generation cancellation.
-- **Explicit local backends & air-gapped CAS registry (`ut-registry`):** SHA-256 content-addressed model packs (`models import/list/verify/remove` with `--pairs`, `--min-ram-gb`, `--backend`), `llama-cli:<gguf>`, managed `llama-server-gguf:<gguf>` (ephemeral `127.0.0.1` + 256-bit OS CSPRNG `--api-key`), and zero-crate loopback `ollama:<model>` (`127.0.0.1:11434`, full HTTP/1.1 framing, `num_ctx: 4096`, `think: false`). Embedded GGUF `tokenizer.chat_template` is ignored; prompts render in Rust with 128-bit OS CSPRNG FATH nonce fences.
+- **Explicit local backends & air-gapped CAS registry (`ut-registry`):** SHA-256 content-addressed model packs (`models import/list/verify/remove` with `--pairs`, `--min-ram-gb`, `--backend`), `llama-cli:<gguf>`, managed `llama-server-gguf:<gguf>` (ephemeral `127.0.0.1` + 256-bit OS CSPRNG `--api-key`), and zero-crate loopback `ollama:<model>` (`127.0.0.1:11434`, full HTTP/1.1 framing, `num_ctx: 4096`, `think: false`). The original completion backend ignores embedded GGUF templates. Preview 3 specialist chat uses the pinned template. For ordinary completion jobs, prompts render in Rust with 128-bit OS CSPRNG FATH nonce fences.
 - **Deterministic QA & atomic delivery (`ut-core`, `ut-store`):** Checks inline tags, URLs/emails, numbers (including spaceless CJK & Unicode minus), localized currencies/dates, units, glossary adherence/forbidden terms, polarity/modality tripwires, and prompt-injection collapse with ≤1 targeted local retry. Stages outputs in the destination directory with non-clobbering collision policies and Windows open-file lock recovery (`OUTPUT_FILE_LOCKED` → `jobs retry-save`).
 - **RTX 4090 proof:** 14-case local leaderboard (`gemma4:26b`, `gemma4:e2b`, `qwen2.5:14b`) with 100% hard invariants and 100% prompt-injection blocking. Details: [models-and-inference.md](docs/models-and-inference.md), [benchmarks-rtx4090.md](docs/benchmarks-rtx4090.md).
 
@@ -64,7 +72,7 @@ Section A records earlier milestones. See [historical benchmarks](docs/benchmark
 
 ### Wave 6 — Specialist Model Trials, Neural Audio Packs & PDF/OCR Reading Tier
 
-- **Model packs & constrained decoding:** Evaluate pinned Apache-2.0 MT specialists (`Index-Translate 2B/9B/35B-A3B`, `Hy-MT2`, `EuroLLM-9B/22B`) head-to-head on RTX 4090 + CPU tiers ([index-translate-evaluation.md](docs/index-translate-evaluation.md)); add warm-vs-cold Gated DeltaNet state-caching tests; integrate `llguidance`/GBNF structural tag grammars inside `ut-worker`; optionally add an explicit, feature-gated `models install` binary (`ureq + rustls` strictly excluded from core translation crates).
+- **Model packs & constrained decoding:** Compare pinned MT specialists (`Index-Translate 2B/9B/35B-A3B`, `Hy-MT2/3`, `EuroLLM-9B/22B`) head-to-head on RTX 4090 + CPU tiers ([index-translate-evaluation.md](docs/index-translate-evaluation.md)); add warm-vs-cold Gated DeltaNet state-caching tests; integrate `llguidance`/GBNF structural tag grammars inside `ut-worker`; optionally add an explicit, feature-gated `models install` binary (`ureq + rustls` strictly excluded from core translation crates).
 - **Neural audio packs (`ort` / `sherpa-onnx` out-of-process):** Integrate MIT **Silero VAD v5**, Parakeet TDT 0.6B v3 / SenseVoiceSmall / Qwen3-ASR workers, INT8 CTC forced alignment, opt-in license-audited diarization (Sortformer v2 / pyannote), optional static BSD `libopus` decoding for Tier-1 `.ogg`/`.opus`, opt-in "Compress for reading speed" subtitle diff pass, and desktop audio waveform scrubbing.
 - **PDF & OCR (separate reading/overlay & conversion tier):** Integrate pure-Rust [`hayro`](https://github.com/LaurenzV/hayro) (or `pdfium-render`) + local Rust OCR (`oar-ocr`/`ocrs`) for reading-overlay bilingual PDFs and structured Markdown/DOCX conversion, plus image-text extraction (`IMAGE_TEXT_UNHANDLED` follow-up) — always labeled honestly as a distinct fidelity tier from native OOXML.
 

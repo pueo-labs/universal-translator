@@ -1,8 +1,12 @@
+mod assistant;
+mod composer;
 mod discover;
 mod encounter;
 mod media;
+mod page;
 mod preferences;
 mod transcript;
+mod voice;
 use preferences::language;
 use std::fs::File;
 use std::io::BufWriter;
@@ -711,7 +715,7 @@ fn main() {
 
             ui.set_is_busy(true);
             ui.set_status_line(SharedString::from(format!(
-                "Running local worker ({backend_spec})…"
+                "Translating {}…",input_path.file_name().unwrap_or_default().to_string_lossy()
             )));
 
             let ui_cb = ui_weak.clone();
@@ -770,14 +774,11 @@ fn main() {
                             ui.set_last_output_path(SharedString::from(out.clone()));
                             ui.set_review_doc_rev_id(SharedString::from(rev_id.clone()));
                             ui.set_status_line(SharedString::from(format!(
-                                "Saved [{}] ({} to {}) in {} ms · {} · Reused {} · Approved matches {}",
-                                receipt.status,
-                                language(&receipt.source_lang),
-                                language(&receipt.target_lang),
-                                receipt.elapsed_ms,
-                                receipt.model.model_id,
-                                receipt.coverage.reused_ice,
-                                receipt.coverage.reused_tm
+                                "{} · {} passages · {} warnings · {:.1} s",
+                                if out.is_empty() {"No copy saved"} else if receipt.status=="partial" {"Saved a partial copy"} else {"Saved a translated copy"},
+                                receipt.coverage.total_segments,
+                                receipt.warnings.len(),
+                                receipt.elapsed_ms as f64 / 1000.0
                             )));
                             ui.set_inspect_summary(SharedString::from(format!(
                                 "Saved copy: {out} (Translated {}/{}, ICE={}, TM={}, Skipped {}, Warnings {})",
@@ -1743,6 +1744,12 @@ fn main() {
     }
 
     let quick_session = Arc::new(Mutex::new(QuickSession::default()));
+    composer::install(
+        &ui,
+        active_cancel.clone(),
+        quick_session.clone(),
+        headless_window.is_none(),
+    );
     let idle_timer = slint::Timer::default();
     {
         let session = Arc::clone(&quick_session);
@@ -2355,8 +2362,26 @@ fn main() {
     ui.invoke_refresh_jobs();
     populate_models_ui(&ui);
 
+    if let Some(mode) = arg_val("--mode") {
+        ui.set_task_mode(
+            match mode.as_str() {
+                "tutor" => "Tutor",
+                "joke" => "Make a joke",
+                _ => "Translate",
+            }
+            .into(),
+        );
+    }
+    if let Some(audience) = arg_val("--audience") {
+        ui.set_audience(audience.into());
+    }
+    if let Some(path) = arg_val("--attach") {
+        ui.invoke_compose_attach(path.into());
+    }
+    ui.invoke_sync_model();
     if let (Some(sw), Some(out_png)) = (headless_window, render_shot_path) {
         ui.show().expect("show headless window");
+        let speech = ui.get_attachment_kind() == "speech";
         let run = args.iter().any(|a| a == "--run");
         if run {
             if arg_val("--backend").is_none_or(|s| s.trim().is_empty()) {
@@ -2364,10 +2389,12 @@ fn main() {
             }
             match ui.get_active_tab() {
                 2 if ui.get_track_mode() => ui.invoke_track_action("all".into(), 0),
-                3 if !ui.get_quick_source().is_empty() => ui.invoke_translate_text_clicked(),
+                3 if !ui.get_quick_source().is_empty() || !ui.get_attachment().is_empty() => {
+                    ui.invoke_compose_action("submit".into())
+                }
                 0 if !ui.get_selected_file().is_empty() => ui.invoke_translate_file_clicked(),
                 _ => render_error(
-                    "Choose --sample, --text, --track with --media or --open with --run",
+                    "Choose --sample, --text, --attach, --track with --media or --open with --run",
                 ),
             }
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
@@ -2391,6 +2418,7 @@ fn main() {
             render_error(&format!("Cannot save screenshot: {error}"));
         }
         let ok = !run
+            || (speech && !ui.get_quick_source().is_empty() && ui.get_attachment().is_empty())
             || ui.get_track_done()
             || !ui.get_quick_target().is_empty()
             || !ui.get_last_output_path().is_empty();
@@ -2399,7 +2427,7 @@ fn main() {
             serde_json::json!({
                 "theme":ui.get_appearance().as_str(),"dark":ui.get_dark(),
                 "source_label":language(ui.get_source_lang().as_str()), "target_label":language(ui.get_target_lang().as_str()),
-                "details":ui.get_quick_details().as_str(),
+                "attachment":ui.get_attachment_kind().as_str(),"details":ui.get_quick_details().as_str(),
                 "ok":ok,"track_status":ui.get_track_status().as_str(),"track_selection":ui.get_track_index(),"passages":ui.get_span_rows().row_count(),"version":env!("CARGO_PKG_VERSION"),"tab":ui.get_active_tab(),
                 "status":ui.get_status_line().as_str(),"quick_status":ui.get_quick_status().as_str(),
                 "target":ui.get_target_lang().as_str(),"revision":ui.get_review_doc_rev_id().as_str(),

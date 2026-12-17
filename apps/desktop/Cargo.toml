@@ -2,7 +2,7 @@
 
 [package]
 name = "ut-desktop"
-version = "0.1.0-preview.2"
+version = "0.1.0-preview.3"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -18,11 +18,16 @@ ut-worker = { path = "../../crates/ut-worker" }
 ut-first-contact = { path = "../../crates/ut-first-contact" }
 serde_json = "1.0"
 png = "0.18"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+url = "2"
+html5gum = {version="0.8", default-features=false}
+
 rfd = "0.15"
 slint = { version = "1.19", default-features = false, features = [
     "compat-1-2",
     "std",
     "backend-winit",
+    "unstable-winit-030",
     "renderer-femtovg",
     "renderer-software",
     "accessibility",

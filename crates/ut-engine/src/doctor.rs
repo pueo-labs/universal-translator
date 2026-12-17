@@ -249,7 +249,7 @@ fn find_in_path(bin: &str) -> Option<PathBuf> {
 }
 
 /// Strictly loopback (`127.0.0.1`) non-blocking probe of already-installed Ollama tags (300ms timeout, zero egress).
-fn probe_loopback_ollama_models(port: u16) -> Vec<String> {
+pub fn probe_loopback_ollama_models(port: u16) -> Vec<String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else {
         return Vec::new();
@@ -280,9 +280,14 @@ fn probe_loopback_ollama_models(port: u16) -> Vec<String> {
         .and_then(|m| m.as_array())
         .map(|arr| {
             arr.iter()
+                .filter(|item| {
+                    item.get("remote_host").is_none_or(|v| v.is_null())
+                        && item.get("remote_model").is_none_or(|v| v.is_null())
+                })
                 .filter_map(|item| {
                     item.get("name")
                         .and_then(|n| n.as_str())
+                        .filter(|name| !name.ends_with("-cloud") && !name.ends_with(":cloud"))
                         .map(ToString::to_string)
                 })
                 .collect()

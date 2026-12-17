@@ -46,7 +46,7 @@ global Ink {
     out property <color> rule: dark ? #3b3b3f : #e4e4e4;
     out property <color> hover: dark ? #333337 : #f0f0ef;
     out property <color> active: dark ? #39393c : #eaeae9;
-    out property <color> accent: dark ? #70ddc0 : #08755d;
+    out property <color> accent: dark ? #9ab4ff : #365bc1;
     out property <color> warning: dark ? #ffc383 : #925000;
 }
 
@@ -167,6 +167,40 @@ component Action inherits Rectangle {
     }
 }
 
+component WritingArea inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> large;
+    in property <bool> locked;
+    in property <string> label;
+    forward-focus: field;
+    public function paste() { field.focus(); field.paste(); }
+    public function copy-all() { field.select-all(); field.copy(); field.clear-selection(); }
+    if text == "": Text {
+        text: root.placeholder; color: Ink.muted; font-size: root.large ? 23px : 18px;
+        vertical-alignment: top; wrap: word-wrap;
+    }
+    scroll := Flickable {
+        content-width: self.width;
+        content-height: max(self.height,field.preferred-height + 8px);
+        interactive: false;
+        field := TextInput {
+            width: scroll.width; height: scroll.content-height;
+            vertical-alignment: top; color: Ink.text; text <=> root.text;
+            wrap: word-wrap; single-line: false; read-only: root.locked;
+            font-size: root.large ? 23px : 18px;
+            selection-background-color: Ink.accent; selection-foreground-color: Ink.page;
+            accessible-label: root.label;
+            cursor-position-changed(pos) => {
+                if pos.y + scroll.content-y < 0px { scroll.content-y = -pos.y; }
+                if pos.y + scroll.content-y > scroll.height - 30px {
+                    scroll.content-y = max(scroll.height - scroll.content-height, scroll.height - pos.y - 30px);
+                }
+            }
+        }
+    }
+}
+
 component Destination inherits Rectangle {
     in property <string> label;
     in property <bool> current;
@@ -225,6 +259,29 @@ export component MainWindow inherits Window {
 
     in property <string> app-version;
     in-out property <string> sample-text;
+    in-out property <bool> menu-open;
+    in-out property <bool> dragging;
+    in-out property <string> task-mode: "Translate";
+    in-out property <string> audience;
+    in-out property <string> feedback;
+    in-out property <bool> voice-ready;
+    property <bool> creative: task-mode != "Translate";
+    in-out property <string> attachment;
+    in-out property <string> attachment-kind;
+    in-out property <string> attachment-info;
+    in-out property <image> attachment-picture;
+    in-out property <[string]> model-labels;
+    in-out property <int> model-index;
+    property <bool> has-content: quick-source != "" || attachment != "";
+    property <bool> has-result: quick-target != "" || (same-file && last-output-path != "");
+    callback compose-action(string);
+    callback compose-model(int);
+    callback compose-attach(string);
+    callback sync-model();
+    callback found-models([string]);
+    changed backend-spec => { root.sync-model(); }
+    in-out property <string> attached-path;
+    property <bool> same-file: !root.creative && root.attachment-kind == "document" && root.selected-file == root.attached-path;
     in-out property <bool> show-options: false;
     in-out property <bool> larger-type: false;
     in-out property <int> active-tab: 3;
@@ -305,7 +362,7 @@ export component MainWindow inherits Window {
     in-out property <int> span-index: -1;
     out property <string> span-text: root.span-index >= 0 && root.span-index < root.span-rows.length ? root.span-rows[root.span-index].content : "";
     in-out property <string> span-original;
-    changed quick-source => { if root.span-original != root.quick-source { root.span-index = -1; root.span-rows = []; } }
+    changed quick-source => { if root.creative && !root.is-busy && root.quick-target != "" {root.quick-target = ""; root.feedback = ""; root.quick-status = "";} if root.span-original != root.quick-source { root.span-index = -1; root.span-rows = []; } }
     in-out property <bool> archive-mode: true;
     in-out property <string> archive-output;
     in-out property <string> archive-status: "Add a UTF-8 transcription or use Explore in Translate. Nothing is saved automatically.";
@@ -385,6 +442,9 @@ export component MainWindow inherits Window {
 
     FocusScope {
         capture-key-pressed(event) => {
+            if (event.text == Key.Escape && root.menu-open) { root.menu-open = false; return accept; }
+            if event.modifiers.control && !root.is-busy && (event.text == "o" || event.text == "O") { root.compose-action("pick"); return accept; }
+            if event.modifiers.control && !root.is-busy && (event.text == "n" || event.text == "N") { root.compose-action("new"); return accept; }
             if (event.text == Key.Escape && root.is-busy) {
                 root.cancel-clicked();
                 return accept;
@@ -398,8 +458,8 @@ export component MainWindow inherits Window {
                     root.approve-segment-clicked(false);
                     return accept;
                 }
-                if (root.active-tab == 3 && !root.is-busy && root.quick-source != "") {
-                    root.translate-text-clicked();
+                if (root.active-tab == 3 && !root.is-busy && root.has-content) {
+                    root.compose-action("submit");
                     return accept;
                 }
             }
@@ -420,53 +480,36 @@ export component MainWindow inherits Window {
         x: 0; y: 0; width: 100%; height: 100%;
         spacing: 0px;
         Rectangle {
-            height: 68px;
-            background: Ink.page;
+            height: 64px;
             HorizontalLayout {
-                x: 0; y: 0; width: 100%; height: 100%;
-                padding-left: 26px;
-                padding-right: 26px;
-                padding-top: 16px;
-                padding-bottom: 16px;
-                spacing: 4px;
+                padding-left: 22px; padding-right: 22px; spacing: 10px; padding-top: 14px; padding-bottom: 14px;
                 Rectangle {
-                    width: 36px;
-                    Rectangle {
-                        width: 30px;
-                        height: 30px;
-                        border-radius: 10px;
-                        background: Ink.accent;
-                        Path {
-                            x: 5px; y: 5px; width: 20px; height: 20px;
-                            viewbox-width: 24; viewbox-height: 24;
-                            stroke: Ink.page; stroke-width: 2px;
-                            commands: "M3 8 H20 L15 3 M21 16 H4 L9 21";
-                        }
-                    }
+                    width: 32px; height: 32px; border-radius: 10px; background: Ink.accent;
+                    Path { x: 6px; y: 6px; width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24; stroke: Ink.page; stroke-width: 2px; commands: "M3 8 H20 L15 3 M21 16 H4 L9 21"; }
                 }
-                if root.width >= 1050px: Text { text: "Universal Translator"; color: Ink.text; font-size: 17px; font-weight: 650; vertical-alignment: center; }
-                Rectangle { horizontal-stretch: 3; }
-                Destination { label: "Translate"; current: root.active-tab == 3; activate => { root.active-tab = 3; } }
-                Destination { label: "Files"; current: root.active-tab == 0; activate => { root.active-tab = 0; } }
-                Destination { label: "Media"; current: root.active-tab == 2; activate => { root.active-tab = 2; } }
-                Destination { label: "Discover"; current: root.active-tab == 6; activate => { root.active-tab = 6; } }
-                Destination { label: "Review"; current: root.active-tab == 1; activate => { root.active-tab = 1; } }
-                Destination { label: "Jobs"; current: root.active-tab == 4; activate => { root.active-tab = 4; } }
-                Destination { label: "Models"; current: root.active-tab == 5; activate => { root.active-tab = 5; } }
-                Destination { label: "Help"; current: root.active-tab == 7; activate => { root.active-tab = 7; } }
-                Rectangle { horizontal-stretch: 3; }
-                if root.width >= 960px: Text { text: "Theme"; color: Ink.muted; font-size: 13px; vertical-alignment: center; }
-                ComboBox {
-                    width: 104px;
-                    accessible-label: "Theme";
-                    model: ["System", "Light", "Dark"];
-                    current-value <=> root.appearance;
-                    selected(value) => { root.apply-theme(value); root.save-theme(value); }
-                }
+                Text { text: "Universal Translator"; font-size: 17px; font-weight: 650; color: Ink.text; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                if root.active-tab != 3: Action { label: "Translate"; icon: "M20 12 H4 M11 5 L4 12 L11 19"; clicked => { root.active-tab = 3; root.menu-open = false; } }
+                if root.active-tab == 3 && root.has-content: Action { label: "New"; icon: "M4 12 H20 M12 4 V20"; enabled: !root.is-busy; clicked => { root.compose-action("new"); } }
+                Action { label: "History"; icon: "M3 11 A9 9 0 1 1 5 18 M3 5 V11 H9 M12 6 V12 L16 14"; clicked => { root.refresh-jobs(); root.active-tab = 4; root.menu-open = false; } }
+                Action { label: root.menu-open ? "Close" : "Menu"; icon: root.menu-open ? "M5 5 L19 19 M5 19 L19 5" : "M3 6 H21 M3 12 H21 M3 18 H21"; framed: true; clicked => { root.menu-open = !root.menu-open; } }
             }
         }
-        Rectangle { height: 1px; background: Ink.rule; }
-        if root.status-line != "" || root.is-busy: HorizontalBox {
+        if root.menu-open: HorizontalLayout {
+            height: 54px; padding-left: 18px; padding-right: 20px; spacing: 3px; padding-top: 8px; padding-bottom: 10px;
+            Destination { label: "Translate"; current: root.active-tab == 3; activate => { root.active-tab = 3; root.menu-open = false; } }
+            Destination { label: "Files"; current: root.active-tab == 0; activate => { root.active-tab = 0; root.menu-open = false; } }
+            Destination { label: "Media"; current: root.active-tab == 2; activate => { root.active-tab = 2; root.menu-open = false; } }
+            Destination { label: "Discover"; current: root.active-tab == 6; activate => { root.active-tab = 6; root.menu-open = false; } }
+            Destination { label: "Review"; current: root.active-tab == 1; activate => { root.active-tab = 1; root.menu-open = false; } }
+            Destination { label: "Models"; current: root.active-tab == 5; activate => { root.active-tab = 5; root.menu-open = false; } }
+            Destination { label: "Help"; current: root.active-tab == 7; activate => { root.active-tab = 7; root.menu-open = false; } }
+            Rectangle { horizontal-stretch: 1; }
+            Text { text: "Theme"; color: Ink.muted; vertical-alignment: center; }
+            ComboBox { width: 112px; accessible-label: "Theme"; model: ["System", "Light", "Dark"]; current-value <=> root.appearance; selected(value) => { root.apply-theme(value); root.save-theme(value); } }
+        }
+        if root.active-tab != 3 || root.menu-open: Rectangle { height: 1px; background: Ink.rule; }
+        if root.active-tab != 3 && (root.status-line != "" || root.is-busy): HorizontalBox {
             padding-left: 28px;
             padding-right: 28px;
             Text { text: root.status-line; color: Ink.muted; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
@@ -878,9 +921,9 @@ export component MainWindow inherits Window {
                 if root.track-mode: VerticalBox {
                     HorizontalBox {
                         Button { text: "Open track…"; enabled: !root.is-busy; clicked => { root.track-action("open",0); } }
-                        Text { text: "From / A"; vertical-alignment: center; }
+                        Text { text: root.track-conversation ? "From / A" : "From"; vertical-alignment: center; }
                         LanguagePicker { source: true; label: "Source language"; code <=> root.source-lang; enabled: !root.is-busy; }
-                        Text { text: "To / B"; vertical-alignment: center; }
+                        Text { text: root.track-conversation ? "To / B" : "To"; vertical-alignment: center; }
                         LanguagePicker { label: "Target language"; code <=> root.target-lang; enabled: !root.is-busy; }
                         LineEdit { text <=> root.backend-spec; accessible-label: "Backend"; enabled: !root.is-busy; }
                         Button { text: "Export results…"; enabled: !root.is-busy && root.track-done; clicked => { root.track-action("export",0); } }
@@ -911,8 +954,8 @@ export component MainWindow inherits Window {
                                     y: view.height * line.top / root.track-height;
                                     width: view.width * line.bw / root.track-width;
                                     height: view.height * line.bh / root.track-height;
-                                    background: line.result == "" ? #136b7212 : #113746ee;
-                                    border-color: line.idx == root.track-index ? #ed8f23 : #188577;
+                                    background: line.result == "" ? #365bc118 : #171c2cf5;
+                                    border-color: line.idx == root.track-index ? #f8ad42 : #6688ea;
                                     border-width: 1px;
                                     clip: true;
                                     Text { text: line.result; color: white; font-size: min(20px, parent.height * 0.70); overflow: elide; vertical-alignment: center; }
@@ -1033,132 +1076,137 @@ export component MainWindow inherits Window {
                 }
 
             }
-            if root.active-tab == 3: VerticalBox {
-                    spacing: 16px;
-                    padding-top: 26px;
-                    padding-bottom: 20px;
-                    padding-left: 25px;
-                    padding-right: 25px;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Text { text: "Translate text"; color: Ink.text; font-size: 28px; font-weight: 650; vertical-alignment: center; }
-                        Rectangle { horizontal-stretch: 1; }
-                        Action { label: "Open file"; framed: true; icon: "M5 3 H14 L19 8 V21 H5 Z M14 3 V8 H19 M8 12 H16 M8 16 H14"; enabled: !root.is-busy; clicked => { root.active-tab = 0; root.choose-file(); } }
-                        Action { label: "Audio"; framed: true; icon: "M3 10 V14 M7 6 V18 M11 2 V22 M15 7 V17 M19 4 V20 M23 10 V14"; enabled: !root.is-busy; clicked => { root.track-mode = false; root.active-tab = 2; root.choose-audio-file(); } }
-                        Action { label: "Image or clip"; framed: true; icon: "M3 4 H21 V20 H3 Z M3 17 L9 11 L14 16 L17 13 L21 17 M15 8 H17 V9 H15 Z"; clicked => { root.track-mode = true; root.active-tab = 2; } }
-                    }
-                    HorizontalLayout {
-                        spacing: 10px;
-                        Rectangle {
-                            width: 10px;
-                            Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.demo ? Ink.warning : Ink.accent; }
+            if root.active-tab == 3: VerticalLayout {
+                padding-left: max(30px,(root.width - 962px) / 2);
+                padding-right: max(30px,(root.width - 962px) / 2);
+                padding-bottom: 24px;
+                spacing: 12px;
+                Rectangle { vertical-stretch: 1; max-height: root.has-result || root.show-options ? 14px : 150px; }
+                if !root.has-content && !root.show-options: Text {
+                    text: root.task-mode == "Tutor" ? "What would you like to practice?" : root.creative ? "What’s the story?" : "What would you like to translate?";
+                    horizontal-alignment: center; height: 74px; color: Ink.text; font-size: 30px; font-weight: 600;
+                }
+                HorizontalLayout {
+                    alignment: center; spacing: 14px;
+                    LanguagePicker { source: true; code <=> root.source-lang; enabled: !root.is-busy; label: "Original language"; }
+                    Action { label: "Swap"; icon: "M3 7 H20 L15 2 M21 17 H4 L9 22"; enabled: !root.is-busy && root.attachment == "" && !root.creative; clicked => { root.swap-quick-langs(); } }
+                    LanguagePicker { code <=> root.target-lang; enabled: !root.is-busy; label: "Translation language"; }
+                }
+                Rectangle {
+                    background: Ink.panel;
+                    border-radius: 24px;
+                    border-width: root.dragging ? 2px : 1px;
+                    border-color: root.dragging ? Ink.accent : Ink.rule;
+                    drop-shadow-color: Ink.dark ? #00000012 : #161b3008;
+                    drop-shadow-blur: 16px; drop-shadow-offset-y: 4px;
+                    vertical-stretch: 3;
+                    min-height: 150px;
+                    max-height: root.has-result ? 240px : root.has-content ? 340px : 204px;
+                    VerticalLayout {
+                        padding-top: 22px; padding-bottom: 14px; padding-left: 22px; padding-right: 16px; spacing: 12px;
+                        if root.attachment == "": WritingArea {
+                            text <=> root.quick-source; label: "Original text"; placeholder: "Type, paste a link, or drop a file here";
+                            large: root.larger-type; locked: root.is-busy; vertical-stretch: 1;
                         }
-                        Text { text: root.demo ? "Demo mode" : root.friendly-model(root.backend-spec); max-width: 290px; overflow: elide; font-size: 14px; font-weight: 600; color: Ink.text; vertical-alignment: center; }
-                        Text { text: root.demo ? "Uses sample output" : (root.project-id == "desktop" ? "" : root.project-id) + (root.glossary-file == "" ? "" : "    Glossary on"); color: Ink.muted; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
-                        Action { label: root.show-options ? "Hide options" : "Model and project"; icon: "M2 7 H7 M11 7 H22 M7 5 H11 V9 H7 Z M2 17 H14 M18 17 H22 M14 15 H18 V19 H14 Z"; clicked => { root.show-options = !root.show-options; } }
-                    }
-                    if root.show-options: HorizontalBox {
-                        Text { text: root.demo ? "Demo only. Choose an installed model for translation." : "Local backend"; vertical-alignment: center; }
-                        LineEdit { text <=> root.backend-spec; enabled: !root.is-busy; horizontal-stretch: 1;
-                            accessible-label: "Local translation backend"; placeholder-text: "pack:<id> or ollama:<model>"; }
-                    }
-                    if root.show-options: HorizontalBox {
-                        spacing: 8px;
-                        Text { text: "Project"; vertical-alignment: center; }
-                        LineEdit { text <=> root.project-id; width: 135px; accessible-label: "Current project"; enabled: !root.is-busy; }
-                        Button { text: "Load preset…"; enabled: !root.is-busy; clicked => { root.load-preset-clicked(); } }
-                        Text { text: root.glossary-file == "" ? "No glossary selected" : root.glossary-file; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
-                        Button { text: "Choose glossary…"; enabled: !root.is-busy; clicked => { root.choose-glossary(); } }
-                        if root.glossary-file != "": Button { text: "Remove glossary"; enabled: !root.is-busy; clicked => { root.glossary-file = ""; } }
-                    }
-                    HorizontalLayout {
-                        spacing: 16px;
-                        vertical-stretch: 1;
-                        Rectangle {
-                            min-width: 358px;
-                            horizontal-stretch: 1;
-                            border-radius: 18px;
-                            background: Ink.panel;
-                            border-width: 1px;
-                            border-color: Ink.rule;
+                        if root.attachment != "": HorizontalLayout {
+                            spacing: 16px; vertical-stretch: 1;
+                            if root.attachment-kind == "image": Image { source: root.attachment-picture; image-fit: contain; horizontal-stretch: 2; }
                             VerticalLayout {
-                                padding: 16px;
-                                spacing: 12px;
-                                HorizontalLayout {
-                                    spacing: 2px;
-                                    LanguagePicker { label: "Original language"; source: true; code <=> root.source-lang; enabled: !root.is-busy; }
-                                    Rectangle { horizontal-stretch: 1; }
-                                    Action { label: "Identify"; enabled: !root.is-busy && root.quick-source != ""; clicked => { root.detect-quick-lang(); } }
-                                    Action { label: "Paste"; icon: "M9 5 H5 V21 H19 V5 H15 M9 3 H15 V8 H9 Z M8 12 H16 M8 16 H14"; enabled: !root.is-busy; clicked => { quick-input.focus(); quick-input.paste(); } }
-                                }
-                                quick-input := TextEdit {
-                                    text <=> root.quick-source;
-                                    accessible-label: "Original text";
-                                    font-size: root.larger-type ? 23px : 18px;
-                                    wrap: word-wrap;
-                                    placeholder-text: "Type or paste a message";
-                                    vertical-stretch: 1;
-                                }
-                                HorizontalLayout {
-                                    Text { text: root.character-count(root.quick-source); color: Ink.muted; font-size: 13px; vertical-alignment: center; }
-                                    Rectangle { horizontal-stretch: 1; }
-                                    if root.quick-source != "": Action { label: "Clear"; size: 30px; enabled: !root.is-busy; clicked => {
-                                        root.quick-source = ""; root.quick-target = ""; root.quick-result-label = "";
-                                        root.quick-status = ""; root.quick-details = ""; root.quick-warnings-summary = "";
-                                        quick-input.focus();
-                                    } }
-                                    if root.quick-source == "": Action { label: "Try sample"; framed: true; size: 30px; enabled: !root.is-busy; clicked => { root.quick-source = root.sample-text; quick-input.focus(); } }
-                                }
+                                alignment: center; spacing: 5px; horizontal-stretch: 1; min-width: 210px;
+                                Text { text: root.attachment; overflow: elide; color: Ink.text; font-size: 18px; font-weight: 600; }
+                                Text { text: root.creative && root.attachment-kind == "document" ? "Use the text as inspiration" : root.attachment-info; color: Ink.muted; font-size: 14px; wrap: word-wrap; }
                             }
                         }
-                        Rectangle {
-                            min-width: 358px;
-                            horizontal-stretch: 1;
-                            border-radius: 18px;
-                            background: Ink.panel;
-                            border-width: 1px;
-                            border-color: Ink.rule;
-                            VerticalLayout {
-                                padding: 16px;
-                                spacing: 12px;
-                                HorizontalLayout {
-                                    spacing: 2px;
-                                    LanguagePicker { label: "Translation language"; code <=> root.target-lang; enabled: !root.is-busy; }
-                                    Rectangle { horizontal-stretch: 1; }
-                                    Action { label: "Copy"; icon: "M8 8 H20 V21 H8 Z M5 16 H3 V3 H15 V5"; enabled: root.quick-target != ""; clicked => { quick-target-edit.select-all(); quick-target-edit.copy(); quick-target-edit.clear-selection(); root.quick-status = "Copied."; } }
-                                    Action { label: "Export"; icon: "M12 2 V15 M7 10 L12 15 L17 10 M3 15 V21 H21 V15"; enabled: root.quick-target != ""; clicked => { root.export-quick-text(); } }
-                                }
-                                quick-target-edit := TextEdit {
-                                    text <=> root.quick-target;
-                                    accessible-label: "Translation text";
-                                    font-size: root.larger-type ? 23px : 18px;
-                                    wrap: word-wrap;
-                                    placeholder-text: "Translation";
-                                    vertical-stretch: 1;
-                                }
-                                HorizontalLayout {
-                                    height: 30px;
-                                    Text { text: root.quick-result-label; color: Ink.muted; overflow: elide; font-size: 13px; vertical-alignment: center; }
-                                    Rectangle { horizontal-stretch: 1; }
-                                    Text { text: root.character-count(root.quick-target); color: Ink.muted; font-size: 13px; vertical-alignment: center; }
-                                }
+                        HorizontalLayout {
+                            height: 40px; spacing: 6px;
+                            Action { label: "Attach"; size: 40px; icon: "M21 11 L12 20 A6 6 0 0 1 3.5 11.5 L12.5 2.5 A4 4 0 0 1 18.2 8.2 L9 17.4 A2 2 0 0 1 6.2 14.6 L15 5.8"; enabled: !root.is-busy; clicked => { root.compose-action("pick"); } }
+                            if root.voice-ready && !root.has-content: Action { label: "Speak 5s"; enabled: !root.is-busy; clicked => { root.compose-action("record"); } }
+                            if root.voice-ready && root.attachment == "" && root.quick-source != "" && root.width > 980px: Action { label: "Listen"; enabled: !root.is-busy; clicked => { root.compose-action("original"); } }
+                            if !root.has-content: Action { label: "Try sample"; enabled: !root.is-busy; clicked => { root.quick-source = root.sample-text; } }
+                            if root.attachment != "": Action { label: "Remove"; enabled: !root.is-busy; clicked => { root.compose-action("detach"); } }
+                            if root.attachment == "" && root.quick-source != "" && !root.quick-source.starts-with("https://"): Action { label: "Clear"; enabled: !root.is-busy; clicked => { root.compose-action("new"); } }
+                            if root.attachment == "" && root.quick-source.starts-with("https://"): Action { label: "Load page"; framed: true; enabled: !root.is-busy; clicked => { root.compose-action("link"); } }
+                            Rectangle { horizontal-stretch: 1; }
+                            if root.attachment == "" && root.width > 970px: Text { text: root.character-count(root.quick-source); color: Ink.muted; font-size: 12px; vertical-alignment: center; }
+                            if !root.is-busy: Action {
+                                label: root.attachment-kind == "audio" ? "Audio options" : root.attachment-kind == "speech" ? "Transcribe" : root.attachment-kind == "unsupported" ? "Details" : root.creative ? (root.quick-target != "" ? (root.task-mode == "Tutor" ? "Ask again" : "New version") : root.task-mode == "Tutor" ? "Ask" : "Write joke") : root.demo ? (root.attachment-kind == "image" ? "Choose model" : "Run demo") : root.span-text != "" ? "Translate passage" : "Translate";
+                                icon: "M12 21 V3 M5 10 L12 3 L19 10"; primary: true; size: 40px;
+                                enabled: root.has-content && root.backend-spec != "";
+                                clicked => { root.compose-action("submit"); }
                             }
+                            if root.is-busy: Action { label: "Stop"; primary: true; size: 40px; clicked => { root.cancel-clicked(); } }
                         }
                     }
-                    HorizontalLayout {
-                        spacing: 10px;
-                        Action { label: "Swap"; size: 44px; icon: "M3 7 H20 L15 2 M21 17 H4 L9 22"; framed: true; enabled: !root.is-busy; clicked => { root.swap-quick-langs(); } }
-                        if root.quick-source != "": Action { label: "Explore"; size: 44px; framed: true; enabled: !root.is-busy; clicked => { root.archive("handoff"); } }
-                        Rectangle { width: 4px; }
-                        Text { text: "Tone"; color: Ink.muted; vertical-alignment: center; }
-                        ComboBox { model: ["Default", "Formal", "Informal", "Polite"]; current-value <=> root.tone-label; width: 116px; }
-                        Rectangle { width: 4px; }
-                        CheckBox { text: "Larger text"; checked <=> root.larger-type; }
-                        Rectangle { horizontal-stretch: 1; }
-                        Text { text: root.is-busy ? "Esc to cancel" : "Ctrl+Enter"; color: Ink.muted; vertical-alignment: center; font-size: 13px; }
-                        Action { label: root.span-text != "" ? (root.demo ? "Demo passage" : "Translate passage") : (root.demo ? "Run demo" : "Translate"); icon: "M3 12 H21 M14 5 L21 12 L14 19"; size: 44px; primary: true; enabled: !root.is-busy && root.quick-source != "" && root.backend-spec != ""; clicked => { root.translate-text-clicked(); } }
+                    if root.dragging: Rectangle {
+                        background: Ink.panel; border-radius: 22px; border-width: 2px; border-color: Ink.accent;
+                        Text { text: "Drop a file to translate"; font-size: 23px; font-weight: 600; color: Ink.accent; horizontal-alignment: center; }
                     }
-                    if root.span-rows.length > 0: ListView {
+                }
+                HorizontalLayout {
+                    spacing: 8px; height: 36px; padding-left: 6px; padding-right: 4px;
+                    ComboBox {
+                        accessible-label: "Translation model"; enabled: !root.is-busy;
+                        model: root.model-labels; current-index: root.model-index; width: 224px;
+                        selected(_) => { root.compose-model(self.current-index); }
+                    }
+                    ComboBox { accessible-label: "Task"; enabled: !root.is-busy; width: 162px;
+                        model: ["Translate","Make a joke","Tutor"]; current-value <=> root.task-mode;
+                        selected(_) => { root.compose-action("mode"); }
+                    }
+                    if !root.creative && root.attachment-kind != "image": ComboBox {
+                        accessible-label: "Tone"; enabled: !root.is-busy; width: 120px;
+                        model: ["Default", "Formal", "Informal", "Polite"]; current-value <=> root.tone-label;
+                    }
+                    Action { label: "Settings"; icon: "M2 7 H7 M11 7 H22 M7 5 H11 V9 H7 Z M2 17 H14 M18 17 H22 M14 15 H18 V19 H14 Z"; clicked => { root.show-options = !root.show-options; } }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: root.demo && !root.creative ? "Sample output" : "Ctrl+Enter"; color: Ink.muted; font-size: 13px; vertical-alignment: center; }
+                }
+                if root.creative: HorizontalLayout {
+                    Text { text: root.task-mode == "Tutor" ? "Learning goal" : "Audience"; color: Ink.muted; vertical-alignment: center; }
+                    LineEdit { enabled: !root.is-busy; horizontal-stretch: 1; text <=> root.audience; accessible-label: "Audience or goal"; placeholder-text: root.task-mode == "Tutor" ? "Beginner, practice buying tickets, explain in English" : "Québec commuters, dry humor, one line in French"; }
+                }
+                if root.show-options: HorizontalLayout {
+                    spacing: 8px;
+                    Action { label: "Find models"; framed: true; enabled: !root.is-busy; clicked => { root.compose-action("models"); } }
+                    LineEdit { text <=> root.backend-spec; enabled: !root.is-busy; horizontal-stretch: 1; accessible-label: "Custom model"; placeholder-text: "Model ID"; }
+                    Text { text: "Project"; vertical-alignment: center; color: Ink.muted; }
+                    LineEdit { text <=> root.project-id; width: 116px; enabled: !root.is-busy; accessible-label: "Project"; }
+                    Action { label: "Preset"; enabled: !root.is-busy; clicked => { root.load-preset-clicked(); } }
+                    CheckBox { text: "Larger text"; checked <=> root.larger-type; }
+                }
+                if root.show-options && !root.creative && root.attachment-kind != "image": HorizontalLayout {
+                    spacing: 8px;
+                    Action { label: "Glossary"; enabled: !root.is-busy; clicked => { root.choose-glossary(); } }
+                    if root.glossary-file != "": Action { label: "Remove"; enabled: !root.is-busy; clicked => { root.glossary-file = ""; } }
+                    if root.quick-source != "" && root.attachment == "": Action { label: "Identify"; enabled: !root.is-busy; clicked => { root.detect-quick-lang(); } }
+                    if root.quick-source != "" && root.attachment == "": Action { label: "Explore"; enabled: !root.is-busy; clicked => { root.archive("handoff"); } }
+                    Text { text: root.glossary-file; color: Ink.muted; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                }
+                if root.quick-target != "": VerticalLayout {
+                    padding-left: 20px; padding-right: 16px; spacing: 10px; vertical-stretch: 4;
+                    HorizontalLayout {
+                        height: 35px;
+                        Text { text: root.quick-result-label == "" ? "Translation" : root.quick-result-label; color: Ink.text; font-size: 15px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                        Rectangle { horizontal-stretch: 1; }
+                        if root.voice-ready: Action { label: "Read aloud"; enabled: !root.is-busy; clicked => { root.compose-action("listen"); } }
+                        Action { label: "Copy"; icon: "M8 8 H20 V21 H8 Z M5 16 H3 V3 H15 V5"; clicked => { result.copy-all(); root.quick-status = "Copied."; } }
+                        Action { label: "Save"; icon: "M12 2 V15 M7 10 L12 15 L17 10 M3 15 V21 H21 V15"; clicked => { root.export-quick-text(); } }
+                    }
+                    result := WritingArea { locked: root.is-busy; text <=> root.quick-target; label: "Translation"; large: root.larger-type; min-height: 76px; vertical-stretch: 1; }
+                }
+                if root.creative && root.quick-target != "": HorizontalLayout {
+                    LineEdit { enabled: !root.is-busy; horizontal-stretch: 1; text <=> root.feedback; accessible-label: "Follow up"; placeholder-text: root.task-mode == "Tutor" ? "Answer or ask a follow-up" : "Try a different angle, tone or length"; accepted => { root.compose-action("submit"); } }
+                    if root.voice-ready: Action { label: "Speak 5s"; enabled: !root.is-busy; clicked => { root.compose-action("record"); } }
+                    Action { label: "Send"; enabled: !root.is-busy; primary: true; clicked => { root.compose-action("submit"); } }
+                }
+                if root.same-file && root.last-output-path != "": HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: root.last-output-path; color: Ink.muted; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                    Action { label: "Show in folder"; framed: true; clicked => { root.open-output-folder(); } }
+                    Action { label: "Review"; framed: true; clicked => { root.active-tab = root.review-rows.length > 0 ? 1 : 0; } }
+                }
+                if !root.has-result: Rectangle { vertical-stretch: 2; max-height: 175px; }
+                    if root.attachment == "" && root.span-rows.length > 0: ListView {
                         height: 90px;
                         for row[i] in root.span-rows: HorizontalLayout {
                             height: 36px;
@@ -1169,6 +1217,7 @@ export component MainWindow inherits Window {
                         }
                     }
                     if root.show-options && root.quick-details != "": Text { text: root.quick-details; color: Ink.muted; font-size: 13px; wrap: word-wrap; }
+                    if root.same-file && root.status-line != "": Text { text: root.status-line; color: Ink.muted; font-size: 14px; wrap: word-wrap; }
                     if root.quick-status != "": Text { text: root.quick-status; color: Ink.muted; font-size: 14px; wrap: word-wrap; }
                     if root.quick-warnings-summary != "": Text { text: root.quick-warnings-summary; color: Ink.warning; font-size: 13px; wrap: word-wrap; }
                 }
@@ -1388,11 +1437,11 @@ export component MainWindow inherits Window {
                         font-weight: 600;
                     }
                     Text {
-                        text: "Translations use the model you choose. The app runs on this device and never downloads models automatically. External model servers have their own network settings. Use Files to inspect a document without a model.";
+                        text: "Drop a file, type text or paste a public HTTPS link. Load page contacts that website. Choose Make a joke or Tutor to use a chat model. New clears this draft.";
                         wrap: word-wrap;
                     }
                     Text {
-                        text: "Ctrl+Enter to translate or approve   ·   Esc to cancel   ·   Alt+1 through Alt+8 to switch tabs";
+                        text: "Ctrl+O attach   ·   Ctrl+N new   ·   Ctrl+Enter send   ·   Esc stop   ·   Alt+1 through Alt+8 switch views";
                         font-weight: 600;
                         wrap: word-wrap;
                     }

@@ -7,6 +7,12 @@ use ut_core::{PromptConfig, TranslationRequest};
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum WorkerRequest {
     Ping,
+    Assist(Box<AssistantRequest>),
+    Image {
+        png: String,
+        from: String,
+        to: String,
+    },
     Translate {
         request: Box<TranslationRequest>,
         prompt_config: PromptConfig,
@@ -30,8 +36,36 @@ pub enum WorkerResponse {
         elapsed_ms: u64,
     },
     Flushed,
+    Answer(AssistantReply),
     Error {
         code: String,
         message: String,
     },
+}
+
+/// The model receives only this snapshot. No path, credentials or tool permissions.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    Joke,
+    Tutor,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssistantRequest {
+    pub purpose: Purpose,
+    pub source: String,
+    pub target: String,
+    pub input: String,
+    pub audience: String,
+    pub previous: String,
+    pub feedback: String,
+    pub image: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AssistantReply {
+    pub text: String,
+    pub steps: Vec<String>,
 }

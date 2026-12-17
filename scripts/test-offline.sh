@@ -5,9 +5,11 @@ WORKDIR=$(mktemp -d)
 trap 'rm -rf "$WORKDIR"' EXIT
 export UT_DB_PATH="$WORKDIR/jobs.utdb" UT_MODEL_DIR="$WORKDIR/models"
 CASES=$(realpath "$(dirname "$0")/../docs/index-examples.json")
-export BIN WORKDIR CASES
+SUITE=$(realpath "$(dirname "$0")/evaluate.py")
+export BIN WORKDIR CASES SUITE
 unshare -rn bash -euo pipefail <<'OFFLINE'
 "$BIN" --version
+python3 "$SUITE" --translator "$BIN" --out "$WORKDIR/challenge"
 "$BIN" doctor --json > "$WORKDIR/doctor.json"
 "$BIN" fixtures generate "$WORKDIR"
 "$BIN" preset init "$WORKDIR/demo.ut-preset.json" --from en --to de --formality formal --glossary "$WORKDIR/glossary.csv" --json > /dev/null

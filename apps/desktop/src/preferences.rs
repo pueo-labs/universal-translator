@@ -18,6 +18,7 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("et", "Estonian"),
     ("fi", "Finnish"),
     ("fr", "French"),
+    ("fr-CA", "French (Canada)"),
     ("de", "German"),
     ("el", "Greek"),
     ("he", "Hebrew"),
@@ -159,6 +160,10 @@ pub fn install(ui: &MainWindow, requested: Option<&str>) {
     });
     ui.on_friendly_model(|spec| match spec.as_str() {
         s if s == "fake" || s.starts_with("fake:") => "Demo".into(),
+        "index:q4" => "Index 9B · Q4".into(),
+        "index:q6" => "Index 9B · Q6".into(),
+        "hy-mt3:7b" => "Hy-MT3 7B".into(),
+        "ollama:gemma4:26b" => "Gemma 4 26B".into(),
         "ollama:gemma4:e2b" => "Gemma 4 E2B".into(),
         "ollama:ministral-3:8b" => "Ministral 3 8B".into(),
         s => s
@@ -200,7 +205,8 @@ mod tests {
         }
         assert_eq!(language("de"), "German");
         assert_eq!(language("en"), "English");
-        assert_eq!(language("fr-CA"), "fr-CA");
+        assert_eq!(language("fr-CA"), "French (Canada)");
+        assert_eq!(language("fr-BE"), "fr-BE");
         assert!(!choices(false).iter().any(|(code, _)| *code == "auto"));
     }
 }

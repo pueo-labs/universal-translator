@@ -6,6 +6,10 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 fn service(spec: &str, exchanges: Vec<(&str, String)>, expected: i32) -> String {
+    session(&["text", "Review the files"], spec, exchanges, expected)
+}
+
+fn session(args: &[&str], spec: &str, exchanges: Vec<(&str, String)>, expected: i32) -> String {
     let socket = TcpListener::bind(("127.0.0.1", 0)).expect("loopback");
     socket.set_nonblocking(true).expect("nonblocking");
     let port = socket.local_addr().expect("addr").port();
@@ -45,13 +49,30 @@ fn service(spec: &str, exchanges: Vec<(&str, String)>, expected: i32) -> String 
                     let mut data = vec![0; len];
                     reader.read_exact(&mut data).expect("request");
                     let payload: Value = serde_json::from_slice(&data).expect("json");
-                    assert!(
-                        payload["prompt"]
-                            .as_str()
-                            .expect("prompt")
-                            .contains("Review the files")
-                    );
-                    if expected.contains("generate") {
+                    if expected.contains("chat") {
+                        assert!(
+                            payload["messages"]
+                                .as_array()
+                                .is_some_and(|v| !v.is_empty())
+                        );
+                        assert_eq!(payload["stream"], false);
+                        assert_eq!(payload["think"], false);
+                        assert!(payload.get("tools").is_none());
+                    } else {
+                        assert!(
+                            payload["prompt"]
+                                .as_str()
+                                .expect("prompt")
+                                .contains("Review the files")
+                        );
+                    }
+                    if expected.contains("chat") {
+                        assert!(
+                            payload["options"]["num_predict"]
+                                .as_u64()
+                                .is_some_and(|n| n <= 1024)
+                        );
+                    } else if expected.contains("generate") {
                         assert_eq!(payload["stream"], false);
                         assert_eq!(payload["options"]["num_ctx"], 4096);
                     } else {
@@ -64,9 +85,8 @@ fn service(spec: &str, exchanges: Vec<(&str, String)>, expected: i32) -> String 
         let out = Command::new(env!("CARGO_BIN_EXE_translator"))
             .env("UT_OLLAMA_PORT", port.to_string())
             .env("UT_OLLAMA_CTX", "4096")
+            .args(args)
             .args([
-                "text",
-                "Review the files",
                 "--to",
                 "de",
                 "--backend",
@@ -161,4 +181,126 @@ fn incomplete_local_responses_fail_without_fallback() {
         );
         assert!(result.contains("HTTP"));
     }
+}
+
+fn tags() -> (&'static str, String) {
+    (
+        "GET /api/tags",
+        reply(200, r#"{"models":[{"name":"sample:latest"}]}"#),
+    )
+}
+
+fn chat(text: &str) -> (&'static str, String) {
+    (
+        "POST /api/chat",
+        reply(
+            200,
+            &serde_json::json!({"message":{"content":text},"done_reason":"stop"}).to_string(),
+        ),
+    )
+}
+
+#[test]
+fn assistant_tools_are_bounded_and_revision_is_distinct_from_translation() {
+    let spec = "ollama:sample";
+    let joke = session(
+        &[
+            "joke",
+            "Review the files",
+            "--audience",
+            "friends",
+            "--feedback",
+            "shorter",
+            "--previous",
+            "first",
+        ],
+        spec,
+        vec![tags(), chat("A, B, C"), chat("Final joke")],
+        0,
+    );
+    let result: Value = serde_json::from_str(&joke).expect("joke");
+    assert_eq!(result["answer"], "Final joke");
+    assert_eq!(result["steps"], serde_json::json!(["Draft", "Edit"]));
+    let tutor = ["tutor", "Review the files", "--from", "en"];
+    let answer = session(
+        &tutor,
+        spec,
+        vec![
+            tags(),
+            chat(r#"{"action":"translate","text":"Review the files"}"#),
+            (
+                "POST /api/generate",
+                reply(200, r#"{"response":"Prüfen Sie die Dateien"}"#),
+            ),
+            chat(r#"{"action":"check","text":"Prüfen Sie die Dateien"}"#),
+            chat(r#"{"action":"answer","text":"Try reading this."}"#),
+        ],
+        0,
+    );
+    let report: Value = serde_json::from_str(&answer).expect("answer");
+    assert_eq!(
+        report["steps"],
+        serde_json::json!(["Identify", "Translate", "Check"])
+    );
+    let call = r#"{"action":"identify","text":"Hello"}"#;
+    let capped = session(
+        &tutor,
+        spec,
+        vec![tags(), chat(call), chat(call), chat(call), chat("Done")],
+        0,
+    );
+    assert!(capped.contains("Done"));
+    assert!(
+        session(
+            &tutor,
+            spec,
+            vec![tags(), chat(r#"{"action":"open","text":"file"}"#)],
+            1
+        )
+        .contains("Invalid tutor")
+    );
+    assert!(
+        service(
+            spec,
+            vec![(
+                "GET /api/tags",
+                reply(
+                    200,
+                    r#"{"models":[{"name":"sample:latest","remote_host":"example.org"}]}"#
+                )
+            )],
+            3
+        )
+        .contains("not installed")
+    );
+}
+
+#[test]
+fn valid_pixels_reach_the_selected_vision_worker_and_are_marked_for_review() {
+    let tmp = std::env::temp_dir().join(format!("{}.png", ut_core::JobId::new()));
+    let bytes = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4,
+        0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15, 0, 1, 5,
+        1, 1, 39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    std::fs::write(&tmp, bytes).expect("fixture");
+    ut_engine::vision::validate_png(&bytes).expect("fixture png");
+    let file = tmp.to_str().expect("utf8");
+    let image = session(
+        &["image", file],
+        "ollama:sample",
+        vec![tags(), chat("Hallo")],
+        0,
+    );
+    let result: Value = serde_json::from_str(&image).expect("result");
+    assert_eq!(result["translation"], "Hallo");
+    assert_eq!(result["review_required"], true);
+    let joke = session(
+        &["joke", "--file", file, "--audience", "friends"],
+        "ollama:sample",
+        vec![tags(), chat("options"), chat("a joke")],
+        0,
+    );
+    assert!(joke.contains("a joke"));
+    std::fs::remove_file(tmp).expect("remove fixture");
 }

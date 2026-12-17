@@ -108,6 +108,8 @@ fn run_cli(args: &[String], json_mode: bool) -> UtResult<()> {
         "detect" => cmd_detect(&args[1..], json_mode),
         "translate" => cmd_translate(&args[1..], json_mode),
         "batch" => cmd_batch(&args[1..], json_mode),
+        "joke" | "tutor" => cmd_assist(cmd, &args[1..], json_mode),
+        "image" => cmd_image(&args[1..], json_mode),
         "text" => cmd_text(&args[1..], json_mode),
         "transcribe" => cmd_transcribe(&args[1..], json_mode),
         "jobs" => cmd_jobs(&args[1..], json_mode),
@@ -688,6 +690,101 @@ fn print_receipt(receipt: &ut_core::TranslationReceipt, json_mode: bool) -> UtRe
                 ut_core::sanitize_terminal_text(&w.message)
             );
         }
+    }
+    Ok(())
+}
+
+fn cmd_assist(cmd: &str, args: &[String], json_mode: bool) -> UtResult<()> {
+    use ut_engine::assistant::{self, AssistantRequest, Purpose};
+    let backend = flag_value(args, "--backend")
+        .ok_or_else(|| UtError::Usage("Choose --backend ollama:<model>.".into()))?;
+    let mut input = positional(args, 0).unwrap_or_default();
+    let mut image = None;
+    if let Some(p) = flag_value(args, "--file") {
+        let path = Path::new(&p);
+        if !input.is_empty() {
+            return Err(UtError::Usage("Choose a file or text.".into()));
+        }
+        if path
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("png"))
+        {
+            let mut bytes = Vec::new();
+            fs::File::open(path)?
+                .take(ut_engine::vision::MAX_PNG as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            image = Some(assistant::picture(&bytes)?);
+        } else {
+            input = assistant::file_text(path)?;
+        }
+    }
+    let req = AssistantRequest {
+        purpose: if cmd == "joke" {
+            Purpose::Joke
+        } else {
+            Purpose::Tutor
+        },
+        input,
+        image,
+        source: flag_value(args, "--from").unwrap_or_else(|| "auto".into()),
+        target: flag_value(args, "--to").ok_or_else(|| UtError::Usage("Choose --to.".into()))?,
+        audience: flag_value(args, "--audience").unwrap_or_default(),
+        previous: flag_value(args, "--previous").unwrap_or_default(),
+        feedback: flag_value(args, "--feedback").unwrap_or_default(),
+    };
+    let result = assistant::run(
+        req,
+        &backend,
+        &TranslateJobOptions::default_worker_exe(),
+        &CancelToken::new(),
+    )?;
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::json!({"schema_version":1,"purpose":cmd,"backend":backend,"answer":result.text,"steps":result.steps})
+        );
+    } else {
+        println!("{}", ut_core::sanitize_terminal_text(&result.text));
+    }
+    Ok(())
+}
+
+fn cmd_image(args: &[String], json_mode: bool) -> UtResult<()> {
+    let file = positional(args, 0).ok_or_else(|| UtError::Usage("Choose a PNG file.".into()))?;
+    let from = flag_value(args, "--from").unwrap_or_else(|| "auto".into());
+    let to = flag_value(args, "--to").ok_or_else(|| UtError::Usage("Supply --to.".into()))?;
+    let backend = flag_value(args, "--backend").ok_or_else(|| {
+        UtError::Usage("Choose --backend index:q4, index:q6 or ollama:<vision model>.".into())
+    })?;
+    let mut bytes = Vec::new();
+    fs::File::open(&file)?
+        .take(ut_engine::vision::MAX_PNG as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    let timer = std::time::Instant::now();
+    let (translation, model) = ut_engine::vision::translate_image(
+        &bytes,
+        &from,
+        &to,
+        &backend,
+        &TranslateJobOptions::default_worker_exe(),
+        &CancelToken::new(),
+    )?;
+    let elapsed = timer.elapsed().as_millis();
+    if let Some(path) = flag_value(args, "--out") {
+        let staged = StagedOutput::write_bytes(
+            Path::new(&path),
+            &ut_core::JobId::new(),
+            translation.as_bytes(),
+        )?;
+        commit_staged_file(&staged.staged_path, Path::new(&path), CollisionPolicy::Fail)?;
+    }
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::json!({"schema_version":1,"source_sha256":ut_core::sha256_bytes(&bytes),"translation":translation,"model":model,"from":from,"to":to,"elapsed_ms":elapsed,"review_required":true})
+        );
+    } else {
+        println!("{}", ut_core::sanitize_terminal_text(&translation));
     }
     Ok(())
 }
@@ -2303,6 +2400,8 @@ const VALUE_FLAGS: &[&str] = &[
     "--expected-sha256",
     "--text",
     "--feedback",
+    "--audience",
+    "--previous",
     "--compare",
     "--cesa-out",
     "--revise-from",
@@ -2432,11 +2531,13 @@ USAGE:
   translator detect <file|text> [--explore <new-packet.json>] [--from auto|<lang>] [--to <lang>] [--backend pack:<id>] [--preview-base64] [--json]
   translator translate <file> --to <lang> [--from auto|<lang>] [--out <path>] [--preset <file.ut-preset.json>]
                        [--revise-from <doc_rev_id>]
-                       [--backend fake|fake:expand|pack:<id>@<version>|llama-cli:<gguf>|llama-server-gguf:<gguf>|ollama:<model>]
+                       [--backend fake|fake:expand|index:q4|index:q6|hy-mt3:7b|pack:<id>@<version>|llama-cli:<gguf>|llama-server-gguf:<gguf>|ollama:<model>]
                        [--glossary <csv|tbx>] [--formality default|formal|informal|polite]
                        [--collision fail|next-available|overwrite] [--mirror-vml-fallback] [--translate-comments] [--no-translate-notes]
                        [--subtitle-mode preserve-cues|resegment-turns] [--bilingual] [--receipt] [--project <id>] [--db <path>] [--json]
   translator batch <input_dir> --to <lang> --out-dir <dir> [--from auto|<lang>] [--preset <file>] [--formality <f>] [--recursive] [--ext docx,pptx,md] [--backend <spec>] [--json]
+  translator joke|tutor [text | --file <document|image.png>] --to <lang> --audience <place-and-style> --backend ollama:<model> [--feedback <request>] [--previous <reply>] [--json]
+  translator image <file.png> --to <lang> [--from auto|<lang>] --backend index:q4|index:q6|ollama:<vision-model> [--out <file>] [--json]
   translator text [<string>|-] --to <lang> [--from <lang>] [--preset <file>] [--formality <f>] [--backend <spec>] [--glossary <csv|tbx>] [--out <path>] [--json]
   translator transcribe <audio> --out <file.srt|file.vtt|file.ut-transcript.json> [--from <lang>] [--asr fake|whisper-cli:<model.bin>] [--allow-ffmpeg] [--json]
   translator jobs list [--db <path>] [--json]

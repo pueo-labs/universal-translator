@@ -4,16 +4,16 @@
 
 ## The desktop run
 
-On December 16, 2026 the Windows desktop translated the built-in sample with the installed `ollama:gemma4:e2b` backend, English source, German target and informal tone. This is the native Slint window rendered to PNG after the normal translation callback finished.
+On December 16, 2026 the Windows desktop translated the built-in sample with the installed `index:q4` backend, English source, German target and informal tone. This is the native Slint window rendered to PNG after the normal translation callback finished.
 
 ![Original and editable German translation, with the selected model, language pair and elapsed time](screenshots/quick-text.png)
 
-To repeat it, launch **Translate**, select **Try sample**, choose **English**, **German** and **Informal**, then select the installed model under **Model and project** and press **Translate**. The default demo produces synthetic output.
+To repeat it, launch **Translate**, select **Try sample**, choose **English**, **German** and **Informal**, then select the installed model below the editor and press **Translate**. The default demo produces synthetic output.
 
-To save a fresh screenshot, run this from the extracted Windows preview in PowerShell. The machine needs a running local Ollama instance with the model already installed. Use a new filename. A screenshot includes the visible text, so use synthetic material when sharing.
+To save a fresh screenshot, run this from the extracted Windows preview in PowerShell. The machine needs [Index Q4 and the llama.cpp runtime](local-models.md). Use a new filename. A screenshot includes the visible text, so use synthetic material when sharing.
 
 ```powershell
-./bin/ut-desktop.exe --theme light --sample --from en --to de --formality informal --backend ollama:gemma4:e2b --run --render-screenshot train.png
+./bin/ut-desktop.exe --theme light --sample --from en --to de --formality informal --backend index:q4 --run --render-screenshot train.png
 ```
 
 ### What to check
@@ -28,9 +28,9 @@ Our train leaves at 09:30 from platform 4. Please bring the tickets and a jacket
 If it rains, we can meet inside the station instead.
 ```
 
-The output kept Maya, 09:30, platform 4, the request and all three paragraphs. The original run collapsed paragraph breaks. Quick Text now translates each nonempty line separately and preserves intervening whitespace. This can reduce context across lines. The revised run reported zero automatic warnings. A German editor might still prefer “im Bahnhof” to “in der Station”.
+The output kept Maya, 09:30, platform 4 and all three paragraphs. The English source leaves the number of addressees open. The translation uses plural informal forms even though the message opens with one name. This is a useful limitation of translating each line separately.
 
-In Light mode the desktop reported 1,485 ms total, 0 ms queued, 113 ms startup and 1,368 ms computing. [Dark mode](screenshots/quick-text-dark.png) took 1,257 ms and produced the same text. These sequential runs do not compare rendering speeds. The JSON printed by the app included the SHA-256 of the UTF-8 translation, `b2bb4ed5e80139dc1dbaaca26885c09da4b2a9781ca7cfadbd252fc20753d3ea`. Wording and timing can vary with the runtime.
+Light mode ran Index Q4 in 9,664 ms. [Dark mode](screenshots/quick-text-dark.png) ran Index Q6 in 13,517 ms. They returned the same translation and zero automatic warnings. This single run includes startup and cannot compare theme performance. See [the model comparison](model-trials.md) for images and speech.
 
 ## Repeated short requests
 

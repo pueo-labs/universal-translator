@@ -1,5 +1,11 @@
 # Evaluation Methodology, "DeepL-Class Quality" Proof & Local-First Threat Model
 
+## Preview 3 boundaries
+
+The web importer makes an explicit HTTPS request only after **Load page**. See [the limits](guide.md). The tutor has a fixed set of in-memory language tools with bounded rounds. Neither a model nor imported text can request arbitrary tools. The user can choose to record one five-second microphone turn. The optional voice helper, system curl, local model server and pinned specialist chat templates are separate trust boundaries. Verify external binaries and speech packages before use.
+
+The trial scripts save full synthetic text, recognition results and recordings in the chosen output directory. Do not use private material for a shareable report. Both dependency audits passed during development with the seven desktop maintenance warnings listed below. The architecture sections describe goals and older paths. The network-disabled smoke check is specific to tested CLI routes. Compilation alone cannot prove zero network activity.
+
 ## Preview 2 checks
 
 On December 16, 2026 both Cargo lockfiles passed `cargo audit`. The desktop audit still reports seven unmaintained dependencies, `bincode`, `chrono`, `pin-utils`, `ttf-parser`, `zbus_names`, `zvariant` and `zvariant_derive`. The audit listed no fixed upgrade for them. Track upstream replacements and rerun both audits on dependency changes. The workspace also passed the dependency ban and license checks.
@@ -80,20 +86,20 @@ Running locally eliminates cloud exposure — and introduces **six endpoint atta
 | **T2** | **C/C++ Inference Engine RCE** | Memory corruption in `llama.cpp` (`CVE-2026-27940`, `CVE-2026-33298`, `CVE-2026-21869`, `CVE-2026-18581`, `CVE-2026-131834` mmproj RCE) or `whisper.cpp` (`CVE-2026-150756`, `CVE-2026-110810`) | **Never link C/C++ ML engines in-process.** Run in out-of-process `translator __worker` (Windows Job Object, Linux `PR_SET_PDEATHSIG`, Unix `setpgid`; Wave 7 adds kernel `seccomp`/AppContainer/App Sandbox) | Crash/resume test verifies worker dies cleanly without killing CLI/UI or losing checkpoints |
 | **T3** | **Indirect Prompt Injection via Documents** | Adversarial instructions in body text, DOCX `w:vanish`, white/1pt runs, XML comments, or slide notes ([Sun & Miceli-Barone, WMT24](https://arxiv.org/abs/2410.05047)) | CaMeL-style isolation ([`arXiv:2503.18813`](https://arxiv.org/abs/2503.18813)): zero tool/FS/network authority in translator model; quarantine/surface hidden runs & comments; FATH 128-bit OS CSPRNG per-segment nonce delimiters ([`arXiv:2410.21492`](https://arxiv.org/abs/2410.21492)); strict Rust XML escaping; post-translation numeric/URL/placeholder invariants | Adversarial MT prompt-injection fixtures assert 0% markup/URL/tool escape and 100% blocking on RTX 4090 |
 | **T4** | **Silent Network Egress / Telemetry** | Transitive HTTP crate, HF auto-download, DNS lookup, external XML schema, update checker | Workspace crate firewall (`cargo deny check bans licenses` + `cargo tree` banning HTTP/TLS/async across all 14 core crates) + Linux CI `unshare -rn` (+ Wave 7 OS sandboxes §4) | Network-denied Linux `unshare -rn` CI run + compile-time crate firewall |
-| **T5** | **Model Supply-Chain Tampering** | Trojanized community GGUF, malicious `tokenizer.chat_template` (Minja `CVE-2026-18581` / prompt backdoor), unclear license | Verify SHA-256 against pinned CAS manifest in Rust *before* spawning worker (`pack:<id>`); **completely ignore GGUF `tokenizer.chat_template`** (render prompts in Rust); never download weights silently | Digest-mismatch refusal test (`ut-registry`) + Rust prompt adapter tests |
+| **T5** | **Model Supply-Chain Tampering** | Trojanized community GGUF, malicious `tokenizer.chat_template` (Minja `CVE-2026-18581` / prompt backdoor), unclear license | Verify SHA-256 against pinned CAS manifest in Rust *before* spawning worker (`pack:<id>`); use Rust completion prompts or the pinned specialist chat template; never download weights silently | Digest-mismatch refusal test (`ut-registry`) + Rust prompt adapter tests |
 | **T6** | **Cross-Project Leakage & Residual Data** | Hybrid recurrent/KV cache bleeding across documents, silent global TM reuse, world-readable `/tmp` artifacts, text in default logs/crash dumps | Flush worker state (`FlushState`) between documents; project-scoped DB/TM; zero source/target text in default logs; same-dir staging; explicit `translator jobs purge <project_id>` (documenting SSD/FDE caveats) | **Canary leak test (`hardening_e2e.rs`):** translate Doc A containing `CANARY_9F3A`, immediately translate Doc B on same worker → assert 0 occurrences |
 
 ### Model Format Security Posture
 
 - **SafeTensors:** Minimal JSON header + raw tensors parsed in Rust (`safetensors`); safest format, though lacking standard consumer K/IQ-quant GGUF ecosystem today.
-- **GGUF:** De facto local desktop format, but rich binary metadata + embedded `tokenizer.chat_template` parsed in C/C++ with recurrent CVE history. Use strictly with pre-load SHA-256 verification, sandboxed out-of-process worker, Rust-rendered prompts (ignoring GGUF templates), and continuous `llama.cpp` patching well past `b8146`.
+- **GGUF:** De facto local desktop format, but rich binary metadata + embedded `tokenizer.chat_template` parsed in C/C++ with recurrent CVE history. Use strictly with pre-load SHA-256 verification, sandboxed out-of-process worker, Rust prompts and verified specialist templates, and continuous `llama.cpp` patching well past `b8146`.
 - **ONNX:** Useful for small auxiliary models (Silero VAD, Parakeet ASR, OCR); disable custom ops and relative external-weight paths, verify SHA-256, and sandbox worker identically.
 
 ---
 
 ## 4. Verifiable Cross-Platform Zero-Egress Enforcement
 
-Zero network egress for translation work is enforced at **compile time** today (and verified in Linux network-isolated CI), with per-OS kernel worker sandboxes scheduled for **Wave 7**:
+The core dependency rules restrict HTTP libraries. Linux CI also tests CLI workflows in a network namespace. Per-OS kernel worker sandboxes remain scheduled for Wave 7.
 
 | Layer / OS | Status & Enforcement | CI Verification | Critical Gotchas |
 |---|---|---|---|

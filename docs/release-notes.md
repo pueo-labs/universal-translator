@@ -1,25 +1,22 @@
-Preview 2 adds passage review, visual captions and two ways to work with unfamiliar text. It includes the native desktop, CLI and libraries for Windows x64, Apple silicon, Linux x64 and Linux ARM64. The archives are unsigned.
+Preview 3 brings documents, pictures, short speech turns and text into one editor. It includes a local language tutor, an audience-directed joke writer and a reproducible evaluation set. The unsigned archives contain the CLI, desktop and libraries for Windows x64, Apple silicon, Linux x64 and Linux ARM64.
 
 ### Try it
 
-1. Download the archive for your platform and `SHA256SUMS.txt`. Compare the SHA-256 against the entry for that filename using `Get-FileHash`, `shasum -a 256` or `sha256sum`.
-2. Extract the entire archive. Open `bin/ut-desktop` or `bin/ut-desktop.exe`. **Try sample** inserts an editable train message. **Run demo** produces synthetic text.
-3. Choose an installed model under **Model and project** to translate. Weights and recognition engines come separately. See the [real sample and RTX 4090 results](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.2/docs/local-validation.md).
+1. Download an archive and `SHA256SUMS.txt`. Compare its SHA-256 against the matching row with `Get-FileHash`, `shasum -a 256` or `sha256sum`.
+2. Extract the whole archive and open `bin/ut-desktop` or `bin/ut-desktop.exe`. Choose **Try sample** and **Run demo** for synthetic output, or choose an installed model for a translation.
+3. Open [model and voice setup](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.3/docs/local-models.md) and the [guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.3/docs/guide.md). Model weights, llama.cpp, Ollama and the optional Python voice environment come separately.
 
 ### Changes
 
-- The desktop follows the system theme by default. Choose **Light** or **Dark** to save a preference. Language menus show names and include an option for custom locale codes.
-- Quick Text blocks lost formatting tags and numbers moved to the wrong formatted span. German and Thai checks recognize more ways to state a prohibition.
-- Translate keeps blank lines, supports larger text, identifies mixed passages and lets you work on one passage at a time. The CLI can compare repeated requests with a reused or restarted worker.
-- A PowerPoint warning can open its exact shape in Review. Check partial receipts for untranslated images and protected content before sharing a document.
-- Transcript editing protects timestamps and inaudible markers. Bilingual captions keep the source and translation in the same turn, even when one language needs more space.
-- Look and replay shows editable annotations over a still PNG or in a timed list. Correct one line, compare with the original, use a travel glossary or export captions. Scripted two-speaker replay uses the appropriate language direction for each turn.
-- Discover retains sources and citations alongside proposed readings. First Contact keeps separate partner sessions, corrections and retractable agreements.
-- The [guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.2/docs/guide.md) includes sample commands and recovery steps. The Windows package check now tests nine desktop scenarios.
+- Drag a file, paste text or open a shortcut. **Load page** explicitly contacts the HTTPS site. Check the extracted text before sending. Appearance follows the system by default.
+- Translate with pinned Index 9B Q4 or Q6, or Hy-MT3 7B. Drop a picture for translation with a compatible vision model. The numeric checker now recognizes amounts inside parentheses before a sentence boundary.
+- Select **Make a joke** with an audience or **Tutor** with a learning goal. Both support follow-ups with a local chat model. The Rust tutor can identify, translate and check text.
+- With the voice helper, speak for five seconds or transcribe a short mono WAV. Check the words, translate and read the result aloud. English, German and French voices were exercised with synthetic material.
+- The [multimodal tests](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.3/docs/model-trials.md) separate transcription mistakes from translation and voice readback. The [research roadmap](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.3/docs/decipherment.md) defines eight historical research targets.
 
 ### Limits
 
-The media examples use annotations. Live recording, automatic video recognition, signed installers and mobile apps remain future work. Office 16 reopen checks cover the synthetic Word and PowerPoint documents on Windows. Interactive accessibility and other editors need separate checks.
+This preview handles individual speech turns. Physical microphone, speaker and accessibility checks remain open. Spoken and visual output can omit words. The current French voice uses France French. Creative quality varies with the model. Office documents can have untranslated protected content, and PDFs have structural inspection only. See the [project roadmap](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.3/ROADMAP.md) for open work.
 
 ### Linux compatibility
 
@@ -32,4 +29,4 @@ cargo build --locked --release -p ut-cli
 ./target/release/translator --version
 ```
 
-The CLI built from this revision with Rust 1.100.1 passed the [isolated CLI checks](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.2/scripts/test-offline.sh) there under WSL. This test covered the CLI only.
+The CLI built from this revision with Rust 1.100.1 passed the [isolated CLI checks](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.3/scripts/test-offline.sh) there under WSL. This test covered the CLI only.

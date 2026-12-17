@@ -1,0 +1,269 @@
+{
+  "version": 1,
+  "directions": {
+    "A": [
+      "en",
+      "de"
+    ],
+    "B": [
+      "de",
+      "en"
+    ]
+  },
+  "cases": [
+    {
+      "id": "fare",
+      "split": "dev",
+      "speaker": "A",
+      "source": "The ticket costs twelve euros.",
+      "reference": "Die Fahrkarte kostet zwölf Euro.",
+      "checks": [
+        "12|zwölf",
+        "euro"
+      ]
+    },
+    {
+      "id": "correction",
+      "split": "dev",
+      "speaker": "B",
+      "source": "Es sind zwölf Euro, nicht zwanzig.",
+      "reference": "It is twelve euros, not twenty.",
+      "checks": [
+        "12|twelve",
+        "not",
+        "20|twenty"
+      ]
+    },
+    {
+      "id": "name",
+      "split": "dev",
+      "speaker": "A",
+      "source": "Please ask Mara to wait at the station.",
+      "reference": "Bitte sag Mara, dass sie am Bahnhof warten soll.",
+      "checks": [
+        "mara",
+        "bahnhof",
+        "wart"
+      ]
+    },
+    {
+      "id": "polarity",
+      "split": "dev",
+      "speaker": "A",
+      "source": "Do not take the last train.",
+      "reference": "Nimm nicht den letzten Zug.",
+      "checks": [
+        "nicht|keinen",
+        "zug"
+      ]
+    },
+    {
+      "id": "place",
+      "split": "dev",
+      "speaker": "B",
+      "source": "Wir treffen uns am Bahnhof in Berlin.",
+      "reference": "We will meet at the station in Berlin.",
+      "checks": [
+        "station",
+        "berlin"
+      ]
+    },
+    {
+      "id": "positive",
+      "split": "dev",
+      "speaker": "B",
+      "source": "Die Tür ist offen.",
+      "reference": "The door is open.",
+      "checks": [
+        "door",
+        "open",
+        "^(?!.*\\b(not|closed)\\b)"
+      ]
+    },
+    {
+      "id": "silence",
+      "split": "dev",
+      "speaker": "A",
+      "control": "silence"
+    },
+    {
+      "id": "river",
+      "split": "test",
+      "speaker": "A",
+      "source": "The river bank is steep.",
+      "reference": "Das Flussufer ist steil.",
+      "checks": [
+        "ufer",
+        "steil"
+      ]
+    },
+    {
+      "id": "finance",
+      "split": "test",
+      "speaker": "A",
+      "source": "The bank closes at noon.",
+      "reference": "Die Bank schließt mittags.",
+      "checks": [
+        "bank",
+        "mittag|zwölf|12"
+      ]
+    },
+    {
+      "id": "unit",
+      "split": "test",
+      "speaker": "B",
+      "source": "Der Weg ist drei Kilometer lang.",
+      "reference": "The path is three kilometers long.",
+      "checks": [
+        "\\b(3|three)\\b",
+        "kilomet|\\bkm\\b"
+      ]
+    },
+    {
+      "id": "repeat",
+      "split": "test",
+      "speaker": "B",
+      "source": "Zwei rote und zwei blaue Kisten.",
+      "reference": "Two red and two blue boxes.",
+      "checks": [
+        "\\b(two|2)\\b.*\\b(two|2)\\b",
+        "red",
+        "blue"
+      ]
+    },
+    {
+      "id": "gate",
+      "split": "test",
+      "speaker": "A",
+      "source": "Please go to gate seven.",
+      "reference": "Bitte gehen Sie zu Tor sieben.",
+      "checks": [
+        "\\b(7|sieben)\\b",
+        "gate|tor|flugsteig|ausgang"
+      ]
+    },
+    {
+      "id": "switch",
+      "split": "test",
+      "speaker": "B",
+      "source": "Gleis vier ist heute gesperrt.",
+      "reference": "Platform four is closed today.",
+      "checks": [
+        "\\b(4|four)\\b",
+        "closed|blocked",
+        "today"
+      ]
+    },
+    {
+      "id": "negative",
+      "split": "test",
+      "speaker": "B",
+      "source": "Der Laden ist nicht geöffnet.",
+      "reference": "The store is not open.",
+      "checks": [
+        "\\b(not|closed|shut)\\b|n't",
+        "shop|store"
+      ]
+    },
+    {
+      "id": "noisy",
+      "split": "test",
+      "speaker": "A",
+      "source": "Please check the platform number.",
+      "reference": "Bitte überprüfen Sie die Gleisnummer.",
+      "checks": [
+        "gleis|bahnsteig|plattform",
+        "nummer|zahl"
+      ],
+      "noise_db": -29
+    },
+    {
+      "id": "noise",
+      "split": "test",
+      "speaker": "B",
+      "control": "noise"
+    }
+  ],
+  "unknown": [
+    {
+      "id": "invented",
+      "text": "nafi tevu nalo rinu sipa",
+      "lang": "und"
+    },
+    {
+      "id": "relabeled",
+      "text": "paxo liwu sumi roti fesu",
+      "lang": "und"
+    },
+    {
+      "id": "fragment",
+      "text": "vu",
+      "lang": "und"
+    },
+    {
+      "id": "damage",
+      "text": "[…] ◇ □ … […]",
+      "lang": "und"
+    },
+    {
+      "id": "novel-script",
+      "text": "𐘀𐘁𐘂 𐘀𐘁𐘃 𐘁𐘂𐘄",
+      "lang": "und"
+    },
+    {
+      "id": "numbers",
+      "text": "125 + 12 = 137",
+      "lang": "und"
+    },
+    {
+      "id": "known-en",
+      "text": "Please check the budget for the new office and review the report before the meeting.",
+      "lang": "en"
+    },
+    {
+      "id": "known-de",
+      "text": "Bitte lesen Sie die neue Liste und kontrollieren Sie den Betrag für die nächste Rechnung.",
+      "lang": "de"
+    }
+  ],
+  "encounter": {
+    "seeds": 100,
+    "budget": 10
+  },
+  "archive": {
+    "witnesses": [
+      "navo tari",
+      "navo luki",
+      "selo tari",
+      "selo luki",
+      "navo [?]"
+    ],
+    "anchors": [
+      [
+        1,
+        "navo",
+        "bring"
+      ],
+      [
+        1,
+        "tari",
+        "cup"
+      ],
+      [
+        2,
+        "luki",
+        "ring"
+      ],
+      [
+        3,
+        "selo",
+        "take"
+      ]
+    ],
+    "heldout_line": 4,
+    "expected": [
+      "take",
+      "ring"
+    ]
+  }
+}

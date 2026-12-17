@@ -1,6 +1,6 @@
 # Universal Translator
 
-Translate text and editable documents on your own computer. Keep the original, review uncertain passages and export a copy you can still edit.
+Translate text, read a sign, or make an editable copy of a document. Practice a language with a local tutor, rework a joke for a new audience, or investigate writing you don’t recognize.
 
 [Download a preview](https://github.com/pueo-labs/universal-translator/releases) · [User guide and CLI examples](docs/guide.md) · [Roadmap](ROADMAP.md)
 
@@ -9,20 +9,21 @@ Translate text and editable documents on your own computer. Keep the original, r
   <img src="docs/screenshots/quick-text.png" alt="Universal Translator on Windows showing a message about a train leaving at 09:30 from platform 4 alongside its German translation.">
 </picture>
 
-*English to German on a Windows PC with an RTX 4090. Gemma 4 translated this sample on the device. [Reproduce this run](docs/local-validation.md).*
+*English to German on a Windows PC with an RTX 4090. Index 9B translated this sample on the device. [Reproduce this run](docs/local-validation.md).*
 
 ## Try it
 
 1. Download the archive for your platform and check it against `SHA256SUMS.txt`. Extract the whole archive and open `bin/ut-desktop` or `bin/ut-desktop.exe`.
-2. Select **Try sample**. **Run demo** shows the workflow without model weights. Use **Open file** to inspect a document.
-3. For a real translation, choose **Model and project**, enter an installed backend such as `ollama:gemma4:e2b` and select **Translate**.
+2. Type, drop a file or paste an HTTPS link. **Load page** contacts the site only when you select it. **Try sample** and **Run demo** work without weights.
+3. Choose an installed model below the editor or use **Settings** and **Find models**. See [model and voice setup](docs/local-models.md).
 
 ## Beyond text
 
 - **Files and Review** translate a Word document or PowerPoint deck, flag layout risks and let you correct a passage without starting over. A partial result may still contain untranslated text in images or protected fields.
-- **Media** works with local clips, transcripts and subtitle files.
+- **Pictures and speech** can use a [vision model](docs/screenshots/direct-image.png), a spoken turn or a short WAV. Check the result and read it aloud. Media also supports annotated clips and captions.
+- **Make a joke** adapts an idea for a particular audience. **Tutor** explains a phrase and practices it with you. Both use an installed chat model.
 - **Discover** keeps unfamiliar text, possible readings and partner agreements separate from your approved translations.
 
-The [guide](docs/guide.md) covers formats, models, commands and recovery. See [validation results](docs/preview-validation.md) for tested limits and [delivery waves](docs/delivery-waves.md) for open work.
+[Shared evaluation set and results](docs/model-trials.md) · [Undeciphered scripts](docs/decipherment.md) · [Delivery waves](docs/delivery-waves.md)
 
 [Architecture](docs/architecture-and-stack.md) · [Security](docs/evaluation-and-security.md) · [Apache 2.0 license](LICENSE)
