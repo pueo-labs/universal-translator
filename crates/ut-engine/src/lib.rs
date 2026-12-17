@@ -4,6 +4,7 @@ pub mod discovery;
 pub mod doctor;
 mod hardware;
 pub mod language_lab;
+pub mod patterns;
 mod quick;
 pub mod speech;
 pub mod track;

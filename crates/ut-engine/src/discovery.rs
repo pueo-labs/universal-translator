@@ -3,6 +3,8 @@
 mod comparison;
 #[path = "study.rs"]
 pub(crate) mod study;
+#[path = "worksheet.rs"]
+mod worksheet;
 pub use comparison::{Comparison, Reading};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -46,7 +48,7 @@ struct Prior {
     pair_support: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Anchor {
     document: usize,
@@ -57,7 +59,7 @@ pub struct Anchor {
     active: bool,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Name,
@@ -67,6 +69,9 @@ pub enum Kind {
 }
 
 fn read(path: &Path, limit: u64) -> UtResult<String> {
+    if !study::plain(path)?.is_file() {
+        return Err(UtError::Usage("Choose a regular file.".into()));
+    }
     let mut data = String::new();
     fs::File::open(path)?
         .take(limit + 1)
@@ -83,6 +88,12 @@ fn damaged(s: &str) -> bool {
     s.contains(['?', '�', '□', '…'])
 }
 
+fn normalized(text: &str) -> String {
+    text.trim_start_matches('\u{feff}')
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 impl Packet {
     fn validate(&self) -> UtResult<()> {
         if self.schema_version != 1
@@ -99,8 +110,8 @@ impl Packet {
         for doc in &self.documents {
             count += doc.text.split_whitespace().count();
             if doc.sha256 != ut_core::sha256_str(&doc.text)
-                || !seen.insert(&doc.sha256)
-                || doc.text.trim().is_empty()
+                || !seen.insert(normalized(&doc.text))
+                || normalized(&doc.text).is_empty()
                 || doc.text.len() > 128 * 1024
                 || count > 16384
             {
@@ -111,7 +122,12 @@ impl Packet {
             let valid = self
                 .documents
                 .get(anchor.document.wrapping_sub(1))
-                .and_then(|doc| doc.text.lines().nth(anchor.line.wrapping_sub(1)))
+                .and_then(|doc| {
+                    doc.text
+                        .trim_start_matches('\u{feff}')
+                        .lines()
+                        .nth(anchor.line.wrapping_sub(1))
+                })
                 .is_some_and(|line| line.split_whitespace().any(|word| word == anchor.signal));
             if !valid
                 || damaged(&anchor.signal)
@@ -128,7 +144,12 @@ impl Packet {
         let mut locations = BTreeMap::<&str, Vec<[usize; 2]>>::new();
         let mut phrases = BTreeMap::<(&str, &str), Vec<[usize; 2]>>::new();
         for (document, source) in self.documents.iter().enumerate() {
-            for (line, text) in source.text.lines().enumerate() {
+            for (line, text) in source
+                .text
+                .trim_start_matches('\u{feff}')
+                .lines()
+                .enumerate()
+            {
                 let loc = [document + 1, line + 1];
                 let mut prev = None;
                 for token in text.split_whitespace() {
@@ -232,7 +253,12 @@ impl Packet {
                 "Provide plain UTF-8 text and a short name.".into(),
             ));
         }
-        if self.documents.iter().any(|d| d.sha256 == sha256) {
+        let identity = normalized(&text);
+        if self
+            .documents
+            .iter()
+            .any(|d| normalized(&d.text) == identity)
+        {
             return Ok(());
         }
         let prior = prior.map(|r| Prior {
@@ -308,7 +334,15 @@ impl Packet {
             meaning: String,
             kind: Kind,
         }
-        let rows: Vec<Row> = serde_json::from_str(&read(file, 256 * 1024)?)?;
+        let raw = read(file, LIMIT)?;
+        let raw = raw.trim_start_matches('\u{feff}');
+        if raw.trim_start().starts_with('{') {
+            return self.import_sheet(raw);
+        }
+        if raw.len() > 256 * 1024 {
+            return Err(UtError::Usage("Use a list under 256 KiB.".into()));
+        }
+        let rows: Vec<Row> = serde_json::from_str(raw)?;
         if rows.is_empty() || rows.len() > 512 {
             return Err(UtError::Usage("Use 1 to 512 cited examples.".into()));
         }
@@ -368,10 +402,16 @@ impl Packet {
             if let Some(r) = &d.prior {
                 let _ = writeln!(text, "Initial assessment   {}   {}", r.evidence, r.action);
             }
-            for (line, s) in d.text.lines().enumerate().take(100) {
+            for (line, s) in d
+                .text
+                .trim_start_matches('\u{feff}')
+                .lines()
+                .enumerate()
+                .take(100)
+            {
                 let _ = writeln!(text, "  {}    {}", line + 1, s);
             }
-            if d.text.lines().count() > 100 {
+            if d.text.trim_start_matches('\u{feff}').lines().count() > 100 {
                 text.push_str("First 100 lines shown.\n");
             }
         }
@@ -449,7 +489,12 @@ impl Packet {
         let source = self
             .documents
             .get(document.wrapping_sub(1))
-            .and_then(|s| s.text.lines().nth(line.wrapping_sub(1)))
+            .and_then(|s| {
+                s.text
+                    .trim_start_matches('\u{feff}')
+                    .lines()
+                    .nth(line.wrapping_sub(1))
+            })
             .filter(|row| row.split_whitespace().any(|t| t == signal))
             .ok_or_else(|| UtError::Usage("Choose an exact token on a cited line.".into()))?;
         if signal.len() > 512 || signal.graphemes(true).count() > 64 {
@@ -471,7 +516,7 @@ impl Packet {
         }
         let mut known = BTreeMap::<&str, Vec<[usize; 2]>>::new();
         for (d, doc) in self.documents.iter().enumerate() {
-            for (l, row) in doc.text.lines().enumerate() {
+            for (l, row) in doc.text.trim_start_matches('\u{feff}').lines().enumerate() {
                 if row.trim() == source.trim() {
                     continue;
                 }

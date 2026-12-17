@@ -6,3 +6,5 @@ target/
 .DS_Store
 Thumbs.db
 __pycache__/
+/language-runs/
+/Families/

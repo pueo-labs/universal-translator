@@ -15,6 +15,13 @@ impl Profile {
             .current_dir(&self.0)
             .env("UT_DB_PATH", self.0.join("jobs.utdb"))
             .env("UT_MODEL_DIR", self.0.join("packs"))
+            // A clean test profile must never hash the operator's model collection.
+            .env_remove("UT_INDEX_DIR")
+            .env_remove("UT_HY_DIR")
+            .env_remove("UT_LLAMA_SERVER")
+            .env_remove("UT_VOICE_PYTHON")
+            .env_remove("UT_VOICE_MODELS")
+            .env("UT_OLLAMA_PORT", "0")
             .args(args)
             .output()
             .expect("launch");
@@ -1881,4 +1888,72 @@ fn batch_resume_binds_settings_and_both_hashes_and_survives_bad_first_file() {
     fs::write(p.0.join("files/b.txt"), "Source changed").expect("journey fixture");
     assert_eq!(batch("de", 0)["reused"], 1);
     assert_eq!(batch("es", 0)["reused"], 0);
+}
+
+#[test]
+fn pattern_studies_round_trip_across_files_and_examples() {
+    let p = Profile::new();
+    let initial = p.json(&["explore", "patterns", "--example=0", "--save", "start.json"]);
+    assert_eq!(initial["wrong"], 2);
+    assert!(
+        p.ok(&["explore", "patterns", "--example", "1"])
+            .contains("3 withheld")
+    );
+    let split = p.json(&["explore", "patterns", "--example", "2"]);
+    assert_eq!(split["matched"], 3);
+    assert_eq!(
+        p.json(&["explore", "patterns", "--study", "start.json"]),
+        initial
+    );
+    p.run(&["explore", "patterns", "--example", "4"], 2);
+    p.run(
+        &[
+            "explore",
+            "patterns",
+            "--example",
+            "0",
+            "--answers",
+            "missing",
+        ],
+        2,
+    );
+    p.run(&["explore", "patterns", "--example", "0", "--save"], 2);
+    p.run(
+        &[
+            "explore",
+            "patterns",
+            "--study",
+            "start.json",
+            "--save",
+            "start.json",
+        ],
+        5,
+    );
+    assert_eq!(
+        p.json(&["explore", "patterns", "--study", "start.json"]),
+        initial
+    );
+    for (name, data) in [
+        ("pairs", "\u{feff}a az\nb bz"),
+        ("tests", "c\nc\n?"),
+        ("key", "c cz"),
+    ] {
+        fs::write(p.0.join(name), data).expect("write pattern fixture");
+    }
+    let result = p.json(&[
+        "explore",
+        "patterns",
+        "--examples",
+        "pairs",
+        "--queries",
+        "tests",
+        "--answers",
+        "key",
+    ]);
+    assert_eq!(result["matched"], 1);
+    assert_eq!(
+        result["predictions"].as_array().expect("predictions").len(),
+        2
+    );
+    assert_eq!(result["predictions"][1]["status"], "unreadable");
 }

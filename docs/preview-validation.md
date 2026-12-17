@@ -1,5 +1,7 @@
 # Reproducing the local preview
 
+The [research test loop](word-patterns.md#repeat-a-complete-local-run) uses only Python and the native CLI. It exercises three Swahili stages, independent scoring of generated word forms, printed symbols, held-out documents, retractions, fixed regression cases, record replay and optional interruption. Linux CI runs this suite in an isolated network namespace. The Windows package check reopens a saved study and drives all three stages and undo through the desktop.
+
 For preview 3, see the [new model checks](model-trials.md) and [desktop workflows](guide.md). The package script also verifies attaching a deck and rejecting a non-HTTPS shortcut.
 
 December 16, 2026. All inputs below were generated locally. No customer material, model download, live recording or public release is required. The [delivery plan](delivery-waves.md) records the remaining work.
@@ -13,7 +15,7 @@ cargo build --locked --release -p ut-cli -p ut-ffi
 cargo build --locked --release --manifest-path apps/desktop/Cargo.toml
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
 $dest = Join-Path 'target' ('preview-' + [guid]::NewGuid())
-./scripts/package-windows.ps1 -Tag v0.1.0-preview.7 -ReleaseDir "$target/release" -Destination $dest
+./scripts/package-windows.ps1 -Tag v0.1.0-preview.8 -ReleaseDir "$target/release" -Destination $dest
 $zip = Get-ChildItem -LiteralPath $dest -Filter '*.zip'
 $sum = Join-Path $dest 'SHA256SUMS.txt'
 "$((Get-FileHash $zip.FullName).Hash.ToLowerInvariant())  $($zip.Name)" | Set-Content -Encoding ascii $sum

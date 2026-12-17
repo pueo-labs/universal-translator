@@ -4,11 +4,13 @@ Updated December 17, 2026 for preview 7 and all eleven open issues. This is a wo
 
 [Preview 4 trials](preview-4.md) cover Windows and Linux CPU, CUDA, ROCm, memory limits, the tutor tool budget and the continuous speech test. Preview 3 adds [model configuration and assistant tools](local-models.md) and [historical targets](decipherment.md). The row numbers retain their original issue grouping.
 
-## Sequence after preview 7
+## Sequence after preview 8
+
+[Word patterns and document comparisons](word-patterns.md) exercise #5 on CPU. Line-aligned worksheets, incorrect parallels, an unseen inflection and recovery from a withdrawn citation now run locally. [Research families](research-families.md) separate hypotheses from scored results.
 
 The [language lab and batch runner](language-lab.md) now cover seeded composition, abstention, controlled spelling changes and crash recovery for #5. [Review](guide.md#review-a-document) brings saved warnings, session drafts and conflict checks to #1, #6 and #11.
 
-1. Establish the evidence boundary for #5. Import line-aligned examples and grammar notes with original locations. Compare on whole source families. Measure unsupported readings, lost citations, memory and time after interruption before training or expanding the model list.
+1. Extend #5 from the synthetic worksheet checks to whole independently sourced families. Track reuse permissions and reserve distinct scribes or collections for evaluation. Measure unsupported readings, lost citations, memory and time after interruption before training or expanding the model list.
 2. For #1, #6, #9 and #11, verify the same correction in a rendered shape and its exported copy. Extend this to image regions. Test keyboard access, large type, right-to-left text and moving between jobs.
 3. For #2, #7 and #10, replay the same corrected examples across CPU and available accelerators. Compare latency, factual accuracy, energy and recovery under contention. Use those measurements for routing and dialogue.
 4. Extend to partner exchanges (#3) and deliberate selection handoff (#4) with independent evidence and privacy tests. Keep automatic regression tests running at every step.

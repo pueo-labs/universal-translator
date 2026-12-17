@@ -2,6 +2,12 @@
 
 The [vision](VISION.md) is a local translator for text, editable documents and recordings. The [delivery plan](docs/delivery-waves.md) maps all eleven open issues to working features and their next acceptance tests.
 
+## Preview 8
+
+[Learn a word pattern](docs/word-patterns.md), see the examples behind it and retract a bad reading. Compare entire unseen documents with line-aligned worksheets. [Repeat local evaluations](docs/word-patterns.md#repeat-a-complete-local-run) and [replay rule candidates](docs/research-families.md) without paid calls.
+
+Next, test unrelated document families, uncertain boundaries and richer morphology. Keep form prediction and interpretation separate until both have independent supporting evidence.
+
 ## Preview 7
 
 [Run a language experiment](docs/language-lab.md) on generated text and printed symbols, then test cited readings on separate documents. Resume interrupted studies and translation batches. [Review a saved passage](docs/guide.md#review-a-document) with its original warning and keep unsaved edits while moving between passages.

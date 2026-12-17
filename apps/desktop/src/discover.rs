@@ -20,6 +20,7 @@ pub fn install(ui: &MainWindow) {
                 ui.set_archive_status(message.into());
                 ui.set_active_tab(6);
                 ui.set_archive_mode(true);
+                ui.set_pattern_mode(false);
             }
             Ok(None) => {}
             Err(e) => {
@@ -100,6 +101,23 @@ fn run(ui: &MainWindow, session: &mut Option<Packet>, action: &str) -> UtResult<
                 "Only existing citations were used. The separate document stays out of the packet."
                     .into(),
             ));
+        }
+        "worksheet" => {
+            let document = ui
+                .get_anchor_doc()
+                .trim()
+                .parse()
+                .map_err(|_| UtError::Usage("Enter a document number.".into()))?;
+            let Some(path) = rfd::FileDialog::new()
+                .set_file_name("worksheet.json")
+                .save_file()
+            else {
+                return Ok(None);
+            };
+            p.worksheet(document, &path)?;
+            return Ok(Some(format!(
+                "Saved a worksheet for document {document}. Edit kind and meaning, then choose Import."
+            )));
         }
         "save" | "export" => {
             let export = action == "export";

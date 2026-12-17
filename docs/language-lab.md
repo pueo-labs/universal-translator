@@ -2,6 +2,8 @@
 
 Start with a question the computer can grade. If we teach eight utterances in a language it has never seen, can it interpret a ninth? When should it say it cannot tell? The small grammar below measures both. The companion checks use published words and sign transcriptions to test evidence handling separately.
 
+See [Word patterns](word-patterns.md) for predictions on individual words, aligned source worksheets and the repeatable full suite.
+
 ## Run a new experiment
 
 ```sh

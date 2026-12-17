@@ -96,6 +96,15 @@ try {
     if ($found.passages -ne 2 -or $found.target -ne 'ja' -or $found.target_label -ne 'Japanese' -or $found.theme -ne 'System') {
         throw 'Mixed passages lost, target changed or temporary theme leaked'
     }
+    $patternPath = Join-Path $dir 'Word study.json'
+    $firstStudy = Invoke-PreviewCli explore patterns --example 0 --save $patternPath
+    $openedStudy = Invoke-PreviewCli explore patterns --study $patternPath
+    if ($firstStudy.wrong -ne 2 -or $openedStudy.examples_sha256 -ne $firstStudy.examples_sha256) {throw 'Saved study did not reopen'}
+    $expectedScores = @{'0'='2 correct   /   2 wrong   /   0 withheld'; '1'='0 correct   /   0 wrong   /   3 withheld'; '2'='3 correct   /   0 wrong   /   0 withheld'; 'undo'='0 correct   /   0 wrong   /   3 withheld'}
+    foreach ($step in '0','1','2','undo') {
+        $study = Invoke-PreviewDesktop "patterns-$step" --pattern-example $step
+        if ($study.tab -ne 6 -or $study.pattern_score -ne $expectedScores[$step]) { throw "Pattern example failed at $step" }
+    }
     $short = Invoke-PreviewDesktop short --text 'OK' --identify --to ja
     if ($short.quick_status -notmatch 'Choose the source language' -or $short.target -ne 'ja') { throw 'Ambiguous language guessed' }
     $missing = Invoke-PreviewDesktop missing --text 'Please review the updated quarterly budget.' --identify --to ja --backend pack:missing

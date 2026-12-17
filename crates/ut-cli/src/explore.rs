@@ -3,6 +3,9 @@ use ut_engine::discovery::{Kind, Packet};
 
 pub(super) fn run(args: &[String], json: bool) -> UtResult<()> {
     let sub = args.first().map(String::as_str).unwrap_or_default();
+    if sub == "patterns" {
+        return patterns(&args[1..], json);
+    }
     if sub == "lab" {
         let integer = |flag: &str, default: u64| {
             flag_value(args, flag).map_or(Ok(default), |v| {
@@ -60,6 +63,20 @@ pub(super) fn run(args: &[String], json: bool) -> UtResult<()> {
                 return Err(UtError::Usage("Use a separate findings packet.".into()));
             }
             packet.add_file(&file)?;
+        }
+        "worksheet" => {
+            if has_flag(args, "--no-export") {
+                return Err(UtError::Usage(
+                    "A worksheet exports source material.".into(),
+                ));
+            }
+            packet.worksheet(index("--document")?, Path::new(&value("--out")?))?;
+            if json {
+                println!("{{\"saved\":true}}")
+            } else {
+                println!("Saved a copy. Edit kind and meaning, then import the worksheet.")
+            }
+            return Ok(());
         }
         "import" => packet.import_anchors(Path::new(&value("--file")?))?,
         "anchor" => {
@@ -158,7 +175,7 @@ pub(super) fn run(args: &[String], json: bool) -> UtResult<()> {
         "report" => {}
         _ => {
             return Err(UtError::Usage(
-                "Use explore new, add, import, anchor, segment, compare, batch, undo or report."
+                "Use explore new, add, import, worksheet, anchor, segment, compare, batch, patterns, lab, undo or report."
                     .into(),
             ));
         }
@@ -185,6 +202,74 @@ pub(super) fn run(args: &[String], json: bool) -> UtResult<()> {
                 "{}  {}  {}  {}",
                 f["signal"], f["status"], f["locations"], f["alternatives"]
             );
+        }
+    }
+    Ok(())
+}
+
+fn patterns(args: &[String], json: bool) -> UtResult<()> {
+    use ut_engine::patterns::{Study, read_text};
+    let usage = || {
+        UtError::Usage("Choose --example 0, 1 or 2, --study FILE, or --examples FILE --queries FILE [--answers FILE]. Add --save FILE for a new copy.".into())
+    };
+    let mut values = std::collections::BTreeMap::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if arg == "--json" {
+            continue;
+        }
+        let (key, value) = match arg.split_once('=') {
+            Some(pair) => pair,
+            None => (
+                arg.as_str(),
+                rest.next()
+                    .filter(|v| !v.starts_with("--"))
+                    .ok_or_else(usage)?
+                    .as_str(),
+            ),
+        };
+        if value.is_empty() || values.insert(key, value).is_some() {
+            return Err(usage());
+        }
+    }
+    let study = if let Some(stage) = values.remove("--example") {
+        Study::example(
+            stage
+                .parse::<u8>()
+                .ok()
+                .filter(|n| *n <= 2)
+                .ok_or_else(usage)?,
+        )
+    } else if let Some(file) = values.remove("--study") {
+        Study::open(Path::new(file))?
+    } else {
+        let pairs = values.remove("--examples").ok_or_else(usage)?;
+        let queries = values.remove("--queries").ok_or_else(usage)?;
+        Study {
+            schema_version: 1,
+            examples: read_text(Path::new(pairs))?,
+            queries: read_text(Path::new(queries))?,
+            references: values
+                .remove("--answers")
+                .map(|p| read_text(Path::new(p)))
+                .transpose()?
+                .unwrap_or_default(),
+        }
+    };
+    let save = values.remove("--save");
+    if !values.is_empty() {
+        return Err(usage());
+    }
+    let result = study.evaluate()?;
+    if let Some(path) = save {
+        study.save(Path::new(path))?;
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+    } else {
+        println!("{}\n", result.score());
+        for line in result.display().lines() {
+            println!("{}", ut_core::sanitize_terminal_text(line))
         }
     }
     Ok(())

@@ -426,6 +426,22 @@ export component MainWindow inherits Window {
     out property <string> span-text: root.span-index >= 0 && root.span-index < root.span-rows.length ? root.span-rows[root.span-index].content : "";
     in-out property <string> span-original;
     changed quick-source => { if root.creative && !root.is-busy && root.quick-target != "" {root.quick-target = ""; root.feedback = ""; root.quick-status = "";} if root.span-original != root.quick-source { root.span-index = -1; root.span-rows = []; } }
+    in-out property <bool> pattern-mode;
+    in-out property <bool> can-undo-study;
+    in-out property <int> example-step;
+    in-out property <string> pairs;
+    in-out property <string> queries;
+    in-out property <string> answers;
+    in-out property <string> pattern-score;
+    in-out property <string> pattern-notice;
+    in-out property <string> pattern-output;
+    callback pattern-action(string);
+    function stale-pattern() {
+        root.pattern-score = "";
+        root.pattern-output = "";
+        root.pattern-notice = "";
+        root.example-step = 0;
+    }
     in-out property <bool> archive-mode: true;
     in-out property <string> archive-output;
     in-out property <string> archive-status: "Add a UTF-8 transcription or use Explore in Translate. Nothing is saved automatically.";
@@ -1373,21 +1389,61 @@ export component MainWindow inherits Window {
 
             if root.active-tab == 6: VerticalBox {
                 HorizontalBox {
-                    Button { text: "Explore text"; primary: root.archive-mode; clicked => { root.archive-mode = true; } }
-                    Button { text: "First Contact"; primary: !root.archive-mode; clicked => { root.archive-mode = false; } }
+                    Action { label: "Explore text"; primary: !root.pattern-mode && root.archive-mode; clicked => {root.pattern-mode = false; root.archive-mode = true;} }
+                    Action { label: "Word patterns"; primary: root.pattern-mode; clicked => {root.pattern-mode = true;} }
+                    Action { label: "First Contact"; primary: !root.pattern-mode && !root.archive-mode; clicked => {root.pattern-mode = false; root.archive-mode = false;} }
                     Rectangle { horizontal-stretch: 1; }
-                    Text { text: root.archive-mode ? "Compare possible readings" : "Agreements apply to this partner"; vertical-alignment: center; }
+                    if root.pattern-mode: Action { label: "Undo"; enabled: root.can-undo-study; clicked => {root.pattern-action("undo");} }
+                    if root.pattern-mode: Action { label: "Clear"; clicked => {root.pattern-action("clear");} }
+                    if root.pattern-mode: Action { label: "Open"; clicked => {root.pattern-action("open");} }
+                    if root.pattern-mode: Action { label: "Save copy"; framed: true; enabled: root.pairs != ""; clicked => {root.pattern-action("save");} }
+                    if !root.pattern-mode: Text { text: root.archive-mode ? "Compare possible readings" : "Agreements apply to this partner"; color: Ink.muted; vertical-alignment: center; }
                 }
-                if root.archive-mode: VerticalBox {
+                if root.pattern-mode: VerticalBox {
+                    spacing: 14px; padding: 12px;
+                    HorizontalBox {
+                        VerticalBox {
+                            spacing: 5px; padding: 0px;
+                            Text { text: "How do the words change?"; font-size: 24px; font-weight: 600; color: Ink.text; }
+                            Text { text: "Compare pairs, predict new forms and check them against independent answers."; color: Ink.muted; wrap: word-wrap; }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Action { label: root.example-step == 1 ? "Add a counterexample" : root.example-step == 2 ? "Add another pair" : "Try Swahili plurals"; framed: true; clicked => {root.pattern-action(root.example-step > 0 ? "next" : "example");} }
+                        Action { label: "Predict"; primary: true; enabled: root.pairs != ""; clicked => {root.pattern-action("check");} }
+                    }
+                    if root.pattern-notice != "": Text { text: root.pattern-notice; color: Ink.warning; wrap: word-wrap; }
+                    HorizontalBox {
+                        padding: 0px; spacing: 22px;
+                        VerticalBox {
+                            horizontal-stretch: 4; spacing: 8px; padding: 0px;
+                            Text { text: "Examples"; color: Ink.text; font-weight: 600; font-size: 16px; }
+                            Text { text: "One pair per line, separated by a space"; color: Ink.muted; }
+                            TextEdit { text <=> root.pairs; edited(_) => {root.stale-pattern();} accessible-label: "Examples, one pair per line"; vertical-stretch: 2; font-size: 17px; }
+                            Text { text: "Words to predict"; color: Ink.text; font-weight: 600; font-size: 16px; }
+                            TextEdit { text <=> root.queries; edited(_) => {root.stale-pattern();} accessible-label: "Words to predict, one per line"; vertical-stretch: 2; font-size: 17px; }
+                            Text { text: "Answer pairs  ·  optional"; color: Ink.text; font-weight: 600; font-size: 16px; }
+                            TextEdit { text <=> root.answers; edited(_) => {root.stale-pattern();} accessible-label: "Optional answers, one pair per line"; vertical-stretch: 2; font-size: 17px; }
+                        }
+                        Rectangle { width: 1px; background: Ink.rule; }
+                        VerticalBox {
+                            horizontal-stretch: 6; padding: 0px; spacing: 8px;
+                            Text { text: root.pattern-score == "" ? "Predictions" : root.pattern-score; color: Ink.text; font-size: 18px; font-weight: 600; }
+                            Text { text: "Answers are checked after prediction. Training words are excluded."; color: Ink.muted; wrap: word-wrap; }
+                            TextEdit { text: root.pattern-output == "" ? "Add two or more examples of one change, then enter a new word on each line. Try the Swahili example to see a rule fail and change." : root.pattern-output; accessible-label: "Rule, evidence and predictions"; read-only: true; vertical-stretch: 1; font-size: 17px; }
+                        }
+                    }
+                }
+                if !root.pattern-mode && root.archive-mode: VerticalBox {
                     HorizontalBox {
                         Button { text: "Add text file…"; clicked => { root.archive("add"); } }
                         Button { text: "Open packet…"; clicked => { root.archive("open"); } }
-                        Button { text: "Import examples…"; clicked => { root.archive("import"); } }
+                        Button { text: "Worksheet…"; enabled: root.archive-output != ""; clicked => { root.archive("worksheet"); } }
+                        Button { text: "Import…"; clicked => { root.archive("import"); } }
                         Button { text: "Compare file…"; enabled: root.archive-output != ""; clicked => { root.archive("compare"); } }
                         Rectangle { horizontal-stretch: 1; }
                         Button { text: "New"; clicked => { root.archive("new"); } }
                         Button { text: "Save copy…"; enabled: root.archive-output != ""; clicked => { root.archive("save"); } }
-                        Button { text: "Export findings…"; enabled: root.archive-output != ""; clicked => { root.archive("export"); } }
+                        Button { text: "Export…"; enabled: root.archive-output != ""; clicked => { root.archive("export"); } }
                     }
                     Text { text: root.archive-status; wrap: word-wrap; }
                     TextEdit { text: root.archive-output; font-size: 16px; read-only: true; vertical-stretch: 1; accessible-label: "Original lines, possible readings and evidence"; }
@@ -1404,7 +1460,7 @@ export component MainWindow inherits Window {
                         Button { text: "Undo"; clicked => { root.archive("undo"); } }
                     }
                 }
-                if !root.archive-mode: VerticalBox {
+                if !root.pattern-mode && !root.archive-mode: VerticalBox {
                     HorizontalBox {
                         LineEdit { text <=> root.fc-partner; placeholder-text: "New partner"; accessible-label: "Name for new encounter"; }
                         CheckBox { text: "Allow exports for new session"; checked <=> root.fc-allow-export; }

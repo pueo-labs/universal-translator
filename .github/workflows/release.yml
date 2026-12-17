@@ -9,7 +9,7 @@ on:
       tag:
         description: "Release tag label (e.g. v0.1.0-preview)"
         required: false
-        default: "v0.1.0-preview.7"
+        default: "v0.1.0-preview.8"
       dry_run:
         description: "Build and checksum archives without publishing a GitHub Release"
         type: boolean
@@ -47,9 +47,11 @@ jobs:
             ext: zip
     runs-on: ${{ matrix.runs_on }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Ensure Linux Desktop Native Libs
         if: matrix.os == 'Linux'
@@ -156,7 +158,7 @@ jobs:
           ./scripts/test-windows-preview.ps1 -Archive $archive.FullName -Checksums dist/local-checksums.txt
 
       - name: Upload Release Archive Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.target_label }}
           path: |
@@ -172,10 +174,12 @@ jobs:
     needs: build
     runs-on: [self-hosted, Linux, X64]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Download All Platform Archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           pattern: release-*
@@ -203,7 +207,7 @@ jobs:
           sha256sum -c SHA256SUMS.txt
 
       - name: Preserve checksums for verification
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: checksums
           path: dist/SHA256SUMS.txt
@@ -224,13 +228,27 @@ jobs:
             const sha = context.sha;
             const version = fs.readFileSync('Cargo.toml', 'utf8').match(/^version = "([^"]+)"/m)?.[1];
             if (tag !== 'v' + version) throw Error('The release tag must match Cargo.toml.');
-            const { data: branch } = await github.rest.repos.getBranch({...repo, branch: 'main'});
-            if (branch.commit.sha !== sha) throw Error('Main changed. Build the new head before publishing.');
-            const { data: runs } = await github.rest.actions.listWorkflowRuns({
-              ...repo, workflow_id: 'ci.yml', branch: 'main', head_sha: sha, event: 'push', per_page: 1
-            });
-            const ci = runs.workflow_runs[0];
-            if (ci?.head_sha !== sha || ci.conclusion !== 'success') throw Error('CI must pass on this commit before publication.');
+            async function validateCommit() {
+              const { data: branch } = await github.rest.repos.getBranch({...repo, branch: 'main'});
+              if (branch.commit.sha !== sha) throw Error('Main changed. Build the new head before publishing.');
+              const { data: runs } = await github.rest.actions.listWorkflowRuns({
+                ...repo, workflow_id: 'ci.yml', branch: 'main', head_sha: sha, event: 'push', per_page: 1
+              });
+              const ci = runs.workflow_runs[0];
+              if (ci?.head_sha !== sha) throw Error('No push CI run for this commit.');
+              if (ci.status === 'completed' && ci.conclusion !== 'success')
+                throw Error('CI must pass on this commit before publication.');
+              return ci;
+            }
+            // Architecture builds can finish while the last CI runner is still testing.
+            let ci = await validateCommit();
+            for (let attempt = 0; ci.status !== 'completed' && attempt < 40; ++attempt) {
+              core.info('Waiting for CI on this commit. ' + ci.html_url);
+              await new Promise(resolve => setTimeout(resolve, 30000));
+              ci = await validateCommit();
+            }
+            if (ci.status !== 'completed' || ci.conclusion !== 'success')
+              throw Error('CI still pending. Rerun the publish job after it passes.');
             if (context.eventName === 'workflow_dispatch') {
               const refs = await github.rest.git.listMatchingRefs({...repo, ref: 'tags/' + tag});
               if (refs.data.some(r => r.ref === 'refs/tags/' + tag && r.object.sha !== sha))
@@ -257,6 +275,9 @@ jobs:
                 throw Error('Failed to verify ' + name);
               core.info('Verified ' + name + ' ' + expected);
             }
+            const finalCI = await validateCommit();
+            if (finalCI.status !== 'completed' || finalCI.conclusion !== 'success')
+              throw Error('CI changed during upload. The release remains a draft.');
             const { data: release } = await github.rest.repos.updateRelease({
               ...repo, release_id: draft.id, draft: false, prerelease
             });

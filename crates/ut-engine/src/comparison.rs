@@ -66,14 +66,12 @@ impl Packet {
                 "Compare 1 to 16,384 tokens in a separate transcription.".into(),
             ));
         }
-        let clean = |s: &str| {
-            s.trim_start_matches('\u{feff}')
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        let normalized = clean(query);
-        if self.documents.iter().any(|d| clean(&d.text) == normalized) {
+        let identity = normalized(query);
+        if self
+            .documents
+            .iter()
+            .any(|d| normalized(&d.text) == identity)
+        {
             return Err(UtError::Usage(
                 "This document is already in the evidence. Choose a separate transcription.".into(),
             ));
@@ -81,7 +79,7 @@ impl Packet {
         let known = self
             .documents
             .iter()
-            .flat_map(|d| d.text.split_whitespace())
+            .flat_map(|d| d.text.trim_start_matches('\u{feff}').split_whitespace())
             .collect::<HashSet<_>>();
         let mut occurrences = BTreeMap::<&str, Vec<[usize; 2]>>::new();
         for (i, line) in query.trim_start_matches('\u{feff}').lines().enumerate() {

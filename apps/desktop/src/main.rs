@@ -9,6 +9,7 @@ mod encounter;
 mod launch;
 mod media;
 mod page;
+mod patterns;
 mod preferences;
 mod review;
 mod transcript;
@@ -517,6 +518,7 @@ fn main() {
             .map(|pair| pair[1].as_str()),
     );
     discover::install(&ui);
+    patterns::install(&ui);
     review::install(&ui);
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     ui.set_sample_text("Hi Maya,\n\nOur train leaves at 09:30 from platform 4. Please bring the tickets and a jacket.\n\nIf it rains, we can meet inside the station instead.".into());
@@ -2101,12 +2103,13 @@ fn main() {
             "translate" | "text" | "quick-text" => 3,
             "jobs" => 4,
             "models" => 5,
-            "first-contact" | "fc" | "discover" => 6,
+            "first-contact" | "fc" | "discover" | "patterns" => 6,
             "help" | "about" => 7,
             _ => 0,
         };
         ui.set_active_tab(idx);
         if idx == 6 {
+            ui.set_pattern_mode(tab.eq_ignore_ascii_case("patterns"));
             ui.set_archive_mode(tab.eq_ignore_ascii_case("discover"));
         }
     }
@@ -2131,6 +2134,23 @@ fn main() {
             apply_inspect_result(&ui, inspect_file(&p, &OoxmlPolicy::default()));
         } else {
             ui.invoke_inspect_clicked();
+        }
+    }
+    if let Some(stage) = arg_val("--pattern-example") {
+        ui.set_active_tab(6);
+        ui.set_pattern_mode(true);
+        ui.invoke_pattern_action("example".into());
+        match stage.as_str() {
+            "0" => {}
+            "1" => ui.invoke_pattern_action("next".into()),
+            "2" | "undo" => {
+                ui.invoke_pattern_action("next".into());
+                ui.invoke_pattern_action("next".into());
+                if stage == "undo" {
+                    ui.invoke_pattern_action("undo".into());
+                }
+            }
+            _ => render_error("Choose pattern example 0, 1 or 2."),
         }
     }
     if let Some(rev_id) = arg_val("--rev") {
@@ -2426,7 +2446,7 @@ fn main() {
         println!(
             "{}",
             serde_json::json!({
-                "caption_panel":ui.get_cue_panel().as_str(),"has_feedback":!ui.get_cue_reply().is_empty(),
+                "pattern_score":ui.get_pattern_score().as_str(),"caption_panel":ui.get_cue_panel().as_str(),"has_feedback":!ui.get_cue_reply().is_empty(),
                 "captions":ui.get_caption_rows().row_count(),"translated_captions":ui.get_caption_ready(),"audio_status":ui.get_audio_status().as_str(),"theme":ui.get_appearance().as_str(),"dark":ui.get_dark(),
                 "source_label":language(ui.get_source_lang().as_str()), "target_label":language(ui.get_target_lang().as_str()),
                 "attachment":ui.get_attachment_kind().as_str(),"details":ui.get_quick_details().as_str(),

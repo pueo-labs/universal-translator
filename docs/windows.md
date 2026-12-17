@@ -6,17 +6,17 @@ The Windows x64 preview is unsigned. Use a trusted [project release](https://git
 2. Check the digest before opening anything inside. You can also compare with the SHA-256 shown for the asset on GitHub. A checksum detects a changed download. It cannot establish the identity of the publisher.
 
 ```powershell
-$zip = 'universal-translator-v0.1.0-preview.7-windows-x86_64.zip'
+$zip = 'universal-translator-v0.1.0-preview.8-windows-x86_64.zip'
 $sums = '.\SHA256SUMS.txt'
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
 if ((Get-Content -LiteralPath $sums) -notcontains "$hash  $zip") { throw 'Check the download' }
-Expand-Archive -LiteralPath $zip -DestinationPath .\preview-7
+Expand-Archive -LiteralPath $zip -DestinationPath .\preview-8
 ```
 
 3. For a portable copy, open `bin\ut-desktop.exe` in the extracted folder. To add **Universal Translator** to Start, run the included script from the same PowerShell window if your policy permits it.
 
 ```powershell
-$setup = ".\preview-7\$([IO.Path]::GetFileNameWithoutExtension($zip))\scripts\install-windows.ps1"
+$setup = ".\preview-8\$([IO.Path]::GetFileNameWithoutExtension($zip))\scripts\install-windows.ps1"
 & $setup -Archive $zip -Checksums $sums
 ```
 
