@@ -9,7 +9,7 @@ SUITE=$(realpath "$(dirname "$0")/evaluate.py")
 export BIN WORKDIR CASES SUITE
 unshare -rn bash -euo pipefail <<'OFFLINE'
 "$BIN" --version
-python3 "$SUITE" --translator "$BIN" --out "$WORKDIR/challenge"
+python3 -B "$SUITE" --translator "$BIN" --out "$WORKDIR/challenge"
 "$BIN" doctor --json > "$WORKDIR/doctor.json"
 "$BIN" fixtures generate "$WORKDIR"
 "$BIN" preset init "$WORKDIR/demo.ut-preset.json" --from en --to de --formality formal --glossary "$WORKDIR/glossary.csv" --json > /dev/null

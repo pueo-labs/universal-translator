@@ -5,9 +5,6 @@ import json
 from pathlib import Path
 import wave
 
-import numpy as np
-import sherpa_onnx as so
-
 RATE = 16000
 VAD = "silero-vad-v6.3.onnx"
 VAD_SHA = "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
@@ -17,6 +14,7 @@ ASR = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
 
 
 def read_wav(path):
+    import numpy as np
     with wave.open(str(path), "rb") as stream:
         frames = stream.getnframes()
         if (stream.getnchannels(), stream.getsampwidth(), stream.getframerate()) != (1, 2, RATE):
@@ -30,12 +28,41 @@ def read_wav(path):
 
 
 def save(path, samples):
+    import numpy as np
     if not len(samples) or not np.isfinite(samples).all():
         raise ValueError("Invalid audio.")
     audio = (np.clip(samples, -1, 1) * 32767).round().astype("<i2")
     with Path(path).open("xb") as f, wave.open(f, "wb") as out:
         out.setparams((1, 2, RATE, 0, "NONE", ""))
         out.writeframes(audio.tobytes())
+
+
+def refine_intervals(coarse, fine):
+    """Keep short captions intact. For longer ones, prefer wider pauses over nearby shorter ones."""
+    gaps = [(a[1], b[0]) for a, b in zip(fine, fine[1:]) if a[1] < b[0]]
+    result = []
+    cursor = 0
+    minimum = RATE * 4 // 5
+    for start, end in coarse:
+        pieces = [(start, end)]
+        if end - start > 6 * RATE:
+            candidates = []
+            while cursor < len(gaps) and gaps[cursor][0] < end:
+                left, right = gaps[cursor]
+                cursor += 1
+                if left - start >= minimum and end - right >= minimum:
+                    candidates.append((left, right))
+            # The coarse detector caps intervals at 20 seconds. Each cut must
+            # leave at least 800 ms on both sides, bounding the search here.
+            for left, right in sorted(candidates, key=lambda gap: gap[1] - gap[0], reverse=True):
+                for i, (a, b) in enumerate(pieces):
+                    if left - a >= minimum and b - right >= minimum:
+                        pieces[i:i+1] = [(a, left), (right, b)]
+                        break
+        result.extend(pieces)
+    if len(result) > 8192:
+        raise ValueError("Too many speech intervals")
+    return result
 
 
 class Speech:
@@ -45,6 +72,7 @@ class Speech:
         self.asr = None
 
     def hear(self, samples):
+        import sherpa_onnx as so
         if self.asr is None:
             d = self.root / ASR
             self.asr = so.OfflineRecognizer.from_transducer(
@@ -58,34 +86,44 @@ class Speech:
 
     def segment(self, samples):
         """Find boundaries without a transcript or speaker labels. All times refer to the original clip."""
+        import numpy as np
+        import sherpa_onnx as so
         model = self.root / VAD
         with model.open("rb") as f:
             if hashlib.sha256(f.read(4 * 1024 * 1024)).hexdigest() != VAD_SHA or f.read(1):
                 raise ValueError("Unexpected voice activity model")
-        cfg = so.VadModelConfig()
-        cfg.sample_rate = RATE
-        cfg.silero_vad.model = str(model)
-        cfg.silero_vad.min_silence_duration = 0.30
-        cfg.silero_vad.min_speech_duration = 0.15
-        cfg.silero_vad.max_speech_duration = 20
-        if not cfg.validate():
-            raise ValueError("Invalid detector settings")
-        detector = so.VoiceActivityDetector(cfg, buffer_size_in_seconds=45)
-        bounds = []
-        for i in range(0, len(samples), 512):
-            block = samples[i:i+512]
-            detector.accept_waveform(block if len(block) == 512 else np.pad(block, (0, 512-len(block))))
-            if i + 512 >= len(samples):
-                detector.flush()
-            while not detector.empty():
-                segment = detector.front
-                start = max(0, segment.start)
-                end = min(len(samples), segment.start + len(segment.samples))
-                if end > start:
-                    bounds.append((start, end))
-                detector.pop()
-                if len(bounds) > 8192:
-                    raise ValueError("Too many speech intervals")
+        def find_intervals(pause):
+            cfg = so.VadModelConfig()
+            cfg.sample_rate = RATE
+            cfg.silero_vad.model = str(model)
+            cfg.silero_vad.min_silence_duration = pause
+            cfg.silero_vad.min_speech_duration = 0.15
+            cfg.silero_vad.max_speech_duration = 20
+            if not cfg.validate():
+                raise ValueError("Invalid detector settings")
+            detector = so.VoiceActivityDetector(cfg, buffer_size_in_seconds=45)
+            spans = []
+            for i in range(0, len(samples), 512):
+                block = samples[i:i+512]
+                detector.accept_waveform(block if len(block) == 512 else np.pad(block, (0, 512-len(block))))
+                if i + 512 >= len(samples):
+                    detector.flush()
+                while not detector.empty():
+                    segment = detector.front
+                    start = max(0, segment.start)
+                    end = min(len(samples), segment.start + len(segment.samples))
+                    if end > start:
+                        spans.append((start, end))
+                    detector.pop()
+                    if len(spans) > 8192:
+                        raise ValueError("Too many speech intervals")
+            return spans
+
+        bounds = find_intervals(0.30)
+        # Brief pauses are useful in dense conversation but can split a word.
+        # Only revisit long spans, retaining their outer edges.
+        if any(end - start > 6 * RATE for start, end in bounds):
+            bounds = refine_intervals(bounds, find_intervals(0.064))
         # Leave brief context for consonants without including another turn.
         for i, (start, end) in enumerate(bounds):
             left = (bounds[i-1][1] + start) // 2 if i else 0
@@ -94,6 +132,7 @@ class Speech:
             yield dict(start_ms=start//16, end_ms=end//16, text=self.hear(audio))
 
     def say(self, text, lang):
+        import numpy as np
         if not text.strip() or len(text) > 500:
             raise ValueError("Choose 1 to 500 characters.")
         if lang not in self.tts:
@@ -126,6 +165,7 @@ if __name__ == "__main__":
     args = p.parse_args()
     engine = Speech(args.models)
     if args.segments:
+        import numpy as np
         pcm = sys.stdin.buffer.read(PCM_LIMIT + 1)
         if not pcm or len(pcm) > PCM_LIMIT or len(pcm) % 4:
             p.error("Expected up to 30 minutes of float32 audio")

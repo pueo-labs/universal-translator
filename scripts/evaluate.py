@@ -73,6 +73,16 @@ def score_segments(gold, detected):
 
 
 def validate(data):
+    from local_voice import RATE, refine_intervals
+    # A weak internal pause competes with a longer one half a second later.
+    # Preserve the stronger break. Never split the short second caption.
+    t = RATE
+    coarse = [(0, 8*t), (9*t, 11*t)]
+    fine = [(0, 2*t), (2*t+1000, 2*t+t//2), (3*t, 8*t), (9*t, 10*t), (10*t+200, 11*t)]
+    if refine_intervals(coarse, fine) != [(0, 2*t+t//2), (3*t, 8*t), (9*t, 11*t)]:
+        raise RuntimeError("Competing pause control failed")
+    if refine_intervals(coarse, []) != coarse or refine_intervals([], fine):
+        raise RuntimeError("Silence control failed")
     if data["version"] != 1 or data["directions"] != {"A": ["en", "de"], "B": ["de", "en"]}:
         raise ValueError("Unknown suite version or direction")
     ids = set()
@@ -163,6 +173,61 @@ def run_unknown(data, out, cli):
                 archive=dict(before=before, after=after, conflict=conflict, restored=restored, ok=evidence_ok))
 
 
+def timing_trials(out, cli, engine, gold):
+    """Reuse the original clips in another order, adding French and varying turn gaps."""
+    import wave
+    import numpy as np
+    from local_voice import RATE, read_wav, save
+
+    extra = ["La porte est fermée.", "Le prochain train pour Montréal part à midi.",
+             "Je voudrais deux billets pour demain matin, s’il vous plaît.", "Le vol pour Paris est à l’heure."]
+    order = "fare fr-0 name polarity switch fr-1 finance repeat gate fr-2 negative river positive fr-3 unit correction place noisy"
+    root = out / "timing"
+    root.mkdir()
+    refs = {row["id"]: row["text"] for row in gold if row["text"]}
+    clips = {key: read_wav(out / (key + ".wav")) for key in refs}
+    for i, text in enumerate(extra):
+        key = f"fr-{i}"
+        refs[key] = text
+        path = root / (key + ".wav")
+        save(path, engine.say(text, "fr"))
+        clips[key] = read_wav(path)
+    cases = [key for key in order.split() if key in refs]
+    if set(cases) != set(refs) or len(cases) != len(refs):
+        raise ValueError("Missing or duplicated timing case")
+    reports = {}
+    for name, gap in [("shuffled", 500), ("fast", 40), ("stereo", 500), ("noisy", 500)]:
+        reference, chunks = [], []
+        offset = 0
+        for key in cases:
+            clip = clips[key]
+            end = offset + len(clip)
+            reference.append(dict(id=key, text=refs[key], start_ms=offset // 16, end_ms=end // 16))
+            chunks.extend([clip, np.zeros(16 * gap, dtype=np.float32)])
+            offset = end + 16 * gap
+        samples = np.concatenate(chunks)
+        file = root / (name + ".wav")
+        if name == "stereo":
+            resampled = np.repeat(samples, 3)
+            both = np.column_stack([0.95 * resampled, resampled]).clip(-1, 1)
+            with file.open("xb") as f, wave.open(f, "wb") as stream:
+                stream.setparams((2, 2, 48000, 0, "NONE", ""))
+                stream.writeframes((both * 32767).round().astype("<i2").tobytes())
+        else:
+            if name == "noisy":
+                samples += np.random.default_rng(4902).normal(0, 0.012, len(samples))
+            save(file, samples)
+        start = time.perf_counter()
+        tr = cli("transcribe", file, "--asr", "parakeet", "--from", "auto",
+                 "--out", root / (name + ".ut-transcript.json"))["transcript"]
+        score = score_segments(reference, tr["units"])
+        score.update(elapsed_ms=round(1000 * (time.perf_counter() - start)), sha256=digest(file))
+        reports[name] = dict(score=score, reference=reference)
+        print(name, score, flush=True)
+    write(root / "scores.json", reports)
+    return {name: row["score"] for name, row in reports.items()}
+
+
 def run_voice(data, out, cli, args):
     import numpy as np
     from local_voice import Speech, RATE, ASR, VOICES, save, read_wav
@@ -206,7 +271,7 @@ def run_voice(data, out, cli, args):
     save(recording, np.concatenate(chunks))
     # A separate continuous pass exposes missing turns. No gold words go to the recognizer.
     continuous = engine.hear(np.concatenate(chunks))
-    automatic = None
+    automatic, timing = None, None
     if args.auto_segments:
         start = time.perf_counter()
         transcript = cli("transcribe", recording, "--asr", "parakeet", "--from", "auto",
@@ -214,6 +279,8 @@ def run_voice(data, out, cli, args):
         automatic = score_segments(gold, transcript["units"])
         automatic.update(elapsed_ms=round(1000 * (time.perf_counter() - start)), duration_ms=transcript["duration_ms"])
         write(out / "automatic.json", automatic)
+        if args.timing_trials:
+            timing = timing_trials(out, cli, engine, gold)
     ref = " ".join(c["source"] for c in selected if "source" in c)
     for route, blocks in [("text", gold), ("speech", heard)]:
         packet = out / (route + ".json")
@@ -245,7 +312,7 @@ def run_voice(data, out, cli, args):
                 output.update(sha256=digest(dest), readback=decoded, readback_missed=missing(case, decoded),
                               tts_asr=edits(translated, decoded))
     return dict(backend=args.backend, versions={p: version(p) for p in ["numpy", "sherpa-onnx", "piper-tts", "onnxruntime"]},
-                asr=ASR, voices=VOICES, automatic=automatic, continuous=continuous, continuous_errors=edits(ref, continuous), cases=rows)
+                asr=ASR, voices=VOICES, automatic=automatic, timing=timing, continuous=continuous, continuous_errors=edits(ref, continuous), cases=rows)
 
 
 def main():
@@ -256,7 +323,10 @@ def main():
     parser.add_argument("--backend")
     parser.add_argument("--split", choices=["dev", "test", "all"], default="dev")
     parser.add_argument("--auto-segments", action="store_true", help="Score automatic boundaries from audio alone")
+    parser.add_argument("--timing-trials", action="store_true", help="Also test French, fast turns, stereo and noise")
     args = parser.parse_args()
+    if args.timing_trials:
+        args.auto_segments = True
     env = None
     if args.auto_segments:
         import os

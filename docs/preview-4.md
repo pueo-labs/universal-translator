@@ -24,6 +24,19 @@ The [scorer](../scripts/evaluate.py) assigns the largest time overlaps first wit
 
 In a separate run using known turn boundaries and directions, Index Q4 retained the checked details on 13 of 14 typed inputs and 12 of 14 recognized inputs. After synthesis and readback, the same counts passed. Both controls remained blank. These are narrow content checks. They do not grade language quality, accents or naturalness. See the [earlier model comparison](model-trials.md) for the method.
 
+## Fast turns, noise and stereo
+
+A second test reorders the 14 spoken clips, adds four French sentences and provides no timestamps to the model. The original detector merged 18 fast turns into two captions and made 35 word edits. A second pass now considers shorter pauses only inside intervals longer than six seconds. It tries wider pauses first and leaves at least 800 ms on either side of each cut. Keeping the first split encountered had separated “nicht zwanzig” from the rest of a correction. The revised ordering kept the phrase together.
+
+| Recording | Matches | Word edits / 109 | Start / end absolute error at p95 |
+| --- | ---: | ---: | ---: |
+| 500 ms gaps | 18/18 | 11 | 230 / 86 ms |
+| 40 ms gaps | 18/18 | 11 | 222 / 106 ms |
+| 48 kHz stereo, 500 ms gaps | 18/18 | 8 | 230 / 86 ms |
+| Added noise, 500 ms gaps | 18/18 | 10 | 230 / 105 ms |
+
+We used these examples to tune the detector. They are regression tests, and the recognizer still makes mistakes. Short pauses can also occur inside a sentence. Spontaneous speech and overlapping speakers need separate evaluation. Use `--timing-trials` instead of `--auto-segments` below to include these four recordings. The French clips use the France French voice.
+
 ## Translation hardware
 
 We used the same Index 9B Q4 weights, llama.cpp b13171, 4,096 context, four CPU threads and the prompt “Review the budget of 125 euros.” All four routes returned “Überprüfen Sie das Budget von 125 Euro.” The Linux test had only a loopback device and no external routes. Both computers produced identical recognized text on the recording. ASR always used the CPU.
