@@ -61,3 +61,27 @@ The sealed split was run once, after those changes, and recorded as it came out.
 The sentences were written for this project and have not been reviewed by native speakers. They are short, use one sentence frame per kind and cover seven target languages from English. A check that passes here can still fail on longer text, other languages and real model output. Treat the counts as a regression gate and a way to compare two checkers on the same cases.
 
 [Check a saved translation](translation-checks.md) · [Delivery tests](delivery-waves.md) · [Roadmap](../ROADMAP.md)
+
+## A second reader for swapped facts
+
+The built-in checks miss every swapped payer, amount, time and place. A [research script](../scripts/research/facts.py) tries a different approach. A local model lists what the original states. Separately, with no sight of the original, it lists what the translation states. Plain code compares the two lists by kind: who did what to whom, amounts, clock times, named places, negation, "only" and permission. The model never judges the translation.
+
+This was tried on the development cases for German and Japanese, 24 cases each, on CPU. Each cell gives harmful translations flagged, correct translations flagged and harmless rewordings flagged.
+
+| Reader | German | Japanese |
+| --- | ---: | ---: |
+| gemma4:e2b | 24 / 7 / 9 | 24 / 20 / 16 |
+| qwen2.5:14b | 24 / 4 / 2 | 24 / 18 / 15 |
+
+Every harmful translation was flagged, including all the swaps the built-in checks miss. That number means little next to the false alarms. For Japanese the larger reader flagged 18 of 24 correct translations, so a flag carries almost no information there. Names written in katakana, counters such as 枚 and times were read differently from the English original. For German the larger reader flagged 4 of 24 correct translations and 2 of 24 rewordings. That is closer to useful and still too many to show a person on every sentence.
+
+The prompt and the comparison rules were adjusted on these same development cases. The held-back cases were not run, because a method this noisy would spend them for nothing. The other five target languages were not run. A larger reader was not tried because the graphics card was in use by another job. Nothing here changes what the app does.
+
+```sh
+python -I -B scripts/research/facts.py --self-test
+python -I -B scripts/research/facts.py --extract --model qwen2.5:14b --cases docs/eval/twins-dev.json --record facts.json --targets de,ja
+python -I -B scripts/research/facts.py --cases docs/eval/twins-dev.json --record facts.json --targets de,ja --show
+```
+
+Extraction needs a local [Ollama](https://ollama.com/) server and runs on CPU. The self-test and scoring need no model.
+
