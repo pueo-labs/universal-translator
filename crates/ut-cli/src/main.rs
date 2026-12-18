@@ -1,5 +1,6 @@
 mod completions;
 mod explore;
+mod live_captions;
 mod mcp;
 mod replay;
 
@@ -121,6 +122,7 @@ fn run_cli(args: &[String], json_mode: bool) -> UtResult<()> {
         "eval" => cmd_eval(&args[1..], json_mode),
         "mcp-serve" => cmd_mcp_serve(&args[1..]),
         "replay" => replay::run(&args[1..], json_mode),
+        "live-captions" => live_captions::run(&args[1..], json_mode),
         "explore" => explore::run(&args[1..], json_mode),
         "first-contact" => cmd_first_contact(&args[1..], json_mode),
         "fixtures" => cmd_fixtures(&args[1..]),
@@ -2699,6 +2701,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--correct-event",
     "--audio-range",
     "--subtitle-mode",
+    "--n",
 ];
 
 fn validate_value_flags(args: &[String]) -> UtResult<()> {
@@ -2832,6 +2835,7 @@ USAGE:
   translator --version | -V
   translator replay <track.json> --file <media> --from <lang> --to <lang> --backend <spec> [--glossary <file>] [--block <id> --text <correction> | --occurrence <id> --text <correction>] [--at-ms <ms>] [--out <track.vtt>] [--json]
   translator replay link --frames <frames.json> --file <media> --out <track.json> [--json]
+  translator live-captions <passes.json> [--n 1..4] [--json]
   translator explore new|add <packet.json> --file <transcription.txt> [--no-export]
   translator explore patterns (--example 0|1|2 | --study FILE | --examples FILE --queries FILE [--answers FILE]) [--adaptive|--strict] [--save FILE] [--json]
   translator explore lab [--seed N] [--seeds N] [--out-dir <folder>] [--json]

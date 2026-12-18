@@ -97,6 +97,8 @@ Benchmark the same held-out tasks on CPU and available GPUs. Include queueing un
 
 [Issue #10](https://github.com/pueo-labs/universal-translator/issues/10) · [Caption correction](preview-5.md), [splitting and practice](preview-6.md) and [voice trials](model-trials.md) cover recordings and generated speech. The new Thursday to Tuesday [repair case](eval/context-en-de.json) passed in text. Spontaneous conversation and physical audio devices remain separate tests.
 
+After Preview 14, a [commit policy for live captions](live-captions.md) shows a word only after two consecutive recognition passes agree on it and on everything before it. Committed text never changes, each cue carries a revision number, and a ledger drops a superseded revision that was never played and speaks one correction for one that was. In a scripted example the policy kept an early misreading of "bag" as "bank" off the screen at a cost of about one second of delay. It runs on recorded passes only. No recognizer is connected and no speech has been measured through it.
+
 Replay continuous speech with two speakers, an interruption, a changed day, a name, an amount and silence. Compare end-of-turn and provisional output. Record time to readable text and final commit, revisions per word, wrong facts, false speech and audible corrections. Verify stop on cancel, device loss and close. Exercise both directions, playback interruption and echo before live use.
 
 [Unsegmented speech research](https://aclanthology.org/2025.tacl-1.14/) and [latency evaluation](https://aclanthology.org/2025.findings-naacl.393/) explain the limits of supplied boundaries. [Interpreting and repair](field-and-translation-methods.md#interpreting-a-correction) adds a listener check for the final intended date.

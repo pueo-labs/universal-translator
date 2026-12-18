@@ -1,0 +1,997 @@
+//! Commit policy for streaming recognition (LocalAgreement-n). A recogniser
+//! re-reads a growing utterance and may change its earlier words. A word is
+//! committed only after the last `n` passes agree on it as a prefix, and a
+//! committed word is never changed or removed. Passes are aligned by word
+//! position from the start of one utterance. No audio is read here.
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use ut_audio::UnitAlternative;
+use ut_audio::asr::{AsrWord, MAX_ALTERNATIVES, TranscriptUnit, TranscriptUnitKind};
+use ut_core::{UtError, UtResult};
+
+pub const DEFAULT_AGREEMENT: usize = 2;
+pub const MAX_AGREEMENT: usize = 4;
+/// A cue closes before it would grow past this many characters.
+pub const MAX_CUE_CHARS: usize = 42;
+/// A cue closes when the next word starts later than this after its last word.
+pub const MAX_CUE_PAUSE_MS: u64 = 700;
+pub const MAX_PASSES: usize = 4096;
+pub const MAX_WORDS_PER_PASS: usize = 2048;
+pub const MAX_WORD_BYTES: usize = 128;
+pub const MAX_CORRECTION_BYTES: usize = 1024;
+pub const MAX_REPLAY_BYTES: usize = 4 * 1024 * 1024;
+pub const EARLIER_PASS: &str = "earlier pass";
+const SENTENCE_END: &str = ".?!。？！؟।…";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PassWord {
+    pub text: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f32>,
+}
+
+/// One full reading of the utterance so far, taken at `at_ms`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pass {
+    pub at_ms: u64,
+    pub words: Vec<PassWord>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Replay {
+    pub schema_version: u32,
+    pub passes: Vec<Pass>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CommittedWord {
+    pub text: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f32>,
+    pub committed_at_ms: u64,
+    /// Readings an earlier pass gave at this position before the passes agreed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<UnitAlternative>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Cue {
+    pub id: String,
+    /// Starts at 1. Only `Session::correct` raises it.
+    pub revision: u32,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+    /// An open cue can still gain words. A closed cue changes only by correction.
+    pub closed: bool,
+    /// Texts of earlier revisions, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub superseded: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<UnitAlternative>,
+    #[serde(skip)]
+    first_word: usize,
+    #[serde(skip)]
+    words: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Metrics {
+    pub agreement: usize,
+    pub passes: usize,
+    pub committed_words: usize,
+    /// Commit time minus the end of the word, over committed words.
+    pub commit_delay_median_ms: Option<u64>,
+    pub commit_delay_max_ms: Option<u64>,
+    /// Uncommitted words that were put on show, each counted once.
+    pub pending_shown: usize,
+    /// Shown uncommitted words that a later pass changed or dropped.
+    pub pending_erased: usize,
+    /// Committed words that changed afterwards. Always 0.
+    pub committed_erasure: usize,
+    /// Words in later passes that contradicted committed text and were ignored.
+    pub late_disagreements: usize,
+}
+
+fn invalid(message: &str) -> UtError {
+    UtError::UnsupportedInput {
+        code: "INVALID_PASSES".into(),
+        message: message.into(),
+    }
+}
+
+/// Words match after trimming punctuation and folding case.
+fn key(text: &str) -> String {
+    let core = text.trim_matches(|c: char| !c.is_alphanumeric());
+    if core.is_empty() { text } else { core }.to_lowercase()
+}
+
+fn same(a: Option<&PassWord>, b: &str) -> bool {
+    a.is_some_and(|w| key(&w.text) == key(b))
+}
+
+#[derive(Debug)]
+pub struct Session {
+    n: usize,
+    passes: usize,
+    last_at: Option<u64>,
+    /// The last `n` passes, newest at the back.
+    window: VecDeque<Vec<PassWord>>,
+    committed: Vec<CommittedWord>,
+    /// Text of each word as first committed, kept only to measure erasure.
+    commit_log: Vec<String>,
+    /// Distinct readings seen at the first uncommitted position.
+    readings: Vec<PassWord>,
+    cues: Vec<Cue>,
+    finished: bool,
+    pending_shown: usize,
+    pending_erased: usize,
+    late_disagreements: usize,
+}
+
+impl Session {
+    pub fn new(n: usize) -> UtResult<Self> {
+        if !(1..=MAX_AGREEMENT).contains(&n) {
+            return Err(UtError::Usage("Use an agreement of 1 to 4 passes.".into()));
+        }
+        Ok(Self {
+            n,
+            passes: 0,
+            last_at: None,
+            window: VecDeque::new(),
+            committed: Vec::new(),
+            commit_log: Vec::new(),
+            readings: Vec::new(),
+            cues: Vec::new(),
+            finished: false,
+            pending_shown: 0,
+            pending_erased: 0,
+            late_disagreements: 0,
+        })
+    }
+
+    pub fn committed(&self) -> &[CommittedWord] {
+        &self.committed
+    }
+
+    /// The unstable tail of the latest pass. It may still change.
+    pub fn pending(&self) -> &[PassWord] {
+        let latest = self.window.back().map_or(&[][..], Vec::as_slice);
+        latest.get(self.committed.len()..).unwrap_or_default()
+    }
+
+    pub fn cues(&self) -> &[Cue] {
+        &self.cues
+    }
+
+    pub fn push(&mut self, pass: Pass) -> UtResult<()> {
+        if self.finished || self.passes >= MAX_PASSES {
+            return Err(invalid("This utterance takes no more passes."));
+        }
+        if self.last_at.is_some_and(|t| pass.at_ms <= t) {
+            return Err(invalid(
+                "Each pass needs a later at_ms than the one before.",
+            ));
+        }
+        let mut previous_start = 0;
+        for w in &pass.words {
+            if w.text.is_empty()
+                || w.text.len() > MAX_WORD_BYTES
+                || w.text.chars().any(|c| c.is_whitespace() || c.is_control())
+                || w.end_ms <= w.start_ms
+                || w.end_ms > pass.at_ms
+                || w.start_ms < previous_start
+                || w.confidence.is_some_and(|c| !(0.0..=1.0).contains(&c))
+            {
+                return Err(invalid(
+                    "Each word needs text without spaces, start_ms before end_ms, times in order and no later than at_ms, and a confidence from 0 to 1.",
+                ));
+            }
+            previous_start = w.start_ms;
+        }
+        if pass.words.len() > MAX_WORDS_PER_PASS {
+            return Err(invalid("A pass holds up to 2,048 words."));
+        }
+        self.passes += 1;
+        self.last_at = Some(pass.at_ms);
+        let before = self.committed.len();
+        self.late_disagreements += (0..before)
+            .filter(|&i| !same(pass.words.get(i), &self.committed[i].text))
+            .count();
+        let shown = self.window.back().cloned().unwrap_or_default();
+        self.pending_erased += (before..shown.len())
+            .filter(|&i| !same(pass.words.get(i), &shown[i].text))
+            .count();
+        self.window.push_back(pass.words.clone());
+        if self.window.len() > self.n {
+            self.window.pop_front();
+        }
+        let mut agreed = before;
+        if self.window.len() == self.n {
+            while let Some(word) = pass.words.get(agreed) {
+                if !self.window.iter().all(|p| same(p.get(agreed), &word.text)) {
+                    break;
+                }
+                agreed += 1;
+            }
+        }
+        // A pass that is shorter than the committed text commits nothing.
+        for word in pass.words.iter().take(agreed).skip(before) {
+            self.commit(word, pass.at_ms);
+        }
+        // Remember what each recent pass says at the first position still open.
+        for p in &self.window {
+            if let Some(w) = p.get(agreed) {
+                if self.readings.len() <= MAX_ALTERNATIVES
+                    && !self.readings.iter().any(|r| key(&r.text) == key(&w.text))
+                {
+                    self.readings.push(w.clone());
+                }
+            }
+        }
+        self.pending_shown += (agreed..pass.words.len())
+            .filter(|&i| !same(shown.get(i), &pass.words[i].text))
+            .count();
+        Ok(())
+    }
+
+    /// End of the utterance. The pending tail is committed as it stands.
+    pub fn finish(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        let tail = self.pending().to_vec();
+        for word in &tail {
+            self.commit(word, self.last_at.unwrap_or(word.end_ms));
+        }
+        if let Some(cue) = self.cues.last_mut() {
+            cue.closed = true;
+        }
+    }
+
+    fn commit(&mut self, word: &PassWord, at_ms: u64) {
+        // Committed time never runs backwards, even when a later pass shifts a word.
+        let start_ms = word
+            .start_ms
+            .max(self.committed.last().map_or(0, |w| w.end_ms));
+        let end_ms = word.end_ms.max(start_ms + 1);
+        let alternatives: Vec<UnitAlternative> = std::mem::take(&mut self.readings)
+            .into_iter()
+            .filter(|r| key(&r.text) != key(&word.text))
+            .take(MAX_ALTERNATIVES)
+            .map(|r| UnitAlternative {
+                text: r.text,
+                source: EARLIER_PASS.into(),
+                confidence: r.confidence,
+            })
+            .collect();
+        let fits = self.cues.last().is_some_and(|c| {
+            !c.closed
+                && start_ms.saturating_sub(c.end_ms) <= MAX_CUE_PAUSE_MS
+                && c.text.chars().count() + 1 + word.text.chars().count() <= MAX_CUE_CHARS
+        });
+        if !fits {
+            if let Some(cue) = self.cues.last_mut() {
+                cue.closed = true;
+            }
+            self.cues.push(Cue {
+                id: format!("c-{:04}", self.cues.len() + 1),
+                revision: 1,
+                start_ms,
+                end_ms,
+                text: String::new(),
+                closed: false,
+                superseded: Vec::new(),
+                alternatives: Vec::new(),
+                first_word: self.committed.len(),
+                words: 0,
+            });
+        }
+        let last = self.cues.len() - 1;
+        let cue = &mut self.cues[last];
+        if cue.words > 0 {
+            cue.text.push(' ');
+        }
+        cue.text.push_str(&word.text);
+        cue.end_ms = end_ms;
+        cue.words += 1;
+        let room = MAX_ALTERNATIVES - cue.alternatives.len();
+        cue.alternatives
+            .extend(alternatives.iter().take(room).cloned());
+        let bare = word
+            .text
+            .trim_end_matches(['"', '\'', ')', ']', '”', '’', '»']);
+        cue.closed = bare
+            .chars()
+            .last()
+            .is_some_and(|c| SENTENCE_END.contains(c));
+        self.commit_log.push(word.text.clone());
+        self.committed.push(CommittedWord {
+            text: word.text.clone(),
+            start_ms,
+            end_ms,
+            confidence: word.confidence,
+            committed_at_ms: at_ms,
+            alternatives,
+        });
+    }
+
+    /// A person fixes a closed cue. The old text is kept as a superseded revision.
+    pub fn correct(&mut self, cue_id: &str, new_text: &str) -> UtResult<u32> {
+        let text = new_text.trim();
+        let cue = self
+            .cues
+            .iter_mut()
+            .find(|c| c.id == cue_id && c.closed)
+            .ok_or_else(|| UtError::Usage("Choose a finished cue to correct.".into()))?;
+        if text.is_empty()
+            || text.len() > MAX_CORRECTION_BYTES
+            || text.chars().any(char::is_control)
+            || text == cue.text
+        {
+            return Err(UtError::Usage(
+                "Enter a different single line of up to 1,024 bytes.".into(),
+            ));
+        }
+        cue.superseded
+            .push(std::mem::replace(&mut cue.text, text.into()));
+        cue.revision += 1;
+        Ok(cue.revision)
+    }
+
+    pub fn metrics(&self) -> Metrics {
+        let mut delays: Vec<u64> = self
+            .committed
+            .iter()
+            .map(|w| w.committed_at_ms.saturating_sub(w.end_ms))
+            .collect();
+        delays.sort_unstable();
+        let mid = delays.len() / 2;
+        let committed_erasure = self
+            .commit_log
+            .iter()
+            .zip(&self.committed)
+            .filter(|(first, now)| **first != now.text)
+            .count()
+            + self.commit_log.len().abs_diff(self.committed.len());
+        debug_assert_eq!(committed_erasure, 0, "a committed word changed");
+        Metrics {
+            agreement: self.n,
+            passes: self.passes,
+            committed_words: self.committed.len(),
+            commit_delay_median_ms: delays
+                .get(mid)
+                .map(|&upper| upper.midpoint(delays[mid - (1 - delays.len() % 2)])),
+            commit_delay_max_ms: delays.last().copied(),
+            pending_shown: self.pending_shown,
+            pending_erased: self.pending_erased,
+            committed_erasure,
+            late_disagreements: self.late_disagreements,
+        }
+    }
+
+    /// One transcript unit per cue. A confidence of zero means unscored.
+    pub fn units(&self) -> Vec<TranscriptUnit> {
+        let word = |w: &CommittedWord| AsrWord {
+            text: w.text.clone(),
+            start_ms: w.start_ms,
+            end_ms: w.end_ms,
+            confidence: w.confidence.unwrap_or(0.0),
+            speaker: None,
+        };
+        self.cues
+            .iter()
+            .map(|c| TranscriptUnit {
+                id: c.id.clone(),
+                start_ms: c.start_ms,
+                end_ms: c.end_ms,
+                kind: TranscriptUnitKind::Speech,
+                text: c.text.clone(),
+                speaker: None,
+                has_overlap: false,
+                confidence: 0.0,
+                words: self.committed[c.first_word..c.first_word + c.words]
+                    .iter()
+                    .map(word)
+                    .collect(),
+                alternatives: c.alternatives.clone(),
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpokenKind {
+    Cue,
+    Correction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Spoken {
+    pub kind: SpokenKind,
+    pub cue_id: String,
+    pub revision: u32,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PlaybackCounts {
+    pub cues: usize,
+    pub revisions: usize,
+    /// Superseded revisions that were never spoken.
+    pub dropped_unplayed: usize,
+    pub spoken_corrections: usize,
+    /// Spoken revisions that a correction later replaced. Zero without corrections.
+    pub superseded_played: usize,
+}
+
+/// Audio is append-only. What was spoken stays spoken, so a fix to a spoken
+/// cue is a new spoken item and a fix to an unspoken cue replaces it silently.
+#[derive(Debug, Default)]
+pub struct Playback {
+    spoken: Vec<Spoken>,
+}
+
+impl Playback {
+    pub fn spoken(&self) -> &[Spoken] {
+        &self.spoken
+    }
+
+    /// The next item to speak, recorded as spoken. Open cues wait.
+    pub fn next(&mut self, cues: &[Cue]) -> Option<Spoken> {
+        for cue in cues.iter().take_while(|c| c.closed) {
+            let last = self.spoken.iter().rev().find(|s| s.cue_id == cue.id);
+            if last.is_some_and(|s| s.revision >= cue.revision) {
+                continue;
+            }
+            let item = Spoken {
+                kind: if last.is_some() {
+                    SpokenKind::Correction
+                } else {
+                    SpokenKind::Cue
+                },
+                cue_id: cue.id.clone(),
+                revision: cue.revision,
+                text: cue.text.clone(),
+            };
+            self.spoken.push(item.clone());
+            return Some(item);
+        }
+        None
+    }
+
+    pub fn counts(&self, cues: &[Cue]) -> PlaybackCounts {
+        let superseded_played = self
+            .spoken
+            .iter()
+            .filter(|s| {
+                cues.iter()
+                    .any(|c| c.id == s.cue_id && c.revision > s.revision)
+            })
+            .count();
+        let revisions: usize = cues.iter().map(|c| c.revision as usize).sum();
+        PlaybackCounts {
+            cues: cues.len(),
+            revisions,
+            dropped_unplayed: (revisions - cues.len()).saturating_sub(superseded_played),
+            spoken_corrections: self
+                .spoken
+                .iter()
+                .filter(|s| s.kind == SpokenKind::Correction)
+                .count(),
+            superseded_played,
+        }
+    }
+}
+
+/// Read a bounded passes file, run every pass and end the utterance.
+pub fn replay_file(path: &Path, n: usize) -> UtResult<Session> {
+    let mut session = Session::new(n)?;
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_REPLAY_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_REPLAY_BYTES {
+        return Err(invalid("A passes file must be under 4 MiB."));
+    }
+    let replay: Replay = serde_json::from_slice(&bytes)
+        .map_err(|e| invalid(&format!("This is not a passes file: {e}")))?;
+    if replay.schema_version != 1 || replay.passes.is_empty() {
+        return Err(invalid("Use schema_version 1 and at least one pass."));
+    }
+    for pass in replay.passes {
+        session.push(pass)?;
+    }
+    session.finish();
+    Ok(session)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ut_audio::Transcript;
+
+    fn words(spec: &[(&str, u64, u64)]) -> Vec<PassWord> {
+        spec.iter()
+            .map(|&(text, start_ms, end_ms)| PassWord {
+                text: text.into(),
+                start_ms,
+                end_ms,
+                confidence: None,
+            })
+            .collect()
+    }
+
+    /// The speaker says "Take the bag to the bank." The first pass hears "bank" for "bag".
+    fn bag_passes() -> Vec<Pass> {
+        let full = [
+            ("Take", 100, 350),
+            ("the", 350, 500),
+            ("bag", 500, 850),
+            ("to", 900, 1100),
+            ("the", 1150, 1300),
+            ("bank.", 1350, 1800),
+        ];
+        let mut first = words(&full[..3]);
+        first[2] = PassWord {
+            text: "bank".into(),
+            start_ms: 500,
+            end_ms: 900,
+            confidence: Some(0.4),
+        };
+        vec![
+            Pass {
+                at_ms: 1000,
+                words: first,
+            },
+            Pass {
+                at_ms: 1500,
+                words: words(&full[..4]),
+            },
+            Pass {
+                at_ms: 2000,
+                words: words(&full),
+            },
+            Pass {
+                at_ms: 2500,
+                words: words(&full),
+            },
+        ]
+    }
+
+    fn texts(session: &Session) -> Vec<String> {
+        session.committed().iter().map(|w| w.text.clone()).collect()
+    }
+
+    fn run(n: usize, passes: Vec<Pass>) -> Session {
+        let mut session = Session::new(n).expect("n");
+        for pass in passes {
+            session.push(pass).expect("pass");
+        }
+        session.finish();
+        session
+    }
+
+    #[test]
+    fn two_pass_agreement_never_commits_the_misheard_word() {
+        let mut session = Session::new(DEFAULT_AGREEMENT).expect("n");
+        let mut passes = bag_passes().into_iter();
+        session.push(passes.next().expect("first")).expect("push");
+        assert!(session.committed().is_empty());
+        assert_eq!(session.pending().len(), 3);
+        session.push(passes.next().expect("second")).expect("push");
+        assert_eq!(texts(&session), ["Take", "the"]);
+        assert_eq!(session.pending()[0].text, "bag");
+        for pass in passes {
+            session.push(pass).expect("push");
+            assert!(texts(&session).iter().all(|w| w != "bank"));
+        }
+        session.finish();
+        session.finish();
+        assert_eq!(session.cues().len(), 1);
+        let cue = &session.cues()[0];
+        assert_eq!(
+            (cue.id.as_str(), cue.revision, cue.closed),
+            ("c-0001", 1, true)
+        );
+        assert_eq!(cue.text, "Take the bag to the bank.");
+        let heard = UnitAlternative {
+            text: "bank".into(),
+            source: EARLIER_PASS.into(),
+            confidence: Some(0.4),
+        };
+        assert_eq!(session.committed()[2].alternatives, cue.alternatives);
+        assert_eq!(cue.alternatives, [heard]);
+        assert_eq!(
+            session.metrics(),
+            Metrics {
+                agreement: 2,
+                passes: 4,
+                committed_words: 6,
+                commit_delay_median_ms: Some(1075),
+                commit_delay_max_ms: Some(1200),
+                pending_shown: 7,
+                pending_erased: 1,
+                committed_erasure: 0,
+                late_disagreements: 0,
+            }
+        );
+        assert!(
+            session
+                .push(Pass {
+                    at_ms: 9000,
+                    words: vec![]
+                })
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn one_pass_agreement_commits_the_misheard_word_and_cannot_take_it_back() {
+        let session = run(1, bag_passes());
+        assert_eq!(session.cues()[0].text, "Take the bank to the bank.");
+        assert!(session.cues()[0].alternatives.is_empty());
+        let m = session.metrics();
+        assert_eq!(
+            (m.commit_delay_median_ms, m.commit_delay_max_ms),
+            (Some(450), Some(700))
+        );
+        // Three later passes said "bag" where "bank" was already committed.
+        assert_eq!(
+            (m.late_disagreements, m.pending_shown, m.committed_erasure),
+            (3, 0, 0)
+        );
+        let three = run(3, bag_passes());
+        assert_eq!(three.cues()[0].text, "Take the bag to the bank.");
+        assert_eq!(three.metrics().commit_delay_max_ms, Some(1650));
+    }
+
+    #[test]
+    fn cues_close_on_sentence_end_length_and_pause_and_make_a_valid_transcript() {
+        let long = [
+            ("One.", 0, 200),
+            ("alpha", 300, 500),
+            ("bravo", 500, 700),
+            ("charlie", 700, 900),
+            ("delta", 900, 1100),
+            ("echo", 1100, 1300),
+            ("foxtrot", 1300, 1500),
+            ("golf", 1500, 1700),
+            ("hotel", 1700, 1900),
+            ("india", 2601, 2800),
+            ("\"juliet?\"", 2700, 2750),
+            ("—", 2800, 2900),
+        ];
+        let session = run(
+            1,
+            vec![Pass {
+                at_ms: 3000,
+                words: words(&long),
+            }],
+        );
+        let cue_texts: Vec<&str> = session.cues().iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(
+            cue_texts,
+            [
+                "One.",
+                "alpha bravo charlie delta echo foxtrot",
+                "golf hotel",
+                "india \"juliet?\"",
+                "—"
+            ]
+        );
+        assert!(cue_texts.iter().all(|t| t.chars().count() <= MAX_CUE_CHARS));
+        assert!(session.cues().iter().all(|c| c.closed));
+        // The overlapping word was moved to start where the word before it ended.
+        assert_eq!(session.committed()[10].start_ms, 2800);
+        let transcript = Transcript {
+            recording_sha256: None,
+            demo: false,
+            source_lang: "en".into(),
+            duration_ms: 3000,
+            units: session.units(),
+            warnings: vec![],
+        };
+        transcript.validate().expect("valid transcript");
+        assert_eq!(transcript.units[3].words.len(), 2);
+        let json = serde_json::to_string(&transcript).expect("json");
+        assert!(!json.contains("alternatives"));
+        let with = run(2, bag_passes()).units();
+        let json = serde_json::to_string(&with).expect("json");
+        let back: Vec<TranscriptUnit> = serde_json::from_str(&json).expect("round trip");
+        assert_eq!(back[0].alternatives[0].text, "bank");
+        assert_eq!(
+            Session::new(1).expect("n").metrics().commit_delay_max_ms,
+            None
+        );
+    }
+
+    #[test]
+    fn invalid_passes_and_settings_are_refused() {
+        assert!(Session::new(0).is_err());
+        assert!(Session::new(MAX_AGREEMENT + 1).is_err());
+        let pass = |at_ms, spec: &[(&str, u64, u64)]| Pass {
+            at_ms,
+            words: words(spec),
+        };
+        let mut scored = pass(500, &[("a", 0, 100)]);
+        scored.words[0].confidence = Some(1.5);
+        for bad in [
+            pass(100, &[("a", 0, 50)]),
+            pass(500, &[("a", 120, 100)]),
+            pass(500, &[("a", 100, 100)]),
+            pass(500, &[("a", 100, 600)]),
+            pass(500, &[("a", 200, 300), ("b", 100, 400)]),
+            pass(500, &[("two words", 100, 200)]),
+            pass(500, &[("", 100, 200)]),
+            pass(500, &[(&"x".repeat(MAX_WORD_BYTES + 1), 100, 200)]),
+            pass(500, &vec![("a", 0, 100); MAX_WORDS_PER_PASS + 1]),
+            scored,
+        ] {
+            let mut session = Session::new(2).expect("n");
+            session.push(pass(100, &[])).expect("first");
+            assert!(session.push(bad).is_err());
+            assert_eq!(session.metrics().passes, 1);
+        }
+    }
+
+    #[test]
+    fn playback_never_replays_and_speaks_a_correction_once() {
+        let mut passes = bag_passes();
+        passes[3].words.extend(words(&[
+            ("Then", 1900, 2000),
+            ("go", 2000, 2100),
+            ("home.", 2100, 2300),
+            ("Now", 2300, 2400),
+        ]));
+        let mut session = Session::new(2).expect("n");
+        for pass in passes {
+            session.push(pass).expect("push");
+        }
+        let mut playback = Playback::default();
+        let first = playback.next(session.cues()).expect("first cue");
+        assert_eq!(
+            (first.kind, first.revision, first.text.as_str()),
+            (SpokenKind::Cue, 1, "Take the bag to the bank.")
+        );
+        assert_eq!(playback.next(session.cues()), None);
+        assert_eq!(playback.counts(session.cues()).superseded_played, 0);
+        session.finish();
+        assert_eq!(session.cues().len(), 3);
+        assert!(session.correct("c-0009", "x").is_err());
+        for bad in ["", "  ", "Take the bag to the bank.", "a\nb"] {
+            assert!(session.correct("c-0001", bad).is_err());
+        }
+        assert!(
+            session
+                .correct("c-0001", &"x".repeat(MAX_CORRECTION_BYTES + 1))
+                .is_err()
+        );
+        // Spoken, then corrected twice. Only the latest correction is spoken.
+        assert_eq!(session.correct("c-0001", "Take the bag").expect("r2"), 2);
+        assert_eq!(
+            session
+                .correct("c-0001", "Take the bag to the bench.")
+                .expect("r3"),
+            3
+        );
+        // Corrected before it was spoken. The first reading is dropped.
+        assert_eq!(session.correct("c-0002", "Then go home!").expect("r2"), 2);
+        assert_eq!(playback.counts(session.cues()).superseded_played, 1);
+        let mut rest = Vec::new();
+        while let Some(item) = playback.next(session.cues()) {
+            rest.push((item.kind, item.cue_id, item.revision, item.text));
+        }
+        assert_eq!(
+            rest,
+            [
+                (
+                    SpokenKind::Correction,
+                    "c-0001".to_string(),
+                    3,
+                    "Take the bag to the bench.".to_string()
+                ),
+                (
+                    SpokenKind::Cue,
+                    "c-0002".to_string(),
+                    2,
+                    "Then go home!".to_string()
+                ),
+                (SpokenKind::Cue, "c-0003".to_string(), 1, "Now".to_string()),
+            ]
+        );
+        assert_eq!(playback.spoken().len(), 4);
+        assert_eq!(
+            session.cues()[0].superseded,
+            ["Take the bag to the bank.", "Take the bag"]
+        );
+        assert_eq!(
+            playback.counts(session.cues()),
+            PlaybackCounts {
+                cues: 3,
+                revisions: 6,
+                dropped_unplayed: 2,
+                spoken_corrections: 1,
+                superseded_played: 1,
+            }
+        );
+        assert_eq!(playback.next(session.cues()), None);
+    }
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (self.0 >> 33) % n
+        }
+    }
+
+    #[test]
+    fn random_tail_revisions_never_change_committed_text() {
+        const VOCAB: [&str; 8] = ["take", "the", "Bag", "bank.", "to", "go?", "now", "then,"];
+        let mut rng = Lcg(20261218);
+        let mut corrected = 0;
+        for case in 0..400 {
+            let n = 1 + rng.below(MAX_AGREEMENT as u64) as usize;
+            let truth: Vec<&str> = (0..3 + rng.below(20))
+                .map(|_| VOCAB[rng.below(8) as usize])
+                .collect();
+            let mut session = Session::new(n).expect("n");
+            let mut playback = Playback::default();
+            let (mut visible, mut at_ms, mut corrections) = (0, 0, 0);
+            let mut seen: Vec<String> = Vec::new();
+            let mut cue_state: Vec<(String, u32)> = Vec::new();
+            let mut last_words = Vec::new();
+            while visible < truth.len() || rng.below(3) > 0 {
+                visible = (visible + rng.below(4) as usize).min(truth.len());
+                let done = visible == truth.len();
+                let mut pass_words: Vec<PassWord> = (0..visible)
+                    .map(|i| {
+                        // Only the last three words of an unfinished reading are unstable.
+                        let unstable = !done && i + 3 >= visible && rng.below(3) == 0;
+                        let text = if unstable {
+                            VOCAB[rng.below(8) as usize]
+                        } else {
+                            truth[i]
+                        };
+                        let start_ms = i as u64 * 300 + rng.below(60);
+                        PassWord {
+                            text: text.into(),
+                            start_ms,
+                            end_ms: start_ms + 150 + rng.below(200),
+                            confidence: Some(0.5),
+                        }
+                    })
+                    .collect();
+                pass_words.sort_by_key(|w| w.start_ms);
+                if !done && rng.below(5) == 0 {
+                    pass_words.pop();
+                }
+                at_ms = (at_ms + 1 + rng.below(600)).max(visible as u64 * 300 + 400);
+                last_words = pass_words.clone();
+                session
+                    .push(Pass {
+                        at_ms,
+                        words: pass_words,
+                    })
+                    .expect("generated pass");
+                let now = texts(&session);
+                assert!(
+                    now.starts_with(&seen),
+                    "case {case}: committed text changed"
+                );
+                seen = now;
+                if rng.below(4) == 0 {
+                    playback.next(session.cues());
+                }
+                if let Some(cue) = session.cues().first().filter(|c| c.closed) {
+                    if rng.below(6) == 0 {
+                        let id = cue.id.clone();
+                        corrections += 1;
+                        session
+                            .correct(&id, &format!("fixed {corrections}"))
+                            .expect("correct");
+                    }
+                }
+                let state: Vec<(String, u32)> = session
+                    .cues()
+                    .iter()
+                    .map(|c| (c.id.clone(), c.revision))
+                    .collect();
+                assert!(state.len() >= cue_state.len());
+                for (old, new) in cue_state.iter().zip(&state) {
+                    assert!(old.0 == new.0 && old.1 <= new.1, "case {case}: cue changed");
+                }
+                cue_state = state;
+            }
+            let open = session.committed().len();
+            session.finish();
+            assert!(texts(&session).starts_with(&seen));
+            assert!(session.pending().is_empty());
+            // Every word of the final pass is committed. The tail is taken as it stands.
+            assert_eq!(session.committed().len(), last_words.len());
+            for (word, last) in session.committed().iter().zip(&last_words).skip(open) {
+                assert_eq!(word.text, last.text);
+            }
+            let m = session.metrics();
+            assert_eq!(m.committed_erasure, 0);
+            assert!(m.pending_erased <= m.pending_shown);
+            assert!(n > 1 || m.pending_shown == 0);
+            while playback.next(session.cues()).is_some() {}
+            let spoken = playback.spoken();
+            for (i, a) in spoken.iter().enumerate() {
+                assert!(
+                    !spoken[..i]
+                        .iter()
+                        .any(|b| (&a.cue_id, a.revision) == (&b.cue_id, b.revision)),
+                    "case {case}: replayed"
+                );
+            }
+            let counts = playback.counts(session.cues());
+            assert_eq!(counts.cues, session.cues().len());
+            assert_eq!(counts.revisions, counts.cues + corrections);
+            assert_eq!(
+                counts.dropped_unplayed + counts.superseded_played,
+                corrections
+            );
+            assert_eq!(counts.spoken_corrections, counts.superseded_played);
+            assert_eq!(spoken.len(), counts.cues + counts.spoken_corrections);
+            corrected += corrections;
+            Transcript {
+                recording_sha256: None,
+                demo: false,
+                source_lang: "en".into(),
+                duration_ms: session.cues().last().map_or(1, |c| c.end_ms),
+                units: session.units(),
+                warnings: vec![],
+            }
+            .validate()
+            .expect("valid transcript");
+        }
+        assert!(corrected > 50);
+    }
+
+    #[test]
+    fn replay_files_are_bounded_and_strict() {
+        let dir = std::env::temp_dir().join(format!("ut-live-captions-{}", ut_core::JobId::new()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("passes.json");
+        let write = |body: &str| std::fs::write(&path, body).expect("write");
+        write(
+            r#"{"schema_version":1,"passes":[{"at_ms":500,"words":[{"text":"Hi.","start_ms":0,"end_ms":300,"confidence":0.9}]}]}"#,
+        );
+        let session = replay_file(&path, 2).expect("replay");
+        assert_eq!(session.cues()[0].text, "Hi.");
+        assert_eq!(session.metrics().commit_delay_max_ms, Some(200));
+        assert!(replay_file(&path, 5).is_err());
+        for bad in [
+            r#"{"schema_version":2,"passes":[{"at_ms":500,"words":[]}]}"#,
+            r#"{"schema_version":1,"passes":[]}"#,
+            r#"{"schema_version":1,"passes":[{"at_ms":5,"words":[]},{"at_ms":5,"words":[]}]}"#,
+            r#"{"schema_version":1,"passes":[{"at_ms":5,"words":[],"speaker":"A"}]}"#,
+            r#"{"schema_version":1,"passes":[{"at_ms":500,"words":[{"text":"a","start_ms":9,"end_ms":3}]}]}"#,
+        ] {
+            write(bad);
+            assert!(replay_file(&path, 2).is_err(), "{bad}");
+        }
+        std::fs::write(&path, vec![b' '; MAX_REPLAY_BYTES + 1]).expect("large");
+        assert!(replay_file(&path, 2).is_err());
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+}

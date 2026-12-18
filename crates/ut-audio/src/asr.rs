@@ -55,6 +55,22 @@ pub struct TranscriptUnit {
     pub has_overlap: bool,
     pub confidence: f32,
     pub words: Vec<AsrWord>,
+    /// Other readings of this span. The unit text stays the reading in use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<UnitAlternative>,
+}
+
+pub const MAX_ALTERNATIVES: usize = 4;
+
+/// A second reading of the same span, such as "bag" where the unit says "bank".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnitAlternative {
+    pub text: String,
+    /// Where the reading came from, for example "earlier pass".
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,7 +128,18 @@ impl Transcript {
                 || u.text
                     .chars()
                     .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-                || (u.kind != Speech && !u.words.is_empty())
+                || (u.kind != Speech && !(u.words.is_empty() && u.alternatives.is_empty()))
+                || u.alternatives.len() > MAX_ALTERNATIVES
+                || u.alternatives.iter().any(|a| {
+                    a.text.trim().is_empty()
+                        || a.text.len() > 16384
+                        || a.text
+                            .chars()
+                            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+                        || a.source.trim().is_empty()
+                        || !label(&a.source)
+                        || a.confidence.is_some_and(|c| !(0.0..=1.0).contains(&c))
+                })
                 || match u.kind {
                     Silence => !u.text.is_empty(),
                     Inaudible => !matches!(u.text.as_str(), "" | "[inaudible]"),
@@ -341,6 +368,7 @@ pub fn transcribe_pcm_with_guardrails<V: VadEngine + ?Sized, A: AsrBackend + ?Si
                 has_overlap: false,
                 confidence: 1.0,
                 words: Vec::new(),
+                alternatives: Vec::new(),
             });
             continue;
         }
@@ -388,6 +416,7 @@ pub fn transcribe_pcm_with_guardrails<V: VadEngine + ?Sized, A: AsrBackend + ?Si
                 has_overlap: false,
                 confidence: conf,
                 words: seg.words,
+                alternatives: Vec::new(),
             });
         }
 
@@ -414,6 +443,7 @@ pub fn transcribe_pcm_with_guardrails<V: VadEngine + ?Sized, A: AsrBackend + ?Si
                 has_overlap: false,
                 confidence: 0.0,
                 words: Vec::new(),
+                alternatives: Vec::new(),
             });
         }
     }
@@ -568,6 +598,7 @@ pub fn transcript_from_speech(
             has_overlap: false,
             confidence: 0.0,
             words: vec![],
+            alternatives: Vec::new(),
         });
     };
     for TimedSpeech {
@@ -640,6 +671,32 @@ mod timed_tests {
         assert_eq!(t.warnings[0].code, WarningCode::InaudibleSpan);
         let t = transcript_from_speech(vec![], "auto", 1000).expect("silence");
         assert_eq!(t.units[0].kind, TranscriptUnitKind::Silence);
+    }
+    #[test]
+    fn alternatives_are_optional_bounded_and_follow_the_text_rules() {
+        let mut t = transcript_from_speech(vec![row(0, 500, "the bank")], "en", 1000).expect("t");
+        assert!(t.units.iter().all(|u| u.alternatives.is_empty()));
+        let alt = |text: &str, source: &str, confidence| UnitAlternative {
+            text: text.into(),
+            source: source.into(),
+            confidence,
+        };
+        t.units[0].alternatives = vec![alt("the bag", "earlier pass", Some(0.4))];
+        t.validate().expect("one alternative");
+        for bad in [
+            vec![alt(" ", "earlier pass", None)],
+            vec![alt("line\u{7}", "earlier pass", None)],
+            vec![alt("bag", "", None)],
+            vec![alt("bag", "earlier pass", Some(1.5))],
+            vec![alt("bag", "earlier pass", None); MAX_ALTERNATIVES + 1],
+        ] {
+            t.units[0].alternatives = bad;
+            assert!(t.validate().is_err());
+        }
+        // Silence carries no reading, so it carries no second reading either.
+        t.units[0].alternatives.clear();
+        t.units[1].alternatives = vec![alt("bag", "earlier pass", None)];
+        assert!(t.validate().is_err());
     }
     #[test]
     fn invalid_timelines_fail_as_a_whole() {

@@ -241,6 +241,7 @@ pub fn merge_cues_to_turns(cues: &[SubtitleCue]) -> Vec<TranscriptUnit> {
                 has_overlap,
                 confidence: 1.0,
                 words: vec![],
+                alternatives: Vec::new(),
             });
         }
     }
@@ -929,6 +930,7 @@ mod tests {
             has_overlap: false,
             confidence: 0.95,
             words: vec![],
+            alternatives: Vec::new(),
         };
         // 20 Japanese chars in 2s = 10 CPS > 4 CPS Japanese limit!
         let (ja_cues, ja_warns) = resegment_utterances_to_cues(
@@ -1003,6 +1005,7 @@ mod tests {
                             speaker: None,
                         },
                     ],
+                    alternatives: Vec::new(),
                 },
                 TranscriptUnit {
                     id: "u2".into(),
@@ -1014,6 +1017,7 @@ mod tests {
                     has_overlap: false,
                     confidence: 0.2,
                     words: vec![],
+                    alternatives: Vec::new(),
                 },
             ],
             warnings: vec![],

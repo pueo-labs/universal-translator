@@ -107,6 +107,7 @@ mod tests {
                     kind,
                     speaker: Some(i.to_string()),
                     has_overlap: false,
+                    alternatives: Vec::new(),
                     confidence: 0.7,
                     words: if kind == Kind::Speech {
                         vec![AsrWord {

@@ -2297,3 +2297,75 @@ fn compare_existing_files_without_model_or_revealing_contents() {
         assert!(!String::from_utf8_lossy(&r.stdout).contains("87361"));
     }
 }
+
+#[test]
+fn live_captions_replay_commits_only_agreed_words() {
+    let p = Profile::new();
+    let word = |text: &str, start_ms: u64, end_ms: u64| serde_json::json!({"text":text,"start_ms":start_ms,"end_ms":end_ms});
+    let said = [
+        word("Take", 100, 350),
+        word("the", 350, 500),
+        word("bag", 500, 850),
+        word("to", 900, 1100),
+        word("the", 1150, 1300),
+        word("bank.", 1350, 1800),
+    ];
+    // The first pass hears "bank" where the speaker said "bag".
+    let misheard = [said[0].clone(), said[1].clone(), word("bank", 500, 900)];
+    let passes = serde_json::json!({"schema_version":1,"passes":[
+        {"at_ms":1000,"words":misheard},
+        {"at_ms":1500,"words":&said[..4]},
+        {"at_ms":2000,"words":said},
+        {"at_ms":2500,"words":said}]});
+    let save = |name: &str, value: &Value| {
+        fs::write(p.0.join(name), value.to_string()).expect("write passes");
+    };
+    save("passes.json", &passes);
+    let two = p.json(&["live-captions", "passes.json"]);
+    assert_eq!(two["cues"][0]["text"], "Take the bag to the bank.");
+    assert_eq!(two["cues"][0]["revision"], 1);
+    assert_eq!(two["cues"][0]["alternatives"][0]["text"], "bank");
+    assert_eq!(two["cues"][0]["alternatives"][0]["source"], "earlier pass");
+    assert_eq!(two["committed"][2]["committed_at_ms"], 2000);
+    let m = &two["metrics"];
+    assert_eq!(m["commit_delay_median_ms"], 1075);
+    assert_eq!(m["commit_delay_max_ms"], 1200);
+    assert_eq!(m["pending_erased"], 1);
+    assert_eq!(m["committed_erasure"], 0);
+    let one = p.json(&["live-captions", "passes.json", "--n", "1"]);
+    assert_eq!(one["cues"][0]["text"], "Take the bank to the bank.");
+    assert_eq!(one["metrics"]["late_disagreements"], 3);
+    assert_eq!(one["metrics"]["commit_delay_median_ms"], 450);
+    let text = p.ok(&["live-captions", "passes.json"]);
+    assert!(text.contains("c-0001 r1 [100 to 1800 ms] Take the bag to the bank."));
+    assert!(text.contains("also heard: bank (earlier pass)"));
+    assert!(text.contains("Commit delay median 1075 ms, max 1200 ms."));
+    assert!(
+        p.ok(&["--help"])
+            .contains("translator live-captions <passes.json> [--n 1..4]")
+    );
+
+    p.run(&["live-captions"], 2);
+    p.run(&["live-captions", "passes.json", "--n", "5"], 2);
+    p.run(&["live-captions", "passes.json", "--n", "two"], 2);
+    let mut bad = passes.clone();
+    bad["passes"][1]["at_ms"] = 1000.into();
+    save("same-time.json", &bad);
+    bad = passes.clone();
+    bad["passes"][0]["speaker"] = "A".into();
+    save("unknown-field.json", &bad);
+    bad = passes.clone();
+    bad["passes"][0]["words"][0]["end_ms"] = 50.into();
+    save("backwards-word.json", &bad);
+    fs::write(p.0.join("large.json"), vec![b' '; 4 * 1024 * 1024 + 1]).expect("large");
+    for (file, reason) in [
+        ("same-time.json", "later at_ms"),
+        ("unknown-field.json", "unknown field"),
+        ("backwards-word.json", "start_ms before end_ms"),
+        ("large.json", "under 4 MiB"),
+    ] {
+        let refused = p.run(&["live-captions", file, "--json"], 4);
+        assert!(refused.contains("INVALID_PASSES"), "{file}: {refused}");
+        assert!(refused.contains(reason), "{file}: {refused}");
+    }
+}
