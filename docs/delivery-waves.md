@@ -1,8 +1,8 @@
 # Delivery waves and qualification
 
-Updated December 17, 2026 for [Preview 10](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The first paragraph of each issue records existing evidence. The following paragraphs describe the next experiment and its rationale. The linked issues retain the full acceptance criteria.
+Updated December 17, 2026 for [Preview 11](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The first paragraph of each issue records existing evidence. The following paragraphs describe the next experiment and its rationale. The linked issues retain the full acceptance criteria.
 
-## Sequence after Preview 10
+## Sequence after Preview 11
 
 A person should be able to find the original passage, correct it and see exactly which outputs changed. A passage might be a slide shape, a paragraph, an interval of speech or a region of a scan. Keep the original, the proposed interpretation and the user's decision distinct. [Field methods and professional revision](field-and-translation-methods.md) explain the distinction.
 
@@ -24,7 +24,7 @@ A [Windows Sandbox configuration](https://learn.microsoft.com/en-us/windows/secu
 
 ### Language identification
 
-[Issue #8](https://github.com/pueo-labs/universal-translator/issues/8) · [Source identification](source-identification.md) gained ten profiles and inline choices. On 500 sentences from five unprofiled languages, wrong labels fell from 206 to 15. Spanish lost 21 correct labels.
+[Issue #8](https://github.com/pueo-labs/universal-translator/issues/8) · [Source identification](source-identification.md) gained ten profiles and inline choices. On 500 sentences from five unprofiled languages, wrong labels fell from 206 to 15. Spanish lost 21 correct labels. A second comparison on separate documents reproduced the Spanish loss. Preview 11 checks Index prompt availability for the selected pair before starting a worker.
 
 Test Spanish recovery and Danish versus Norwegian on new documents while retaining the unprofiled controls. Hold out whole language varieties. Stratify by length, script and source. Include names, codes, transliteration, damaged OCR, code-switching and unrelated systems written with the same signs. Publish wrong confident labels, coverage and abstentions by group. Reopen the original bytes and span locations through GUI and CLI after a correction.
 
@@ -88,7 +88,7 @@ Replicate the masked-link pilot outside the original noun pool. Withhold entire 
 
 ### Grounded exchange
 
-[Issue #3](https://github.com/pueo-labs/universal-translator/issues/3) · [First Contact](first-contact.md) stores observations, proposals, agreement, correction and retraction by partner. In the [labeled cup experiment](count-contrast.md), adaptive questions resolved 18 of 18 predictions against 14 for the best fixed set. Each hidden rule belonged to the inventory. No independent human exchange has been established.
+[Issue #3](https://github.com/pueo-labs/universal-translator/issues/3) · [First Contact](first-contact.md) stores observations, proposals, agreement, correction and retraction by partner. In the [labeled cup experiment](count-contrast.md), adaptive questions resolved 18 of 18 predictions against 14 for the best fixed set. Each hidden rule belonged to the inventory. No independent human exchange has been established. A separate clean glyph and tone pilot hid a rule for two or three. The unrestricted plural prediction failed on four. One extra example at four exposed the conflict in both media.
 
 Run the [cup experiment](field-and-translation-methods.md#how-a-field-linguist-learns-what-a-form-means) with controlled glyphs and tones. Hide marker boundaries, vary noise and include an unknown seventh rule. Compare the next informative demonstration with a fixed order at equal cost. Test an unseen scene, a refusal, a contradictory reply, a restart and a change of partner. Score wrong confident actions as well as success and abstention.
 

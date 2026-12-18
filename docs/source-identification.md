@@ -2,6 +2,8 @@
 
 Try **Vi åker med tåget till Göteborg i morgon.** in Translate with **Detect language** selected. Swedish shares several words with Danish and Norwegian. If the app asks which language you mean, choose **Swedish**. Your original text and target stay in place. Use the source picker for a different answer. Add context when you have it. For unfamiliar material use **Explore** to keep the original and investigate it in Discover.
 
+[View the choices in dark mode](screenshots/source-choice.png) · [See the Swedish translation in light mode](screenshots/source-train.png)
+
 ```sh
 translator detect "Vi åker med tåget till Göteborg i morgon." --to ja --json
 translator detect "Vi åker med tåget till Göteborg i morgon." --from sv --to ja --json
@@ -9,7 +11,21 @@ translator detect "Vi åker med tåget till Göteborg i morgon." --from sv --to 
 
 In a pipeline, check `status` before inference. Only `identified` and `explicit` supply a source. Other outcomes keep `lang` at `und` and require a choice or better evidence. A mixed passage can include several scripts or a change of language within one script. Each span uses UTF-8 byte offsets into the preview. Check `truncated` before treating a preview as complete. Check `pair_support` separately. Recognizing Swedish cannot tell you whether a model can translate it.
 
-## What changed in Preview 10
+## Check the selected model
+
+```sh
+translator detect "Tämä on tärkeä kysymys. Tänään lähdemme yhdessä kävelylle." --to en --backend index:q4 --json
+```
+
+In Preview 11 this returns `fi` and `prompt_configured`. Index Q4 and Q6 use the same language names. The adapter checks both ends of the request before starting the worker. An unsupported tag returns `unsupported` during detection. An unresolved source leaves the pair unchecked. This check works without weights and cannot establish installation, model quality or whether a regional preference will be followed.
+
+A Windows GPU test of the Preview 10 candidate caught a missing Finnish name after the model started. Publication stopped before any release assets were published. Preview 11 adds all languages in the desktop picker to the adapter, keeping separate instructions for Canadian French, Brazilian Portuguese and the two Chinese scripts. Some names extend the [publisher's prompt examples](https://github.com/bilibili/Index-Translate/blob/614c73cba3889a62defbab6c1a816bb00f7b17b2/inference/llm/translate.py). Unsupported custom tags have no automatic fallback.
+
+A Windows 11 CLI run with the corrected adapter, Index 9B Q4_K_M and an RTX 4090 produced “This is an important question. Today, we will go for a walk together.” The worker returned no warnings. This single example exercises the path from detection to inference. It cannot measure Finnish quality.
+
+![Universal Translator showing the Finnish sample and English translation in dark mode with Index 9B Q4 on Windows](screenshots/source-walk.png)
+
+## Detection in Previews 10 and 11
 
 The local detector now compares 18 Latin-script profiles. The additions are Finnish, Turkish, Swedish, Czech, Indonesian, Catalan, Romanian, Vietnamese, Danish and Norwegian. A repeated word, accent or spelling fragment contributes once. Weak matches lose weight when several different words contain letters outside a profile. A small lead over another plausible answer triggers review. The numeric score describes relative evidence and has no calibrated probability interpretation.
 
@@ -47,6 +63,18 @@ Each cell shows **matching / different / withheld**. The label is the language o
 | **All 21** | **479 / 729 / 892** | **1,089 / 30 / 981** | **257 / 439 / 1,404** | **456 / 69 / 1,575** |
 
 Expanding the inventory accounts for much of the improvement. On the five languages outside both inventories, wrong labels fell from 206 to 15 out of 500. On the six previously covered languages, matching labels fell from 479 to 459 out of 600 and different labels fell from 10 to 7. Spanish accounts for 21 fewer matches. Danish and Norwegian still often require a choice. Test these costs on independent documents before changing a threshold. The headline totals depend on the mix of languages.
+
+## Check on separate documents
+
+A second test used [Parallel Universal Dependencies](https://universaldependencies.org/treebanks/en_pud/index.html) r2.18 in 16 languages. We chose one shared sentence per document across 100 new document prefixes, excluding the three earlier samples. [Sampling procedure and limitations](https://github.com/pueo-labs/universal-translator/issues/8). Each cell gives matches, different labels and withheld decisions. A name or quotation might differ from the document language.
+
+| Input | Preview 9 | Preview 10 detector |
+| --- | ---: | ---: |
+| Full sentence | 1,026 / 306 / 268 | 1,386 / 6 / 208 |
+| First 18 code points | 766 / 198 / 636 | 819 / 26 / 755 |
+| Simulated OCR damage | 918 / 191 / 491 | 1,081 / 24 / 495 |
+
+Spanish matches on full sentences fell from 92 to 80. A local prototype tried to settle Spanish versus Catalan and Danish versus Norwegian using additional words found in only one of the two lists. We kept that change out of the app. On the fourth 100-sentence block per language in the original 21 treebanks, trusting one distinctive word recovered 42 correct decisions but added five wrong ones. Requiring two recovered six and added one error.
 
 ## Repeat the comparison
 

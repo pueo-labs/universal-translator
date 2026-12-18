@@ -199,6 +199,14 @@ mod tests {
     }
 
     #[test]
+    fn every_picker_language_can_be_sent_to_index_in_either_direction() {
+        for (code, _) in choices(false) {
+            ut_core::index::validate_pair(code, "en").expect("source prompt");
+            ut_core::index::validate_pair("auto", code).expect("target prompt");
+        }
+    }
+
+    #[test]
     fn language_names_round_trip_without_losing_custom_tags() {
         for (code, label) in LANGUAGES {
             assert_eq!(language(code), *label);

@@ -1534,7 +1534,7 @@ fn main() {
                             language(ui.get_target_lang().as_str())
                         ),
                         ("unsupported", _) => format!(
-                            "This pack doesn’t list {source} to {}. Choose another model.",
+                            "This model has no setup for {source} to {}. Choose another model or language.",
                             language(ui.get_target_lang().as_str())
                         ),
                         (_, Explicit) => format!("Using {source} as selected."),

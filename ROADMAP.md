@@ -1,6 +1,6 @@
 # Roadmap
 
-**Updated December 17, 2026.** [Preview 10](docs/release-notes.md) adds [source choices in the editor](docs/source-identification.md) and [a way to test competing interpretations](docs/count-contrast.md). [Delivery tests](docs/delivery-waves.md) map all eleven open issues to evidence, research and remaining work. [Previous plans](docs/roadmap-history.md) preserve the engineering history and older estimates.
+**Updated December 17, 2026.** [Preview 11](docs/release-notes.md) adds [source choices in the editor](docs/source-identification.md) with Index language checks and [a way to test competing interpretations](docs/count-contrast.md). [Delivery tests](docs/delivery-waves.md) map all eleven open issues to evidence, research and remaining work. [Previous plans](docs/roadmap-history.md) preserve the engineering history and older estimates.
 
 The [goal](VISION.md) is a local translator that can follow a passage from its source to a usable result. For unfamiliar material it should show what an interpretation rests on, where it fails and which example would help next.
 

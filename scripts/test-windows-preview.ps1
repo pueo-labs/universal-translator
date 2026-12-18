@@ -113,6 +113,8 @@ try {
     $short = Invoke-PreviewDesktop short --text 'OK' --identify --to ja
     if ($short.quick_status -notmatch 'Choose the source language' -or $short.target -ne 'ja') { throw 'Ambiguous language guessed' }
     $nordic = 'Vi åker med tåget till Göteborg i morgon.'
+    $finnish = Invoke-PreviewCli detect 'Tämä on tärkeä kysymys. Tänään lähdemme yhdessä kävelylle.' --to en --backend index:q4
+    if ($finnish.lang -ne 'fi' -or $finnish.pair_support -ne 'prompt_configured') {throw 'Missing Index prompt for Finnish'}
     $choices = Invoke-PreviewDesktop choices --text $nordic --identify --to ja
     if ('Swedish' -notin $choices.source_choices -or $choices.target -ne 'ja') {throw 'Missing source choice or changed target'}
     $chosen = Invoke-PreviewDesktop chosen --text $nordic --identify --choose-source sv --to ja --backend fake --run
@@ -186,5 +188,5 @@ if ($Office) {
 $report = [ordered]@{schema_version=1; version=$version.version; archive=$name; sha256=$actual;
     os=[Environment]::OSVersion.VersionString; arch=$env:PROCESSOR_ARCHITECTURE; backend=$route; quick=$quick.samples;
     documents=$results; windows_locked_save='passed'; office_reopen=$Office.IsPresent;
-    desktop=@('first-run','sample','dark','passages','short','missing','discovery','overflow','draft','attachment','shortcut','gap','captions','install','split','practice'); network='not measured'; folder=$dir}
+    desktop=@('first-run','sample','dark','passages','short','choices','chosen','missing','discovery','overflow','draft','attachment','shortcut','gap','captions','install','split','practice'); network='not measured'; folder=$dir}
 $report | ConvertTo-Json -Depth 10 | Tee-Object -FilePath (Join-Path $dir 'qualification.json')

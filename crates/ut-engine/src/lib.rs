@@ -313,6 +313,17 @@ pub fn identify_route(
                 );
                 report.pair_support = "unsupported";
             }
+        } else if matches!(backend, "index:q4" | "index:q6")
+            && let Ok(from) = report.source()
+        {
+            if ut_core::index::validate_pair(from, target).is_ok() {
+                report.pair_support = "prompt_configured";
+            } else {
+                report.action = format!(
+                    "Index has no prompt for {from} to {target}. Choose another model or language."
+                );
+                report.pair_support = "unsupported";
+            }
         } else if backend == "fake" || backend.starts_with("fake:") {
             report.pair_support = "demo_only";
         }
@@ -885,6 +896,14 @@ fn resolve_worker_config(
     from: &str,
     to: &str,
 ) -> UtResult<WorkerConfig> {
+    if matches!(backend_spec, "index:q4" | "index:q6") {
+        ut_core::index::validate_pair(from, to).map_err(|_| UtError::UnsupportedInput {
+            code: "UNSUPPORTED_MODEL_PAIR".into(),
+            message: format!(
+                "Index has no prompt for {from} to {to}. Choose another model or language."
+            ),
+        })?;
+    }
     if let Some(pack_id) = backend_spec.strip_prefix("pack:") {
         let reg = ModelRegistry::open(ModelRegistry::default_root())?;
         let manifest = reg.manifest(pack_id)?;

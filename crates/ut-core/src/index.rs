@@ -44,12 +44,50 @@ fn label(tag: &str) -> UtResult<&'static str> {
         "vi" => "越南语",
         "pl" => "波兰语",
         "it" => "意大利语",
+        "fi" => "芬兰语",
+        "ro" => "罗马尼亚语",
+        "da" => "丹麦语",
+        "nb" => "书面挪威语",
+        "ms" => "马来语",
+        "fa" => "波斯语",
+        "el" => "希腊语",
+        "hu" => "匈牙利语",
+        "sk" => "斯洛伐克语",
+        "bg" => "保加利亚语",
+        "fil" => "菲律宾语",
+        // Additional desktop choices. Preserve requested regional and script
+        // variants in the instruction. A label alone does not qualify a model.
+        "bn" => "孟加拉语",
+        "ca" => "加泰罗尼亚语",
+        "zh-hans" => "简体中文",
+        "zh-hant" => "繁体中文",
+        "hr" => "克罗地亚语",
+        "et" => "爱沙尼亚语",
+        "fr-ca" => "加拿大法语",
+        "he" => "希伯来语",
+        "lv" => "拉脱维亚语",
+        "lt" => "立陶宛语",
+        "no" => "挪威语",
+        "pt-br" => "巴西葡萄牙语",
+        "sl" => "斯洛文尼亚语",
+        "sw" => "斯瓦希里语",
+        "ta" => "泰米尔语",
+        "ur" => "乌尔都语",
         _ => {
             return Err(UtError::Usage(format!(
                 "Index-Translate has no configured language name for '{tag}'."
             )));
         }
     })
+}
+
+/// Check prompt availability before starting a model worker.
+pub fn validate_pair(from: &str, to: &str) -> UtResult<()> {
+    if !from.eq_ignore_ascii_case("auto") {
+        label(from)?;
+    }
+    label(to)?;
+    Ok(())
 }
 
 fn constraints(lines: &[String], hard: bool) -> impl Iterator<Item = String> + '_ {
@@ -174,7 +212,11 @@ pub fn folder() -> UtResult<std::path::PathBuf> {
 }
 
 pub fn image_prompt(from: &str, to: &str) -> UtResult<String> {
-    let from = if from == "auto" { "" } else { label(from)? };
+    let from = if from.eq_ignore_ascii_case("auto") {
+        ""
+    } else {
+        label(from)?
+    };
     let to = label(to)?;
     Ok(format!(
         "请将图片中的{from}文本翻译为{to}，直接输出翻译结果，不要进行任何解释。"
@@ -223,6 +265,30 @@ pub fn text_prompt(req: &TranslationRequest) -> UtResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_and_target_labels_preserve_locale_and_script() {
+        assert!(validate_pair("auto", "fi").is_ok());
+        assert!(validate_pair("fi", "auto").is_err());
+        assert!(validate_pair("xx", "fi").is_err());
+        assert!(validate_pair("fi", "xx").is_err());
+        assert!(
+            image_prompt("fi", "fr-CA")
+                .expect("configured label")
+                .contains("芬兰语文本翻译为加拿大法语")
+        );
+        assert_ne!(
+            label("zh-Hant").expect("configured label"),
+            label("zh-Hans").expect("configured label")
+        );
+        assert_ne!(
+            label("pt").expect("configured label"),
+            label("PT-br").expect("configured label")
+        );
+        assert_ne!(
+            label("no").expect("configured label"),
+            label("nb").expect("configured label")
+        );
+    }
     #[test]
     fn pinned_routes_accept_no_file_names_or_unknown_language() {
         assert_ne!(weights("q4").expect("Q4"), weights("q6").expect("Q6"));

@@ -2,7 +2,7 @@
 
 Translate text, read a sign, or make an editable copy of a document. Practice a language with a local tutor, rework a joke for a new audience, or investigate writing you don’t recognize.
 
-[Download Preview 10](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.10) · [User guide and CLI examples](docs/guide.md) · [Roadmap](ROADMAP.md)
+[Download Preview 11](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.11) · [User guide and CLI examples](docs/guide.md) · [Roadmap](ROADMAP.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/quick-text-dark.png">

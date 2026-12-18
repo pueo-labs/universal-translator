@@ -3,6 +3,39 @@ use std::{fs, path::PathBuf, process::Command};
 use ut_core::JobId;
 
 struct Profile(PathBuf);
+
+#[test]
+fn index_language_check_precedes_model_loading() {
+    let p = Profile::new();
+    for backend in ["index:q4", "index:q6"] {
+        let sample = "Tämä on tärkeä kysymys. Tänään lähdemme yhdessä kävelylle.";
+        let detected = p.json(&["detect", sample, "--to", "en", "--backend", backend]);
+        assert_eq!(detected["lang"], "fi");
+        assert_eq!(detected["pair_support"], "prompt_configured");
+        let unsupported = p.json(&["detect", sample, "--to", "xx", "--backend", backend]);
+        assert_eq!(unsupported["pair_support"], "unsupported");
+        let ambiguous = p.json(&["detect", "OK", "--to", "en", "--backend", backend]);
+        assert_eq!(ambiguous["pair_support"], "unchecked");
+        for (from, to) in [("fi", "xx"), ("xx", "en")] {
+            let err = p.run(
+                &[
+                    "text",
+                    sample,
+                    "--from",
+                    from,
+                    "--to",
+                    to,
+                    "--backend",
+                    backend,
+                    "--json",
+                ],
+                4,
+            );
+            assert!(err.contains("UNSUPPORTED_MODEL_PAIR"));
+        }
+    }
+}
+
 impl Profile {
     fn new() -> Self {
         let this = Self(std::env::temp_dir().join(format!("ut journeys {}", JobId::new())));
