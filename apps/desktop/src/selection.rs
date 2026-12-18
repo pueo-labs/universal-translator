@@ -665,7 +665,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn other_systems_report_that_the_feature_is_unavailable() {
-        assert!(!AVAILABLE);
+        const { assert!(!AVAILABLE) };
         assert_eq!(
             read_previous_window(),
             Outcome::Refused(Refusal::Unavailable)
