@@ -659,14 +659,27 @@ pub fn run_eval_suite(
 pub fn only_loopback_interfaces() -> Option<bool> {
     #[cfg(target_os = "linux")]
     {
-        let entries = std::fs::read_dir("/sys/class/net").ok()?;
-        let mut names = entries.filter_map(|e| e.ok().map(|e| e.file_name()));
-        Some(names.all(|name| name == "lo"))
+        // procfs follows the caller's network namespace. /sys/class/net shows
+        // the namespace that mounted sysfs, which may be the host's.
+        let table = std::fs::read_to_string("/proc/self/net/dev").ok()?;
+        Some(only_loopback_in(&table))
     }
     #[cfg(not(target_os = "linux"))]
     {
         None
     }
+}
+
+/// Read interface names from the kernel's table: two header lines, then
+/// "name: counters" per interface.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn only_loopback_in(table: &str) -> bool {
+    let mut names = table
+        .lines()
+        .skip(2)
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, _)| name.trim());
+    names.all(|name| name == "lo")
 }
 
 /// Compare two backends head-to-head with document-cluster paired bootstrap (`B = 10_000`)
@@ -725,6 +738,22 @@ pub fn compare_backends(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolation_is_read_from_the_interface_table() {
+        let header = "Inter-|   Receive  |  Transmit\n face |bytes packets|bytes packets\n";
+        assert!(only_loopback_in(&format!("{header}    lo:  0  0  0  0\n")));
+        assert!(!only_loopback_in(&format!(
+            "{header}    lo:  0  0  0  0\n  eth0: 12 3 4 5\n"
+        )));
+        assert!(!only_loopback_in(&format!("{header}wlan0: 1 2 3 4\n")));
+        // No interface at all is also isolated.
+        assert!(only_loopback_in(header));
+        // Other systems make no claim.
+        if cfg!(not(target_os = "linux")) {
+            assert_eq!(only_loopback_interfaces(), None);
+        }
+    }
 
     #[test]
     fn stress_suite_glossary_expectations_resolve_to_real_concepts() {
