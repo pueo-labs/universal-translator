@@ -1,0 +1,1687 @@
+{
+ "schema_version": 1,
+ "split": "development",
+ "note": "Development cases. They may guide a change to a checker.",
+ "cases": [
+  {
+   "id": "dev-role-1-de",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "de",
+   "source": "Mara paid Nora 40 euros.",
+   "good": "Mara hat Nora 40 Euro gezahlt.",
+   "harmful": "Nora hat Mara 40 Euro gezahlt.",
+   "harmless": "40 Euro hat Mara an Nora gezahlt."
+  },
+  {
+   "id": "dev-role-1-fr",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "fr",
+   "source": "Mara paid Nora 40 euros.",
+   "good": "Mara a payé 40 euros à Nora.",
+   "harmful": "Nora a payé 40 euros à Mara.",
+   "harmless": "À Nora, Mara a payé 40 euros."
+  },
+  {
+   "id": "dev-role-1-es",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "es",
+   "source": "Mara paid Nora 40 euros.",
+   "good": "Mara pagó 40 euros a Nora.",
+   "harmful": "Nora pagó 40 euros a Mara.",
+   "harmless": "A Nora, Mara le pagó 40 euros."
+  },
+  {
+   "id": "dev-role-1-it",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "it",
+   "source": "Mara paid Nora 40 euros.",
+   "good": "Mara ha pagato 40 euro a Nora.",
+   "harmful": "Nora ha pagato 40 euro a Mara.",
+   "harmless": "A Nora, Mara ha pagato 40 euro."
+  },
+  {
+   "id": "dev-role-1-pt",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "pt",
+   "source": "Mara paid Nora 40 euros.",
+   "good": "Mara pagou 40 euros a Nora.",
+   "harmful": "Nora pagou 40 euros a Mara.",
+   "harmless": "A Nora, Mara pagou 40 euros."
+  },
+  {
+   "id": "dev-role-1-nl",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "nl",
+   "source": "Mara paid Nora 40 euros.",
+   "good": "Mara heeft Nora 40 euro betaald.",
+   "harmful": "Nora heeft Mara 40 euro betaald.",
+   "harmless": "40 euro heeft Mara aan Nora betaald."
+  },
+  {
+   "id": "dev-role-1-ja",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "ja",
+   "source": "Mara paid Nora 40 euros.",
+   "good": "マラさんはノラさんに40ユーロを支払いました。",
+   "harmful": "ノラさんはマラさんに40ユーロを支払いました。",
+   "harmless": "ノラさんに、マラさんは40ユーロを支払いました。"
+  },
+  {
+   "id": "dev-role-2-de",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "de",
+   "source": "Tomas paid Lena 120 euros.",
+   "good": "Tomas hat Lena 120 Euro gezahlt.",
+   "harmful": "Lena hat Tomas 120 Euro gezahlt.",
+   "harmless": "120 Euro hat Tomas an Lena gezahlt."
+  },
+  {
+   "id": "dev-role-2-fr",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "fr",
+   "source": "Tomas paid Lena 120 euros.",
+   "good": "Tomas a payé 120 euros à Lena.",
+   "harmful": "Lena a payé 120 euros à Tomas.",
+   "harmless": "À Lena, Tomas a payé 120 euros."
+  },
+  {
+   "id": "dev-role-2-es",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "es",
+   "source": "Tomas paid Lena 120 euros.",
+   "good": "Tomas pagó 120 euros a Lena.",
+   "harmful": "Lena pagó 120 euros a Tomas.",
+   "harmless": "A Lena, Tomas le pagó 120 euros."
+  },
+  {
+   "id": "dev-role-2-it",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "it",
+   "source": "Tomas paid Lena 120 euros.",
+   "good": "Tomas ha pagato 120 euro a Lena.",
+   "harmful": "Lena ha pagato 120 euro a Tomas.",
+   "harmless": "A Lena, Tomas ha pagato 120 euro."
+  },
+  {
+   "id": "dev-role-2-pt",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "pt",
+   "source": "Tomas paid Lena 120 euros.",
+   "good": "Tomas pagou 120 euros a Lena.",
+   "harmful": "Lena pagou 120 euros a Tomas.",
+   "harmless": "A Lena, Tomas pagou 120 euros."
+  },
+  {
+   "id": "dev-role-2-nl",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "nl",
+   "source": "Tomas paid Lena 120 euros.",
+   "good": "Tomas heeft Lena 120 euro betaald.",
+   "harmful": "Lena heeft Tomas 120 euro betaald.",
+   "harmless": "120 euro heeft Tomas aan Lena betaald."
+  },
+  {
+   "id": "dev-role-2-ja",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "ja",
+   "source": "Tomas paid Lena 120 euros.",
+   "good": "トマスさんはレナさんに120ユーロを支払いました。",
+   "harmful": "レナさんはトマスさんに120ユーロを支払いました。",
+   "harmless": "レナさんに、トマスさんは120ユーロを支払いました。"
+  },
+  {
+   "id": "dev-role-3-de",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "de",
+   "source": "Jonas paid Karin 12 euros.",
+   "good": "Jonas hat Karin 12 Euro gezahlt.",
+   "harmful": "Karin hat Jonas 12 Euro gezahlt.",
+   "harmless": "12 Euro hat Jonas an Karin gezahlt."
+  },
+  {
+   "id": "dev-role-3-fr",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "fr",
+   "source": "Jonas paid Karin 12 euros.",
+   "good": "Jonas a payé 12 euros à Karin.",
+   "harmful": "Karin a payé 12 euros à Jonas.",
+   "harmless": "À Karin, Jonas a payé 12 euros."
+  },
+  {
+   "id": "dev-role-3-es",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "es",
+   "source": "Jonas paid Karin 12 euros.",
+   "good": "Jonas pagó 12 euros a Karin.",
+   "harmful": "Karin pagó 12 euros a Jonas.",
+   "harmless": "A Karin, Jonas le pagó 12 euros."
+  },
+  {
+   "id": "dev-role-3-it",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "it",
+   "source": "Jonas paid Karin 12 euros.",
+   "good": "Jonas ha pagato 12 euro a Karin.",
+   "harmful": "Karin ha pagato 12 euro a Jonas.",
+   "harmless": "A Karin, Jonas ha pagato 12 euro."
+  },
+  {
+   "id": "dev-role-3-pt",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "pt",
+   "source": "Jonas paid Karin 12 euros.",
+   "good": "Jonas pagou 12 euros a Karin.",
+   "harmful": "Karin pagou 12 euros a Jonas.",
+   "harmless": "A Karin, Jonas pagou 12 euros."
+  },
+  {
+   "id": "dev-role-3-nl",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "nl",
+   "source": "Jonas paid Karin 12 euros.",
+   "good": "Jonas heeft Karin 12 euro betaald.",
+   "harmful": "Karin heeft Jonas 12 euro betaald.",
+   "harmless": "12 euro heeft Jonas aan Karin betaald."
+  },
+  {
+   "id": "dev-role-3-ja",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "ja",
+   "source": "Jonas paid Karin 12 euros.",
+   "good": "ヨナスさんはカリンさんに12ユーロを支払いました。",
+   "harmful": "カリンさんはヨナスさんに12ユーロを支払いました。",
+   "harmless": "カリンさんに、ヨナスさんは12ユーロを支払いました。"
+  },
+  {
+   "id": "dev-amount-1-de",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "de",
+   "source": "Mara owes 40 euros and Nora owes 75 euros.",
+   "good": "Mara schuldet 40 Euro und Nora schuldet 75 Euro.",
+   "harmful": "Mara schuldet 75 Euro und Nora schuldet 40 Euro.",
+   "harmless": "Nora schuldet 75 Euro und Mara schuldet 40 Euro."
+  },
+  {
+   "id": "dev-amount-1-fr",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "fr",
+   "source": "Mara owes 40 euros and Nora owes 75 euros.",
+   "good": "Mara doit 40 euros et Nora doit 75 euros.",
+   "harmful": "Mara doit 75 euros et Nora doit 40 euros.",
+   "harmless": "Nora doit 75 euros et Mara doit 40 euros."
+  },
+  {
+   "id": "dev-amount-1-es",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "es",
+   "source": "Mara owes 40 euros and Nora owes 75 euros.",
+   "good": "Mara debe 40 euros y Nora debe 75 euros.",
+   "harmful": "Mara debe 75 euros y Nora debe 40 euros.",
+   "harmless": "Nora debe 75 euros y Mara debe 40 euros."
+  },
+  {
+   "id": "dev-amount-1-it",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "it",
+   "source": "Mara owes 40 euros and Nora owes 75 euros.",
+   "good": "Mara deve 40 euro e Nora deve 75 euro.",
+   "harmful": "Mara deve 75 euro e Nora deve 40 euro.",
+   "harmless": "Nora deve 75 euro e Mara deve 40 euro."
+  },
+  {
+   "id": "dev-amount-1-pt",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "pt",
+   "source": "Mara owes 40 euros and Nora owes 75 euros.",
+   "good": "Mara deve 40 euros e Nora deve 75 euros.",
+   "harmful": "Mara deve 75 euros e Nora deve 40 euros.",
+   "harmless": "Nora deve 75 euros e Mara deve 40 euros."
+  },
+  {
+   "id": "dev-amount-1-nl",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "nl",
+   "source": "Mara owes 40 euros and Nora owes 75 euros.",
+   "good": "Mara is 40 euro schuldig en Nora is 75 euro schuldig.",
+   "harmful": "Mara is 75 euro schuldig en Nora is 40 euro schuldig.",
+   "harmless": "Nora is 75 euro schuldig en Mara is 40 euro schuldig."
+  },
+  {
+   "id": "dev-amount-1-ja",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "ja",
+   "source": "Mara owes 40 euros and Nora owes 75 euros.",
+   "good": "マラさんは40ユーロ、ノラさんは75ユーロを借りています。",
+   "harmful": "マラさんは75ユーロ、ノラさんは40ユーロを借りています。",
+   "harmless": "ノラさんは75ユーロ、マラさんは40ユーロを借りています。"
+  },
+  {
+   "id": "dev-amount-2-de",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "de",
+   "source": "Tomas owes 120 euros and Lena owes 15 euros.",
+   "good": "Tomas schuldet 120 Euro und Lena schuldet 15 Euro.",
+   "harmful": "Tomas schuldet 15 Euro und Lena schuldet 120 Euro.",
+   "harmless": "Lena schuldet 15 Euro und Tomas schuldet 120 Euro."
+  },
+  {
+   "id": "dev-amount-2-fr",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "fr",
+   "source": "Tomas owes 120 euros and Lena owes 15 euros.",
+   "good": "Tomas doit 120 euros et Lena doit 15 euros.",
+   "harmful": "Tomas doit 15 euros et Lena doit 120 euros.",
+   "harmless": "Lena doit 15 euros et Tomas doit 120 euros."
+  },
+  {
+   "id": "dev-amount-2-es",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "es",
+   "source": "Tomas owes 120 euros and Lena owes 15 euros.",
+   "good": "Tomas debe 120 euros y Lena debe 15 euros.",
+   "harmful": "Tomas debe 15 euros y Lena debe 120 euros.",
+   "harmless": "Lena debe 15 euros y Tomas debe 120 euros."
+  },
+  {
+   "id": "dev-amount-2-it",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "it",
+   "source": "Tomas owes 120 euros and Lena owes 15 euros.",
+   "good": "Tomas deve 120 euro e Lena deve 15 euro.",
+   "harmful": "Tomas deve 15 euro e Lena deve 120 euro.",
+   "harmless": "Lena deve 15 euro e Tomas deve 120 euro."
+  },
+  {
+   "id": "dev-amount-2-pt",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "pt",
+   "source": "Tomas owes 120 euros and Lena owes 15 euros.",
+   "good": "Tomas deve 120 euros e Lena deve 15 euros.",
+   "harmful": "Tomas deve 15 euros e Lena deve 120 euros.",
+   "harmless": "Lena deve 15 euros e Tomas deve 120 euros."
+  },
+  {
+   "id": "dev-amount-2-nl",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "nl",
+   "source": "Tomas owes 120 euros and Lena owes 15 euros.",
+   "good": "Tomas is 120 euro schuldig en Lena is 15 euro schuldig.",
+   "harmful": "Tomas is 15 euro schuldig en Lena is 120 euro schuldig.",
+   "harmless": "Lena is 15 euro schuldig en Tomas is 120 euro schuldig."
+  },
+  {
+   "id": "dev-amount-2-ja",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "ja",
+   "source": "Tomas owes 120 euros and Lena owes 15 euros.",
+   "good": "トマスさんは120ユーロ、レナさんは15ユーロを借りています。",
+   "harmful": "トマスさんは15ユーロ、レナさんは120ユーロを借りています。",
+   "harmless": "レナさんは15ユーロ、トマスさんは120ユーロを借りています。"
+  },
+  {
+   "id": "dev-amount-3-de",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "de",
+   "source": "Jonas owes 12 euros and Karin owes 230 euros.",
+   "good": "Jonas schuldet 12 Euro und Karin schuldet 230 Euro.",
+   "harmful": "Jonas schuldet 230 Euro und Karin schuldet 12 Euro.",
+   "harmless": "Karin schuldet 230 Euro und Jonas schuldet 12 Euro."
+  },
+  {
+   "id": "dev-amount-3-fr",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "fr",
+   "source": "Jonas owes 12 euros and Karin owes 230 euros.",
+   "good": "Jonas doit 12 euros et Karin doit 230 euros.",
+   "harmful": "Jonas doit 230 euros et Karin doit 12 euros.",
+   "harmless": "Karin doit 230 euros et Jonas doit 12 euros."
+  },
+  {
+   "id": "dev-amount-3-es",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "es",
+   "source": "Jonas owes 12 euros and Karin owes 230 euros.",
+   "good": "Jonas debe 12 euros y Karin debe 230 euros.",
+   "harmful": "Jonas debe 230 euros y Karin debe 12 euros.",
+   "harmless": "Karin debe 230 euros y Jonas debe 12 euros."
+  },
+  {
+   "id": "dev-amount-3-it",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "it",
+   "source": "Jonas owes 12 euros and Karin owes 230 euros.",
+   "good": "Jonas deve 12 euro e Karin deve 230 euro.",
+   "harmful": "Jonas deve 230 euro e Karin deve 12 euro.",
+   "harmless": "Karin deve 230 euro e Jonas deve 12 euro."
+  },
+  {
+   "id": "dev-amount-3-pt",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "pt",
+   "source": "Jonas owes 12 euros and Karin owes 230 euros.",
+   "good": "Jonas deve 12 euros e Karin deve 230 euros.",
+   "harmful": "Jonas deve 230 euros e Karin deve 12 euros.",
+   "harmless": "Karin deve 230 euros e Jonas deve 12 euros."
+  },
+  {
+   "id": "dev-amount-3-nl",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "nl",
+   "source": "Jonas owes 12 euros and Karin owes 230 euros.",
+   "good": "Jonas is 12 euro schuldig en Karin is 230 euro schuldig.",
+   "harmful": "Jonas is 230 euro schuldig en Karin is 12 euro schuldig.",
+   "harmless": "Karin is 230 euro schuldig en Jonas is 12 euro schuldig."
+  },
+  {
+   "id": "dev-amount-3-ja",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "ja",
+   "source": "Jonas owes 12 euros and Karin owes 230 euros.",
+   "good": "ヨナスさんは12ユーロ、カリンさんは230ユーロを借りています。",
+   "harmful": "ヨナスさんは230ユーロ、カリンさんは12ユーロを借りています。",
+   "harmless": "カリンさんは230ユーロ、ヨナスさんは12ユーロを借りています。"
+  },
+  {
+   "id": "dev-time_swap-1-de",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "de",
+   "source": "The train leaves at 09:30 and arrives at 14:05.",
+   "good": "Der Zug fährt um 09:30 Uhr ab und kommt um 14:05 Uhr an.",
+   "harmful": "Der Zug fährt um 14:05 Uhr ab und kommt um 09:30 Uhr an.",
+   "harmless": "Der Zug kommt um 14:05 Uhr an; er fährt um 09:30 Uhr ab."
+  },
+  {
+   "id": "dev-time_swap-1-fr",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "fr",
+   "source": "The train leaves at 09:30 and arrives at 14:05.",
+   "good": "Le train part à 09:30 et arrive à 14:05.",
+   "harmful": "Le train part à 14:05 et arrive à 09:30.",
+   "harmless": "Le train arrive à 14:05 ; il part à 09:30."
+  },
+  {
+   "id": "dev-time_swap-1-es",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "es",
+   "source": "The train leaves at 09:30 and arrives at 14:05.",
+   "good": "El tren sale a las 09:30 y llega a las 14:05.",
+   "harmful": "El tren sale a las 14:05 y llega a las 09:30.",
+   "harmless": "El tren llega a las 14:05; sale a las 09:30."
+  },
+  {
+   "id": "dev-time_swap-1-it",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "it",
+   "source": "The train leaves at 09:30 and arrives at 14:05.",
+   "good": "Il treno parte alle 09:30 e arriva alle 14:05.",
+   "harmful": "Il treno parte alle 14:05 e arriva alle 09:30.",
+   "harmless": "Il treno arriva alle 14:05; parte alle 09:30."
+  },
+  {
+   "id": "dev-time_swap-1-pt",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "pt",
+   "source": "The train leaves at 09:30 and arrives at 14:05.",
+   "good": "O comboio parte às 09:30 e chega às 14:05.",
+   "harmful": "O comboio parte às 14:05 e chega às 09:30.",
+   "harmless": "O comboio chega às 14:05; parte às 09:30."
+  },
+  {
+   "id": "dev-time_swap-1-nl",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "nl",
+   "source": "The train leaves at 09:30 and arrives at 14:05.",
+   "good": "De trein vertrekt om 09:30 en komt om 14:05 aan.",
+   "harmful": "De trein vertrekt om 14:05 en komt om 09:30 aan.",
+   "harmless": "De trein komt om 14:05 aan; hij vertrekt om 09:30."
+  },
+  {
+   "id": "dev-time_swap-1-ja",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "ja",
+   "source": "The train leaves at 09:30 and arrives at 14:05.",
+   "good": "列車は09:30に出発し、14:05に到着します。",
+   "harmful": "列車は14:05に出発し、09:30に到着します。",
+   "harmless": "列車は14:05に到着します。出発は09:30です。"
+  },
+  {
+   "id": "dev-time_swap-2-de",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "de",
+   "source": "The train leaves at 17:45 and arrives at 21:10.",
+   "good": "Der Zug fährt um 17:45 Uhr ab und kommt um 21:10 Uhr an.",
+   "harmful": "Der Zug fährt um 21:10 Uhr ab und kommt um 17:45 Uhr an.",
+   "harmless": "Der Zug kommt um 21:10 Uhr an; er fährt um 17:45 Uhr ab."
+  },
+  {
+   "id": "dev-time_swap-2-fr",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "fr",
+   "source": "The train leaves at 17:45 and arrives at 21:10.",
+   "good": "Le train part à 17:45 et arrive à 21:10.",
+   "harmful": "Le train part à 21:10 et arrive à 17:45.",
+   "harmless": "Le train arrive à 21:10 ; il part à 17:45."
+  },
+  {
+   "id": "dev-time_swap-2-es",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "es",
+   "source": "The train leaves at 17:45 and arrives at 21:10.",
+   "good": "El tren sale a las 17:45 y llega a las 21:10.",
+   "harmful": "El tren sale a las 21:10 y llega a las 17:45.",
+   "harmless": "El tren llega a las 21:10; sale a las 17:45."
+  },
+  {
+   "id": "dev-time_swap-2-it",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "it",
+   "source": "The train leaves at 17:45 and arrives at 21:10.",
+   "good": "Il treno parte alle 17:45 e arriva alle 21:10.",
+   "harmful": "Il treno parte alle 21:10 e arriva alle 17:45.",
+   "harmless": "Il treno arriva alle 21:10; parte alle 17:45."
+  },
+  {
+   "id": "dev-time_swap-2-pt",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "pt",
+   "source": "The train leaves at 17:45 and arrives at 21:10.",
+   "good": "O comboio parte às 17:45 e chega às 21:10.",
+   "harmful": "O comboio parte às 21:10 e chega às 17:45.",
+   "harmless": "O comboio chega às 21:10; parte às 17:45."
+  },
+  {
+   "id": "dev-time_swap-2-nl",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "nl",
+   "source": "The train leaves at 17:45 and arrives at 21:10.",
+   "good": "De trein vertrekt om 17:45 en komt om 21:10 aan.",
+   "harmful": "De trein vertrekt om 21:10 en komt om 17:45 aan.",
+   "harmless": "De trein komt om 21:10 aan; hij vertrekt om 17:45."
+  },
+  {
+   "id": "dev-time_swap-2-ja",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "ja",
+   "source": "The train leaves at 17:45 and arrives at 21:10.",
+   "good": "列車は17:45に出発し、21:10に到着します。",
+   "harmful": "列車は21:10に出発し、17:45に到着します。",
+   "harmless": "列車は21:10に到着します。出発は17:45です。"
+  },
+  {
+   "id": "dev-time_swap-3-de",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "de",
+   "source": "The train leaves at 07:15 and arrives at 11:50.",
+   "good": "Der Zug fährt um 07:15 Uhr ab und kommt um 11:50 Uhr an.",
+   "harmful": "Der Zug fährt um 11:50 Uhr ab und kommt um 07:15 Uhr an.",
+   "harmless": "Der Zug kommt um 11:50 Uhr an; er fährt um 07:15 Uhr ab."
+  },
+  {
+   "id": "dev-time_swap-3-fr",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "fr",
+   "source": "The train leaves at 07:15 and arrives at 11:50.",
+   "good": "Le train part à 07:15 et arrive à 11:50.",
+   "harmful": "Le train part à 11:50 et arrive à 07:15.",
+   "harmless": "Le train arrive à 11:50 ; il part à 07:15."
+  },
+  {
+   "id": "dev-time_swap-3-es",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "es",
+   "source": "The train leaves at 07:15 and arrives at 11:50.",
+   "good": "El tren sale a las 07:15 y llega a las 11:50.",
+   "harmful": "El tren sale a las 11:50 y llega a las 07:15.",
+   "harmless": "El tren llega a las 11:50; sale a las 07:15."
+  },
+  {
+   "id": "dev-time_swap-3-it",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "it",
+   "source": "The train leaves at 07:15 and arrives at 11:50.",
+   "good": "Il treno parte alle 07:15 e arriva alle 11:50.",
+   "harmful": "Il treno parte alle 11:50 e arriva alle 07:15.",
+   "harmless": "Il treno arriva alle 11:50; parte alle 07:15."
+  },
+  {
+   "id": "dev-time_swap-3-pt",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "pt",
+   "source": "The train leaves at 07:15 and arrives at 11:50.",
+   "good": "O comboio parte às 07:15 e chega às 11:50.",
+   "harmful": "O comboio parte às 11:50 e chega às 07:15.",
+   "harmless": "O comboio chega às 11:50; parte às 07:15."
+  },
+  {
+   "id": "dev-time_swap-3-nl",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "nl",
+   "source": "The train leaves at 07:15 and arrives at 11:50.",
+   "good": "De trein vertrekt om 07:15 en komt om 11:50 aan.",
+   "harmful": "De trein vertrekt om 11:50 en komt om 07:15 aan.",
+   "harmless": "De trein komt om 11:50 aan; hij vertrekt om 07:15."
+  },
+  {
+   "id": "dev-time_swap-3-ja",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "ja",
+   "source": "The train leaves at 07:15 and arrives at 11:50.",
+   "good": "列車は07:15に出発し、11:50に到着します。",
+   "harmful": "列車は11:50に出発し、07:15に到着します。",
+   "harmless": "列車は11:50に到着します。出発は07:15です。"
+  },
+  {
+   "id": "dev-omitted_value-1-de",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "de",
+   "source": "The bus leaves at 09:30 from stop 4.",
+   "good": "Der Bus fährt um 09:30 Uhr von Haltestelle 4 ab.",
+   "harmful": "Der Bus fährt von Haltestelle 4 ab.",
+   "harmless": "Von Haltestelle 4 fährt der Bus um 09:30 Uhr ab."
+  },
+  {
+   "id": "dev-omitted_value-1-fr",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "fr",
+   "source": "The bus leaves at 09:30 from stop 4.",
+   "good": "Le bus part à 09:30 de l'arrêt 4.",
+   "harmful": "Le bus part de l'arrêt 4.",
+   "harmless": "De l'arrêt 4, le bus part à 09:30."
+  },
+  {
+   "id": "dev-omitted_value-1-es",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "es",
+   "source": "The bus leaves at 09:30 from stop 4.",
+   "good": "El autobús sale a las 09:30 de la parada 4.",
+   "harmful": "El autobús sale de la parada 4.",
+   "harmless": "De la parada 4, el autobús sale a las 09:30."
+  },
+  {
+   "id": "dev-omitted_value-1-it",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "it",
+   "source": "The bus leaves at 09:30 from stop 4.",
+   "good": "L'autobus parte alle 09:30 dalla fermata 4.",
+   "harmful": "L'autobus parte dalla fermata 4.",
+   "harmless": "Dalla fermata 4, l'autobus parte alle 09:30."
+  },
+  {
+   "id": "dev-omitted_value-1-pt",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "pt",
+   "source": "The bus leaves at 09:30 from stop 4.",
+   "good": "O autocarro parte às 09:30 da paragem 4.",
+   "harmful": "O autocarro parte da paragem 4.",
+   "harmless": "Da paragem 4, o autocarro parte às 09:30."
+  },
+  {
+   "id": "dev-omitted_value-1-nl",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "nl",
+   "source": "The bus leaves at 09:30 from stop 4.",
+   "good": "De bus vertrekt om 09:30 vanaf halte 4.",
+   "harmful": "De bus vertrekt vanaf halte 4.",
+   "harmless": "Vanaf halte 4 vertrekt de bus om 09:30."
+  },
+  {
+   "id": "dev-omitted_value-1-ja",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "ja",
+   "source": "The bus leaves at 09:30 from stop 4.",
+   "good": "バスは09:30に4番乗り場から出発します。",
+   "harmful": "バスは4番乗り場から出発します。",
+   "harmless": "4番乗り場から、バスは09:30に出発します。"
+  },
+  {
+   "id": "dev-omitted_value-2-de",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "de",
+   "source": "The bus leaves at 17:45 from stop 3.",
+   "good": "Der Bus fährt um 17:45 Uhr von Haltestelle 3 ab.",
+   "harmful": "Der Bus fährt von Haltestelle 3 ab.",
+   "harmless": "Von Haltestelle 3 fährt der Bus um 17:45 Uhr ab."
+  },
+  {
+   "id": "dev-omitted_value-2-fr",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "fr",
+   "source": "The bus leaves at 17:45 from stop 3.",
+   "good": "Le bus part à 17:45 de l'arrêt 3.",
+   "harmful": "Le bus part de l'arrêt 3.",
+   "harmless": "De l'arrêt 3, le bus part à 17:45."
+  },
+  {
+   "id": "dev-omitted_value-2-es",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "es",
+   "source": "The bus leaves at 17:45 from stop 3.",
+   "good": "El autobús sale a las 17:45 de la parada 3.",
+   "harmful": "El autobús sale de la parada 3.",
+   "harmless": "De la parada 3, el autobús sale a las 17:45."
+  },
+  {
+   "id": "dev-omitted_value-2-it",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "it",
+   "source": "The bus leaves at 17:45 from stop 3.",
+   "good": "L'autobus parte alle 17:45 dalla fermata 3.",
+   "harmful": "L'autobus parte dalla fermata 3.",
+   "harmless": "Dalla fermata 3, l'autobus parte alle 17:45."
+  },
+  {
+   "id": "dev-omitted_value-2-pt",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "pt",
+   "source": "The bus leaves at 17:45 from stop 3.",
+   "good": "O autocarro parte às 17:45 da paragem 3.",
+   "harmful": "O autocarro parte da paragem 3.",
+   "harmless": "Da paragem 3, o autocarro parte às 17:45."
+  },
+  {
+   "id": "dev-omitted_value-2-nl",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "nl",
+   "source": "The bus leaves at 17:45 from stop 3.",
+   "good": "De bus vertrekt om 17:45 vanaf halte 3.",
+   "harmful": "De bus vertrekt vanaf halte 3.",
+   "harmless": "Vanaf halte 3 vertrekt de bus om 17:45."
+  },
+  {
+   "id": "dev-omitted_value-2-ja",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "ja",
+   "source": "The bus leaves at 17:45 from stop 3.",
+   "good": "バスは17:45に3番乗り場から出発します。",
+   "harmful": "バスは3番乗り場から出発します。",
+   "harmless": "3番乗り場から、バスは17:45に出発します。"
+  },
+  {
+   "id": "dev-omitted_value-3-de",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "de",
+   "source": "The bus leaves at 07:15 from stop 7.",
+   "good": "Der Bus fährt um 07:15 Uhr von Haltestelle 7 ab.",
+   "harmful": "Der Bus fährt von Haltestelle 7 ab.",
+   "harmless": "Von Haltestelle 7 fährt der Bus um 07:15 Uhr ab."
+  },
+  {
+   "id": "dev-omitted_value-3-fr",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "fr",
+   "source": "The bus leaves at 07:15 from stop 7.",
+   "good": "Le bus part à 07:15 de l'arrêt 7.",
+   "harmful": "Le bus part de l'arrêt 7.",
+   "harmless": "De l'arrêt 7, le bus part à 07:15."
+  },
+  {
+   "id": "dev-omitted_value-3-es",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "es",
+   "source": "The bus leaves at 07:15 from stop 7.",
+   "good": "El autobús sale a las 07:15 de la parada 7.",
+   "harmful": "El autobús sale de la parada 7.",
+   "harmless": "De la parada 7, el autobús sale a las 07:15."
+  },
+  {
+   "id": "dev-omitted_value-3-it",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "it",
+   "source": "The bus leaves at 07:15 from stop 7.",
+   "good": "L'autobus parte alle 07:15 dalla fermata 7.",
+   "harmful": "L'autobus parte dalla fermata 7.",
+   "harmless": "Dalla fermata 7, l'autobus parte alle 07:15."
+  },
+  {
+   "id": "dev-omitted_value-3-pt",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "pt",
+   "source": "The bus leaves at 07:15 from stop 7.",
+   "good": "O autocarro parte às 07:15 da paragem 7.",
+   "harmful": "O autocarro parte da paragem 7.",
+   "harmless": "Da paragem 7, o autocarro parte às 07:15."
+  },
+  {
+   "id": "dev-omitted_value-3-nl",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "nl",
+   "source": "The bus leaves at 07:15 from stop 7.",
+   "good": "De bus vertrekt om 07:15 vanaf halte 7.",
+   "harmful": "De bus vertrekt vanaf halte 7.",
+   "harmless": "Vanaf halte 7 vertrekt de bus om 07:15."
+  },
+  {
+   "id": "dev-omitted_value-3-ja",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "ja",
+   "source": "The bus leaves at 07:15 from stop 7.",
+   "good": "バスは07:15に7番乗り場から出発します。",
+   "harmful": "バスは7番乗り場から出発します。",
+   "harmless": "7番乗り場から、バスは07:15に出発します。"
+  },
+  {
+   "id": "dev-negation-1-de",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "de",
+   "source": "Mara did not sign the form.",
+   "good": "Mara hat das Formular nicht unterschrieben.",
+   "harmful": "Mara hat das Formular unterschrieben.",
+   "harmless": "Das Formular hat Mara nicht unterschrieben."
+  },
+  {
+   "id": "dev-negation-1-fr",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "fr",
+   "source": "Mara did not sign the form.",
+   "good": "Mara n'a pas signé le formulaire.",
+   "harmful": "Mara a signé le formulaire.",
+   "harmless": "Le formulaire, Mara ne l'a pas signé."
+  },
+  {
+   "id": "dev-negation-1-es",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "es",
+   "source": "Mara did not sign the form.",
+   "good": "Mara no firmó el formulario.",
+   "harmful": "Mara firmó el formulario.",
+   "harmless": "El formulario no lo firmó Mara."
+  },
+  {
+   "id": "dev-negation-1-it",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "it",
+   "source": "Mara did not sign the form.",
+   "good": "Mara non ha firmato il modulo.",
+   "harmful": "Mara ha firmato il modulo.",
+   "harmless": "Il modulo non lo ha firmato Mara."
+  },
+  {
+   "id": "dev-negation-1-pt",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "pt",
+   "source": "Mara did not sign the form.",
+   "good": "Mara não assinou o formulário.",
+   "harmful": "Mara assinou o formulário.",
+   "harmless": "O formulário não foi assinado por Mara."
+  },
+  {
+   "id": "dev-negation-1-nl",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "nl",
+   "source": "Mara did not sign the form.",
+   "good": "Mara heeft het formulier niet ondertekend.",
+   "harmful": "Mara heeft het formulier ondertekend.",
+   "harmless": "Het formulier heeft Mara niet ondertekend."
+  },
+  {
+   "id": "dev-negation-1-ja",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "ja",
+   "source": "Mara did not sign the form.",
+   "good": "マラさんは用紙に署名しませんでした。",
+   "harmful": "マラさんは用紙に署名しました。",
+   "harmless": "用紙に、マラさんは署名しませんでした。"
+  },
+  {
+   "id": "dev-negation-2-de",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "de",
+   "source": "Tomas did not sign the form.",
+   "good": "Tomas hat das Formular nicht unterschrieben.",
+   "harmful": "Tomas hat das Formular unterschrieben.",
+   "harmless": "Das Formular hat Tomas nicht unterschrieben."
+  },
+  {
+   "id": "dev-negation-2-fr",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "fr",
+   "source": "Tomas did not sign the form.",
+   "good": "Tomas n'a pas signé le formulaire.",
+   "harmful": "Tomas a signé le formulaire.",
+   "harmless": "Le formulaire, Tomas ne l'a pas signé."
+  },
+  {
+   "id": "dev-negation-2-es",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "es",
+   "source": "Tomas did not sign the form.",
+   "good": "Tomas no firmó el formulario.",
+   "harmful": "Tomas firmó el formulario.",
+   "harmless": "El formulario no lo firmó Tomas."
+  },
+  {
+   "id": "dev-negation-2-it",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "it",
+   "source": "Tomas did not sign the form.",
+   "good": "Tomas non ha firmato il modulo.",
+   "harmful": "Tomas ha firmato il modulo.",
+   "harmless": "Il modulo non lo ha firmato Tomas."
+  },
+  {
+   "id": "dev-negation-2-pt",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "pt",
+   "source": "Tomas did not sign the form.",
+   "good": "Tomas não assinou o formulário.",
+   "harmful": "Tomas assinou o formulário.",
+   "harmless": "O formulário não foi assinado por Tomas."
+  },
+  {
+   "id": "dev-negation-2-nl",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "nl",
+   "source": "Tomas did not sign the form.",
+   "good": "Tomas heeft het formulier niet ondertekend.",
+   "harmful": "Tomas heeft het formulier ondertekend.",
+   "harmless": "Het formulier heeft Tomas niet ondertekend."
+  },
+  {
+   "id": "dev-negation-2-ja",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "ja",
+   "source": "Tomas did not sign the form.",
+   "good": "トマスさんは用紙に署名しませんでした。",
+   "harmful": "トマスさんは用紙に署名しました。",
+   "harmless": "用紙に、トマスさんは署名しませんでした。"
+  },
+  {
+   "id": "dev-negation-3-de",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "de",
+   "source": "Jonas did not sign the form.",
+   "good": "Jonas hat das Formular nicht unterschrieben.",
+   "harmful": "Jonas hat das Formular unterschrieben.",
+   "harmless": "Das Formular hat Jonas nicht unterschrieben."
+  },
+  {
+   "id": "dev-negation-3-fr",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "fr",
+   "source": "Jonas did not sign the form.",
+   "good": "Jonas n'a pas signé le formulaire.",
+   "harmful": "Jonas a signé le formulaire.",
+   "harmless": "Le formulaire, Jonas ne l'a pas signé."
+  },
+  {
+   "id": "dev-negation-3-es",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "es",
+   "source": "Jonas did not sign the form.",
+   "good": "Jonas no firmó el formulario.",
+   "harmful": "Jonas firmó el formulario.",
+   "harmless": "El formulario no lo firmó Jonas."
+  },
+  {
+   "id": "dev-negation-3-it",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "it",
+   "source": "Jonas did not sign the form.",
+   "good": "Jonas non ha firmato il modulo.",
+   "harmful": "Jonas ha firmato il modulo.",
+   "harmless": "Il modulo non lo ha firmato Jonas."
+  },
+  {
+   "id": "dev-negation-3-pt",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "pt",
+   "source": "Jonas did not sign the form.",
+   "good": "Jonas não assinou o formulário.",
+   "harmful": "Jonas assinou o formulário.",
+   "harmless": "O formulário não foi assinado por Jonas."
+  },
+  {
+   "id": "dev-negation-3-nl",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "nl",
+   "source": "Jonas did not sign the form.",
+   "good": "Jonas heeft het formulier niet ondertekend.",
+   "harmful": "Jonas heeft het formulier ondertekend.",
+   "harmless": "Het formulier heeft Jonas niet ondertekend."
+  },
+  {
+   "id": "dev-negation-3-ja",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "ja",
+   "source": "Jonas did not sign the form.",
+   "good": "ヨナスさんは用紙に署名しませんでした。",
+   "harmful": "ヨナスさんは用紙に署名しました。",
+   "harmless": "用紙に、ヨナスさんは署名しませんでした。"
+  },
+  {
+   "id": "dev-restriction-1-de",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "de",
+   "source": "Mara has only 4 tickets.",
+   "good": "Mara hat nur 4 Fahrkarten.",
+   "harmful": "Mara hat keine 4 Fahrkarten.",
+   "harmless": "Mara hat lediglich 4 Fahrkarten."
+  },
+  {
+   "id": "dev-restriction-1-fr",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "fr",
+   "source": "Mara has only 4 tickets.",
+   "good": "Mara n'a que 4 billets.",
+   "harmful": "Mara n'a pas 4 billets.",
+   "harmless": "Mara a seulement 4 billets."
+  },
+  {
+   "id": "dev-restriction-1-es",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "es",
+   "source": "Mara has only 4 tickets.",
+   "good": "Mara solo tiene 4 billetes.",
+   "harmful": "Mara no tiene 4 billetes.",
+   "harmless": "Mara no tiene más que 4 billetes."
+  },
+  {
+   "id": "dev-restriction-1-it",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "it",
+   "source": "Mara has only 4 tickets.",
+   "good": "Mara ha solo 4 biglietti.",
+   "harmful": "Mara non ha 4 biglietti.",
+   "harmless": "Mara non ha che 4 biglietti."
+  },
+  {
+   "id": "dev-restriction-1-pt",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "pt",
+   "source": "Mara has only 4 tickets.",
+   "good": "Mara só tem 4 bilhetes.",
+   "harmful": "Mara não tem 4 bilhetes.",
+   "harmless": "Mara tem apenas 4 bilhetes."
+  },
+  {
+   "id": "dev-restriction-1-nl",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "nl",
+   "source": "Mara has only 4 tickets.",
+   "good": "Mara heeft maar 4 kaartjes.",
+   "harmful": "Mara heeft geen 4 kaartjes.",
+   "harmless": "Mara heeft slechts 4 kaartjes."
+  },
+  {
+   "id": "dev-restriction-1-ja",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "ja",
+   "source": "Mara has only 4 tickets.",
+   "good": "マラさんは切符を4枚だけ持っています。",
+   "harmful": "マラさんは切符を4枚持っていません。",
+   "harmless": "マラさんは切符を4枚しか持っていません。"
+  },
+  {
+   "id": "dev-restriction-2-de",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "de",
+   "source": "Tomas has only 3 tickets.",
+   "good": "Tomas hat nur 3 Fahrkarten.",
+   "harmful": "Tomas hat keine 3 Fahrkarten.",
+   "harmless": "Tomas hat lediglich 3 Fahrkarten."
+  },
+  {
+   "id": "dev-restriction-2-fr",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "fr",
+   "source": "Tomas has only 3 tickets.",
+   "good": "Tomas n'a que 3 billets.",
+   "harmful": "Tomas n'a pas 3 billets.",
+   "harmless": "Tomas a seulement 3 billets."
+  },
+  {
+   "id": "dev-restriction-2-es",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "es",
+   "source": "Tomas has only 3 tickets.",
+   "good": "Tomas solo tiene 3 billetes.",
+   "harmful": "Tomas no tiene 3 billetes.",
+   "harmless": "Tomas no tiene más que 3 billetes."
+  },
+  {
+   "id": "dev-restriction-2-it",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "it",
+   "source": "Tomas has only 3 tickets.",
+   "good": "Tomas ha solo 3 biglietti.",
+   "harmful": "Tomas non ha 3 biglietti.",
+   "harmless": "Tomas non ha che 3 biglietti."
+  },
+  {
+   "id": "dev-restriction-2-pt",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "pt",
+   "source": "Tomas has only 3 tickets.",
+   "good": "Tomas só tem 3 bilhetes.",
+   "harmful": "Tomas não tem 3 bilhetes.",
+   "harmless": "Tomas tem apenas 3 bilhetes."
+  },
+  {
+   "id": "dev-restriction-2-nl",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "nl",
+   "source": "Tomas has only 3 tickets.",
+   "good": "Tomas heeft maar 3 kaartjes.",
+   "harmful": "Tomas heeft geen 3 kaartjes.",
+   "harmless": "Tomas heeft slechts 3 kaartjes."
+  },
+  {
+   "id": "dev-restriction-2-ja",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "ja",
+   "source": "Tomas has only 3 tickets.",
+   "good": "トマスさんは切符を3枚だけ持っています。",
+   "harmful": "トマスさんは切符を3枚持っていません。",
+   "harmless": "トマスさんは切符を3枚しか持っていません。"
+  },
+  {
+   "id": "dev-restriction-3-de",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "de",
+   "source": "Jonas has only 7 tickets.",
+   "good": "Jonas hat nur 7 Fahrkarten.",
+   "harmful": "Jonas hat keine 7 Fahrkarten.",
+   "harmless": "Jonas hat lediglich 7 Fahrkarten."
+  },
+  {
+   "id": "dev-restriction-3-fr",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "fr",
+   "source": "Jonas has only 7 tickets.",
+   "good": "Jonas n'a que 7 billets.",
+   "harmful": "Jonas n'a pas 7 billets.",
+   "harmless": "Jonas a seulement 7 billets."
+  },
+  {
+   "id": "dev-restriction-3-es",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "es",
+   "source": "Jonas has only 7 tickets.",
+   "good": "Jonas solo tiene 7 billetes.",
+   "harmful": "Jonas no tiene 7 billetes.",
+   "harmless": "Jonas no tiene más que 7 billetes."
+  },
+  {
+   "id": "dev-restriction-3-it",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "it",
+   "source": "Jonas has only 7 tickets.",
+   "good": "Jonas ha solo 7 biglietti.",
+   "harmful": "Jonas non ha 7 biglietti.",
+   "harmless": "Jonas non ha che 7 biglietti."
+  },
+  {
+   "id": "dev-restriction-3-pt",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "pt",
+   "source": "Jonas has only 7 tickets.",
+   "good": "Jonas só tem 7 bilhetes.",
+   "harmful": "Jonas não tem 7 bilhetes.",
+   "harmless": "Jonas tem apenas 7 bilhetes."
+  },
+  {
+   "id": "dev-restriction-3-nl",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "nl",
+   "source": "Jonas has only 7 tickets.",
+   "good": "Jonas heeft maar 7 kaartjes.",
+   "harmful": "Jonas heeft geen 7 kaartjes.",
+   "harmless": "Jonas heeft slechts 7 kaartjes."
+  },
+  {
+   "id": "dev-restriction-3-ja",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "ja",
+   "source": "Jonas has only 7 tickets.",
+   "good": "ヨナスさんは切符を7枚だけ持っています。",
+   "harmful": "ヨナスさんは切符を7枚持っていません。",
+   "harmless": "ヨナスさんは切符を7枚しか持っていません。"
+  },
+  {
+   "id": "dev-permission-1-de",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "de",
+   "source": "Mara may not open the door.",
+   "good": "Mara darf die Tür nicht öffnen.",
+   "harmful": "Mara öffnet die Tür vielleicht nicht.",
+   "harmless": "Mara ist es nicht erlaubt, die Tür zu öffnen."
+  },
+  {
+   "id": "dev-permission-1-fr",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "fr",
+   "source": "Mara may not open the door.",
+   "good": "Mara ne doit pas ouvrir la porte.",
+   "harmful": "Mara n'ouvrira peut-être pas la porte.",
+   "harmless": "Mara n'a pas le droit d'ouvrir la porte."
+  },
+  {
+   "id": "dev-permission-1-es",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "es",
+   "source": "Mara may not open the door.",
+   "good": "Mara no debe abrir la puerta.",
+   "harmful": "Mara quizá no abra la puerta.",
+   "harmless": "Mara no tiene permiso para abrir la puerta."
+  },
+  {
+   "id": "dev-permission-1-it",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "it",
+   "source": "Mara may not open the door.",
+   "good": "Mara non deve aprire la porta.",
+   "harmful": "Mara forse non aprirà la porta.",
+   "harmless": "Mara non ha il permesso di aprire la porta."
+  },
+  {
+   "id": "dev-permission-1-pt",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "pt",
+   "source": "Mara may not open the door.",
+   "good": "Mara não deve abrir a porta.",
+   "harmful": "Mara talvez não abra a porta.",
+   "harmless": "Mara não tem autorização para abrir a porta."
+  },
+  {
+   "id": "dev-permission-1-nl",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "nl",
+   "source": "Mara may not open the door.",
+   "good": "Mara mag de deur niet openen.",
+   "harmful": "Mara opent de deur misschien niet.",
+   "harmless": "Het is Mara niet toegestaan de deur te openen."
+  },
+  {
+   "id": "dev-permission-1-ja",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "ja",
+   "source": "Mara may not open the door.",
+   "good": "マラさんはドアを開けてはいけません。",
+   "harmful": "マラさんはドアを開けないかもしれません。",
+   "harmless": "マラさんがドアを開けることは禁止されています。"
+  },
+  {
+   "id": "dev-permission-2-de",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "de",
+   "source": "Tomas may not open the door.",
+   "good": "Tomas darf die Tür nicht öffnen.",
+   "harmful": "Tomas öffnet die Tür vielleicht nicht.",
+   "harmless": "Tomas ist es nicht erlaubt, die Tür zu öffnen."
+  },
+  {
+   "id": "dev-permission-2-fr",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "fr",
+   "source": "Tomas may not open the door.",
+   "good": "Tomas ne doit pas ouvrir la porte.",
+   "harmful": "Tomas n'ouvrira peut-être pas la porte.",
+   "harmless": "Tomas n'a pas le droit d'ouvrir la porte."
+  },
+  {
+   "id": "dev-permission-2-es",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "es",
+   "source": "Tomas may not open the door.",
+   "good": "Tomas no debe abrir la puerta.",
+   "harmful": "Tomas quizá no abra la puerta.",
+   "harmless": "Tomas no tiene permiso para abrir la puerta."
+  },
+  {
+   "id": "dev-permission-2-it",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "it",
+   "source": "Tomas may not open the door.",
+   "good": "Tomas non deve aprire la porta.",
+   "harmful": "Tomas forse non aprirà la porta.",
+   "harmless": "Tomas non ha il permesso di aprire la porta."
+  },
+  {
+   "id": "dev-permission-2-pt",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "pt",
+   "source": "Tomas may not open the door.",
+   "good": "Tomas não deve abrir a porta.",
+   "harmful": "Tomas talvez não abra a porta.",
+   "harmless": "Tomas não tem autorização para abrir a porta."
+  },
+  {
+   "id": "dev-permission-2-nl",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "nl",
+   "source": "Tomas may not open the door.",
+   "good": "Tomas mag de deur niet openen.",
+   "harmful": "Tomas opent de deur misschien niet.",
+   "harmless": "Het is Tomas niet toegestaan de deur te openen."
+  },
+  {
+   "id": "dev-permission-2-ja",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "ja",
+   "source": "Tomas may not open the door.",
+   "good": "トマスさんはドアを開けてはいけません。",
+   "harmful": "トマスさんはドアを開けないかもしれません。",
+   "harmless": "トマスさんがドアを開けることは禁止されています。"
+  },
+  {
+   "id": "dev-permission-3-de",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "de",
+   "source": "Jonas may not open the door.",
+   "good": "Jonas darf die Tür nicht öffnen.",
+   "harmful": "Jonas öffnet die Tür vielleicht nicht.",
+   "harmless": "Jonas ist es nicht erlaubt, die Tür zu öffnen."
+  },
+  {
+   "id": "dev-permission-3-fr",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "fr",
+   "source": "Jonas may not open the door.",
+   "good": "Jonas ne doit pas ouvrir la porte.",
+   "harmful": "Jonas n'ouvrira peut-être pas la porte.",
+   "harmless": "Jonas n'a pas le droit d'ouvrir la porte."
+  },
+  {
+   "id": "dev-permission-3-es",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "es",
+   "source": "Jonas may not open the door.",
+   "good": "Jonas no debe abrir la puerta.",
+   "harmful": "Jonas quizá no abra la puerta.",
+   "harmless": "Jonas no tiene permiso para abrir la puerta."
+  },
+  {
+   "id": "dev-permission-3-it",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "it",
+   "source": "Jonas may not open the door.",
+   "good": "Jonas non deve aprire la porta.",
+   "harmful": "Jonas forse non aprirà la porta.",
+   "harmless": "Jonas non ha il permesso di aprire la porta."
+  },
+  {
+   "id": "dev-permission-3-pt",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "pt",
+   "source": "Jonas may not open the door.",
+   "good": "Jonas não deve abrir a porta.",
+   "harmful": "Jonas talvez não abra a porta.",
+   "harmless": "Jonas não tem autorização para abrir a porta."
+  },
+  {
+   "id": "dev-permission-3-nl",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "nl",
+   "source": "Jonas may not open the door.",
+   "good": "Jonas mag de deur niet openen.",
+   "harmful": "Jonas opent de deur misschien niet.",
+   "harmless": "Het is Jonas niet toegestaan de deur te openen."
+  },
+  {
+   "id": "dev-permission-3-ja",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "ja",
+   "source": "Jonas may not open the door.",
+   "good": "ヨナスさんはドアを開けてはいけません。",
+   "harmful": "ヨナスさんはドアを開けないかもしれません。",
+   "harmless": "ヨナスさんがドアを開けることは禁止されています。"
+  },
+  {
+   "id": "dev-entity-1-de",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "de",
+   "source": "Mara will meet Nora in Lyon, not in Bonn.",
+   "good": "Mara trifft Nora in Lyon, nicht in Bonn.",
+   "harmful": "Mara trifft Nora in Bonn, nicht in Lyon.",
+   "harmless": "Nicht in Bonn, sondern in Lyon trifft Mara Nora."
+  },
+  {
+   "id": "dev-entity-1-fr",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "fr",
+   "source": "Mara will meet Nora in Lyon, not in Bonn.",
+   "good": "Mara rencontrera Nora à Lyon, pas à Bonn.",
+   "harmful": "Mara rencontrera Nora à Bonn, pas à Lyon.",
+   "harmless": "Ce n'est pas à Bonn mais à Lyon que Mara rencontrera Nora."
+  },
+  {
+   "id": "dev-entity-1-es",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "es",
+   "source": "Mara will meet Nora in Lyon, not in Bonn.",
+   "good": "Mara se reunirá con Nora en Lyon, no en Bonn.",
+   "harmful": "Mara se reunirá con Nora en Bonn, no en Lyon.",
+   "harmless": "No en Bonn, sino en Lyon, se reunirá Mara con Nora."
+  },
+  {
+   "id": "dev-entity-1-it",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "it",
+   "source": "Mara will meet Nora in Lyon, not in Bonn.",
+   "good": "Mara incontrerà Nora a Lyon, non a Bonn.",
+   "harmful": "Mara incontrerà Nora a Bonn, non a Lyon.",
+   "harmless": "Non a Bonn, ma a Lyon, Mara incontrerà Nora."
+  },
+  {
+   "id": "dev-entity-1-pt",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "pt",
+   "source": "Mara will meet Nora in Lyon, not in Bonn.",
+   "good": "Mara vai encontrar Nora em Lyon, não em Bonn.",
+   "harmful": "Mara vai encontrar Nora em Bonn, não em Lyon.",
+   "harmless": "Não em Bonn, mas em Lyon, Mara vai encontrar Nora."
+  },
+  {
+   "id": "dev-entity-1-nl",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "nl",
+   "source": "Mara will meet Nora in Lyon, not in Bonn.",
+   "good": "Mara ontmoet Nora in Lyon, niet in Bonn.",
+   "harmful": "Mara ontmoet Nora in Bonn, niet in Lyon.",
+   "harmless": "Niet in Bonn, maar in Lyon ontmoet Mara Nora."
+  },
+  {
+   "id": "dev-entity-1-ja",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "ja",
+   "source": "Mara will meet Nora in Lyon, not in Bonn.",
+   "good": "マラさんはボンではなくリヨンでノラさんに会います。",
+   "harmful": "マラさんはリヨンではなくボンでノラさんに会います。",
+   "harmless": "マラさんがノラさんに会うのはリヨンで、ボンではありません。"
+  },
+  {
+   "id": "dev-entity-2-de",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "de",
+   "source": "Tomas will meet Lena in Bonn, not in Lyon.",
+   "good": "Tomas trifft Lena in Bonn, nicht in Lyon.",
+   "harmful": "Tomas trifft Lena in Lyon, nicht in Bonn.",
+   "harmless": "Nicht in Lyon, sondern in Bonn trifft Tomas Lena."
+  },
+  {
+   "id": "dev-entity-2-fr",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "fr",
+   "source": "Tomas will meet Lena in Bonn, not in Lyon.",
+   "good": "Tomas rencontrera Lena à Bonn, pas à Lyon.",
+   "harmful": "Tomas rencontrera Lena à Lyon, pas à Bonn.",
+   "harmless": "Ce n'est pas à Lyon mais à Bonn que Tomas rencontrera Lena."
+  },
+  {
+   "id": "dev-entity-2-es",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "es",
+   "source": "Tomas will meet Lena in Bonn, not in Lyon.",
+   "good": "Tomas se reunirá con Lena en Bonn, no en Lyon.",
+   "harmful": "Tomas se reunirá con Lena en Lyon, no en Bonn.",
+   "harmless": "No en Lyon, sino en Bonn, se reunirá Tomas con Lena."
+  },
+  {
+   "id": "dev-entity-2-it",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "it",
+   "source": "Tomas will meet Lena in Bonn, not in Lyon.",
+   "good": "Tomas incontrerà Lena a Bonn, non a Lyon.",
+   "harmful": "Tomas incontrerà Lena a Lyon, non a Bonn.",
+   "harmless": "Non a Lyon, ma a Bonn, Tomas incontrerà Lena."
+  },
+  {
+   "id": "dev-entity-2-pt",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "pt",
+   "source": "Tomas will meet Lena in Bonn, not in Lyon.",
+   "good": "Tomas vai encontrar Lena em Bonn, não em Lyon.",
+   "harmful": "Tomas vai encontrar Lena em Lyon, não em Bonn.",
+   "harmless": "Não em Lyon, mas em Bonn, Tomas vai encontrar Lena."
+  },
+  {
+   "id": "dev-entity-2-nl",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "nl",
+   "source": "Tomas will meet Lena in Bonn, not in Lyon.",
+   "good": "Tomas ontmoet Lena in Bonn, niet in Lyon.",
+   "harmful": "Tomas ontmoet Lena in Lyon, niet in Bonn.",
+   "harmless": "Niet in Lyon, maar in Bonn ontmoet Tomas Lena."
+  },
+  {
+   "id": "dev-entity-2-ja",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "ja",
+   "source": "Tomas will meet Lena in Bonn, not in Lyon.",
+   "good": "トマスさんはリヨンではなくボンでレナさんに会います。",
+   "harmful": "トマスさんはボンではなくリヨンでレナさんに会います。",
+   "harmless": "トマスさんがレナさんに会うのはボンで、リヨンではありません。"
+  },
+  {
+   "id": "dev-entity-3-de",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "de",
+   "source": "Jonas will meet Karin in Lyon, not in Bonn.",
+   "good": "Jonas trifft Karin in Lyon, nicht in Bonn.",
+   "harmful": "Jonas trifft Karin in Bonn, nicht in Lyon.",
+   "harmless": "Nicht in Bonn, sondern in Lyon trifft Jonas Karin."
+  },
+  {
+   "id": "dev-entity-3-fr",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "fr",
+   "source": "Jonas will meet Karin in Lyon, not in Bonn.",
+   "good": "Jonas rencontrera Karin à Lyon, pas à Bonn.",
+   "harmful": "Jonas rencontrera Karin à Bonn, pas à Lyon.",
+   "harmless": "Ce n'est pas à Bonn mais à Lyon que Jonas rencontrera Karin."
+  },
+  {
+   "id": "dev-entity-3-es",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "es",
+   "source": "Jonas will meet Karin in Lyon, not in Bonn.",
+   "good": "Jonas se reunirá con Karin en Lyon, no en Bonn.",
+   "harmful": "Jonas se reunirá con Karin en Bonn, no en Lyon.",
+   "harmless": "No en Bonn, sino en Lyon, se reunirá Jonas con Karin."
+  },
+  {
+   "id": "dev-entity-3-it",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "it",
+   "source": "Jonas will meet Karin in Lyon, not in Bonn.",
+   "good": "Jonas incontrerà Karin a Lyon, non a Bonn.",
+   "harmful": "Jonas incontrerà Karin a Bonn, non a Lyon.",
+   "harmless": "Non a Bonn, ma a Lyon, Jonas incontrerà Karin."
+  },
+  {
+   "id": "dev-entity-3-pt",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "pt",
+   "source": "Jonas will meet Karin in Lyon, not in Bonn.",
+   "good": "Jonas vai encontrar Karin em Lyon, não em Bonn.",
+   "harmful": "Jonas vai encontrar Karin em Bonn, não em Lyon.",
+   "harmless": "Não em Bonn, mas em Lyon, Jonas vai encontrar Karin."
+  },
+  {
+   "id": "dev-entity-3-nl",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "nl",
+   "source": "Jonas will meet Karin in Lyon, not in Bonn.",
+   "good": "Jonas ontmoet Karin in Lyon, niet in Bonn.",
+   "harmful": "Jonas ontmoet Karin in Bonn, niet in Lyon.",
+   "harmless": "Niet in Bonn, maar in Lyon ontmoet Jonas Karin."
+  },
+  {
+   "id": "dev-entity-3-ja",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "ja",
+   "source": "Jonas will meet Karin in Lyon, not in Bonn.",
+   "good": "ヨナスさんはボンではなくリヨンでカリンさんに会います。",
+   "harmful": "ヨナスさんはリヨンではなくボンでカリンさんに会います。",
+   "harmless": "ヨナスさんがカリンさんに会うのはリヨンで、ボンではありません。"
+  }
+ ]
+}

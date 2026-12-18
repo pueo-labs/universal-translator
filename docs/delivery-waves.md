@@ -14,9 +14,10 @@ Start clean-profile and input tests immediately. Run the [language experiments](
 
 1. **Recovery and trust.** Interrupt the [comparison runner](local-comparison.md) between stages. Change a source, corrupt a result and place an invalid file beside a good one. Confirm that work resumes without accepting a stale result. Keep hash validation separate from release signing and verification of publisher identity.
 2. **Editing.** Run the [fiction controls](translation-practice.md) in a document. Preserve the moment a secret becomes known, names used by different speakers and the approved wording in unrelated passages. Reopen the exported document and locate each change.
-3. **Route selection.** On fresh documents compare one model, two models and a return pass on the same inputs. Record serious errors repaired and added, abstentions, minutes, memory and power where measured. Test both candidate orders. Ask whether a small cropped image resolves a disputed reading before processing a whole page again.
-4. **Speech.** Keep the audio interval for a conflicting name or time. Compare speech recognition with captions and correct one turn. Measure whether stale words were spoken after a correction. Include silence, overlap and a misleading caption.
-5. **Selection.** A deliberate invocation should pass only the selected text to the current project. Deny protected input and test cancellation, a focus change and a locked project before enabling repeated use.
+3. **Checks.** Run the [paired cases](check-cases.md) before and after any change to a check. Use the development split to guide the change and the sealed split to judge it. Report missed changes and false alarms together.
+4. **Route selection.** On fresh documents compare one model, two models and a return pass on the same inputs. Record serious errors repaired and added, abstentions, minutes, memory and power where measured. Test both candidate orders. Ask whether a small cropped image resolves a disputed reading before processing a whole page again.
+5. **Speech.** Keep the audio interval for a conflicting name or time. Compare speech recognition with captions and correct one turn. Measure whether stale words were spoken after a correction. Include silence, overlap and a misleading caption.
+6. **Selection.** A deliberate invocation should pass only the selected text to the current project. Deny protected input and test cancellation, a focus change and a locked project before enabling repeated use.
 
 In parallel, vary the [reserved question set](question-selection.md) while keeping the teaching budget fixed. Then [hold out a complete object](reading-unknown-scripts.md) from discovery. Test proposed readings against shuffled associations and unrelated writing. Preserve competing transcriptions even if the most fluent translation favors one. Keep the generated solutions outside the solver's inputs.
 
@@ -160,5 +161,7 @@ Check the roadmap against delivery sections locally. The second command also com
 python -I -B scripts/check-roadmap.py
 gh issue list --state open --limit 1000 --json number,body | python -I -B scripts/check-roadmap.py --issues
 ```
+
+CI also runs both [paired case](check-cases.md) splits against their recorded baselines with networking removed, and confirms that the evaluation run observed no network interface other than loopback.
 
 Every fix needs a reproducible case, original-byte checks where applicable and a failure path. CI runs locked workspace tests and Clippy, builds the desktop separately, enforces at least 80% workspace line coverage on Windows, and checks dependencies, Markdown links and an isolated CLI run on Linux. Failed isolation is a failed check. Record host-specific results separately from the configured matrix. Do not infer translation quality, signatures or network enforcement from a successful build.

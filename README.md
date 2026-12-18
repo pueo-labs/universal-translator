@@ -20,10 +20,10 @@ Translate text, read a sign, or make an editable copy of a document. Practice a 
 ## Beyond text
 
 - **Files and Review** translate a Word document or PowerPoint deck, flag layout risks and let you correct a passage without starting over. A partial result may still contain untranslated text in images or protected fields.
-- **Pictures and speech** can use a [vision model](docs/screenshots/direct-image.png), a spoken turn or a short WAV. Check the result and read it aloud. Media can [split a caption and practice the line with a tutor](docs/preview-6.md).
+- **Pictures and speech** can use a [vision model](docs/screenshots/direct-image.png), a spoken turn or a short WAV. Check the result and read it aloud. Speech recognition and read-aloud use an optional [Python voice helper](docs/local-models.md) installed separately. Media can [split a caption and practice the line with a tutor](docs/preview-6.md).
 - **Make a joke** adapts an idea for a particular audience. **Tutor** explains a phrase and can use a second model for examples. Both use an installed chat model.
 - **Discover** can [learn a word pattern and revise it when an example contradicts it](docs/word-patterns.md). [Generate a language, test a solver and resume a folder study](docs/language-lab.md) without a model.
-- **Batch comparison** can [watch a folder, compare two local translations and resume after interruption](docs/local-comparison.md). Open the side-by-side review page or [check a passage against a sign and a recording](docs/paired-media.md).
+- **Batch comparison** is a Python script beside the CLI. It can [watch a folder, compare two local translations and resume after interruption](docs/local-comparison.md). Open the side-by-side review page or [check a passage against a sign and a recording](docs/paired-media.md).
 
 ## How well does it work?
 
@@ -32,6 +32,8 @@ One model dropped the departure time from a Korean announcement. The other prese
 Two local models produced [720 translations across 15 languages](docs/local-comparison.md#what-did-the-two-models-actually-do). The results were close in most languages. In a separate story test, matching more of the reference text actually rewarded a contradiction in five of six cases. [See how translators check meaning and voice](docs/translation-practice.md).
 
 In local tests, three model configurations handled the train's time and platform correctly. They disagreed about a swimming duck. In a separate Finnish study, looking up another form of a noun helped predict its plural. Guessing that form gave no improvement. [Compare all 33 translations and repeat both experiments](docs/field-experiments.md).
+
+The automatic checks catch a dropped time and a removed negation. They miss a swapped payer, amount, time or place in all 84 held-back swap cases. [See what the checks catch and miss](docs/check-cases.md).
 
 [What happens when a translation loses the departure time?](docs/translation-checks.md) · [When does the app ask which language you meant?](docs/source-identification.md) · [Can two cups tell you how to ask for three?](docs/count-contrast.md)
 

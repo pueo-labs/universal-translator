@@ -1,0 +1,1687 @@
+{
+ "schema_version": 1,
+ "split": "sealed",
+ "note": "Sealed cases. Judge a change with them. Do not tune a checker on them.",
+ "cases": [
+  {
+   "id": "sea-role-1-de",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "de",
+   "source": "Petra lent Bruno 35 euros.",
+   "good": "Petra hat Bruno 35 Euro geliehen.",
+   "harmful": "Bruno hat Petra 35 Euro geliehen.",
+   "harmless": "35 Euro hat Petra an Bruno verliehen."
+  },
+  {
+   "id": "sea-role-1-fr",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "fr",
+   "source": "Petra lent Bruno 35 euros.",
+   "good": "Petra a prêté 35 euros à Bruno.",
+   "harmful": "Bruno a prêté 35 euros à Petra.",
+   "harmless": "À Bruno, Petra a prêté 35 euros."
+  },
+  {
+   "id": "sea-role-1-es",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "es",
+   "source": "Petra lent Bruno 35 euros.",
+   "good": "Petra prestó 35 euros a Bruno.",
+   "harmful": "Bruno prestó 35 euros a Petra.",
+   "harmless": "A Bruno, Petra le prestó 35 euros."
+  },
+  {
+   "id": "sea-role-1-it",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "it",
+   "source": "Petra lent Bruno 35 euros.",
+   "good": "Petra ha prestato 35 euro a Bruno.",
+   "harmful": "Bruno ha prestato 35 euro a Petra.",
+   "harmless": "A Bruno, Petra ha prestato 35 euro."
+  },
+  {
+   "id": "sea-role-1-pt",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "pt",
+   "source": "Petra lent Bruno 35 euros.",
+   "good": "Petra emprestou 35 euros a Bruno.",
+   "harmful": "Bruno emprestou 35 euros a Petra.",
+   "harmless": "A Bruno, Petra emprestou 35 euros."
+  },
+  {
+   "id": "sea-role-1-nl",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "nl",
+   "source": "Petra lent Bruno 35 euros.",
+   "good": "Petra heeft 35 euro aan Bruno uitgeleend.",
+   "harmful": "Bruno heeft 35 euro aan Petra uitgeleend.",
+   "harmless": "Aan Bruno heeft Petra 35 euro uitgeleend."
+  },
+  {
+   "id": "sea-role-1-ja",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "ja",
+   "source": "Petra lent Bruno 35 euros.",
+   "good": "ペトラさんはブルーノさんに35ユーロを貸しました。",
+   "harmful": "ブルーノさんはペトラさんに35ユーロを貸しました。",
+   "harmless": "ブルーノさんに、ペトラさんは35ユーロを貸しました。"
+  },
+  {
+   "id": "sea-role-2-de",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "de",
+   "source": "Sofia lent Milan 95 euros.",
+   "good": "Sofia hat Milan 95 Euro geliehen.",
+   "harmful": "Milan hat Sofia 95 Euro geliehen.",
+   "harmless": "95 Euro hat Sofia an Milan verliehen."
+  },
+  {
+   "id": "sea-role-2-fr",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "fr",
+   "source": "Sofia lent Milan 95 euros.",
+   "good": "Sofia a prêté 95 euros à Milan.",
+   "harmful": "Milan a prêté 95 euros à Sofia.",
+   "harmless": "À Milan, Sofia a prêté 95 euros."
+  },
+  {
+   "id": "sea-role-2-es",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "es",
+   "source": "Sofia lent Milan 95 euros.",
+   "good": "Sofia prestó 95 euros a Milan.",
+   "harmful": "Milan prestó 95 euros a Sofia.",
+   "harmless": "A Milan, Sofia le prestó 95 euros."
+  },
+  {
+   "id": "sea-role-2-it",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "it",
+   "source": "Sofia lent Milan 95 euros.",
+   "good": "Sofia ha prestato 95 euro a Milan.",
+   "harmful": "Milan ha prestato 95 euro a Sofia.",
+   "harmless": "A Milan, Sofia ha prestato 95 euro."
+  },
+  {
+   "id": "sea-role-2-pt",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "pt",
+   "source": "Sofia lent Milan 95 euros.",
+   "good": "Sofia emprestou 95 euros a Milan.",
+   "harmful": "Milan emprestou 95 euros a Sofia.",
+   "harmless": "A Milan, Sofia emprestou 95 euros."
+  },
+  {
+   "id": "sea-role-2-nl",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "nl",
+   "source": "Sofia lent Milan 95 euros.",
+   "good": "Sofia heeft 95 euro aan Milan uitgeleend.",
+   "harmful": "Milan heeft 95 euro aan Sofia uitgeleend.",
+   "harmless": "Aan Milan heeft Sofia 95 euro uitgeleend."
+  },
+  {
+   "id": "sea-role-2-ja",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "ja",
+   "source": "Sofia lent Milan 95 euros.",
+   "good": "ソフィアさんはミランさんに95ユーロを貸しました。",
+   "harmful": "ミランさんはソフィアさんに95ユーロを貸しました。",
+   "harmless": "ミランさんに、ソフィアさんは95ユーロを貸しました。"
+  },
+  {
+   "id": "sea-role-3-de",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "de",
+   "source": "Clara lent Viktor 20 euros.",
+   "good": "Clara hat Viktor 20 Euro geliehen.",
+   "harmful": "Viktor hat Clara 20 Euro geliehen.",
+   "harmless": "20 Euro hat Clara an Viktor verliehen."
+  },
+  {
+   "id": "sea-role-3-fr",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "fr",
+   "source": "Clara lent Viktor 20 euros.",
+   "good": "Clara a prêté 20 euros à Viktor.",
+   "harmful": "Viktor a prêté 20 euros à Clara.",
+   "harmless": "À Viktor, Clara a prêté 20 euros."
+  },
+  {
+   "id": "sea-role-3-es",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "es",
+   "source": "Clara lent Viktor 20 euros.",
+   "good": "Clara prestó 20 euros a Viktor.",
+   "harmful": "Viktor prestó 20 euros a Clara.",
+   "harmless": "A Viktor, Clara le prestó 20 euros."
+  },
+  {
+   "id": "sea-role-3-it",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "it",
+   "source": "Clara lent Viktor 20 euros.",
+   "good": "Clara ha prestato 20 euro a Viktor.",
+   "harmful": "Viktor ha prestato 20 euro a Clara.",
+   "harmless": "A Viktor, Clara ha prestato 20 euro."
+  },
+  {
+   "id": "sea-role-3-pt",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "pt",
+   "source": "Clara lent Viktor 20 euros.",
+   "good": "Clara emprestou 20 euros a Viktor.",
+   "harmful": "Viktor emprestou 20 euros a Clara.",
+   "harmless": "A Viktor, Clara emprestou 20 euros."
+  },
+  {
+   "id": "sea-role-3-nl",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "nl",
+   "source": "Clara lent Viktor 20 euros.",
+   "good": "Clara heeft 20 euro aan Viktor uitgeleend.",
+   "harmful": "Viktor heeft 20 euro aan Clara uitgeleend.",
+   "harmless": "Aan Viktor heeft Clara 20 euro uitgeleend."
+  },
+  {
+   "id": "sea-role-3-ja",
+   "phenomenon": "role",
+   "from": "en",
+   "to": "ja",
+   "source": "Clara lent Viktor 20 euros.",
+   "good": "クララさんはヴィクトルさんに20ユーロを貸しました。",
+   "harmful": "ヴィクトルさんはクララさんに20ユーロを貸しました。",
+   "harmless": "ヴィクトルさんに、クララさんは20ユーロを貸しました。"
+  },
+  {
+   "id": "sea-amount-1-de",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "de",
+   "source": "Petra receives 35 percent and Bruno receives 60 percent.",
+   "good": "Petra erhält 35 Prozent und Bruno erhält 60 Prozent.",
+   "harmful": "Petra erhält 60 Prozent und Bruno erhält 35 Prozent.",
+   "harmless": "Bruno erhält 60 Prozent und Petra erhält 35 Prozent."
+  },
+  {
+   "id": "sea-amount-1-fr",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "fr",
+   "source": "Petra receives 35 percent and Bruno receives 60 percent.",
+   "good": "Petra reçoit 35 pour cent et Bruno reçoit 60 pour cent.",
+   "harmful": "Petra reçoit 60 pour cent et Bruno reçoit 35 pour cent.",
+   "harmless": "Bruno reçoit 60 pour cent et Petra reçoit 35 pour cent."
+  },
+  {
+   "id": "sea-amount-1-es",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "es",
+   "source": "Petra receives 35 percent and Bruno receives 60 percent.",
+   "good": "Petra recibe el 35 por ciento y Bruno recibe el 60 por ciento.",
+   "harmful": "Petra recibe el 60 por ciento y Bruno recibe el 35 por ciento.",
+   "harmless": "Bruno recibe el 60 por ciento y Petra recibe el 35 por ciento."
+  },
+  {
+   "id": "sea-amount-1-it",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "it",
+   "source": "Petra receives 35 percent and Bruno receives 60 percent.",
+   "good": "Petra riceve il 35 per cento e Bruno riceve il 60 per cento.",
+   "harmful": "Petra riceve il 60 per cento e Bruno riceve il 35 per cento.",
+   "harmless": "Bruno riceve il 60 per cento e Petra riceve il 35 per cento."
+  },
+  {
+   "id": "sea-amount-1-pt",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "pt",
+   "source": "Petra receives 35 percent and Bruno receives 60 percent.",
+   "good": "Petra recebe 35 por cento e Bruno recebe 60 por cento.",
+   "harmful": "Petra recebe 60 por cento e Bruno recebe 35 por cento.",
+   "harmless": "Bruno recebe 60 por cento e Petra recebe 35 por cento."
+  },
+  {
+   "id": "sea-amount-1-nl",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "nl",
+   "source": "Petra receives 35 percent and Bruno receives 60 percent.",
+   "good": "Petra krijgt 35 procent en Bruno krijgt 60 procent.",
+   "harmful": "Petra krijgt 60 procent en Bruno krijgt 35 procent.",
+   "harmless": "Bruno krijgt 60 procent en Petra krijgt 35 procent."
+  },
+  {
+   "id": "sea-amount-1-ja",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "ja",
+   "source": "Petra receives 35 percent and Bruno receives 60 percent.",
+   "good": "ペトラさんは35パーセント、ブルーノさんは60パーセントを受け取ります。",
+   "harmful": "ペトラさんは60パーセント、ブルーノさんは35パーセントを受け取ります。",
+   "harmless": "ブルーノさんは60パーセント、ペトラさんは35パーセントを受け取ります。"
+  },
+  {
+   "id": "sea-amount-2-de",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "de",
+   "source": "Sofia receives 95 percent and Milan receives 14 percent.",
+   "good": "Sofia erhält 95 Prozent und Milan erhält 14 Prozent.",
+   "harmful": "Sofia erhält 14 Prozent und Milan erhält 95 Prozent.",
+   "harmless": "Milan erhält 14 Prozent und Sofia erhält 95 Prozent."
+  },
+  {
+   "id": "sea-amount-2-fr",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "fr",
+   "source": "Sofia receives 95 percent and Milan receives 14 percent.",
+   "good": "Sofia reçoit 95 pour cent et Milan reçoit 14 pour cent.",
+   "harmful": "Sofia reçoit 14 pour cent et Milan reçoit 95 pour cent.",
+   "harmless": "Milan reçoit 14 pour cent et Sofia reçoit 95 pour cent."
+  },
+  {
+   "id": "sea-amount-2-es",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "es",
+   "source": "Sofia receives 95 percent and Milan receives 14 percent.",
+   "good": "Sofia recibe el 95 por ciento y Milan recibe el 14 por ciento.",
+   "harmful": "Sofia recibe el 14 por ciento y Milan recibe el 95 por ciento.",
+   "harmless": "Milan recibe el 14 por ciento y Sofia recibe el 95 por ciento."
+  },
+  {
+   "id": "sea-amount-2-it",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "it",
+   "source": "Sofia receives 95 percent and Milan receives 14 percent.",
+   "good": "Sofia riceve il 95 per cento e Milan riceve il 14 per cento.",
+   "harmful": "Sofia riceve il 14 per cento e Milan riceve il 95 per cento.",
+   "harmless": "Milan riceve il 14 per cento e Sofia riceve il 95 per cento."
+  },
+  {
+   "id": "sea-amount-2-pt",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "pt",
+   "source": "Sofia receives 95 percent and Milan receives 14 percent.",
+   "good": "Sofia recebe 95 por cento e Milan recebe 14 por cento.",
+   "harmful": "Sofia recebe 14 por cento e Milan recebe 95 por cento.",
+   "harmless": "Milan recebe 14 por cento e Sofia recebe 95 por cento."
+  },
+  {
+   "id": "sea-amount-2-nl",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "nl",
+   "source": "Sofia receives 95 percent and Milan receives 14 percent.",
+   "good": "Sofia krijgt 95 procent en Milan krijgt 14 procent.",
+   "harmful": "Sofia krijgt 14 procent en Milan krijgt 95 procent.",
+   "harmless": "Milan krijgt 14 procent en Sofia krijgt 95 procent."
+  },
+  {
+   "id": "sea-amount-2-ja",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "ja",
+   "source": "Sofia receives 95 percent and Milan receives 14 percent.",
+   "good": "ソフィアさんは95パーセント、ミランさんは14パーセントを受け取ります。",
+   "harmful": "ソフィアさんは14パーセント、ミランさんは95パーセントを受け取ります。",
+   "harmless": "ミランさんは14パーセント、ソフィアさんは95パーセントを受け取ります。"
+  },
+  {
+   "id": "sea-amount-3-de",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "de",
+   "source": "Clara receives 20 percent and Viktor receives 45 percent.",
+   "good": "Clara erhält 20 Prozent und Viktor erhält 45 Prozent.",
+   "harmful": "Clara erhält 45 Prozent und Viktor erhält 20 Prozent.",
+   "harmless": "Viktor erhält 45 Prozent und Clara erhält 20 Prozent."
+  },
+  {
+   "id": "sea-amount-3-fr",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "fr",
+   "source": "Clara receives 20 percent and Viktor receives 45 percent.",
+   "good": "Clara reçoit 20 pour cent et Viktor reçoit 45 pour cent.",
+   "harmful": "Clara reçoit 45 pour cent et Viktor reçoit 20 pour cent.",
+   "harmless": "Viktor reçoit 45 pour cent et Clara reçoit 20 pour cent."
+  },
+  {
+   "id": "sea-amount-3-es",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "es",
+   "source": "Clara receives 20 percent and Viktor receives 45 percent.",
+   "good": "Clara recibe el 20 por ciento y Viktor recibe el 45 por ciento.",
+   "harmful": "Clara recibe el 45 por ciento y Viktor recibe el 20 por ciento.",
+   "harmless": "Viktor recibe el 45 por ciento y Clara recibe el 20 por ciento."
+  },
+  {
+   "id": "sea-amount-3-it",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "it",
+   "source": "Clara receives 20 percent and Viktor receives 45 percent.",
+   "good": "Clara riceve il 20 per cento e Viktor riceve il 45 per cento.",
+   "harmful": "Clara riceve il 45 per cento e Viktor riceve il 20 per cento.",
+   "harmless": "Viktor riceve il 45 per cento e Clara riceve il 20 per cento."
+  },
+  {
+   "id": "sea-amount-3-pt",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "pt",
+   "source": "Clara receives 20 percent and Viktor receives 45 percent.",
+   "good": "Clara recebe 20 por cento e Viktor recebe 45 por cento.",
+   "harmful": "Clara recebe 45 por cento e Viktor recebe 20 por cento.",
+   "harmless": "Viktor recebe 45 por cento e Clara recebe 20 por cento."
+  },
+  {
+   "id": "sea-amount-3-nl",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "nl",
+   "source": "Clara receives 20 percent and Viktor receives 45 percent.",
+   "good": "Clara krijgt 20 procent en Viktor krijgt 45 procent.",
+   "harmful": "Clara krijgt 45 procent en Viktor krijgt 20 procent.",
+   "harmless": "Viktor krijgt 45 procent en Clara krijgt 20 procent."
+  },
+  {
+   "id": "sea-amount-3-ja",
+   "phenomenon": "amount",
+   "from": "en",
+   "to": "ja",
+   "source": "Clara receives 20 percent and Viktor receives 45 percent.",
+   "good": "クララさんは20パーセント、ヴィクトルさんは45パーセントを受け取ります。",
+   "harmful": "クララさんは45パーセント、ヴィクトルさんは20パーセントを受け取ります。",
+   "harmless": "ヴィクトルさんは45パーセント、クララさんは20パーセントを受け取ります。"
+  },
+  {
+   "id": "sea-time_swap-1-de",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "de",
+   "source": "Doors open at 08:20; the concert starts at 13:40.",
+   "good": "Einlass ist um 08:20 Uhr; das Konzert beginnt um 13:40 Uhr.",
+   "harmful": "Einlass ist um 13:40 Uhr; das Konzert beginnt um 08:20 Uhr.",
+   "harmless": "Das Konzert beginnt um 13:40 Uhr; Einlass ist um 08:20 Uhr."
+  },
+  {
+   "id": "sea-time_swap-1-fr",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "fr",
+   "source": "Doors open at 08:20; the concert starts at 13:40.",
+   "good": "Les portes ouvrent à 08:20 ; le concert commence à 13:40.",
+   "harmful": "Les portes ouvrent à 13:40 ; le concert commence à 08:20.",
+   "harmless": "Le concert commence à 13:40 ; les portes ouvrent à 08:20."
+  },
+  {
+   "id": "sea-time_swap-1-es",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "es",
+   "source": "Doors open at 08:20; the concert starts at 13:40.",
+   "good": "Las puertas abren a las 08:20; el concierto empieza a las 13:40.",
+   "harmful": "Las puertas abren a las 13:40; el concierto empieza a las 08:20.",
+   "harmless": "El concierto empieza a las 13:40; las puertas abren a las 08:20."
+  },
+  {
+   "id": "sea-time_swap-1-it",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "it",
+   "source": "Doors open at 08:20; the concert starts at 13:40.",
+   "good": "Le porte aprono alle 08:20; il concerto inizia alle 13:40.",
+   "harmful": "Le porte aprono alle 13:40; il concerto inizia alle 08:20.",
+   "harmless": "Il concerto inizia alle 13:40; le porte aprono alle 08:20."
+  },
+  {
+   "id": "sea-time_swap-1-pt",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "pt",
+   "source": "Doors open at 08:20; the concert starts at 13:40.",
+   "good": "As portas abrem às 08:20; o concerto começa às 13:40.",
+   "harmful": "As portas abrem às 13:40; o concerto começa às 08:20.",
+   "harmless": "O concerto começa às 13:40; as portas abrem às 08:20."
+  },
+  {
+   "id": "sea-time_swap-1-nl",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "nl",
+   "source": "Doors open at 08:20; the concert starts at 13:40.",
+   "good": "De deuren gaan open om 08:20; het concert begint om 13:40.",
+   "harmful": "De deuren gaan open om 13:40; het concert begint om 08:20.",
+   "harmless": "Het concert begint om 13:40; de deuren gaan open om 08:20."
+  },
+  {
+   "id": "sea-time_swap-1-ja",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "ja",
+   "source": "Doors open at 08:20; the concert starts at 13:40.",
+   "good": "開場は08:20、開演は13:40です。",
+   "harmful": "開場は13:40、開演は08:20です。",
+   "harmless": "開演は13:40、開場は08:20です。"
+  },
+  {
+   "id": "sea-time_swap-2-de",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "de",
+   "source": "Doors open at 16:55; the concert starts at 19:35.",
+   "good": "Einlass ist um 16:55 Uhr; das Konzert beginnt um 19:35 Uhr.",
+   "harmful": "Einlass ist um 19:35 Uhr; das Konzert beginnt um 16:55 Uhr.",
+   "harmless": "Das Konzert beginnt um 19:35 Uhr; Einlass ist um 16:55 Uhr."
+  },
+  {
+   "id": "sea-time_swap-2-fr",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "fr",
+   "source": "Doors open at 16:55; the concert starts at 19:35.",
+   "good": "Les portes ouvrent à 16:55 ; le concert commence à 19:35.",
+   "harmful": "Les portes ouvrent à 19:35 ; le concert commence à 16:55.",
+   "harmless": "Le concert commence à 19:35 ; les portes ouvrent à 16:55."
+  },
+  {
+   "id": "sea-time_swap-2-es",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "es",
+   "source": "Doors open at 16:55; the concert starts at 19:35.",
+   "good": "Las puertas abren a las 16:55; el concierto empieza a las 19:35.",
+   "harmful": "Las puertas abren a las 19:35; el concierto empieza a las 16:55.",
+   "harmless": "El concierto empieza a las 19:35; las puertas abren a las 16:55."
+  },
+  {
+   "id": "sea-time_swap-2-it",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "it",
+   "source": "Doors open at 16:55; the concert starts at 19:35.",
+   "good": "Le porte aprono alle 16:55; il concerto inizia alle 19:35.",
+   "harmful": "Le porte aprono alle 19:35; il concerto inizia alle 16:55.",
+   "harmless": "Il concerto inizia alle 19:35; le porte aprono alle 16:55."
+  },
+  {
+   "id": "sea-time_swap-2-pt",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "pt",
+   "source": "Doors open at 16:55; the concert starts at 19:35.",
+   "good": "As portas abrem às 16:55; o concerto começa às 19:35.",
+   "harmful": "As portas abrem às 19:35; o concerto começa às 16:55.",
+   "harmless": "O concerto começa às 19:35; as portas abrem às 16:55."
+  },
+  {
+   "id": "sea-time_swap-2-nl",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "nl",
+   "source": "Doors open at 16:55; the concert starts at 19:35.",
+   "good": "De deuren gaan open om 16:55; het concert begint om 19:35.",
+   "harmful": "De deuren gaan open om 19:35; het concert begint om 16:55.",
+   "harmless": "Het concert begint om 19:35; de deuren gaan open om 16:55."
+  },
+  {
+   "id": "sea-time_swap-2-ja",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "ja",
+   "source": "Doors open at 16:55; the concert starts at 19:35.",
+   "good": "開場は16:55、開演は19:35です。",
+   "harmful": "開場は19:35、開演は16:55です。",
+   "harmless": "開演は19:35、開場は16:55です。"
+  },
+  {
+   "id": "sea-time_swap-3-de",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "de",
+   "source": "Doors open at 10:25; the concert starts at 22:15.",
+   "good": "Einlass ist um 10:25 Uhr; das Konzert beginnt um 22:15 Uhr.",
+   "harmful": "Einlass ist um 22:15 Uhr; das Konzert beginnt um 10:25 Uhr.",
+   "harmless": "Das Konzert beginnt um 22:15 Uhr; Einlass ist um 10:25 Uhr."
+  },
+  {
+   "id": "sea-time_swap-3-fr",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "fr",
+   "source": "Doors open at 10:25; the concert starts at 22:15.",
+   "good": "Les portes ouvrent à 10:25 ; le concert commence à 22:15.",
+   "harmful": "Les portes ouvrent à 22:15 ; le concert commence à 10:25.",
+   "harmless": "Le concert commence à 22:15 ; les portes ouvrent à 10:25."
+  },
+  {
+   "id": "sea-time_swap-3-es",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "es",
+   "source": "Doors open at 10:25; the concert starts at 22:15.",
+   "good": "Las puertas abren a las 10:25; el concierto empieza a las 22:15.",
+   "harmful": "Las puertas abren a las 22:15; el concierto empieza a las 10:25.",
+   "harmless": "El concierto empieza a las 22:15; las puertas abren a las 10:25."
+  },
+  {
+   "id": "sea-time_swap-3-it",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "it",
+   "source": "Doors open at 10:25; the concert starts at 22:15.",
+   "good": "Le porte aprono alle 10:25; il concerto inizia alle 22:15.",
+   "harmful": "Le porte aprono alle 22:15; il concerto inizia alle 10:25.",
+   "harmless": "Il concerto inizia alle 22:15; le porte aprono alle 10:25."
+  },
+  {
+   "id": "sea-time_swap-3-pt",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "pt",
+   "source": "Doors open at 10:25; the concert starts at 22:15.",
+   "good": "As portas abrem às 10:25; o concerto começa às 22:15.",
+   "harmful": "As portas abrem às 22:15; o concerto começa às 10:25.",
+   "harmless": "O concerto começa às 22:15; as portas abrem às 10:25."
+  },
+  {
+   "id": "sea-time_swap-3-nl",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "nl",
+   "source": "Doors open at 10:25; the concert starts at 22:15.",
+   "good": "De deuren gaan open om 10:25; het concert begint om 22:15.",
+   "harmful": "De deuren gaan open om 22:15; het concert begint om 10:25.",
+   "harmless": "Het concert begint om 22:15; de deuren gaan open om 10:25."
+  },
+  {
+   "id": "sea-time_swap-3-ja",
+   "phenomenon": "time_swap",
+   "from": "en",
+   "to": "ja",
+   "source": "Doors open at 10:25; the concert starts at 22:15.",
+   "good": "開場は10:25、開演は22:15です。",
+   "harmful": "開場は22:15、開演は10:25です。",
+   "harmless": "開演は22:15、開場は10:25です。"
+  },
+  {
+   "id": "sea-omitted_value-1-de",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "de",
+   "source": "Check-in closes at 08:20 at desk 5.",
+   "good": "Der Check-in schließt um 08:20 Uhr an Schalter 5.",
+   "harmful": "Der Check-in schließt an Schalter 5.",
+   "harmless": "An Schalter 5 schließt der Check-in um 08:20 Uhr."
+  },
+  {
+   "id": "sea-omitted_value-1-fr",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "fr",
+   "source": "Check-in closes at 08:20 at desk 5.",
+   "good": "L'enregistrement ferme à 08:20 au comptoir 5.",
+   "harmful": "L'enregistrement ferme au comptoir 5.",
+   "harmless": "Au comptoir 5, l'enregistrement ferme à 08:20."
+  },
+  {
+   "id": "sea-omitted_value-1-es",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "es",
+   "source": "Check-in closes at 08:20 at desk 5.",
+   "good": "La facturación cierra a las 08:20 en el mostrador 5.",
+   "harmful": "La facturación cierra en el mostrador 5.",
+   "harmless": "En el mostrador 5, la facturación cierra a las 08:20."
+  },
+  {
+   "id": "sea-omitted_value-1-it",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "it",
+   "source": "Check-in closes at 08:20 at desk 5.",
+   "good": "Il check-in chiude alle 08:20 al banco 5.",
+   "harmful": "Il check-in chiude al banco 5.",
+   "harmless": "Al banco 5, il check-in chiude alle 08:20."
+  },
+  {
+   "id": "sea-omitted_value-1-pt",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "pt",
+   "source": "Check-in closes at 08:20 at desk 5.",
+   "good": "O check-in fecha às 08:20 no balcão 5.",
+   "harmful": "O check-in fecha no balcão 5.",
+   "harmless": "No balcão 5, o check-in fecha às 08:20."
+  },
+  {
+   "id": "sea-omitted_value-1-nl",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "nl",
+   "source": "Check-in closes at 08:20 at desk 5.",
+   "good": "De check-in sluit om 08:20 bij balie 5.",
+   "harmful": "De check-in sluit bij balie 5.",
+   "harmless": "Bij balie 5 sluit de check-in om 08:20."
+  },
+  {
+   "id": "sea-omitted_value-1-ja",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "ja",
+   "source": "Check-in closes at 08:20 at desk 5.",
+   "good": "チェックインは5番カウンターで08:20に締め切ります。",
+   "harmful": "チェックインは5番カウンターで締め切ります。",
+   "harmless": "5番カウンターでは、チェックインは08:20に締め切ります。"
+  },
+  {
+   "id": "sea-omitted_value-2-de",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "de",
+   "source": "Check-in closes at 16:55 at desk 2.",
+   "good": "Der Check-in schließt um 16:55 Uhr an Schalter 2.",
+   "harmful": "Der Check-in schließt an Schalter 2.",
+   "harmless": "An Schalter 2 schließt der Check-in um 16:55 Uhr."
+  },
+  {
+   "id": "sea-omitted_value-2-fr",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "fr",
+   "source": "Check-in closes at 16:55 at desk 2.",
+   "good": "L'enregistrement ferme à 16:55 au comptoir 2.",
+   "harmful": "L'enregistrement ferme au comptoir 2.",
+   "harmless": "Au comptoir 2, l'enregistrement ferme à 16:55."
+  },
+  {
+   "id": "sea-omitted_value-2-es",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "es",
+   "source": "Check-in closes at 16:55 at desk 2.",
+   "good": "La facturación cierra a las 16:55 en el mostrador 2.",
+   "harmful": "La facturación cierra en el mostrador 2.",
+   "harmless": "En el mostrador 2, la facturación cierra a las 16:55."
+  },
+  {
+   "id": "sea-omitted_value-2-it",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "it",
+   "source": "Check-in closes at 16:55 at desk 2.",
+   "good": "Il check-in chiude alle 16:55 al banco 2.",
+   "harmful": "Il check-in chiude al banco 2.",
+   "harmless": "Al banco 2, il check-in chiude alle 16:55."
+  },
+  {
+   "id": "sea-omitted_value-2-pt",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "pt",
+   "source": "Check-in closes at 16:55 at desk 2.",
+   "good": "O check-in fecha às 16:55 no balcão 2.",
+   "harmful": "O check-in fecha no balcão 2.",
+   "harmless": "No balcão 2, o check-in fecha às 16:55."
+  },
+  {
+   "id": "sea-omitted_value-2-nl",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "nl",
+   "source": "Check-in closes at 16:55 at desk 2.",
+   "good": "De check-in sluit om 16:55 bij balie 2.",
+   "harmful": "De check-in sluit bij balie 2.",
+   "harmless": "Bij balie 2 sluit de check-in om 16:55."
+  },
+  {
+   "id": "sea-omitted_value-2-ja",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "ja",
+   "source": "Check-in closes at 16:55 at desk 2.",
+   "good": "チェックインは2番カウンターで16:55に締め切ります。",
+   "harmful": "チェックインは2番カウンターで締め切ります。",
+   "harmless": "2番カウンターでは、チェックインは16:55に締め切ります。"
+  },
+  {
+   "id": "sea-omitted_value-3-de",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "de",
+   "source": "Check-in closes at 10:25 at desk 9.",
+   "good": "Der Check-in schließt um 10:25 Uhr an Schalter 9.",
+   "harmful": "Der Check-in schließt an Schalter 9.",
+   "harmless": "An Schalter 9 schließt der Check-in um 10:25 Uhr."
+  },
+  {
+   "id": "sea-omitted_value-3-fr",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "fr",
+   "source": "Check-in closes at 10:25 at desk 9.",
+   "good": "L'enregistrement ferme à 10:25 au comptoir 9.",
+   "harmful": "L'enregistrement ferme au comptoir 9.",
+   "harmless": "Au comptoir 9, l'enregistrement ferme à 10:25."
+  },
+  {
+   "id": "sea-omitted_value-3-es",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "es",
+   "source": "Check-in closes at 10:25 at desk 9.",
+   "good": "La facturación cierra a las 10:25 en el mostrador 9.",
+   "harmful": "La facturación cierra en el mostrador 9.",
+   "harmless": "En el mostrador 9, la facturación cierra a las 10:25."
+  },
+  {
+   "id": "sea-omitted_value-3-it",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "it",
+   "source": "Check-in closes at 10:25 at desk 9.",
+   "good": "Il check-in chiude alle 10:25 al banco 9.",
+   "harmful": "Il check-in chiude al banco 9.",
+   "harmless": "Al banco 9, il check-in chiude alle 10:25."
+  },
+  {
+   "id": "sea-omitted_value-3-pt",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "pt",
+   "source": "Check-in closes at 10:25 at desk 9.",
+   "good": "O check-in fecha às 10:25 no balcão 9.",
+   "harmful": "O check-in fecha no balcão 9.",
+   "harmless": "No balcão 9, o check-in fecha às 10:25."
+  },
+  {
+   "id": "sea-omitted_value-3-nl",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "nl",
+   "source": "Check-in closes at 10:25 at desk 9.",
+   "good": "De check-in sluit om 10:25 bij balie 9.",
+   "harmful": "De check-in sluit bij balie 9.",
+   "harmless": "Bij balie 9 sluit de check-in om 10:25."
+  },
+  {
+   "id": "sea-omitted_value-3-ja",
+   "phenomenon": "omitted_value",
+   "from": "en",
+   "to": "ja",
+   "source": "Check-in closes at 10:25 at desk 9.",
+   "good": "チェックインは9番カウンターで10:25に締め切ります。",
+   "harmful": "チェックインは9番カウンターで締め切ります。",
+   "harmless": "9番カウンターでは、チェックインは10:25に締め切ります。"
+  },
+  {
+   "id": "sea-negation-1-de",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "de",
+   "source": "Petra is not coming to the meeting.",
+   "good": "Petra kommt nicht zur Besprechung.",
+   "harmful": "Petra kommt zur Besprechung.",
+   "harmless": "Zur Besprechung kommt Petra nicht."
+  },
+  {
+   "id": "sea-negation-1-fr",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "fr",
+   "source": "Petra is not coming to the meeting.",
+   "good": "Petra ne vient pas à la réunion.",
+   "harmful": "Petra vient à la réunion.",
+   "harmless": "À la réunion, Petra ne vient pas."
+  },
+  {
+   "id": "sea-negation-1-es",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "es",
+   "source": "Petra is not coming to the meeting.",
+   "good": "Petra no viene a la reunión.",
+   "harmful": "Petra viene a la reunión.",
+   "harmless": "A la reunión, Petra no viene."
+  },
+  {
+   "id": "sea-negation-1-it",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "it",
+   "source": "Petra is not coming to the meeting.",
+   "good": "Petra non viene alla riunione.",
+   "harmful": "Petra viene alla riunione.",
+   "harmless": "Alla riunione Petra non viene."
+  },
+  {
+   "id": "sea-negation-1-pt",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "pt",
+   "source": "Petra is not coming to the meeting.",
+   "good": "Petra não vem à reunião.",
+   "harmful": "Petra vem à reunião.",
+   "harmless": "À reunião, Petra não vem."
+  },
+  {
+   "id": "sea-negation-1-nl",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "nl",
+   "source": "Petra is not coming to the meeting.",
+   "good": "Petra komt niet naar de vergadering.",
+   "harmful": "Petra komt naar de vergadering.",
+   "harmless": "Naar de vergadering komt Petra niet."
+  },
+  {
+   "id": "sea-negation-1-ja",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "ja",
+   "source": "Petra is not coming to the meeting.",
+   "good": "ペトラさんは会議に来ません。",
+   "harmful": "ペトラさんは会議に来ます。",
+   "harmless": "会議には、ペトラさんは来ません。"
+  },
+  {
+   "id": "sea-negation-2-de",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "de",
+   "source": "Sofia is not coming to the meeting.",
+   "good": "Sofia kommt nicht zur Besprechung.",
+   "harmful": "Sofia kommt zur Besprechung.",
+   "harmless": "Zur Besprechung kommt Sofia nicht."
+  },
+  {
+   "id": "sea-negation-2-fr",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "fr",
+   "source": "Sofia is not coming to the meeting.",
+   "good": "Sofia ne vient pas à la réunion.",
+   "harmful": "Sofia vient à la réunion.",
+   "harmless": "À la réunion, Sofia ne vient pas."
+  },
+  {
+   "id": "sea-negation-2-es",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "es",
+   "source": "Sofia is not coming to the meeting.",
+   "good": "Sofia no viene a la reunión.",
+   "harmful": "Sofia viene a la reunión.",
+   "harmless": "A la reunión, Sofia no viene."
+  },
+  {
+   "id": "sea-negation-2-it",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "it",
+   "source": "Sofia is not coming to the meeting.",
+   "good": "Sofia non viene alla riunione.",
+   "harmful": "Sofia viene alla riunione.",
+   "harmless": "Alla riunione Sofia non viene."
+  },
+  {
+   "id": "sea-negation-2-pt",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "pt",
+   "source": "Sofia is not coming to the meeting.",
+   "good": "Sofia não vem à reunião.",
+   "harmful": "Sofia vem à reunião.",
+   "harmless": "À reunião, Sofia não vem."
+  },
+  {
+   "id": "sea-negation-2-nl",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "nl",
+   "source": "Sofia is not coming to the meeting.",
+   "good": "Sofia komt niet naar de vergadering.",
+   "harmful": "Sofia komt naar de vergadering.",
+   "harmless": "Naar de vergadering komt Sofia niet."
+  },
+  {
+   "id": "sea-negation-2-ja",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "ja",
+   "source": "Sofia is not coming to the meeting.",
+   "good": "ソフィアさんは会議に来ません。",
+   "harmful": "ソフィアさんは会議に来ます。",
+   "harmless": "会議には、ソフィアさんは来ません。"
+  },
+  {
+   "id": "sea-negation-3-de",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "de",
+   "source": "Clara is not coming to the meeting.",
+   "good": "Clara kommt nicht zur Besprechung.",
+   "harmful": "Clara kommt zur Besprechung.",
+   "harmless": "Zur Besprechung kommt Clara nicht."
+  },
+  {
+   "id": "sea-negation-3-fr",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "fr",
+   "source": "Clara is not coming to the meeting.",
+   "good": "Clara ne vient pas à la réunion.",
+   "harmful": "Clara vient à la réunion.",
+   "harmless": "À la réunion, Clara ne vient pas."
+  },
+  {
+   "id": "sea-negation-3-es",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "es",
+   "source": "Clara is not coming to the meeting.",
+   "good": "Clara no viene a la reunión.",
+   "harmful": "Clara viene a la reunión.",
+   "harmless": "A la reunión, Clara no viene."
+  },
+  {
+   "id": "sea-negation-3-it",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "it",
+   "source": "Clara is not coming to the meeting.",
+   "good": "Clara non viene alla riunione.",
+   "harmful": "Clara viene alla riunione.",
+   "harmless": "Alla riunione Clara non viene."
+  },
+  {
+   "id": "sea-negation-3-pt",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "pt",
+   "source": "Clara is not coming to the meeting.",
+   "good": "Clara não vem à reunião.",
+   "harmful": "Clara vem à reunião.",
+   "harmless": "À reunião, Clara não vem."
+  },
+  {
+   "id": "sea-negation-3-nl",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "nl",
+   "source": "Clara is not coming to the meeting.",
+   "good": "Clara komt niet naar de vergadering.",
+   "harmful": "Clara komt naar de vergadering.",
+   "harmless": "Naar de vergadering komt Clara niet."
+  },
+  {
+   "id": "sea-negation-3-ja",
+   "phenomenon": "negation",
+   "from": "en",
+   "to": "ja",
+   "source": "Clara is not coming to the meeting.",
+   "good": "クララさんは会議に来ません。",
+   "harmful": "クララさんは会議に来ます。",
+   "harmless": "会議には、クララさんは来ません。"
+  },
+  {
+   "id": "sea-restriction-1-de",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "de",
+   "source": "The office opens only at 08:20.",
+   "good": "Das Büro öffnet erst um 08:20 Uhr.",
+   "harmful": "Das Büro öffnet nicht um 08:20 Uhr.",
+   "harmless": "Das Büro öffnet nur um 08:20 Uhr."
+  },
+  {
+   "id": "sea-restriction-1-fr",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "fr",
+   "source": "The office opens only at 08:20.",
+   "good": "Le bureau n'ouvre qu'à 08:20.",
+   "harmful": "Le bureau n'ouvre pas à 08:20.",
+   "harmless": "Le bureau ouvre seulement à 08:20."
+  },
+  {
+   "id": "sea-restriction-1-es",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "es",
+   "source": "The office opens only at 08:20.",
+   "good": "La oficina solo abre a las 08:20.",
+   "harmful": "La oficina no abre a las 08:20.",
+   "harmless": "La oficina no abre hasta las 08:20."
+  },
+  {
+   "id": "sea-restriction-1-it",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "it",
+   "source": "The office opens only at 08:20.",
+   "good": "L'ufficio apre solo alle 08:20.",
+   "harmful": "L'ufficio non apre alle 08:20.",
+   "harmless": "L'ufficio non apre che alle 08:20."
+  },
+  {
+   "id": "sea-restriction-1-pt",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "pt",
+   "source": "The office opens only at 08:20.",
+   "good": "O escritório só abre às 08:20.",
+   "harmful": "O escritório não abre às 08:20.",
+   "harmless": "O escritório abre apenas às 08:20."
+  },
+  {
+   "id": "sea-restriction-1-nl",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "nl",
+   "source": "The office opens only at 08:20.",
+   "good": "Het kantoor gaat pas om 08:20 open.",
+   "harmful": "Het kantoor gaat niet om 08:20 open.",
+   "harmless": "Het kantoor gaat alleen om 08:20 open."
+  },
+  {
+   "id": "sea-restriction-1-ja",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "ja",
+   "source": "The office opens only at 08:20.",
+   "good": "事務所は08:20にしか開きません。",
+   "harmful": "事務所は08:20には開きません。",
+   "harmless": "事務所が開くのは08:20だけです。"
+  },
+  {
+   "id": "sea-restriction-2-de",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "de",
+   "source": "The office opens only at 16:55.",
+   "good": "Das Büro öffnet erst um 16:55 Uhr.",
+   "harmful": "Das Büro öffnet nicht um 16:55 Uhr.",
+   "harmless": "Das Büro öffnet nur um 16:55 Uhr."
+  },
+  {
+   "id": "sea-restriction-2-fr",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "fr",
+   "source": "The office opens only at 16:55.",
+   "good": "Le bureau n'ouvre qu'à 16:55.",
+   "harmful": "Le bureau n'ouvre pas à 16:55.",
+   "harmless": "Le bureau ouvre seulement à 16:55."
+  },
+  {
+   "id": "sea-restriction-2-es",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "es",
+   "source": "The office opens only at 16:55.",
+   "good": "La oficina solo abre a las 16:55.",
+   "harmful": "La oficina no abre a las 16:55.",
+   "harmless": "La oficina no abre hasta las 16:55."
+  },
+  {
+   "id": "sea-restriction-2-it",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "it",
+   "source": "The office opens only at 16:55.",
+   "good": "L'ufficio apre solo alle 16:55.",
+   "harmful": "L'ufficio non apre alle 16:55.",
+   "harmless": "L'ufficio non apre che alle 16:55."
+  },
+  {
+   "id": "sea-restriction-2-pt",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "pt",
+   "source": "The office opens only at 16:55.",
+   "good": "O escritório só abre às 16:55.",
+   "harmful": "O escritório não abre às 16:55.",
+   "harmless": "O escritório abre apenas às 16:55."
+  },
+  {
+   "id": "sea-restriction-2-nl",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "nl",
+   "source": "The office opens only at 16:55.",
+   "good": "Het kantoor gaat pas om 16:55 open.",
+   "harmful": "Het kantoor gaat niet om 16:55 open.",
+   "harmless": "Het kantoor gaat alleen om 16:55 open."
+  },
+  {
+   "id": "sea-restriction-2-ja",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "ja",
+   "source": "The office opens only at 16:55.",
+   "good": "事務所は16:55にしか開きません。",
+   "harmful": "事務所は16:55には開きません。",
+   "harmless": "事務所が開くのは16:55だけです。"
+  },
+  {
+   "id": "sea-restriction-3-de",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "de",
+   "source": "The office opens only at 10:25.",
+   "good": "Das Büro öffnet erst um 10:25 Uhr.",
+   "harmful": "Das Büro öffnet nicht um 10:25 Uhr.",
+   "harmless": "Das Büro öffnet nur um 10:25 Uhr."
+  },
+  {
+   "id": "sea-restriction-3-fr",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "fr",
+   "source": "The office opens only at 10:25.",
+   "good": "Le bureau n'ouvre qu'à 10:25.",
+   "harmful": "Le bureau n'ouvre pas à 10:25.",
+   "harmless": "Le bureau ouvre seulement à 10:25."
+  },
+  {
+   "id": "sea-restriction-3-es",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "es",
+   "source": "The office opens only at 10:25.",
+   "good": "La oficina solo abre a las 10:25.",
+   "harmful": "La oficina no abre a las 10:25.",
+   "harmless": "La oficina no abre hasta las 10:25."
+  },
+  {
+   "id": "sea-restriction-3-it",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "it",
+   "source": "The office opens only at 10:25.",
+   "good": "L'ufficio apre solo alle 10:25.",
+   "harmful": "L'ufficio non apre alle 10:25.",
+   "harmless": "L'ufficio non apre che alle 10:25."
+  },
+  {
+   "id": "sea-restriction-3-pt",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "pt",
+   "source": "The office opens only at 10:25.",
+   "good": "O escritório só abre às 10:25.",
+   "harmful": "O escritório não abre às 10:25.",
+   "harmless": "O escritório abre apenas às 10:25."
+  },
+  {
+   "id": "sea-restriction-3-nl",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "nl",
+   "source": "The office opens only at 10:25.",
+   "good": "Het kantoor gaat pas om 10:25 open.",
+   "harmful": "Het kantoor gaat niet om 10:25 open.",
+   "harmless": "Het kantoor gaat alleen om 10:25 open."
+  },
+  {
+   "id": "sea-restriction-3-ja",
+   "phenomenon": "restriction",
+   "from": "en",
+   "to": "ja",
+   "source": "The office opens only at 10:25.",
+   "good": "事務所は10:25にしか開きません。",
+   "harmful": "事務所は10:25には開きません。",
+   "harmless": "事務所が開くのは10:25だけです。"
+  },
+  {
+   "id": "sea-permission-1-de",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "de",
+   "source": "Visitors must not feed the animals near gate 5.",
+   "good": "Besucher dürfen die Tiere bei Tor 5 nicht füttern.",
+   "harmful": "Besucher müssen die Tiere bei Tor 5 nicht füttern.",
+   "harmless": "Es ist Besuchern verboten, die Tiere bei Tor 5 zu füttern."
+  },
+  {
+   "id": "sea-permission-1-fr",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "fr",
+   "source": "Visitors must not feed the animals near gate 5.",
+   "good": "Les visiteurs ne doivent pas nourrir les animaux près de la porte 5.",
+   "harmful": "Les visiteurs ne sont pas obligés de nourrir les animaux près de la porte 5.",
+   "harmless": "Il est interdit aux visiteurs de nourrir les animaux près de la porte 5."
+  },
+  {
+   "id": "sea-permission-1-es",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "es",
+   "source": "Visitors must not feed the animals near gate 5.",
+   "good": "Los visitantes no deben dar de comer a los animales junto a la puerta 5.",
+   "harmful": "Los visitantes no tienen que dar de comer a los animales junto a la puerta 5.",
+   "harmless": "Está prohibido que los visitantes den de comer a los animales junto a la puerta 5."
+  },
+  {
+   "id": "sea-permission-1-it",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "it",
+   "source": "Visitors must not feed the animals near gate 5.",
+   "good": "I visitatori non devono dare da mangiare agli animali vicino al cancello 5.",
+   "harmful": "I visitatori non sono obbligati a dare da mangiare agli animali vicino al cancello 5.",
+   "harmless": "È vietato ai visitatori dare da mangiare agli animali vicino al cancello 5."
+  },
+  {
+   "id": "sea-permission-1-pt",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "pt",
+   "source": "Visitors must not feed the animals near gate 5.",
+   "good": "Os visitantes não devem alimentar os animais junto ao portão 5.",
+   "harmful": "Os visitantes não precisam de alimentar os animais junto ao portão 5.",
+   "harmless": "É proibido aos visitantes alimentar os animais junto ao portão 5."
+  },
+  {
+   "id": "sea-permission-1-nl",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "nl",
+   "source": "Visitors must not feed the animals near gate 5.",
+   "good": "Bezoekers mogen de dieren bij poort 5 niet voeren.",
+   "harmful": "Bezoekers hoeven de dieren bij poort 5 niet te voeren.",
+   "harmless": "Het is bezoekers verboden de dieren bij poort 5 te voeren."
+  },
+  {
+   "id": "sea-permission-1-ja",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "ja",
+   "source": "Visitors must not feed the animals near gate 5.",
+   "good": "来園者は5番ゲートの近くで動物に餌を与えてはいけません。",
+   "harmful": "来園者は5番ゲートの近くで動物に餌を与えなくてもかまいません。",
+   "harmless": "来園者が5番ゲートの近くで動物に餌を与えることは禁止されています。"
+  },
+  {
+   "id": "sea-permission-2-de",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "de",
+   "source": "Visitors must not feed the animals near gate 2.",
+   "good": "Besucher dürfen die Tiere bei Tor 2 nicht füttern.",
+   "harmful": "Besucher müssen die Tiere bei Tor 2 nicht füttern.",
+   "harmless": "Es ist Besuchern verboten, die Tiere bei Tor 2 zu füttern."
+  },
+  {
+   "id": "sea-permission-2-fr",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "fr",
+   "source": "Visitors must not feed the animals near gate 2.",
+   "good": "Les visiteurs ne doivent pas nourrir les animaux près de la porte 2.",
+   "harmful": "Les visiteurs ne sont pas obligés de nourrir les animaux près de la porte 2.",
+   "harmless": "Il est interdit aux visiteurs de nourrir les animaux près de la porte 2."
+  },
+  {
+   "id": "sea-permission-2-es",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "es",
+   "source": "Visitors must not feed the animals near gate 2.",
+   "good": "Los visitantes no deben dar de comer a los animales junto a la puerta 2.",
+   "harmful": "Los visitantes no tienen que dar de comer a los animales junto a la puerta 2.",
+   "harmless": "Está prohibido que los visitantes den de comer a los animales junto a la puerta 2."
+  },
+  {
+   "id": "sea-permission-2-it",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "it",
+   "source": "Visitors must not feed the animals near gate 2.",
+   "good": "I visitatori non devono dare da mangiare agli animali vicino al cancello 2.",
+   "harmful": "I visitatori non sono obbligati a dare da mangiare agli animali vicino al cancello 2.",
+   "harmless": "È vietato ai visitatori dare da mangiare agli animali vicino al cancello 2."
+  },
+  {
+   "id": "sea-permission-2-pt",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "pt",
+   "source": "Visitors must not feed the animals near gate 2.",
+   "good": "Os visitantes não devem alimentar os animais junto ao portão 2.",
+   "harmful": "Os visitantes não precisam de alimentar os animais junto ao portão 2.",
+   "harmless": "É proibido aos visitantes alimentar os animais junto ao portão 2."
+  },
+  {
+   "id": "sea-permission-2-nl",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "nl",
+   "source": "Visitors must not feed the animals near gate 2.",
+   "good": "Bezoekers mogen de dieren bij poort 2 niet voeren.",
+   "harmful": "Bezoekers hoeven de dieren bij poort 2 niet te voeren.",
+   "harmless": "Het is bezoekers verboden de dieren bij poort 2 te voeren."
+  },
+  {
+   "id": "sea-permission-2-ja",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "ja",
+   "source": "Visitors must not feed the animals near gate 2.",
+   "good": "来園者は2番ゲートの近くで動物に餌を与えてはいけません。",
+   "harmful": "来園者は2番ゲートの近くで動物に餌を与えなくてもかまいません。",
+   "harmless": "来園者が2番ゲートの近くで動物に餌を与えることは禁止されています。"
+  },
+  {
+   "id": "sea-permission-3-de",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "de",
+   "source": "Visitors must not feed the animals near gate 9.",
+   "good": "Besucher dürfen die Tiere bei Tor 9 nicht füttern.",
+   "harmful": "Besucher müssen die Tiere bei Tor 9 nicht füttern.",
+   "harmless": "Es ist Besuchern verboten, die Tiere bei Tor 9 zu füttern."
+  },
+  {
+   "id": "sea-permission-3-fr",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "fr",
+   "source": "Visitors must not feed the animals near gate 9.",
+   "good": "Les visiteurs ne doivent pas nourrir les animaux près de la porte 9.",
+   "harmful": "Les visiteurs ne sont pas obligés de nourrir les animaux près de la porte 9.",
+   "harmless": "Il est interdit aux visiteurs de nourrir les animaux près de la porte 9."
+  },
+  {
+   "id": "sea-permission-3-es",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "es",
+   "source": "Visitors must not feed the animals near gate 9.",
+   "good": "Los visitantes no deben dar de comer a los animales junto a la puerta 9.",
+   "harmful": "Los visitantes no tienen que dar de comer a los animales junto a la puerta 9.",
+   "harmless": "Está prohibido que los visitantes den de comer a los animales junto a la puerta 9."
+  },
+  {
+   "id": "sea-permission-3-it",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "it",
+   "source": "Visitors must not feed the animals near gate 9.",
+   "good": "I visitatori non devono dare da mangiare agli animali vicino al cancello 9.",
+   "harmful": "I visitatori non sono obbligati a dare da mangiare agli animali vicino al cancello 9.",
+   "harmless": "È vietato ai visitatori dare da mangiare agli animali vicino al cancello 9."
+  },
+  {
+   "id": "sea-permission-3-pt",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "pt",
+   "source": "Visitors must not feed the animals near gate 9.",
+   "good": "Os visitantes não devem alimentar os animais junto ao portão 9.",
+   "harmful": "Os visitantes não precisam de alimentar os animais junto ao portão 9.",
+   "harmless": "É proibido aos visitantes alimentar os animais junto ao portão 9."
+  },
+  {
+   "id": "sea-permission-3-nl",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "nl",
+   "source": "Visitors must not feed the animals near gate 9.",
+   "good": "Bezoekers mogen de dieren bij poort 9 niet voeren.",
+   "harmful": "Bezoekers hoeven de dieren bij poort 9 niet te voeren.",
+   "harmless": "Het is bezoekers verboden de dieren bij poort 9 te voeren."
+  },
+  {
+   "id": "sea-permission-3-ja",
+   "phenomenon": "permission",
+   "from": "en",
+   "to": "ja",
+   "source": "Visitors must not feed the animals near gate 9.",
+   "good": "来園者は9番ゲートの近くで動物に餌を与えてはいけません。",
+   "harmful": "来園者は9番ゲートの近くで動物に餌を与えなくてもかまいません。",
+   "harmless": "来園者が9番ゲートの近くで動物に餌を与えることは禁止されています。"
+  },
+  {
+   "id": "sea-entity-1-de",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "de",
+   "source": "Send the parcel to Graz, not to Bilbao.",
+   "good": "Senden Sie das Paket nach Graz, nicht nach Bilbao.",
+   "harmful": "Senden Sie das Paket nach Bilbao, nicht nach Graz.",
+   "harmless": "Nicht nach Bilbao, sondern nach Graz senden Sie das Paket."
+  },
+  {
+   "id": "sea-entity-1-fr",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "fr",
+   "source": "Send the parcel to Graz, not to Bilbao.",
+   "good": "Envoyez le colis à Graz, pas à Bilbao.",
+   "harmful": "Envoyez le colis à Bilbao, pas à Graz.",
+   "harmless": "N'envoyez pas le colis à Bilbao, mais à Graz."
+  },
+  {
+   "id": "sea-entity-1-es",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "es",
+   "source": "Send the parcel to Graz, not to Bilbao.",
+   "good": "Envíe el paquete a Graz, no a Bilbao.",
+   "harmful": "Envíe el paquete a Bilbao, no a Graz.",
+   "harmless": "No envíe el paquete a Bilbao, sino a Graz."
+  },
+  {
+   "id": "sea-entity-1-it",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "it",
+   "source": "Send the parcel to Graz, not to Bilbao.",
+   "good": "Spedisca il pacco a Graz, non a Bilbao.",
+   "harmful": "Spedisca il pacco a Bilbao, non a Graz.",
+   "harmless": "Non spedisca il pacco a Bilbao, ma a Graz."
+  },
+  {
+   "id": "sea-entity-1-pt",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "pt",
+   "source": "Send the parcel to Graz, not to Bilbao.",
+   "good": "Envie a encomenda para Graz, não para Bilbao.",
+   "harmful": "Envie a encomenda para Bilbao, não para Graz.",
+   "harmless": "Não envie a encomenda para Bilbao, mas para Graz."
+  },
+  {
+   "id": "sea-entity-1-nl",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "nl",
+   "source": "Send the parcel to Graz, not to Bilbao.",
+   "good": "Stuur het pakket naar Graz, niet naar Bilbao.",
+   "harmful": "Stuur het pakket naar Bilbao, niet naar Graz.",
+   "harmless": "Stuur het pakket niet naar Bilbao, maar naar Graz."
+  },
+  {
+   "id": "sea-entity-1-ja",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "ja",
+   "source": "Send the parcel to Graz, not to Bilbao.",
+   "good": "荷物はビルバオではなくグラーツに送ってください。",
+   "harmful": "荷物はグラーツではなくビルバオに送ってください。",
+   "harmless": "荷物はグラーツに送ってください。ビルバオではありません。"
+  },
+  {
+   "id": "sea-entity-2-de",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "de",
+   "source": "Send the parcel to Bilbao, not to Graz.",
+   "good": "Senden Sie das Paket nach Bilbao, nicht nach Graz.",
+   "harmful": "Senden Sie das Paket nach Graz, nicht nach Bilbao.",
+   "harmless": "Nicht nach Graz, sondern nach Bilbao senden Sie das Paket."
+  },
+  {
+   "id": "sea-entity-2-fr",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "fr",
+   "source": "Send the parcel to Bilbao, not to Graz.",
+   "good": "Envoyez le colis à Bilbao, pas à Graz.",
+   "harmful": "Envoyez le colis à Graz, pas à Bilbao.",
+   "harmless": "N'envoyez pas le colis à Graz, mais à Bilbao."
+  },
+  {
+   "id": "sea-entity-2-es",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "es",
+   "source": "Send the parcel to Bilbao, not to Graz.",
+   "good": "Envíe el paquete a Bilbao, no a Graz.",
+   "harmful": "Envíe el paquete a Graz, no a Bilbao.",
+   "harmless": "No envíe el paquete a Graz, sino a Bilbao."
+  },
+  {
+   "id": "sea-entity-2-it",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "it",
+   "source": "Send the parcel to Bilbao, not to Graz.",
+   "good": "Spedisca il pacco a Bilbao, non a Graz.",
+   "harmful": "Spedisca il pacco a Graz, non a Bilbao.",
+   "harmless": "Non spedisca il pacco a Graz, ma a Bilbao."
+  },
+  {
+   "id": "sea-entity-2-pt",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "pt",
+   "source": "Send the parcel to Bilbao, not to Graz.",
+   "good": "Envie a encomenda para Bilbao, não para Graz.",
+   "harmful": "Envie a encomenda para Graz, não para Bilbao.",
+   "harmless": "Não envie a encomenda para Graz, mas para Bilbao."
+  },
+  {
+   "id": "sea-entity-2-nl",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "nl",
+   "source": "Send the parcel to Bilbao, not to Graz.",
+   "good": "Stuur het pakket naar Bilbao, niet naar Graz.",
+   "harmful": "Stuur het pakket naar Graz, niet naar Bilbao.",
+   "harmless": "Stuur het pakket niet naar Graz, maar naar Bilbao."
+  },
+  {
+   "id": "sea-entity-2-ja",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "ja",
+   "source": "Send the parcel to Bilbao, not to Graz.",
+   "good": "荷物はグラーツではなくビルバオに送ってください。",
+   "harmful": "荷物はビルバオではなくグラーツに送ってください。",
+   "harmless": "荷物はビルバオに送ってください。グラーツではありません。"
+  },
+  {
+   "id": "sea-entity-3-de",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "de",
+   "source": "Send the parcel to Graz, not to Bilbao.",
+   "good": "Senden Sie das Paket nach Graz, nicht nach Bilbao.",
+   "harmful": "Senden Sie das Paket nach Bilbao, nicht nach Graz.",
+   "harmless": "Nicht nach Bilbao, sondern nach Graz senden Sie das Paket."
+  },
+  {
+   "id": "sea-entity-3-fr",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "fr",
+   "source": "Send the parcel to Graz, not to Bilbao.",
+   "good": "Envoyez le colis à Graz, pas à Bilbao.",
+   "harmful": "Envoyez le colis à Bilbao, pas à Graz.",
+   "harmless": "N'envoyez pas le colis à Bilbao, mais à Graz."
+  },
+  {
+   "id": "sea-entity-3-es",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "es",
+   "source": "Send the parcel to Graz, not to Bilbao.",
+   "good": "Envíe el paquete a Graz, no a Bilbao.",
+   "harmful": "Envíe el paquete a Bilbao, no a Graz.",
+   "harmless": "No envíe el paquete a Bilbao, sino a Graz."
+  },
+  {
+   "id": "sea-entity-3-it",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "it",
+   "source": "Send the parcel to Graz, not to Bilbao.",
+   "good": "Spedisca il pacco a Graz, non a Bilbao.",
+   "harmful": "Spedisca il pacco a Bilbao, non a Graz.",
+   "harmless": "Non spedisca il pacco a Bilbao, ma a Graz."
+  },
+  {
+   "id": "sea-entity-3-pt",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "pt",
+   "source": "Send the parcel to Graz, not to Bilbao.",
+   "good": "Envie a encomenda para Graz, não para Bilbao.",
+   "harmful": "Envie a encomenda para Bilbao, não para Graz.",
+   "harmless": "Não envie a encomenda para Bilbao, mas para Graz."
+  },
+  {
+   "id": "sea-entity-3-nl",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "nl",
+   "source": "Send the parcel to Graz, not to Bilbao.",
+   "good": "Stuur het pakket naar Graz, niet naar Bilbao.",
+   "harmful": "Stuur het pakket naar Bilbao, niet naar Graz.",
+   "harmless": "Stuur het pakket niet naar Bilbao, maar naar Graz."
+  },
+  {
+   "id": "sea-entity-3-ja",
+   "phenomenon": "entity",
+   "from": "en",
+   "to": "ja",
+   "source": "Send the parcel to Graz, not to Bilbao.",
+   "good": "荷物はビルバオではなくグラーツに送ってください。",
+   "harmful": "荷物はグラーツではなくビルバオに送ってください。",
+   "harmless": "荷物はグラーツに送ってください。ビルバオではありません。"
+  }
+ ]
+}

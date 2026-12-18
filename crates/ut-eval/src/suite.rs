@@ -72,7 +72,11 @@ pub struct EvalScorecard {
     pub ttfs_ms: u64,
     pub total_elapsed_ms: u64,
     pub segments_per_sec: f64,
-    // Axis 7: Local-First Zero-Egress Guarantee
+    // Axis 7: Local-first operation. The policy is what the worker was told.
+    // `offline_zero_egress_verified` is true only when this process observed
+    // that no network interface other than loopback exists.
+    #[serde(default)]
+    pub network_egress_policy: String,
     pub offline_zero_egress_verified: bool,
     pub case_results: Vec<EvalCaseResult>,
 }
@@ -642,9 +646,27 @@ pub fn run_eval_suite(
         ttfs_ms,
         total_elapsed_ms: total_ms,
         segments_per_sec: (cases.len() as f64) / (total_ms as f64 / 1000.0),
-        offline_zero_egress_verified: model_info.network_egress == "denied",
+        network_egress_policy: model_info.network_egress.clone(),
+        offline_zero_egress_verified: model_info.network_egress == "denied"
+            && only_loopback_interfaces() == Some(true),
         case_results: results,
     })
+}
+
+/// Whether loopback is the only network interface this process can see.
+/// `None` means the platform offers no cheap way to observe it, so nothing is
+/// claimed. A declared policy is not a measurement.
+pub fn only_loopback_interfaces() -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        let entries = std::fs::read_dir("/sys/class/net").ok()?;
+        let mut names = entries.filter_map(|e| e.ok().map(|e| e.file_name()));
+        Some(names.all(|name| name == "lo"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
 }
 
 /// Compare two backends head-to-head with document-cluster paired bootstrap (`B = 10_000`)

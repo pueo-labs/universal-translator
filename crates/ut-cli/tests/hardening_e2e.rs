@@ -504,3 +504,82 @@ fn auto_detect_live_revise_from_and_batch_directory_work_end_to_end() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn paired_check_cases_match_their_recorded_baselines() {
+    let dir = temp_test_dir("twins");
+    let eval = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/eval");
+    let run = |args: &[&str]| {
+        std::process::Command::new(translator_bin())
+            .args(args)
+            .env("UT_DB_PATH", dir.join("jobs.utdb"))
+            .output()
+            .expect("run translator")
+    };
+    let path = |name: &str| eval.join(name).to_string_lossy().into_owned();
+
+    // Both committed splits reproduce their recorded outcome, with no model.
+    for split in ["dev", "sealed"] {
+        let cases = path(&format!("twins-{split}.json"));
+        let baseline = path(&format!("twins-{split}-baseline.json"));
+        let out = run(&[
+            "eval",
+            "checks",
+            "--file",
+            &cases,
+            "--baseline",
+            &baseline,
+            "--json",
+        ]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+        assert_eq!(json["baseline_differences"], serde_json::json!([]));
+        assert_eq!(json["report"]["total"]["cases"], 168);
+        // A correct translation never raises an alarm in either split.
+        assert_eq!(json["report"]["total"]["good_false_alarms"], 0);
+        // Passages stay in the case file. Reports carry IDs only.
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("euro"));
+    }
+
+    // The plain report prints every group. A new baseline can be recorded.
+    let cases = path("twins-dev.json");
+    let recorded = dir.join("recorded.json").to_string_lossy().into_owned();
+    let out = run(&[
+        "eval",
+        "checks",
+        "--file",
+        &cases,
+        "--write-baseline",
+        &recorded,
+    ]);
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success());
+    assert!(text.contains("Split: development") && text.contains("role") && text.contains("ja"));
+    // Compare parsed content: a checkout may change line endings.
+    let parsed = |file: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(file).expect("read")).expect("json")
+    };
+    assert_eq!(parsed(&recorded), parsed(&path("twins-dev-baseline.json")));
+
+    // A baseline from the other split is a difference, and the command fails.
+    let out = run(&[
+        "eval",
+        "checks",
+        "--file",
+        &cases,
+        "--baseline",
+        &path("twins-sealed-baseline.json"),
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("New miss"));
+    assert!(!run(&["eval", "checks"]).status.success());
+    assert!(
+        !run(&["eval", "checks", "--file", &recorded])
+            .status
+            .success()
+    );
+}

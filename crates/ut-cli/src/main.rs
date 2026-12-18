@@ -1814,6 +1814,72 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
     }
 }
 
+/// Run paired check cases through the deterministic checks. No model is used.
+fn eval_checks(args: &[String], json_mode: bool) -> UtResult<()> {
+    const LIMIT: u64 = 8 * 1024 * 1024;
+    let read = |flag: &str| -> UtResult<Option<Vec<u8>>> {
+        let Some(path) = flag_value(args, flag) else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::new();
+        fs::File::open(path)?
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(UtError::Usage(format!("{flag} exceeds 8 MiB.")));
+        }
+        Ok(Some(bytes))
+    };
+    let cases = read("--file")?.ok_or_else(|| {
+        UtError::Usage(
+            "Use eval checks --file <cases.json> [--baseline <file>] [--write-baseline <file>]."
+                .into(),
+        )
+    })?;
+    let report = ut_eval::run_twin_checks(&ut_eval::parse_twin_set(&cases)?);
+    if let Some(path) = flag_value(args, "--write-baseline") {
+        let mut text = serde_json::to_string_pretty(&report.baseline())?;
+        text.push('\n');
+        fs::write(path, text)?;
+    }
+    let differences = match read("--baseline")? {
+        Some(bytes) => Some(report.differences(&ut_eval::parse_twin_baseline(&bytes)?)),
+        None => None,
+    };
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::json!({"report": report, "baseline_differences": differences})
+        );
+    } else {
+        let line = |name: &str, c: &ut_eval::TwinCounts| {
+            println!(
+                "{name:<16} {:>5} cases | caught {:>5} | missed {:>5} | false alarms: correct {:>4}, reworded {:>4}",
+                c.cases,
+                c.harmful_caught,
+                c.harmful_missed,
+                c.good_false_alarms,
+                c.harmless_false_alarms
+            );
+        };
+        println!("Split: {}. Deterministic checks only.", report.split);
+        line("all", &report.total);
+        for (name, counts) in report.by_phenomenon.iter().chain(&report.by_target) {
+            line(name, counts);
+        }
+        for difference in differences.iter().flatten() {
+            println!("{difference}");
+        }
+    }
+    match differences {
+        Some(found) if !found.is_empty() => Err(UtError::Usage(format!(
+            "{} difference(s) from the recorded baseline. Review them, then record a new baseline on purpose.",
+            found.len()
+        ))),
+        _ => Ok(()),
+    }
+}
+
 fn cmd_eval(args: &[String], json_mode: bool) -> UtResult<()> {
     let sub = args.first().map(String::as_str).unwrap_or("run");
     if sub == "index-prompt" {
@@ -1829,6 +1895,9 @@ fn cmd_eval(args: &[String], json_mode: bool) -> UtResult<()> {
         let report = ut_eval::index::render_set(&bytes)?;
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
+    }
+    if sub == "checks" {
+        return eval_checks(args, json_mode);
     }
     if sub == "quick" {
         let text = flag_value(args, "--text")
@@ -1914,7 +1983,7 @@ fn cmd_eval(args: &[String], json_mode: bool) -> UtResult<()> {
     }
     if sub != "run" {
         return Err(UtError::Usage(
-            "eval supports index-prompt, quick, or run --backend <spec> [--compare <spec_b>] [--cesa-out <file.jsonl>] [--json]".into(),
+            "eval supports checks --file <cases.json>, index-prompt, quick, or run --backend <spec> [--compare <spec_b>] [--cesa-out <file.jsonl>] [--json]".into(),
         ));
     }
     let backend = flag_value(args, "--backend").unwrap_or_else(|| "fake:glossary".into());
@@ -1965,8 +2034,8 @@ fn cmd_eval(args: &[String], json_mode: bool) -> UtResult<()> {
         println!("{}", serde_json::to_string_pretty(&card)?);
     } else {
         println!(
-            "7-Axis Offline Eval Scorecard — {} ({}, network_zero_egress={})",
-            card.model_id, card.execution_mode, card.offline_zero_egress_verified
+            "7-Axis Offline Eval Scorecard — {} ({}, network policy {})",
+            card.model_id, card.execution_mode, card.network_egress_policy
         );
         println!(
             "  Axis 1 · Hard Invariants:     {:.1}% ({} cases)",
@@ -1992,8 +2061,13 @@ fn cmd_eval(args: &[String], json_mode: bool) -> UtResult<()> {
             card.ttfs_ms, card.total_elapsed_ms, card.segments_per_sec
         );
         println!(
-            "  Axis 7 · Zero-Egress Offline: {}",
-            card.offline_zero_egress_verified
+            "  Axis 7 · Network: policy {}. {}",
+            card.network_egress_policy,
+            if card.offline_zero_egress_verified {
+                "Observed no interface other than loopback."
+            } else {
+                "Isolation was not observed in this run."
+            }
         );
     }
     Ok(())

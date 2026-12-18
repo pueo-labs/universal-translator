@@ -1303,6 +1303,53 @@ fn check_paired_brackets(text: &str) -> Option<String> {
     None
 }
 
+/// Count French negations as events. "ne … pas" is one event.
+///
+/// A bare "ne" is not always a negation. Restrictive "ne … que" means "only"
+/// and the "ne" after "avant que", "à moins que", "de peur que", "de crainte
+/// que" or "sans que" is expletive. Neither reverses the statement.
+/// "plus" and "personne" count only after "ne": alone they mean "more" and
+/// "person".
+fn french_negation_events(words: &[&str]) -> usize {
+    let elided = |word: &str, stem: &str| {
+        word.strip_prefix(stem)
+            .is_some_and(|rest| rest.starts_with(['\'', '\u{2019}']))
+    };
+    let mut count = 0usize;
+    let mut pending_ne = false;
+    // Words left in which a "ne" is read as expletive.
+    let mut expletive = 0usize;
+    for (index, word) in words.iter().enumerate() {
+        let is_que = matches!(*word, "que" | "qu") || elided(word, "qu");
+        let is_ne = matches!(*word, "ne" | "n") || elided(word, "n");
+        if is_que && pending_ne {
+            pending_ne = false;
+        } else if is_que
+            && index > 0
+            && matches!(
+                words[index - 1],
+                "avant" | "moins" | "peur" | "crainte" | "sans"
+            )
+        {
+            expletive = 4;
+            continue;
+        } else if is_ne {
+            pending_ne = expletive == 0;
+        } else if matches!(*word, "pas" | "jamais" | "rien" | "aucun" | "aucune")
+            || (pending_ne
+                && matches!(
+                    *word,
+                    "plus" | "personne" | "guère" | "point" | "nul" | "nulle" | "nullement" | "ni"
+                ))
+        {
+            count += 1;
+            pending_ne = false;
+        }
+        expletive = expletive.saturating_sub(1);
+    }
+    count + usize::from(pending_ne)
+}
+
 fn count_negation_events(text: &str, locale: &str) -> usize {
     let lang = primary_lang(locale);
     let lower = text.to_lowercase();
@@ -1310,23 +1357,7 @@ fn count_negation_events(text: &str, locale: &str) -> usize {
     let count = |markers: &[&str]| words.iter().filter(|word| markers.contains(word)).count();
 
     match lang {
-        "fr" => {
-            // Normalize French bipartite negation (ne ... pas / jamais / rien / plus) as 1 event
-            let mut count = 0usize;
-            let mut has_ne = false;
-            for w in &words {
-                if *w == "ne" || *w == "n" {
-                    has_ne = true;
-                } else if matches!(*w, "pas" | "jamais" | "rien" | "plus" | "aucun" | "aucune") {
-                    count += 1;
-                    has_ne = false;
-                }
-            }
-            if has_ne {
-                count += 1;
-            }
-            count
-        }
+        "fr" => french_negation_events(&words),
         "de" => words
             .iter()
             .filter(|&&w| {
@@ -1345,7 +1376,18 @@ fn count_negation_events(text: &str, locale: &str) -> usize {
             })
             .count(),
         "es" => {
-            let has_no = words.contains(&"no");
+            // "no … más que" restricts ("only"). It does not negate.
+            let restricts = |at: usize| {
+                words[at + 1..]
+                    .iter()
+                    .take(4)
+                    .zip(words[at + 2..].iter())
+                    .any(|(a, b)| *a == "más" && *b == "que")
+            };
+            let has_no = words
+                .iter()
+                .enumerate()
+                .any(|(at, w)| *w == "no" && !restricts(at));
             let concord = words
                 .iter()
                 .filter(|&&w| matches!(w, "nunca" | "nada" | "nadie" | "ningún" | "ninguna"))
@@ -1353,8 +1395,18 @@ fn count_negation_events(text: &str, locale: &str) -> usize {
             if has_no { 1 } else { concord }
         }
         "ja" => {
-            let markers = ["ない", "ません", "禁止", "不可", "しない", "ではない"];
-            markers.iter().filter(|m| text.contains(*m)).count()
+            let markers = [
+                "ない",
+                "ません",
+                "禁止",
+                "不可",
+                "しない",
+                "ではない",
+                "ではなく",
+            ];
+            let found = markers.iter().filter(|m| text.contains(*m)).count();
+            // "しか … ない" restricts ("only"). Its negative ending is not a negation.
+            found.saturating_sub(usize::from(text.contains("しか")))
         }
         "zh" => {
             let markers = ["不", "没", "沒有", "禁止", "不得", "不可", "而非"];
@@ -1467,7 +1519,9 @@ fn detect_modality(text: &str, locale: &str) -> ModalityBucket {
         }
         "ja" => {
             if text.contains("禁止")
-                || text.contains("してはいけません")
+                || text.contains("てはいけません")
+                || text.contains("てはいけない")
+                || text.contains("てはならない")
                 || text.contains("べからず")
             {
                 ModalityBucket::Prohibition
@@ -1482,6 +1536,7 @@ fn detect_modality(text: &str, locale: &str) -> ModalityBucket {
         _ => {
             if has_pair("must", "not")
                 || has_pair("shall", "not")
+                || has_pair("may", "not")
                 || has_word("prohibited")
                 || has_word("forbidden")
             {
@@ -2008,6 +2063,85 @@ mod tests {
             rep.warnings
                 .iter()
                 .any(|w| w.code == WarningCode::PolishInvariantBroken)
+        );
+    }
+
+    #[test]
+    fn french_restriction_and_expletive_ne_are_not_negations() {
+        let events = |text| count_negation_events(text, "fr");
+        // Restriction means "only".
+        assert_eq!(
+            events("Il ne connaissait le gardien que sous le nom d'Ash."),
+            0
+        );
+        assert_eq!(events("Elle n'a que deux billets."), 0);
+        assert_eq!(events("Le guichet n\u{2019}ouvre qu\u{2019}à 9 heures."), 0);
+        // Expletive "ne" after a conjunction.
+        assert_eq!(events("Partez avant qu'il ne pleuve."), 0);
+        assert_eq!(events("Elle viendra à moins qu'il ne refuse."), 0);
+        // Real negations, including mixed constructions.
+        assert_eq!(events("Il ne connaissait pas le gardien."), 1);
+        assert_eq!(events("Elle n'a pas que deux billets."), 1);
+        assert_eq!(events("Il ne vient plus."), 1);
+        assert_eq!(events("Personne n'a signé."), 1);
+        assert_eq!(events("Je ne sais."), 1);
+        assert_eq!(events("Il n'a que deux billets et ne paie pas."), 1);
+        assert_eq!(
+            events("Partez avant qu'il ne pleuve, mais ne courez pas."),
+            1
+        );
+        // "plus" alone is a quantity.
+        assert_eq!(events("Il faut plus de 5 euros."), 0);
+
+        let check = |source, target| {
+            check_segment_qa(
+                &SegmentIr::plain(source),
+                &SegmentIr::plain(target),
+                None,
+                None,
+                &QaConfig::new("en", "fr"),
+            )
+            .warnings
+            .iter()
+            .any(|w| w.code == WarningCode::PolarityShift)
+        };
+        assert!(!check(
+            "He knew the keeper only as Ash.",
+            "Il ne connaissait le gardien que sous le nom d'Ash."
+        ));
+        assert!(check(
+            "He knew the keeper as Ash.",
+            "Il ne connaissait pas le gardien sous le nom d'Ash."
+        ));
+    }
+
+    #[test]
+    fn restrictions_in_spanish_and_japanese_are_not_negations() {
+        assert_eq!(
+            count_negation_events("Mara no tiene más que 3 billetes.", "es"),
+            0
+        );
+        assert_eq!(count_negation_events("Mara no tiene 3 billetes.", "es"), 1);
+        assert_eq!(
+            count_negation_events("No viene, y no tiene más que 3 billetes.", "es"),
+            1
+        );
+        assert_eq!(
+            count_negation_events("切符を3枚しか持っていません。", "ja"),
+            0
+        );
+        assert_eq!(count_negation_events("切符を3枚持っていません。", "ja"), 1);
+        assert_eq!(
+            count_negation_events("ボンではなくリヨンで会います。", "ja"),
+            1
+        );
+        assert_eq!(
+            detect_modality("Mara may not open the door.", "en"),
+            ModalityBucket::Prohibition
+        );
+        assert_eq!(
+            detect_modality("ドアを開けてはいけません。", "ja"),
+            ModalityBucket::Prohibition
         );
     }
 

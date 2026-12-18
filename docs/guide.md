@@ -89,6 +89,7 @@ translator review list rev:<job_id>
 translator review impact rev:<job_id> --glossary "./demo/glossary.csv" --formality formal
 translator review export-doc rev:<job_id> --out "./demo/quarterly-plan.reviewed.de.docx"
 translator eval run --backend fake:glossary --compare fake
+translator eval checks --file docs/eval/twins-dev.json
 translator first-contact benchmark --seeds 50 --budget 10
 translator completions bash   # or zsh | fish | powershell
 ```

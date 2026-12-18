@@ -117,6 +117,12 @@ jobs:
             grep -q '1 updated' "$sample/caption.json"
             grep -q 'Mara pays 12 euros' "$sample/demo.vtt"
           fi
+          # Record the newest glibc symbols the Linux binaries need. Fail if the floor rises.
+          if [[ "$TARGET_LABEL" == linux-* ]]; then
+            ceiling=2.43
+            [[ "$TARGET_LABEL" == linux-aarch64 ]] && ceiling=2.39
+            bash scripts/check-glibc.sh "$ceiling" "$STAGE/bin/translator" "$STAGE/bin/ut-desktop" target/release/libut_ffi.so
+          fi
           "$STAGE/bin/translator" completions bash > "$STAGE/completions/translator.bash"
           "$STAGE/bin/translator" completions zsh > "$STAGE/completions/_translator"
           "$STAGE/bin/translator" completions fish > "$STAGE/completions/translator.fish"
@@ -170,6 +176,8 @@ jobs:
     permissions:
       contents: write
       actions: read
+      id-token: write
+      attestations: write
     name: Checksum & Publish GitHub Release ($0)
     needs: build
     runs-on: [self-hosted, Linux, X64]
@@ -213,6 +221,16 @@ jobs:
           path: dist/SHA256SUMS.txt
           overwrite: true
           if-no-files-found: error
+
+      # Build provenance is free for public repositories only. This step starts
+      # working, with no other change, once the repository is public.
+      - name: Attest build provenance for the archives
+        if: github.event.repository.visibility == 'public' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false))
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/universal-translator-*.tar.gz
+            dist/universal-translator-*.zip
 
       - name: Publish verified archives from a passing main commit
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)

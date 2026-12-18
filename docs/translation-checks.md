@@ -12,7 +12,7 @@ translator review check original.txt translation.txt --from en --to ko --json
 
 The command reads the pair without using a model, creating a translation job or editing either file. It checks the entire passage as one segment. The JSON report contains a schema version, a `blocking` flag and a list of warning codes and severities. It omits the passages and warning details. The plain-text version can include details from the input.
 
-A successful exit means the checks ran. In a batch, inspect the warnings even when `blocking` is false. Keep the original, draft and revision together. Check which action, person or object each value belongs to. Swapping two values can leave the same set of numbers. This file check has no alignment, formatting, glossary or document context.
+A successful exit means the checks ran. In a batch, inspect the warnings even when `blocking` is false. Keep the original, draft and revision together. Check which action, person or object each value belongs to. Swapping two values can leave the same set of numbers. The [paired cases](check-cases.md) count how often that happens. This file check has no alignment, formatting, glossary or document context.
 
 ## What failed on a real model
 

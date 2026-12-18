@@ -1,10 +1,12 @@
 # Roadmap
 
-**Updated December 17, 2026.** [Preview 14](docs/release-notes.md) adds a [side-by-side review page](docs/local-comparison.md), better checks on localized times and fares, and [four ways to select examples](docs/question-selection.md). [Delivery tests](docs/delivery-waves.md) map all eleven open issues to evidence and remaining work. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
+**Updated December 18, 2026.** [Preview 14](docs/release-notes.md) adds a [side-by-side review page](docs/local-comparison.md), better checks on localized times and fares, and [four ways to select examples](docs/question-selection.md). [Delivery tests](docs/delivery-waves.md) map all eleven open issues to evidence and remaining work. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
 
 The [goal](VISION.md) is a local translator that can follow a passage from its source to a usable result. For unfamiliar material it should show what an interpretation rests on, where it fails and which example would help next.
 
 ## What changed our priorities
+
+- **Measure a check before trusting it.** [Paired cases](docs/check-cases.md) give each passage a correct translation, a harmful change and a harmless rewording. On 168 held-back cases the automatic checks caught every dropped time and removed negation and none of the swapped payers, amounts, times or places. They raised 24 alarms on harmless rewordings. Judge the next check on those same cases and do not tune it on them.
 
 - **Spend extra compute where it changes a decision.** In [720 translations](docs/local-comparison.md) only Finnish had a paired interval excluding zero. The next comparison should measure which consequential mistakes a second route fixes and which it introduces. The [paired-media test](docs/paired-media.md) caught a shared mistake on a single passage. Next locate the relevant page region and audio interval, then test whether a correction improves the delivered file. Keep the source attached to every change.
 
