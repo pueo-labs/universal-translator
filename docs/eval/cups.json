@@ -1,0 +1,47 @@
+{
+  "partner": "A",
+  "marker": "-ta",
+  "observations": [
+    {
+      "partner": "A",
+      "scene": {
+        "objects": 1,
+        "actors": 1,
+        "trips": 1
+      },
+      "reply": "plain"
+    },
+    {
+      "partner": "A",
+      "scene": {
+        "objects": 2,
+        "actors": 1,
+        "trips": 1
+      },
+      "reply": "marked"
+    },
+    {
+      "partner": "A",
+      "scene": {
+        "objects": 1,
+        "actors": 2,
+        "trips": 1
+      },
+      "reply": "plain"
+    },
+    {
+      "partner": "A",
+      "scene": {
+        "objects": 1,
+        "actors": 1,
+        "trips": 2
+      },
+      "reply": "plain"
+    }
+  ],
+  "predict": {
+    "objects": 3,
+    "actors": 1,
+    "trips": 1
+  }
+}

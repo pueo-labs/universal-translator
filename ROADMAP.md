@@ -1,10 +1,12 @@
 # Roadmap
 
-**Updated December 17, 2026.** [Preview 9](docs/release-notes.md) fixes checkpoint recovery in deep Windows folders and includes the field experiments. [Delivery tests](docs/delivery-waves.md) map all eleven open issues to evidence, research and remaining work. [Previous plans](docs/roadmap-history.md) preserve the engineering history and older estimates.
+**Updated December 17, 2026.** [Preview 10](docs/release-notes.md) adds [source choices in the editor](docs/source-identification.md) and [a way to test competing interpretations](docs/count-contrast.md). [Delivery tests](docs/delivery-waves.md) map all eleven open issues to evidence, research and remaining work. [Previous plans](docs/roadmap-history.md) preserve the engineering history and older estimates.
 
 The [goal](VISION.md) is a local translator that can follow a passage from its source to a usable result. For unfamiliar material it should show what an interpretation rests on, where it fails and which example would help next.
 
 ## What changed our priorities
+
+- **A useful guess must be easy to correct.** On 2,100 held-out sentences the new detector assigned 30 wrong labels, down from 729. It withheld 981 answers. Spanish lost 21 correct labels. Test improvements on independent documents and retain the option to explore material outside the supported languages.
 
 - **A fluent passage can be wrong.** Two Index variants interpreted a swimming duck as a person lowering her head. Hy-MT3 recovered the bird. Joining the sentences reversed the result. [Replay the context cases](docs/field-experiments.md#translation-in-context). Compare decisions across passages and inspect the rendered file.
 - **More useful evidence can beat more guesses.** On a separate set of 512 Finnish nouns, the learner matched 162 plurals from dictionary forms. A supplied genitive gave 512 matches. Predicting that extra form gave no improvement. Rotating the links between nouns and forms produced 512 errors. [Reproduce the controls](docs/field-experiments.md#finnish-noun-forms). The next problem is finding a trustworthy link without being given the answer.
@@ -22,8 +24,8 @@ The [goal](VISION.md) is a local translator that can follow a passage from its s
 
 ## Discovery runs alongside delivery
 
-1. **Find the evidence** ([#5](https://github.com/pueo-labs/universal-translator/issues/5)). Start now with a [generated language](docs/language-lab.md) and a known transcription. Hide boundaries and labels, add distractors, retrieve competing parallels and hold out entire families. Preserve region citations and disputed analyses through [batch resume](docs/guide.md) and retraction. Score alignment, grammatical form and interpretation separately.
-2. **Choose what to ask** ([#3](https://github.com/pueo-labs/universal-translator/issues/3)). Build scenes with two plausible meanings and one demonstration that distinguishes them. Compare against a fixed order under the same budget. Test a new combination, a declined response, a correction and a partner switch. Never turn silence into agreement.
+1. **Find the evidence** ([#5](https://github.com/pueo-labs/universal-translator/issues/5)). Repeat the [masked Finnish pilot](docs/delivery-waves.md#unknown-text-and-word-forms) on unrelated word families. Use a [generated language](docs/language-lab.md) and a known transcription. Hide boundaries and labels, add distractors, retrieve competing parallels and hold out entire families. Preserve region citations and disputed analyses through [batch resume](docs/guide.md) and retraction. Score alignment, grammatical form and interpretation separately.
+2. **Choose what to ask** ([#3](https://github.com/pueo-labs/universal-translator/issues/3)). Extend the [six-rule experiment](docs/count-contrast.md) from labeled replies to glyphs and tones. Include a meaning outside the candidate list. Compare against a fixed order under the same budget. Test a new combination, a declined response, a correction and a partner switch. Never turn silence into agreement.
 3. **Transfer to independent sources** ([#5](https://github.com/pueo-labs/universal-translator/issues/5), [#3](https://github.com/pueo-labs/universal-translator/issues/3)). Use rights-cleared, known readings before [historical targets](docs/decipherment.md). Separate archive claims, observations from a living partner and approved translation memory. Measure false confidence when anchors are absent or wrong. Preserve failed [hypotheses and replays](docs/research-families.md).
 
 ## How progress is judged

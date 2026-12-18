@@ -3,6 +3,7 @@ import { Palette, Button, CheckBox, ComboBox, LineEdit, TextEdit, ListView, Vert
 export struct CaptionRow { idx:int, stamp:string, source:string, target:string, editable:bool, changed:bool, warning:string, }
 export struct TrackRow { idx:int, label:string, original:string, input:string, result:string, left:float, top:float,bw:float,bh:float, }
 export struct SpanRow { script: string, content: string, }
+export struct SourceChoice { code: string, name: string, }
 
 export struct WarningRow {
     code: string,
@@ -378,8 +379,8 @@ export component MainWindow inherits Window {
             root.audio-status = "Settings changed. Update captions to review the translation.";
         }
     }
-    changed source-lang => { root.reset-translations(); }
-    changed target-lang => { root.reset-translations(); }
+    changed source-lang => { root.reset-translations(); if root.source-lang != root.identification-source { root.clear-identification(); } }
+    changed target-lang => { root.reset-translations(); if root.target-lang != root.identification-target { root.clear-identification(); } }
     changed project-id => { root.reset-translations(); }
     changed glossary-file => { root.reset-translations(); }
     callback open-recording(string);
@@ -425,7 +426,30 @@ export component MainWindow inherits Window {
     in-out property <int> span-index: -1;
     out property <string> span-text: root.span-index >= 0 && root.span-index < root.span-rows.length ? root.span-rows[root.span-index].content : "";
     in-out property <string> span-original;
-    changed quick-source => { if root.creative && !root.is-busy && root.quick-target != "" {root.quick-target = ""; root.feedback = ""; root.quick-status = "";} if root.span-original != root.quick-source { root.span-index = -1; root.span-rows = []; } }
+    in-out property <[SourceChoice]> source-choices;
+    in-out property <bool> source-unknown;
+    property <bool> show-source-help: !root.creative && root.attachment == "" && (root.source-choices.length > 0 || root.source-unknown) && root.quick-status == root.identification-note;
+    in-out property <string> identification-note;
+    in-out property <string> identification-source;
+    in-out property <string> identification-target;
+    public function choose-source(code: string) {
+        root.source-lang = code;
+        root.clear-identification();
+    }
+    function clear-identification() {
+        if root.quick-status == root.identification-note { root.quick-status = ""; }
+        root.identification-note = "";
+        root.source-choices = [];
+        root.source-unknown = false;
+    }
+    changed quick-source => {
+        if root.creative && !root.is-busy && root.quick-target != "" {root.quick-target = ""; root.feedback = ""; root.quick-status = "";}
+        if root.span-original != root.quick-source {
+            root.span-index = -1;
+            root.span-rows = [];
+            root.clear-identification();
+        }
+    }
     in-out property <bool> pattern-mode;
     in-out property <bool> pattern-adaptive;
     in-out property <bool> can-undo-study;
@@ -1205,6 +1229,16 @@ export component MainWindow inherits Window {
                     if root.quick-source != "" && root.attachment == "": Action { label: "Explore"; enabled: !root.is-busy; clicked => { root.archive("handoff"); } }
                     Text { text: root.glossary-file; color: Ink.muted; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
                 }
+                if root.show-source-help: HorizontalLayout {
+                    height: 36px; spacing: 8px;
+                    Text { text: root.source-unknown ? "Choose a source above or study the original text." : "Which language?"; color: Ink.muted; vertical-alignment: center; }
+                    for choice in root.source-choices: Action {
+                        label: choice.name; framed: true; enabled: !root.is-busy;
+                        clicked => { root.choose-source(choice.code); }
+                    }
+                    if root.source-unknown: Action { label: "Explore"; framed: true; enabled: !root.is-busy; clicked => { root.archive("handoff"); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
                 if root.quick-target != "": VerticalLayout {
                     padding-left: 20px; padding-right: 16px; spacing: 10px; vertical-stretch: 4;
                     HorizontalLayout {
@@ -1241,7 +1275,7 @@ export component MainWindow inherits Window {
                     }
                     if root.show-options && root.quick-details != "": Text { text: root.quick-details; color: Ink.muted; font-size: 13px; wrap: word-wrap; }
                     if root.same-file && root.status-line != "": Text { text: root.status-line; color: Ink.muted; font-size: 14px; wrap: word-wrap; }
-                    if root.quick-status != "": Text { text: root.quick-status; color: Ink.muted; font-size: 14px; wrap: word-wrap; }
+                    if root.quick-status != "" && !root.show-source-help: Text { text: root.quick-status; color: Ink.muted; font-size: 14px; wrap: word-wrap; }
                     if root.quick-warnings-summary != "": Text { text: root.quick-warnings-summary; color: Ink.warning; font-size: 13px; wrap: word-wrap; }
                 }
 

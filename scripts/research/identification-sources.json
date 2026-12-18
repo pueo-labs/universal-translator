@@ -1,0 +1,86 @@
+[
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_English-EWT/r2.18/en_ewt-ud-test.conllu",
+    "sha256": "fa024f43dc5da3c5ac02563bc9bd0e974f46cbb1560823976a8f342a37dc494a"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_German-GSD/r2.18/de_gsd-ud-test.conllu",
+    "sha256": "595070aa50b706a91dc66f17c296f7a9a25cbc75269f177c27680fb1c21528ab"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_Spanish-GSD/r2.18/es_gsd-ud-test.conllu",
+    "sha256": "ecce253f44bffaa9803ae7ec0c10911c13e4f1fc3cb439dbd1db2cebe0a12741"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_French-GSD/r2.18/fr_gsd-ud-test.conllu",
+    "sha256": "eee5a599b429658b6ee8582fae9993eb07161247fc64bad57d16b2050ed4eb1a"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_Portuguese-Bosque/r2.18/pt_bosque-ud-test.conllu",
+    "sha256": "9a824650b7a02cf411f6e09b39e8fb423c85e1a5fb3a55b87e7f4c0c2ea5b3bb"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_Dutch-Alpino/r2.18/nl_alpino-ud-test.conllu",
+    "sha256": "20d0f718cdc73b51dbb2744386c9d4ecb1a9df6a076efa81b4c008ace3801fc0"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_Finnish-TDT/r2.18/fi_tdt-ud-test.conllu",
+    "sha256": "3317528f16ab74333dce44051971e1ed0d115c8ffa1359a20f3bddb8e63498ee"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_Turkish-BOUN/r2.18/tr_boun-ud-test.conllu",
+    "sha256": "c7f234f6a7c1b7025f8cab9025239286836e971b653fb1dd3f266a84ac74dbeb"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_Swedish-Talbanken/r2.18/sv_talbanken-ud-test.conllu",
+    "sha256": "f7bc84ce37cd6a71e95b8d8684801da0bb6d2be4e419ba2e865eb109d6cd1bc6"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_Indonesian-GSD/r2.18/id_gsd-ud-test.conllu",
+    "sha256": "155171c985bc04b12aa9dfa5704fa686a9fb8182cd2d1f42c3ede828e1502e70"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_Czech-CAC/r2.18/cs_cac-ud-test.conllu",
+    "sha256": "71c03ef1ab14451e294bbc0d7896ea4f8a3faf26790fc2f04cc473e62e43162c"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_Romanian-RRT/r2.18/ro_rrt-ud-test.conllu",
+    "sha256": "32a2f7b9fc82c1e82d9959ce8c5ec7b7840f725177aa06b497b51f6834801989"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_Vietnamese-VTB/r2.18/vi_vtb-ud-test.conllu",
+    "sha256": "abc1b0ea98661bbb494a8c0da123ba2fe1a3ef71322c380fe66468884d9b4285"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_Catalan-AnCora/r2.18/ca_ancora-ud-test.conllu",
+    "sha256": "7cd23807c1f8b090959b82fcab566c6312fc048c29bc9db5ff0bf794c9b98633"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_Danish-DDT/r2.18/da_ddt-ud-test.conllu",
+    "sha256": "2232ee43dcd35dba32b476534d230edf1aa26d4bd830813f452fd829c276f737"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_Norwegian-Bokmaal/r2.18/no_bokmaal-ud-test.conllu",
+    "sha256": "b45e4809d38ea560f0b164023b0f4c6d8f0d7731f66c4df129917bb06d1676f8"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_Slovak-SNK/r2.18/sk_snk-ud-test.conllu",
+    "sha256": "3cdd11080a868685cf1fd5d20274603754aea00930847130c5d9e1b90ff5136b"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_Croatian-SET/r2.18/hr_set-ud-test.conllu",
+    "sha256": "9d766b171f4fa06c8e6da5d1d1712cf763d80d294f45b92ae96ef4c6e6c649e5"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_Latvian-LVTB/r2.18/lv_lvtb-ud-test.conllu",
+    "sha256": "4237279f832058659ed8494af13239f7efe25058919bc0f5d84050ef47f1968d"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_Slovenian-SSJ/r2.18/sl_ssj-ud-test.conllu",
+    "sha256": "c14d5d2f4f20a7ad43e0f598a2e18c5e41f08364ab36be1c87d6d9eae7f5c8b0"
+  },
+  {
+    "url": "https://raw.githubusercontent.com/UniversalDependencies/UD_Lithuanian-ALKSNIS/r2.18/lt_alksnis-ud-test.conllu",
+    "sha256": "5992220412e2aa5090551d77e5b6abee97cdae2653de098f73c630731efd10fa"
+  }
+]

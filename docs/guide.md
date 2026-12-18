@@ -4,6 +4,8 @@
 
 ## Make it yours
 
+Leave the source on automatic to [check a passage](source-identification.md). If several names appear, select one or add a sentence. You can also explore an unfamiliar sample without translating it.
+
 The app follows your device's appearance. Open **Menu** and choose **Light** or **Dark** from **Theme** to override it, or **System** to follow the device again. This setting applies across the desktop and survives a restart. For a one-time override, launch `ut-desktop --theme dark`. See the [light screenshot](screenshots/quick-text.png) and [dark screenshot](screenshots/quick-text-dark.png).
 
 Choose a language by name, or select **Detect language** for the original. For a regional tag outside the list, choose **Other code** and enter a language code such as `fr-BE`. The menu lists language choices. Each model has its own supported pairs. CLI commands and preset files use language codes.
@@ -50,6 +52,8 @@ For visual text, create a Windows OCR annotation file using the [image procedure
 For a set of parallel examples, run `translator explore import packet.json --file examples.json`. The input is a JSON array. Each entry has a one-based `document` and `line`, the document's `sha256`, a `signal` on that line, a `meaning` and a `kind` of `name`, `parallel`, `glossary` or `grammar`. Check the source digest with `translator explore report packet.json --json`. A bad citation rejects the batch. Retract one entry with `translator explore undo packet.json --anchor-id 2`.
 
 First Contact keeps partner agreements in a separate session. Retract one with `translator first-contact retract session.json --signal lu`. Each correction leaves the old observation in the history. A saved session can contain sensitive evidence. Export permissions govern the app's export command and provide no file encryption.
+
+Try [the cup experiment](count-contrast.md) to choose between two interpretations of a possible plural. It reads a small study file and leaves saved agreements alone.
 
 ### Format and model limits
 

@@ -1969,6 +1969,35 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
 
     let sub = args.first().map(String::as_str).unwrap_or("benchmark");
     match sub {
+        "contrast" => {
+            use std::io::Read;
+            use ut_first_contact::contrast::{Study, analyze, example};
+            let study: Study = if let Some(path) = positional(&args[1..], 0) {
+                let mut bytes = Vec::new();
+                std::fs::File::open(path)?
+                    .take(1024 * 1024 + 1)
+                    .read_to_end(&mut bytes)?;
+                if bytes.len() > 1024 * 1024 {
+                    return Err(UtError::Usage("Contrast study exceeds 1 MiB.".into()));
+                }
+                serde_json::from_slice(&bytes).map_err(|err| {
+                    UtError::Usage(format!(
+                        "Check the contrast study fields near line {}, column {}.",
+                        err.line(),
+                        err.column()
+                    ))
+                })?
+            } else {
+                example()
+            };
+            let report = analyze(&study)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("{}", report.summary());
+            }
+            Ok(())
+        }
         "init" => {
             let file = positional(&args[1..], 0).ok_or_else(|| {
                 UtError::Usage("first-contact init requires <session.json>".into())
@@ -2394,7 +2423,7 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
             Ok(())
         }
         other => Err(UtError::Usage(format!(
-            "unknown first-contact subcommand '{other}' (expected init|propose|observe|interpret|compose|export|benchmark|contamination)"
+            "unknown first-contact subcommand '{other}' (expected init|propose|observe|confirm|retract|summary|interpret|compose|export|contrast|benchmark|contamination)"
         ))),
     }
 }
@@ -2668,6 +2697,7 @@ USAGE:
   translator explore worksheet <packet.json> --document N --out <worksheet.json>
   translator explore import <packet.json> --file <cited-anchors.json>\n  translator explore undo <packet.json> [--anchor-id N]\n  translator explore report <packet.json> [--out <findings.json>] [--json]
   translator first-contact init|propose|observe|confirm|retract|summary|interpret|compose|export <session.json> [--json]
+  translator first-contact contrast [study.json] [--json]
   translator first-contact benchmark|contamination [--seeds N] [--budget N] [--json]
   translator fixtures generate <out_dir>"
     );

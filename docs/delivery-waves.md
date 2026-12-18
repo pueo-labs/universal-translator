@@ -1,8 +1,8 @@
 # Delivery waves and qualification
 
-Updated December 17, 2026 for [Preview 9](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The first paragraph of each issue records existing evidence. The following paragraphs describe the next experiment and its rationale. The linked issues retain the full acceptance criteria.
+Updated December 17, 2026 for [Preview 10](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The first paragraph of each issue records existing evidence. The following paragraphs describe the next experiment and its rationale. The linked issues retain the full acceptance criteria.
 
-## Sequence after Preview 9
+## Sequence after Preview 10
 
 A person should be able to find the original passage, correct it and see exactly which outputs changed. A passage might be a slide shape, a paragraph, an interval of speech or a region of a scan. Keep the original, the proposed interpretation and the user's decision distinct. [Field methods and professional revision](field-and-translation-methods.md) explain the distinction.
 
@@ -16,23 +16,23 @@ Start with a new profile and synthetic inputs. Run the shared Rust tests on ever
 
 ### First launch and recovery
 
-[Issue #11](https://github.com/pueo-labs/universal-translator/issues/11) · [Preview 8](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.8) has four verified archives. The installed Windows build launched from Start and ran text, image, caption correction, subtitle export and a saved word study with local assets. That machine already had the required runtimes.
+[Issue #11](https://github.com/pueo-labs/universal-translator/issues/11) · [Preview 9 qualification](https://github.com/pueo-labs/universal-translator/issues/11) covered four archive hashes, a new Windows profile, a CPU job and recovery. The host had developer runtimes.
 
-Use a clean profile with no developer PATH or models. Inspect a deck, exercise a missing pack, select a pre-staged CPU runtime and produce an editable copy. Interrupt the job, block the destination, retry and reopen in an editor. Record the archive hash, OS, display, dependencies, network condition and what survived restart per platform. Check [Linux runtime requirements](release-notes.md#linux-compatibility) before launch.
+Use a disposable OS installation with no developer PATH or models. Inspect a deck, exercise a missing pack, select a pre-staged CPU runtime and produce an editable copy. Interrupt the job, block the destination, retry and reopen in an editor. Record the archive hash, OS, display, dependencies, network condition and what survived restart per platform. Check [Linux runtime requirements](release-notes.md#linux-compatibility) before launch.
 
 A [Windows Sandbox configuration](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-sample-configuration) can disable networking and map an input folder read-only. Keep results in the disposable environment for the test. Separate this clean-profile test from physical audio, GPU and OS accessibility checks.
 
 ### Language identification
 
-[Issue #8](https://github.com/pueo-labs/universal-translator/issues/8) · [Source detection and review](guide.md) include mixed passages, explicit override and a handoff to Discover. Recognizing a script still leaves open which language, if any, is present.
+[Issue #8](https://github.com/pueo-labs/universal-translator/issues/8) · [Source identification](source-identification.md) gained ten profiles and inline choices. On 500 sentences from five unprofiled languages, wrong labels fell from 206 to 15. Spanish lost 21 correct labels.
 
-Hold out whole language varieties. Stratify by length, script and source. Include names, codes, transliteration, damaged OCR, code-switching and unrelated systems written with the same signs. Publish wrong confident labels, coverage and abstentions by group. Reopen the original bytes and span locations through GUI and CLI after a correction.
+Test Spanish recovery and Danish versus Norwegian on new documents while retaining the unprofiled controls. Hold out whole language varieties. Stratify by length, script and source. Include names, codes, transliteration, damaged OCR, code-switching and unrelated systems written with the same signs. Publish wrong confident labels, coverage and abstentions by group. Reopen the original bytes and span locations through GUI and CLI after a correction.
 
 [Unicode script properties](https://www.unicode.org/reports/tr24/) describe writing systems. [GlotLID](https://aclanthology.org/2023.findings-emnlp.410/) motivates checking false positives in low-resource settings. A supported script alone cannot authorize a language choice.
 
 ### Desktop workflow
 
-[Issue #6](https://github.com/pueo-labs/universal-translator/issues/6) · [The composer and review views](guide.md) support System, Light and Dark themes, language names, attachments and saved passage locations. The [new context cases](eval/context-en-de.json) give concrete examples where reviewing adjacent text matters.
+[Issue #6](https://github.com/pueo-labs/universal-translator/issues/6) · [The composer and review views](guide.md) support System, Light and Dark themes, language names, attachments and saved passage locations. When automatic detection is unsure, users can choose a source in place or open Discover. The [context cases](eval/context-en-de.json) give concrete examples where reviewing adjacent text matters.
 
 Start with an unsent question, move a selected passage into Review or Media, correct it and return. Preserve the draft and focus, distinguish a session edit from a saved project term, and let the user inspect nearby sentences. Test keyboard, screen reader, IME, long language names and 150% and 200% scaling. Include a worker failure and the last usable result.
 
@@ -40,9 +40,9 @@ Use [WCAG focus visibility](https://www.w3.org/TR/WCAG22/#focus-not-obscured-min
 
 ### Editable Office files
 
-[Issue #1](https://github.com/pueo-labs/universal-translator/issues/1) · [Office 16 reopen tests](preview-validation.md) and [passage review](guide.md#review-a-document) cover local translation, warnings, revision history and retry. Protected fields or text in images can still leave a partial result.
+[Issue #1](https://github.com/pueo-labs/universal-translator/issues/1) · [Office 16 reopen tests](preview-validation.md) and [passage review](guide.md#review-a-document) cover local translation, warnings, revision history and retry. Protected fields or text in images can still leave a partial result. The Preview 9 correction and retry ran in Word and PowerPoint 16 and LibreOffice 6.4.7.2. LibreOffice needed Math to show the formula in both the source and the result. The Arabic passage was protected.
 
-Use one deck and one document with a late correction to a name, a hyperlink, mixed fonts, right-to-left text and a narrow box with a final negation. Correct one passage, interrupt, retry into a locked destination, reopen in the editor and save an edit. Compare source hashes, unchanged parts, displayed text, links and reading order. Record Office and LibreOffice separately.
+Use one deck and one document with a late correction to a name, a hyperlink, mixed fonts, translated right-to-left text and a narrow box with a final negation. Correct one passage, interrupt during a file, retry into a locked destination, reopen in the editor and save an edit. Compare source hashes, unchanged parts, displayed text, links and screen-reader order. Record Office and LibreOffice separately.
 
 [PowerPoint text bounds](https://learn.microsoft.com/en-us/office/vba/api/powerpoint.textrange.boundheight) measure a box. Render before and after with fixed fonts to catch invisible text. [Bilingual revision](https://www.atanet.org/resources/revision-and-its-kin/) also has to catch a readable sentence with the wrong meaning.
 
@@ -56,7 +56,7 @@ Use two instances of the same word in different places. Pan, obscure one, cut to
 
 ### Model choice
 
-[Issue #2](https://github.com/pueo-labs/universal-translator/issues/2) · [Q4, Q6 and Hy trials](model-trials.md) cover local jobs. [The new English to German cases](field-experiments.md#translation-in-context) exposed opposite failures. Both Index variants missed the bird with a later clue. Hy-MT3 lost the bird when the sentences were joined. All 33 runs returned no warnings. These cases are development material.
+[Issue #2](https://github.com/pueo-labs/universal-translator/issues/2) · [Q4, Q6 and Hy trials](model-trials.md) cover local jobs. [The new English to German cases](field-experiments.md#translation-in-context) exposed opposite failures. Both Index variants missed the bird with a later clue. Hy-MT3 lost the bird when the sentences were joined. All 33 runs returned no warnings. These cases are development material. In 60 further translations on Preview 9, all three routes softened one prohibition into a possibility. Keep the current default and check whether revisions preserve the intended permission.
 
 Blind the route names and compare fresh passages with early, late, missing and misleading clues. Change only the actor, date, negation or register in paired examples. Score the intended referent, consistency across segments, warning precision, revision time and peak memory separately. Include CPU, then each available accelerator. Retain the existing route unless the tradeoff improves a real job.
 
@@ -80,17 +80,17 @@ Replay continuous speech with two speakers, an interruption, a changed day, a na
 
 ### Unknown text and word forms
 
-[Issue #5](https://github.com/pueo-labs/universal-translator/issues/5) · [The Finnish study](field-experiments.md#finnish-noun-forms) used the released CLI. On a separate 512-noun sample the dictionary form yielded 162 matches, seven differences and 343 abstentions. Providing a labeled genitive yielded 512 matches. Guessing it produced the original counts. Rotating the noun links produced 512 wrong answers.
+[Issue #5](https://github.com/pueo-labs/universal-translator/issues/5) · [The Finnish study](field-experiments.md#finnish-noun-forms) used the released CLI. On a separate 512-noun sample the dictionary form yielded 162 matches, seven differences and 343 abstentions. Providing a labeled genitive yielded 512 matches. Guessing it produced the original counts. Rotating the noun links produced 512 wrong answers. A separate local prototype tested masked links with distractors and 128 missing answers. Requiring a repeated spelling change and a clear two-way match gave 251 correct links, zero wrong and 261 withheld. This measures alignment only.
 
-Test whether the system can locate the right parallel occurrence when labels are hidden. Withhold entire stem and document families. Include repeated words with different roles, uncertain boundaries, missing signs, compound changes and an incorrect alignment. Compare retrieval with random, absent and rotated evidence. Keep region citations through import, retraction, batch interruption and resume. Score alignment, form prediction and meaning separately.
+Replicate the masked-link pilot outside the original noun pool. Withhold entire stem and document families. Include repeated words with different roles, uncertain boundaries, missing signs, compound changes and an incorrect alignment. Compare retrieval with random, absent and rotated evidence. Keep region citations through import, retraction, batch interruption and resume. Score alignment, form prediction and meaning separately.
 
 [Principal parts](https://morphologicaltypology.as.uky.edu/glossary) motivate choosing the most informative observed form. [Linear B and Maya](field-and-translation-methods.md#two-lessons-from-scripts-that-people-can-read) illustrate why a proposed sign value needs independent evidence. A labeled inflection table cannot test decipherment.
 
 ### Grounded exchange
 
-[Issue #3](https://github.com/pueo-labs/universal-translator/issues/3) · [First Contact](first-contact.md) stores observations, proposals, agreement, correction and retraction by partner. The [generated trials](language-lab.md) use a known inventory. No independent human exchange has been established.
+[Issue #3](https://github.com/pueo-labs/universal-translator/issues/3) · [First Contact](first-contact.md) stores observations, proposals, agreement, correction and retraction by partner. In the [labeled cup experiment](count-contrast.md), adaptive questions resolved 18 of 18 predictions against 14 for the best fixed set. Each hidden rule belonged to the inventory. No independent human exchange has been established.
 
-Run the [cup experiment](field-and-translation-methods.md#how-a-field-linguist-learns-what-a-form-means) with controlled glyphs and tones. Separate number of objects, actors and trips. Compare the next informative demonstration with a fixed order at equal cost. Test an unseen scene, a refusal, a contradictory reply, a restart and a change of partner. Score wrong confident actions as well as success and abstention.
+Run the [cup experiment](field-and-translation-methods.md#how-a-field-linguist-learns-what-a-form-means) with controlled glyphs and tones. Hide marker boundaries, vary noise and include an unknown seventh rule. Compare the next informative demonstration with a fixed order at equal cost. Test an unseen scene, a refusal, a contradictory reply, a restart and a change of partner. Score wrong confident actions as well as success and abstention.
 
 [Storyboards](https://www.totemfieldstoryboards.org/) elicit descriptions without providing a sentence to copy. A skipped demonstration supplies no negative label. Keep partner confirmation separate from model guesses and archival readings.
 
@@ -132,10 +132,19 @@ Device settings cover installed packs and runtimes. Project settings cover termi
 
 ## Longer roadmap
 
+The eleven linked issues cover current delivery. PDF extraction, OS worker restrictions, mobile packaging and custom voices below have no dedicated open issue. The visual region, installation and speech tests above provide starting points. Assign separate acceptance tests when these enter active development.
+
 1. **Wave 6** can proceed as independent local adapters. Start PDF reading with page and region citations for selectable text, then compare scanned pages against known transcriptions. Keep the current structural-only PDF notice until extraction passes. Test a licensed local VAD and recognizer on timing, words, names and silence before enabling a neural pack. Track model tests by exact version and direction.
 2. **Wave 7** starts with least-privilege worker policies and denial tests on each OS. Pair unsigned archive checks with clean installs, editor round trips, keyboard and screen-reader checks. Exercise mobile bindings on real devices before advertising a shell. Signing and distribution are separate release operations.
 3. **Wave 8** starts with explicit playback of confirmed text using a licensed stock voice. Test interruption, echo, stop and device loss. Treat custom voices, persistent audio and live capture as independent opt-ins. Keep text-only use available.
 
 ## Continuous checks
+
+Check the roadmap against delivery sections locally. The second command also compares the exact open set and the link back from each GitHub issue. CI runs the first command offline.
+
+```sh
+python -I -B scripts/check-roadmap.py
+gh issue list --state open --limit 1000 --json number,body | python -I -B scripts/check-roadmap.py --issues
+```
 
 Every fix needs a reproducible case, original-byte checks where applicable and a failure path. CI runs locked workspace tests and Clippy, builds the desktop separately, enforces at least 80% workspace line coverage on Windows, and checks dependencies, Markdown links and an isolated CLI run on Linux. Failed isolation is a failed check. Record host-specific results separately from the configured matrix. Do not infer translation quality, signatures or network enforcement from a successful build.

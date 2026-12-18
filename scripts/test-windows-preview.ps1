@@ -112,6 +112,11 @@ try {
     }
     $short = Invoke-PreviewDesktop short --text 'OK' --identify --to ja
     if ($short.quick_status -notmatch 'Choose the source language' -or $short.target -ne 'ja') { throw 'Ambiguous language guessed' }
+    $nordic = 'Vi åker med tåget till Göteborg i morgon.'
+    $choices = Invoke-PreviewDesktop choices --text $nordic --identify --to ja
+    if ('Swedish' -notin $choices.source_choices -or $choices.target -ne 'ja') {throw 'Missing source choice or changed target'}
+    $chosen = Invoke-PreviewDesktop chosen --text $nordic --identify --choose-source sv --to ja --backend fake --run
+    if ($chosen.source_label -ne 'Swedish' -or $chosen.target -ne 'ja' -or $chosen.source_choices.Count -ne 0) {throw 'Source choice did not stick'}
     $missing = Invoke-PreviewDesktop missing --text 'Please review the updated quarterly budget.' --identify --to ja --backend pack:missing
     if ($missing.quick_status -notmatch 'Import it in Models' -or $missing.target -ne 'ja') { throw 'Missing pack went unexplained' }
     $handoff = Invoke-PreviewDesktop discovery --text 'ta ka  ?  ta ka  ta na' --explore

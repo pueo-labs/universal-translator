@@ -1,5 +1,7 @@
 # First Contact: learn a language that isn't in the catalog
 
+[Try the cup experiment](count-contrast.md) to see which observation would distinguish a plural from an ending used only for two things. This read-only CLI experiment is independent of saved sessions.
+
 Inspired by Grace and Rocky in *Project Hail Mary*. The feature is not “guess what alien speech means.” It is a local workbench for **building enough shared understanding to communicate**, even if neither party has a dictionary or a shared written language. This is a durable product goal, not a claim that today's model can translate any signal.
 
 ## What the person can do

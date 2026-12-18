@@ -30,7 +30,7 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
         preset) COMPREPLY=( $(compgen -W "init show validate" -- "${cur}") ) ;;
         review) COMPREPLY=( $(compgen -W "revisions list approve retry polish reject-polish impact export-xliff import-xliff export-doc align" -- "${cur}") ) ;;
         eval) COMPREPLY=( $(compgen -W "run quick index-prompt" -- "${cur}") ) ;;
-        first-contact) COMPREPLY=( $(compgen -W "init propose observe confirm retract summary interpret compose export benchmark contamination" -- "${cur}") ) ;;
+        first-contact) COMPREPLY=( $(compgen -W "init propose observe confirm retract summary interpret compose export contrast benchmark contamination" -- "${cur}") ) ;;
         completions) COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "${cur}") ) ;;
         *)
             if [[ "${cur}" == --* ]]; then

@@ -25,6 +25,52 @@ fn run_cli_json(args: &[&str]) -> Value {
 }
 
 #[test]
+fn count_contrast_replays_declines_corrections_and_partner_changes() {
+    let demo = run_cli_json(&["first-contact", "contrast", "--json"]);
+    assert_eq!(demo["next"]["scene"]["objects"], 3);
+    assert_eq!(demo["status"], "ambiguous");
+    let path = std::env::temp_dir().join(format!("ut-contrast-{}.json", JobId::new()));
+    let file = path.to_str().expect("study path");
+    let replay = |study: &Value| {
+        let saved = serde_json::to_vec(study).expect("json");
+        fs::write(&path, &saved).expect("save");
+        let r = run_cli_json(&["first-contact", "contrast", file, "--json"]);
+        assert_eq!(fs::read(&path).expect("read back"), saved);
+        r
+    };
+    let mut study = serde_json::json!({
+        "partner":"A","marker":"-ta",
+        "observations":[
+            {"partner":"A","scene":{"objects":1,"actors":1,"trips":1},"reply":"plain"},
+            {"partner":"A","scene":{"objects":2,"actors":1,"trips":1},"reply":"marked"},
+            {"partner":"A","scene":{"objects":3,"actors":1,"trips":1},"reply":"declined"},
+            {"partner":"B","scene":{"objects":3,"actors":1,"trips":1},"reply":"plain"}
+        ],
+        "predict":{"objects":4,"actors":1,"trips":2}
+    });
+    let skipped = replay(&study);
+    assert_eq!(skipped["declined_rows"], serde_json::json!([3]));
+    assert!(skipped["predicted_marker"].is_null());
+    study["observations"][2]["reply"] = "marked".into();
+    assert_eq!(replay(&study)["predicted_marker"], true);
+    study["observations"][2]["reply"] = "plain".into();
+    assert_eq!(replay(&study)["predicted_marker"], false);
+    study["partner"] = "B".into();
+    let switched = replay(&study);
+    assert_eq!(switched["evidence_rows"], serde_json::json!([4]));
+    assert!(switched["predicted_marker"].is_null());
+    study["observations"][0]["reply"] = "hidden-private-marker".into();
+    fs::write(&path, study.to_string()).expect("invalid input");
+    let rejected = Command::new(translator_bin())
+        .args(["first-contact", "contrast", file, "--json"])
+        .output()
+        .expect("reject");
+    assert!(!rejected.status.success());
+    assert!(!String::from_utf8_lossy(&rejected.stdout).contains("hidden-private-marker"));
+    fs::remove_file(path).expect("remove fixture");
+}
+
+#[test]
 fn first_contact_stateful_cli_session_survives_restart_abstain_recover_and_exports_cldf_elan() {
     let dir = std::env::temp_dir().join(format!("ut-fc-cli-{}", JobId::new()));
     fs::create_dir_all(&dir).expect("mkdir");

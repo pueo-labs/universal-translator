@@ -1490,6 +1490,8 @@ fn main() {
             ui.set_span_original(ui.get_quick_source());
             ui.set_span_index(-1);
             ui.set_span_rows(ModelRc::default());
+            ui.set_source_choices(ModelRc::default());
+            ui.set_source_unknown(false);
             let input = ui.get_quick_source();
             let message = match ut_engine::identify_route(
                 ut_core::identify_text(input.as_str()),
@@ -1523,24 +1525,44 @@ fn main() {
                             .collect::<Vec<_>>();
                         ui.set_span_rows(ModelRc::new(VecModel::from(rows)));
                     }
-                    format!(
-                        "{} {} {} {}",
-                        r.candidates
-                            .iter()
-                            .map(|tag| language(tag))
-                            .collect::<Vec<_>>()
-                            .join(" / "),
-                        r.evidence,
-                        r.action,
-                        if r.truncated {
-                            "Preview truncated. Keep the full text in Discover."
-                        } else {
-                            ""
+                    use ut_core::IdentificationStatus::*;
+                    ui.set_source_unknown(r.status == Unknown && !r.truncated);
+                    let source = language(&r.detection.lang);
+                    let mut message = match (r.pair_support, r.status) {
+                        ("missing_pack", _) => format!(
+                            "No installed pack for this selection ({source} to {}). Import it in Models or choose another model.",
+                            language(ui.get_target_lang().as_str())
+                        ),
+                        ("unsupported", _) => format!(
+                            "This pack doesn’t list {source} to {}. Choose another model.",
+                            language(ui.get_target_lang().as_str())
+                        ),
+                        (_, Explicit) => format!("Using {source} as selected."),
+                        (_, Identified) => format!("The text looks like {source}."),
+                        (_, Insufficient) => "Choose the source language or add more text.".into(),
+                        (_, Unknown) => "Choose the source language or open Explore to study the text.".into(),
+                        (_, Mixed) => "Select a passage below or choose a language for the whole text.".into(),
+                        (_, Ambiguous) => {
+                            let choices = r.candidates.iter().take(3).map(|tag| SourceChoice {
+                                code: tag.as_str().into(), name: language(tag).into(),
+                            }).collect::<Vec<_>>();
+                            if !r.truncated {
+                                ui.set_source_choices(ModelRc::new(VecModel::from(choices)));
+                            }
+                            "Choose the source language, or add more context.".into()
                         }
-                    )
+                    };
+                    if r.truncated {
+                        message.push_str(" Only part of the text was checked.");
+                    }
+                    message
                 }
                 Err(e) => e.to_string(),
             };
+            // Slint can deliver a picker change after this callback in the same frame.
+            ui.set_identification_source(ui.get_source_lang());
+            ui.set_identification_target(ui.get_target_lang());
+            ui.set_identification_note(message.as_str().into());
             ui.set_quick_status(message.into());
         });
     }
@@ -1584,6 +1606,14 @@ fn main() {
             let backend = ui.get_backend_spec().to_string();
             let gloss_path = ui.get_glossary_file().to_string();
             if ui.get_is_busy() || src.trim().is_empty() {
+                return;
+            }
+            if src_lang == "auto" && ut_core::identify_text(&src).source().is_err() {
+                if selected.is_empty() {
+                    ui.invoke_detect_quick_lang();
+                } else {
+                    ui.set_quick_status("Choose the source language for this passage.".into());
+                }
                 return;
             }
             let project = ui.get_project_id().to_string();
@@ -2091,6 +2121,27 @@ fn main() {
     }
     if args.iter().any(|a| a == "--identify") {
         ui.invoke_detect_quick_lang();
+        if headless_window.is_some()
+            && let Some(tag) = arg_val("--choose-source")
+        {
+            let original = ui.get_quick_source();
+            let target = ui.get_target_lang();
+            if !ui
+                .get_source_choices()
+                .iter()
+                .any(|choice| choice.code == tag)
+            {
+                render_error("Choose a suggested source language.");
+            }
+            ui.invoke_choose_source(tag.as_str().into());
+            if ui.get_quick_source() != original
+                || ui.get_target_lang() != target
+                || ui.get_source_lang() != tag
+                || ui.get_source_choices().row_count() != 0
+            {
+                render_error("Changing the source did not preserve the original and target.");
+            }
+        }
     }
     if args.iter().any(|a| a == "--explore") {
         ui.invoke_archive("handoff".into());
@@ -2461,6 +2512,7 @@ fn main() {
                 "captions":ui.get_caption_rows().row_count(),"translated_captions":ui.get_caption_ready(),"audio_status":ui.get_audio_status().as_str(),"theme":ui.get_appearance().as_str(),"dark":ui.get_dark(),
                 "source_label":language(ui.get_source_lang().as_str()), "target_label":language(ui.get_target_lang().as_str()),
                 "attachment":ui.get_attachment_kind().as_str(),"details":ui.get_quick_details().as_str(),
+                "source_choices":ui.get_source_choices().iter().map(|row| row.name.to_string()).collect::<Vec<_>>(),
                 "ok":ok,"track_status":ui.get_track_status().as_str(),"track_selection":ui.get_track_index(),"passages":ui.get_span_rows().row_count(),"version":env!("CARGO_PKG_VERSION"),"tab":ui.get_active_tab(),
                 "status":ui.get_status_line().as_str(),"quick_status":ui.get_quick_status().as_str(),
                 "target":ui.get_target_lang().as_str(),"revision":ui.get_review_doc_rev_id().as_str(),

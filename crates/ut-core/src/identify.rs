@@ -267,6 +267,59 @@ pub fn preview_base64(input: &str) -> UtResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latin_profiles_need_more_than_shared_letters() {
+        for (sample, lang) in [
+            (
+                "Tämä on tärkeä kysymys. Tänään lähdemme yhdessä kävelylle.",
+                "fi",
+            ),
+            ("Toto je první vlak, který jede do Prahy.", "cs"),
+            ("Bu akşam eve geliyorum. Lütfen beni bekle.", "tr"),
+            ("Det är en bok som jag läser och tycker om.", "sv"),
+            ("Kami berangkat dari stasiun ini pada pukul enam.", "id"),
+            ("Đây là một câu bằng tiếng Việt.", "vi"),
+            ("Aceasta este o carte pe care am citit-o.", "ro"),
+            ("Aquest és el llibre que la Maria va comprar.", "ca"),
+            ("Jeg blev her efter at de andre havde været der.", "da"),
+            ("Han ble igjen etter at de andre hadde reist.", "no"),
+        ] {
+            let report = identify_text(sample);
+            assert_eq!(report.source().expect(sample), lang);
+            assert_eq!(report.candidates, [lang]);
+        }
+        for text in ["Ääni ".repeat(50), "the ".repeat(60), "ŽŽŽ ".repeat(99)] {
+            let r = identify_text(&text);
+            assert!(r.source().is_err());
+            assert_eq!(r.detection.lang, "und");
+            assert!(r.spans.iter().all(|s| s.candidate.is_none()));
+        }
+    }
+
+    #[test]
+    fn similar_and_mixed_sources_keep_the_original_ranges() {
+        let report = identify_text("På en dag med en bok.");
+        assert_eq!(report.status, IdentificationStatus::Ambiguous);
+        assert!(report.source().is_err());
+        assert!(report.candidates.iter().any(|s| s == "sv"));
+        assert_eq!(
+            report
+                .with_source("sv")
+                .expect("override")
+                .source()
+                .expect("explicit"),
+            "sv"
+        );
+        let text = "This is the new text. Tämä on uusi teksti.";
+        let mixed = identify_text(text);
+        assert_eq!(mixed.status, IdentificationStatus::Mixed);
+        assert!(mixed.source().is_err());
+        assert_eq!(mixed.spans.len(), 2);
+        let second = &mixed.spans[1];
+        assert_eq!(second.candidate.as_deref(), Some("fi"));
+        assert_eq!(&text[second.start..second.end], "Tämä on uusi teksti");
+    }
     #[test]
     fn known_unknown_mixed_and_short_stay_distinct() {
         use IdentificationStatus::*;

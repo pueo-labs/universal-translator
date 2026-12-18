@@ -11,8 +11,9 @@ pub struct DetectedLanguage {
 
 /// Zero-dependency deterministic language detector combining exact Unicode script classification
 /// (Japanese, Korean, Chinese, Arabic, Hebrew, Cyrillic ru/uk, Greek, Devanagari, Thai)
-/// and Latin stopword/diacritic scoring across `en`, `de`, `fr`, `es`, `it`, `pt`, `nl`, `pl`.
-/// Honestly flags `low_confidence: true` on very short or ambiguous inputs rather than guessing silently.
+/// and Latin profiles based on common words, spelling and affixes. The confidence
+/// score describes separation among available profiles, not a calibrated probability.
+/// Use `identify_text` for routing, including mixed and unsupported inputs.
 pub fn detect_language(text: &str) -> DetectedLanguage {
     let mut hiragana_katakana = 0usize;
     let mut hangul = 0usize;
@@ -163,7 +164,8 @@ pub fn detect_language(text: &str) -> DetectedLanguage {
 
     let margin = (best_score - second_score) / (best_score + 1.0);
     let conf = (0.55 + 0.44 * margin).clamp(0.35, 0.99);
-    let low_confidence = latin < 12 || margin < 0.18 || best_score < 2.5;
+    // One common word or a few accents cannot authorize automatic translation.
+    let low_confidence = latin < 12 || margin < 0.18 || best_score < 4.0;
 
     DetectedLanguage {
         lang: best_lang.into(),
@@ -174,131 +176,155 @@ pub fn detect_language(text: &str) -> DetectedLanguage {
 }
 
 pub(crate) fn latin_scores(text: &str) -> Vec<(&'static str, f64)> {
-    let words: Vec<String> = text.unicode_words().map(|w| w.to_lowercase()).collect();
-    let lower = text.to_lowercase();
+    let end = text.char_indices().nth(4096).map_or(text.len(), |(i, _)| i);
+    let lower = text[..end].to_lowercase();
+    let words: std::collections::HashSet<&str> = lower.unicode_words().collect();
 
-    type LatinProfile = (
-        &'static str,
-        &'static [&'static str],
-        &'static [char],
-        &'static [&'static str],
-    );
-    const PROFILES: &[LatinProfile] = &[
+    // Common words, letters and spelling patterns. Each signal counts once.
+    const PROFILES: &[(&str, &str, &str, &str)] = &[
         (
             "en",
-            &[
-                "the",
-                "and",
-                "of",
-                "to",
-                "in",
-                "is",
-                "for",
-                "that",
-                "with",
-                "this",
-                "are",
-                "from",
-                "your",
-                "not",
-                "be",
-                "have",
-                "will",
-                "local",
-                "files",
-                "without",
-                "review",
-                "welcome",
-                "hello",
-                "translate",
-                "budget",
-            ],
-            &[],
-            &["the", "ing", "tion", "and", "tha", "ent"],
+            "the and of to in is for that with this are from your not be have will local files without review welcome hello translate budget at on as was it he she they has his her their were there which by you we can please our my but when what all translator translation guide document documents must may new if would could should where how why only wait",
+            "",
+            "the ing tion and tha ent you ion ack ver",
         ),
         (
             "de",
-            &[
-                "der", "die", "das", "und", "ist", "ein", "eine", "für", "mit", "nicht", "sie",
-                "auf", "von", "den", "des", "zu", "im", "dem", "werden", "oder", "alle",
-            ],
-            &['ä', 'ö', 'ü', 'ß'],
-            &["sch", "ung", "ein", "ich", "der", "die", "cht"],
+            "der die das und ist ein eine für mit nicht sie auf von den des zu im dem werden oder alle sind war hat wird ich auch als an sich aus noch aber bei er zum zur dass nach sowie einer einem einen bitte um am hier unter wenn doch vom über dabei vor durch wie seit",
+            "äöüß",
+            "sch ung ein ich der die cht",
         ),
         (
             "fr",
-            &[
-                "le", "la", "les", "de", "des", "du", "et", "est", "pour", "dans", "une", "un",
-                "avec", "pas", "que", "qui", "sur", "vous", "nous", "par", "aux", "ce",
-            ],
-            &['é', 'è', 'ê', 'ç', 'à', 'ù', 'ô', 'î', 'œ'],
-            &["les", "des", "ent", "ion", "que", "ous", "eur"],
+            "le la les de des du et est pour dans une un avec pas que qui sur vous nous par aux ce ne son cette plus il elle au sont aujourd'hui mais tout leur comme fait entre sans aussi",
+            "éèêçàùôîœ",
+            "les des ent ion que ous eur",
         ),
         (
             "es",
-            &[
-                "el", "la", "los", "las", "de", "del", "y", "en", "que", "es", "para", "con",
-                "por", "una", "un", "no", "se", "su", "sus", "al", "como", "más",
-            ],
-            &['ñ', 'á', 'é', 'í', 'ó', 'ú', '¿', '¡'],
-            &["que", "los", "las", "ión", "ent", "est", "con"],
+            "el la los las de del y en que es para con por una un no se su sus al como más está pero lo esta fue ha han entre también ser hay desde dos este cuando sin todo son",
+            "ñáéíóú¿¡",
+            "que los las ión ent est con",
         ),
         (
             "it",
-            &[
-                "il", "lo", "la", "gli", "le", "di", "del", "della", "che", "è", "per", "con",
-                "una", "un", "non", "sono", "nel", "nella", "anche", "suo", "questo",
-            ],
-            &['à', 'è', 'é', 'ì', 'ò', 'ù'],
-            &["che", "ell", "zio", "per", "gli", "ent", "ato"],
+            "il lo la gli le di del della che è per con una un non sono nel nella anche suo questo dei degli si delle come dell più tra ma sulla questa dalla alla stato hanno dal quello nello",
+            "àèéìòù",
+            "che ell zio per gli ent ato",
         ),
         (
             "pt",
-            &[
-                "o", "a", "os", "as", "de", "do", "da", "dos", "das", "e", "em", "que", "para",
-                "com", "não", "uma", "um", "por", "seu", "sua", "como", "mais",
-            ],
-            &['ã', 'õ', 'ç', 'á', 'é', 'í', 'ó', 'ú', 'ê', 'â'],
-            &["ção", "que", "dos", "das", "ent", "com", "par"],
+            "o a os as de do da dos das e em que para com não uma um por seu sua como mais na nos ao foi também são pela pelo quando tem pode entre aos muito mas ele esta ser",
+            "ãõçáéíóúêâ",
+            "ção que dos das ent com par",
         ),
         (
             "nl",
-            &[
-                "de", "het", "een", "van", "en", "in", "is", "op", "te", "voor", "met", "niet",
-                "dat", "die", "aan", "zijn", "ook", "maar", "om", "bij",
-            ],
-            &['ë', 'ï'],
-            &["een", "van", "het", "ing", "ijk", "oor", "aan"],
+            "de het een van en in is op te voor met niet dat die aan zijn ook maar om bij als hij werd wordt tot zich uit hun heeft naar deze door wat geen meer onder",
+            "ëï",
+            "een van het ing ijk oor aan",
         ),
         (
             "pl",
-            &[
-                "i", "w", "na", "z", "do", "nie", "się", "jest", "to", "że", "dla", "przez",
-                "oraz", "jak", "po", "od", "pliki", "lokalnie", "bez",
-            ],
-            &['ą', 'ć', 'ę', 'ł', 'ń', 'ó', 'ś', 'ź', 'ż'],
-            &["nie", "prz", "ycz", "eni", "ość", "owi", "rze"],
+            "i w na z do nie się jest to że dla przez oraz jak po od pliki lokalnie bez też aby będzie kiedy tylko jeszcze ten który która więc ma już był co więcej tak ale ich pod tego",
+            "ąćęłńóśźż",
+            "nie prz ycz eni ość owi rze",
+        ),
+        (
+            "fi",
+            "ja on oli ovat olivat että ei eivät kun niin myös voi mutta tai sen joka jotka kuin hän se tämä tämän kanssa vain vuonna jo mukaan sitä siinä ollut jos mitä mikä nyt ennen jälkeen tänään meidän me eikä tuli hyvin siis kuitenkin vielä olisi paljon varten hänelle",
+            "äö",
+            "ssa ssä sta stä lla llä nen inen ksi ään ttu een aan ist tta ttä vat uus yys uks ais äis",
+        ),
+        (
+            "tr",
+            "bir bu ve ile da de ama için daha gibi çok sonra önce olan olarak ilk en kadar diğer yılında tarafından ancak her ne oldu var ya yok ise ben sen değil şu sadece ki göre o bunu",
+            "ığşüçö",
+            "lar ler ları leri dan dır dir mış miş yor lık lik ını ında nin ının mak mek ede adı diğ",
+        ),
+        (
+            "sv",
+            "och det att en ett av för med som är var till inte han hon från på den de har blev vid jag också om kan efter år sin där så hade över hans dess under sedan mellan sitt",
+            "åäö",
+            "för och ska het ing nde ett ern des lle ade ill",
+        ),
+        (
+            "cs",
+            "je jsou jako tak tento který která které podle ale pro byl byla bylo byly být bude roku roce jeho že ve při nebo již také když není mezi však než toto jsem jsme vám kde tam už až aby protože tedy má co může jiné jejich jak ze před pouze ke velmi například ani pak kteří právě více dnes všech ještě zde přesto jim celý",
+            "áčďéěíňóřšťúůýž",
+            "ých ský ské ého ním ost ová pře při ání ení ích",
+        ),
+        (
+            "id",
+            "yang di dan ini itu dengan dari pada dalam untuk sebagai oleh atau juga ke adalah menjadi akan lebih tidak telah tahun sebuah merupakan karena ada dapat satu saat antara negara dunia dia saya kami mereka",
+            "",
+            "nya kan ber men mem ang eng per ter pen aka gan",
+        ),
+        (
+            "ca",
+            "el la els les un una uns unes en al als del dels per que amb és de com però pel a ha es més va ser hi van seva s també aquest aquesta seus seves entre seu quan no des sobre molt fins són era fer després",
+            "àçèéíïòóúü",
+            "que els ió del ent amb tat ats les ny esde",
+        ),
+        (
+            "ro",
+            "și de la în cu din care este sau se nu pe un o pentru fost au mai să că al sa dintr dintre între prin după când lui ca dar până unde lor acest această ce era sunt",
+            "ăâîșțşţ",
+            "are lor lui ului eri ste ței ție tor uri",
+        ),
+        (
+            "vi",
+            "là của đã một và có không các được trong cho với từ trên này khi đến những người như cũng về ra tôi anh năm để đó tại vào theo sẽ bằng nhưng chỉ sau làm phải mà thì hơn ông còn",
+            "ăâđêôơưáàảãạắằẳẵặấầẩẫậéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ",
+            "như thư ươn ngư ường ang ông ới iệ",
+        ),
+        (
+            "da",
+            "og er det en af til på som at med den de for har ikke i et om han fra skal var så også men kan der eller sin blev sig efter deres når være mere havde vil bliver hvor hans ved denne altså andet mod nogle meget før gøre skulle mellem end blandt",
+            "æøå",
+            "hed ene ing ede ers den lig ske til det",
+        ),
+        (
+            "no",
+            "og er det en til på som at med den de for har ikke i et om han fra skal var så også men kan der eller sin av ble seg etter dette være bare mer hadde vil blir hvor ved denne andre noe noen mot mye før gjøre skulle mellom enn blant nå selv uten frå ikkje ein eit dei",
+            "æøå",
+            "het ene ing ere ers den lig ske til det",
         ),
     ];
 
-    let mut scores: Vec<(&str, f64)> = Vec::with_capacity(PROFILES.len());
-    for &(lang, stops, diacritics, trigrams) in PROFILES {
-        let mut s = 0.0f64;
-        for w in &words {
-            if stops.contains(&w.as_str()) {
-                s += 3.0;
-            }
+    let mut scores = Vec::with_capacity(PROFILES.len());
+    let accented: Vec<_> = words.iter().filter(|word| !word.is_ascii()).collect();
+    for &(lang, stops, letters, fragments) in PROFILES {
+        let hits = stops
+            .split_ascii_whitespace()
+            .filter(|word| words.contains(word))
+            .count();
+        let marks = letters
+            .chars()
+            .filter(|&c| lower.contains(c))
+            .count()
+            .min(2);
+        let parts = fragments
+            .split_ascii_whitespace()
+            .filter(|part| lower.contains(part))
+            .count();
+        let mut score = hits as f64 * 3.0 + marks as f64 * 1.25 + parts as f64 * 0.8;
+        // Allow an isolated foreign name. Discount a weak candidate when
+        // several distinct words use letters missing from its profile.
+        let outside = accented
+            .iter()
+            .filter(|word| {
+                word.chars()
+                    .any(|c| c.is_alphabetic() && !c.is_ascii() && !letters.contains(c))
+            })
+            .take(2)
+            .count();
+        if (hits == 0 && score < 5.5) || (hits < 2 && words.len() >= 8 && score < 7.0) {
+            score = score.min(2.4);
+        } else if (outside >= 2 && hits < 4) || (hits <= 2 && words.len() >= 12 && parts < 3) {
+            score = score.min(3.0);
         }
-        for ch in lower.chars() {
-            if diacritics.contains(&ch) {
-                s += 2.5;
-            }
-        }
-        for tg in trigrams {
-            let hits = lower.matches(tg).count();
-            s += (hits as f64) * 0.6;
-        }
-        scores.push((lang, s));
+        scores.push((lang, score));
     }
 
     scores.sort_by(|a, b| b.1.total_cmp(&a.1));

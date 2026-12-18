@@ -1,5 +1,6 @@
 pub mod benchmark;
 pub mod boed;
+pub mod contrast;
 mod encounter;
 pub mod schema;
 pub use encounter::{FirstContactSessionFile, load_fc_file};
