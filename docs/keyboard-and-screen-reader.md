@@ -10,7 +10,7 @@ Keyboard shortcuts did nothing in a new window until something was clicked. The 
 
 ## Checked on every commit
 
-Seven tests drive the real window through its accessibility tree on Windows, macOS and Linux. They need no display server beyond the test backend and no model.
+Ten tests drive the real window through its accessibility tree on Windows, macOS and Linux. They need no display server beyond the test backend and no model.
 
 | Test | What it establishes |
 | --- | --- |

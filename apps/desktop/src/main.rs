@@ -12,6 +12,7 @@ mod page;
 mod patterns;
 mod preferences;
 mod review;
+mod selection;
 mod transcript;
 mod voice;
 use preferences::language;
@@ -474,6 +475,11 @@ fn main() {
         std::process::exit(code);
     }
 
+    // Test entry for reading a selection. It prints a report and opens no window.
+    if let Some(code) = selection::command_line(&args) {
+        std::process::exit(code);
+    }
+
     #[cfg(windows)]
     launch::configure(&args);
     let render_shot_path = args
@@ -509,6 +515,7 @@ fn main() {
     discover::install(&ui);
     patterns::install(&ui);
     review::install(&ui);
+    selection::install(&ui);
     ui.set_app_version(env!("CARGO_PKG_VERSION").into());
     ui.set_sample_text("Hi Maya,\n\nOur train leaves at 09:30 from platform 4. Please bring the tickets and a jacket.\n\nIf it rains, we can meet inside the station instead.".into());
     let active_cancel: Arc<Mutex<Option<CancelToken>>> = Arc::new(Mutex::new(None));

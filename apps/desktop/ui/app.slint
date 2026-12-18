@@ -404,6 +404,12 @@ export component MainWindow inherits Window {
     in-out property <string> quick-target: "";
     in-out property <string> quick-status: "";
     in-out property <string> quick-result-label: "";
+    // Reading the selection of another application. See docs/selection.md.
+    in-out property <bool> selection-available;
+    in-out property <bool> selection-busy;
+    in-out property <string> selection-status;
+    in-out property <string> selection-taken;
+    callback read-selection();
     property <bool> demo: root.backend-spec == "fake" || root.backend-spec.starts-with("fake:");
     in-out property <string> quick-warnings-summary: "";
 
@@ -1162,6 +1168,7 @@ export component MainWindow inherits Window {
                             if root.voice-ready && !root.has-content: Action { label: "Speak 5s"; enabled: !root.is-busy; clicked => { root.compose-action("record"); } }
                             if root.voice-ready && root.attachment == "" && root.quick-source != "" && root.width > 980px: Action { label: "Listen"; enabled: !root.is-busy; clicked => { root.compose-action("original"); } }
                             if !root.has-content: Action { label: "Try sample"; enabled: !root.is-busy; clicked => { root.quick-source = root.sample-text; } }
+                            if root.selection-available && !root.has-content: Action { label: "Use selection from last window"; enabled: !root.is-busy && !root.selection-busy; clicked => { root.read-selection(); } }
                             if root.attachment != "": Action { label: "Remove"; enabled: !root.is-busy; clicked => { root.compose-action("detach"); } }
                             if root.attachment == "" && root.quick-source != "" && !root.quick-source.starts-with("https://"): Action { label: "Clear"; enabled: !root.is-busy; clicked => { root.compose-action("new"); } }
                             if root.attachment == "" && root.quick-source.starts-with("https://"): Action { label: "Load page"; framed: true; enabled: !root.is-busy; clicked => { root.compose-action("link"); } }
@@ -1277,6 +1284,7 @@ export component MainWindow inherits Window {
                     }
                     if root.show-options && root.quick-details != "": Text { text: root.quick-details; color: Ink.muted; font-size: 13px; wrap: word-wrap; }
                     if root.same-file && root.status-line != "": Text { text: root.status-line; color: Ink.muted; font-size: 14px; wrap: word-wrap; }
+                    if root.selection-status != "" && root.attachment == "" && root.quick-source == root.selection-taken && root.quick-target == "": Text { text: root.selection-status; color: Ink.muted; font-size: 14px; wrap: word-wrap; }
                     if root.quick-status != "" && !root.show-source-help: Text { text: root.quick-status; color: Ink.muted; font-size: 14px; wrap: word-wrap; }
                     if root.quick-warnings-summary != "": Text { text: root.quick-warnings-summary; color: Ink.warning; font-size: 13px; wrap: word-wrap; }
                 }

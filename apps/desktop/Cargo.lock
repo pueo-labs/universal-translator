@@ -5183,6 +5183,7 @@ dependencies = [
  "ut-registry",
  "ut-store",
  "ut-worker",
+ "windows",
 ]
 
 [[package]]

@@ -123,6 +123,8 @@ Run the [cup experiment](field-and-translation-methods.md#how-a-field-linguist-l
 
 [Issue #4](https://github.com/pueo-labs/universal-translator/issues/4) · The [ordinary desktop](guide.md) offers paste, edit, copy and export. A system-wide shortcut remains a proposal. It depends on the ordinary recovery path in #6 and #11.
 
+After Preview 14, the Windows desktop has a read-only first step. With an empty composer, **Use selection from last window** reads the selected text from the window that was in front before the app and places it in the composer. It refuses a password field, a field that does not state whether it is one, an elevated window, an empty or split selection and anything over 20,000 characters. It never writes to the other application and never touches the clipboard. A script ran 18 cases against its own test windows with the expected results. The button has not been pressed against Notepad, Word or a browser, and replacing a selection is not built. See [selection](selection.md).
+
 Prototype one explicit invocation with a disposable editor. Reject secure controls before reading content. Handle empty or multiple ranges, access denial and unsupported hosts. Cancel after a selection change, window switch or process exit. Demonstrate preview and explicit insertion separately, with no passive clipboard collection and no stale writes.
 
 Windows [selection ranges](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationtextpattern-getselection) can contain just a caret. [Edit control properties](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-supporteditcontroltype) include a password flag. These platform signals need negative tests and a manual paste fallback.

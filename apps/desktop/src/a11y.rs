@@ -219,3 +219,105 @@ fn tab_then_enter_reaches_the_header_and_composer_buttons() {
         );
     }
 }
+
+const SELECTION_BUTTON: &str = "Use selection from last window";
+
+fn selection_buttons(app: &AppWindow) -> Vec<ElementHandle> {
+    ElementHandle::find_by_accessible_label(app, SELECTION_BUTTON)
+        .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .collect()
+}
+
+#[test]
+fn the_selection_button_is_named_and_offered_only_where_it_works() {
+    use crate::selection;
+    let app = window();
+    app.set_active_tab(3);
+    app.set_quick_source("".into());
+    selection::install(&app);
+    assert_eq!(app.get_selection_available(), cfg!(windows));
+    assert_eq!(selection_buttons(&app).len(), usize::from(cfg!(windows)));
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+
+    // Shown on any system when switched on, so the control itself is checked
+    // everywhere. The real read is replaced by a counter.
+    app.set_selection_available(true);
+    let pressed = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = pressed.clone();
+    app.on_read_selection(move || seen.set(seen.get() + 1));
+    let found = selection_buttons(&app);
+    assert_eq!(found.len(), 1, "one selection button");
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+    found[0].invoke_accessible_default_action();
+    assert_eq!(pressed.get(), 1);
+    // A read in progress blocks a second one.
+    app.set_selection_busy(true);
+    selection_buttons(&app)[0].invoke_accessible_default_action();
+    assert_eq!(pressed.get(), 1);
+    app.set_selection_busy(false);
+    // It is offered for an empty composer only, so it never replaces typing.
+    app.set_quick_source("Please wait at the station.".into());
+    assert!(selection_buttons(&app).is_empty());
+}
+
+#[test]
+fn an_accepted_selection_fills_the_source_and_does_not_translate() {
+    use crate::selection::{self, Outcome};
+    let app = window();
+    let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = actions.clone();
+    app.on_compose_action(move |action| seen.borrow_mut().push(action.to_string()));
+    app.set_active_tab(3);
+    let text = "Der Zug fährt um 09:30 von Gleis 4.";
+    selection::apply(
+        &app,
+        &Outcome::Accepted {
+            text: text.into(),
+            source: "editor".into(),
+        },
+    );
+    assert_eq!(app.get_quick_source(), text);
+    assert_eq!(app.get_quick_target(), "");
+    assert!(actions.borrow().is_empty(), "nothing is submitted");
+    let status = app.get_selection_status().to_string();
+    assert_eq!(
+        status,
+        "Took 35 characters from editor. Nothing was changed there."
+    );
+    assert!(!status.contains("Zug"), "the status never shows the text");
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, status.as_str()).count(),
+        1,
+        "the status line is on screen"
+    );
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+    // Editing the text retires the note about where it came from.
+    app.set_quick_source("Der Zug".into());
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, status.as_str()).count(),
+        0
+    );
+}
+
+#[test]
+fn a_refused_selection_leaves_the_source_alone_and_gives_the_reason() {
+    use crate::selection::{self, Outcome, Refusal};
+    let app = window();
+    app.set_active_tab(3);
+    app.set_quick_source("".into());
+    for refusal in [
+        Refusal::Password,
+        Refusal::NoSelection,
+        Refusal::Unavailable,
+    ] {
+        selection::apply(&app, &Outcome::Refused(refusal));
+        assert_eq!(app.get_quick_source(), "");
+        assert_eq!(app.get_selection_status(), refusal.message());
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&app, refusal.message()).count(),
+            1,
+            "{refusal:?} is on screen"
+        );
+    }
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+}
