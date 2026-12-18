@@ -2134,6 +2134,20 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
             } else {
                 example()
             };
+            if let Some(k) = flag_value(args, "--tolerate") {
+                // Keep a rule until more than k replies contradict it.
+                let k = k.parse::<usize>().ok().filter(|k| *k <= 8).ok_or_else(|| {
+                    UtError::Usage("--tolerate takes a whole number from 0 to 8.".into())
+                })?;
+                let tolerant = ut_first_contact::contrast::analyze_tolerant(&study, k)?;
+                if json_mode {
+                    println!("{}", serde_json::to_string_pretty(&tolerant)?);
+                } else {
+                    println!("{}", tolerant.report.summary());
+                    println!("Allowing {k} mistaken replies: {:?}", tolerant.outcome);
+                }
+                return Ok(());
+            }
             let report = analyze(&study)?;
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&report)?);
@@ -2619,6 +2633,7 @@ fn cmd_fixtures(args: &[String]) -> UtResult<()> {
 }
 
 const VALUE_FLAGS: &[&str] = &[
+    "--tolerate",
     "--to",
     "--from",
     "--out",

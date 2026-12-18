@@ -52,3 +52,5 @@ Four fixed sets gave nine correct, seven gave twelve, and nine gave fourteen. Th
 cargo test --locked -p ut-first-contact contrast
 cargo test --locked -p ut-cli --test first_contact_cli_e2e
 ```
+
+A real informant sometimes answers wrongly. `translator first-contact contrast working.json --tolerate 1` keeps a rule until more than one reply contradicts it. [What that costs and where it fails](first-contact-noise.md).

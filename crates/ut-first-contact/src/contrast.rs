@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use ut_core::{UtError, UtResult};
 
+pub mod noise;
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
@@ -179,7 +181,43 @@ fn split(candidates: &[Rule], s: Scene) -> Proposal {
     }
 }
 
+/// Declined probes after which the tolerant analysis stops proposing scenes.
+pub const MAX_DECLINES: usize = 3;
+
+/// What the tolerant analysis says about the scene in `predict`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// Every rule still alive gives this answer.
+    Answer(bool),
+    /// The alive rules disagree, the evidence is thin, or no scene was asked about.
+    Withheld,
+    /// Every listed rule has more than `k` contradictions.
+    OutsideKnownRules,
+}
+
+#[derive(Serialize)]
+pub struct Tolerant {
+    pub report: Report,
+    /// Answered observations each rule contradicts, in the order of the rule list.
+    pub contradictions: [usize; RULES.len()],
+    pub outcome: Outcome,
+}
+
+/// Noise-free analysis: one contradiction removes a rule.
 pub fn analyze(study: &Study) -> UtResult<Report> {
+    Ok(tally(study, 0, false)?.report)
+}
+
+/// A rule stays alive while it contradicts at most `k` answered observations.
+/// A declined scene counts for and against nothing and is not proposed again.
+/// If the one-change scenes run out, a compound scene that still separates the
+/// alive rules is proposed, until `MAX_DECLINES` declines have been recorded.
+pub fn analyze_tolerant(study: &Study, k: usize) -> UtResult<Tolerant> {
+    tally(study, k, true)
+}
+
+fn tally(study: &Study, k: usize, fallback: bool) -> UtResult<Tolerant> {
     let invalid =
         |s: &str| s.is_empty() || s.len() > 128 || s.trim() != s || s.chars().any(char::is_control);
     if invalid(&study.partner)
@@ -193,10 +231,11 @@ pub fn analyze(study: &Study) -> UtResult<Report> {
     {
         return Err(UtError::Usage("Use nonempty partner and marker labels, counts from 1 to 255 and up to 4096 observations.".into()));
     }
-    let mut candidates = RULES.to_vec();
+    let mut contradictions = [0usize; RULES.len()];
     let mut evidence_rows = Vec::new();
     let mut declined_rows = Vec::new();
     let mut asked = Vec::new();
+    let mut declined = Vec::new();
     let mut marked = false;
     let mut plain = false;
     for (i, obs) in study.observations.iter().enumerate() {
@@ -206,44 +245,69 @@ pub fn analyze(study: &Study) -> UtResult<Report> {
         asked.push(obs.scene);
         if obs.reply == Reply::Declined {
             declined_rows.push(i + 1);
+            declined.push(obs.scene);
             continue;
         }
         evidence_rows.push(i + 1);
         marked |= obs.reply == Reply::Marked;
         plain |= obs.reply == Reply::Plain;
-        candidates.retain(|rule| rule.marked(obs.scene) == (obs.reply == Reply::Marked));
+        for (count, rule) in contradictions.iter_mut().zip(RULES) {
+            *count += usize::from(rule.marked(obs.scene) != (obs.reply == Reply::Marked));
+        }
     }
+    let candidates: Vec<Rule> = RULES
+        .into_iter()
+        .zip(contradictions)
+        .filter_map(|(rule, count)| (count <= k).then_some(rule))
+        .collect();
     let status = match candidates.len() {
         0 => "conflict",
         _ if !(marked && plain) => "insufficient",
         1 => "candidate",
         _ => "ambiguous",
     };
-    // With equal priors and noiseless binary answers, the most balanced
-    // partition gives the highest information gain. Keep ties reproducible.
-    let next = if candidates.is_empty() {
+    // With equal priors and binary answers, the most balanced partition gives
+    // the highest information gain. Keep ties reproducible. An answered scene
+    // stays eligible only while the alive rules still disagree about it.
+    let best = |pool: &[Scene]| {
+        pool.iter()
+            .filter(|s| !declined.contains(s))
+            .map(|&s| split(&candidates, s))
+            .filter(|p| !p.if_marked.is_empty() && (!p.if_plain.is_empty() || !marked))
+            .min_by_key(|p| p.if_marked.len().abs_diff(p.if_plain.len()))
+    };
+    let next = if candidates.is_empty() || (fallback && declined.len() >= MAX_DECLINES) {
         None
     } else if !plain && !asked.contains(&BASE) {
         Some(split(&candidates, BASE))
     } else {
-        PROBES
-            .iter()
-            .filter(|s| !asked.contains(s))
-            .map(|&s| split(&candidates, s))
-            .filter(|p| !p.if_marked.is_empty() && (!p.if_plain.is_empty() || !marked))
-            .min_by_key(|p| p.if_marked.len().abs_diff(p.if_plain.len()))
+        best(&PROBES).or_else(|| {
+            let compound: Vec<Scene> = (0..64u8)
+                .map(|i| scene(1 + i / 16, 1 + i / 4 % 4, 1 + i % 4))
+                .collect();
+            fallback.then(|| best(&compound)).flatten()
+        })
     };
     let predicted_marker = study.predict.and_then(|s| {
         let guess = candidates.first()?.marked(s);
         (marked && plain && candidates.iter().all(|r| r.marked(s) == guess)).then_some(guess)
     });
-    Ok(Report {
-        status,
-        candidates,
-        evidence_rows,
-        declined_rows,
-        next,
-        predicted_marker,
+    let outcome = match predicted_marker {
+        Some(answer) => Outcome::Answer(answer),
+        None if candidates.is_empty() => Outcome::OutsideKnownRules,
+        None => Outcome::Withheld,
+    };
+    Ok(Tolerant {
+        report: Report {
+            status,
+            candidates,
+            evidence_rows,
+            declined_rows,
+            next,
+            predicted_marker,
+        },
+        contradictions,
+        outcome,
     })
 }
 

@@ -27,6 +27,19 @@ fn run_cli_json(args: &[&str]) -> Value {
 #[test]
 fn count_contrast_replays_declines_corrections_and_partner_changes() {
     let demo = run_cli_json(&["first-contact", "contrast", "--json"]);
+    let tolerant = run_cli_json(&["first-contact", "contrast", "--tolerate", "1", "--json"]);
+    assert_eq!(tolerant["contradictions"].as_array().map(Vec::len), Some(6));
+    assert!(tolerant["report"].is_object() && !tolerant["outcome"].is_null());
+    let refused = std::process::Command::new(env!("CARGO_BIN_EXE_translator"))
+        .args(["first-contact", "contrast", "--tolerate", "many"])
+        .output()
+        .expect("run translator");
+    assert_eq!(refused.status.code(), Some(2));
+    let text = std::process::Command::new(env!("CARGO_BIN_EXE_translator"))
+        .args(["first-contact", "contrast", "--tolerate", "0"])
+        .output()
+        .expect("run translator");
+    assert!(String::from_utf8_lossy(&text.stdout).contains("Allowing 0 mistaken replies"));
     assert_eq!(demo["next"]["scene"]["objects"], 3);
     assert_eq!(demo["status"], "ambiguous");
     let path = std::env::temp_dir().join(format!("ut-contrast-{}.json", JobId::new()));
