@@ -156,6 +156,9 @@ jobs:
           unshare -rn python3 -I -B scripts/research/principal_parts.py --translator target/release/translator --self-test
           unshare -rn python3 -I -B scripts/research/identification.py --translator target/release/translator --self-test
           unshare -rn python3 -I -B scripts/research/train_qa.py --translator target/release/translator
+          unshare -rn python3 -I -B scripts/research/parallel.py --self-test
+          unshare -rn python3 -I -B scripts/research/story.py
+          unshare -rn python3 -I -B scripts/compare-local.py --self-test
           bash scripts/test-offline.sh "$PWD/target/release/translator"
 
       - name: Native Slint Desktop Clippy (-D warnings)

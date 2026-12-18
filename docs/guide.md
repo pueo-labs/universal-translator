@@ -120,6 +120,10 @@ These examples show the previous desktop layout. The native Slint app used local
 
 Use `--json` for machine-readable results. Exit codes are `0` success, `1` runtime error, `2` usage, `3` missing model, `4` unsupported or blocked input, `5` collision or lock, `6` blocking QA, and `130` cancellation. [Windows preview instructions](preview-validation.md) cover a local unsigned build and checksum verification. Signed installers are planned for Wave 7.
 
+## Compare two models
+
+[Run the folder workflow](local-comparison.md) for two independent local drafts and optional return translations. It saves the reason for each choice. Add `--watch 30` to pick up new files every 30 seconds between jobs. The desktop and ordinary CLI keep their existing single-route behavior.
+
 ## Check a saved translation
 
 Run `translator review check original.txt translation.txt --from en --to ko --json` to [compare two text files](translation-checks.md) without loading a model. Read the warnings even when the command succeeds.

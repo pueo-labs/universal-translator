@@ -1,14 +1,24 @@
 # Delivery waves and qualification
 
-Updated December 17, 2026 for [Preview 12](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The first paragraph of each issue records existing evidence. The following paragraphs describe the next experiment and its rationale. The linked issues retain the full acceptance criteria.
+Updated December 17, 2026 for [Preview 13](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The first paragraph of each issue records existing evidence. The following paragraphs describe the next experiment and its rationale. The linked issues retain the full acceptance criteria.
 
-## Sequence after Preview 12
+## Sequence after Preview 13
 
 A person should be able to find the original passage, correct it and see exactly which outputs changed. A passage might be a slide shape, a paragraph, an interval of speech or a region of a scan. Keep the original, the proposed interpretation and the user's decision distinct. [Field methods and professional revision](field-and-translation-methods.md) explain the distinction.
 
 [Preview 9 checkpoint recovery](preview-validation.md#preview-9-checkpoint-recovery) covers a long path failure and an interrupted 512-file study for #5 and #11. File recovery and linguistic accuracy need separate checks.
 
 Start clean-profile and input tests immediately. Run the [language experiments](field-experiments.md) independently on CPU. Reuse the same corrections to compare document delivery, visual regions and model choices. Time translation in a busy session before committing live speech to playback. Keep the optional system shortcut behind the ordinary desktop workflow.
+
+## Tests shared across waves
+
+1. **Recovery and trust.** Interrupt the [comparison runner](local-comparison.md) between stages. Change a source, corrupt a result and place an invalid file beside a good one. Confirm that work resumes without accepting a stale result. Keep hash validation separate from release signing and verification of publisher identity.
+2. **Editing.** Run the [fiction controls](translation-practice.md) in a document. Preserve the moment a secret becomes known, names used by different speakers and the approved wording in unrelated passages. Reopen the exported document and locate each change.
+3. **Route selection.** On fresh documents compare one model, two models and a return pass on the same inputs. Record serious errors repaired and added, abstentions, minutes, memory and power where measured. Test both candidate orders. Ask whether a small cropped image resolves a disputed reading before processing a whole page again.
+4. **Speech.** Keep the audio interval for a conflicting name or time. Compare speech recognition with captions and correct one turn. Measure whether stale words were spoken after a correction. Include silence, overlap and a misleading caption.
+5. **Selection.** A deliberate invocation should pass only the selected text to the current project. Deny protected input and test cancellation, a focus change and a locked project before enabling repeated use.
+
+In parallel, [hold out a complete object](reading-unknown-scripts.md) from discovery. Test proposed readings against shuffled associations and unrelated writing. Preserve competing transcriptions even if the most fluent translation favors one. Keep the generated solutions outside the solver's inputs.
 
 ## How to run the work
 

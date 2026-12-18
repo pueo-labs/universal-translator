@@ -6,6 +6,7 @@ pub mod index;
 pub mod ir;
 pub use identify::{Identification, IdentificationStatus, identify_text};
 pub mod lang_detect;
+pub mod languages;
 pub mod preset;
 pub mod prompt;
 pub mod qa;

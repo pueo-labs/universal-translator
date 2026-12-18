@@ -5,9 +5,9 @@ use ut_core::JobId;
 struct Profile(PathBuf);
 
 #[test]
-fn index_language_check_precedes_model_loading() {
+fn specialist_language_check_precedes_model_loading() {
     let p = Profile::new();
-    for backend in ["index:q4", "index:q6"] {
+    for backend in ["index:q4", "index:q6", "hy-mt3:7b"] {
         let sample = "Tämä on tärkeä kysymys. Tänään lähdemme yhdessä kävelylle.";
         let detected = p.json(&["detect", sample, "--to", "en", "--backend", backend]);
         assert_eq!(detected["lang"], "fi");
@@ -17,6 +17,10 @@ fn index_language_check_precedes_model_loading() {
         let ambiguous = p.json(&["detect", "OK", "--to", "en", "--backend", backend]);
         assert_eq!(ambiguous["pair_support"], "unchecked");
         for (from, to) in [("fi", "xx"), ("xx", "en")] {
+            if backend == "hy-mt3:7b" && from == "xx" {
+                // The Hy instruction specifies only a target.
+                continue;
+            }
             let err = p.run(
                 &[
                     "text",
@@ -2022,6 +2026,49 @@ fn optional_pattern_mode_persists_and_strict_comparison_remains_available() {
             "--adaptive",
         ],
         2,
+    );
+}
+
+#[test]
+fn text_file_checks_include_line_and_keep_whitespace() {
+    let p = Profile::new();
+    let original = "\u{feff}  The ticket costs 12 euros.  \r\n\t \r\nThe train leaves at 08:21.\n";
+    fs::write(p.0.join("source.txt"), original).expect("source");
+    let job = p.json(&[
+        "translate",
+        "source.txt",
+        "--out",
+        "copy.txt",
+        "--from",
+        "en",
+        "--to",
+        "de",
+        "--backend",
+        "fake:polish-drift",
+    ]);
+    assert_eq!(job["status"], "completed_with_warnings", "{job}");
+    let lines: Vec<_> = job["warnings"]
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .filter(|w| w["code"] == "NUMBER_MISMATCH")
+        .map(|w| w["locator"]["line_number"].as_u64().expect("line"))
+        .collect();
+    assert_eq!(lines, [1, 3]);
+    assert!(
+        job["warnings"]
+            .as_array()
+            .expect("warnings")
+            .iter()
+            .all(|w| w.get("detail").is_none())
+    );
+    let copy = fs::read_to_string(p.0.join("copy.txt")).expect("copy");
+    assert!(
+        copy.starts_with("\u{feff}  ") && copy.contains("  \r\n\t \r\n") && copy.ends_with('\n')
+    );
+    assert_eq!(
+        fs::read_to_string(p.0.join("source.txt")).expect("intact source"),
+        original
     );
 }
 

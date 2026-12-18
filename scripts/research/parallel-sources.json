@@ -1,0 +1,142 @@
+{
+  "cases": [
+    "n01045035",
+    "n01013005",
+    "n01091019",
+    "n01135002",
+    "n01101003",
+    "n01035013",
+    "n01066068",
+    "n01020021",
+    "n01024010",
+    "n01081022",
+    "n01082014",
+    "n01054017",
+    "w01121052",
+    "w01096055",
+    "w01119076",
+    "w01058009",
+    "w01084102",
+    "w01074088",
+    "w01068056",
+    "w01008043",
+    "w01002013",
+    "w01124049",
+    "w01089040",
+    "w01097104"
+  ],
+  "treebanks": [
+    {
+      "name": "English",
+      "code": "en",
+      "source": "https://raw.githubusercontent.com/UniversalDependencies/UD_English-PUD/r2.18/en_pud-ud-test.conllu",
+      "details": "https://universaldependencies.org/treebanks/en_pud/index.html",
+      "sha256": "c80584f2bc2b31d5bada78a1136f9feec7ac49e5e18898db02dea434b5b8f0aa"
+    },
+    {
+      "name": "German",
+      "code": "de",
+      "source": "https://raw.githubusercontent.com/UniversalDependencies/UD_German-PUD/r2.18/de_pud-ud-test.conllu",
+      "details": "https://universaldependencies.org/treebanks/de_pud/index.html",
+      "sha256": "a530bdb50349bbd7c13706b6a759a9d73e8f514fff41fbf27149e914b0c3e723"
+    },
+    {
+      "name": "French",
+      "code": "fr",
+      "source": "https://raw.githubusercontent.com/UniversalDependencies/UD_French-PUD/r2.18/fr_pud-ud-test.conllu",
+      "details": "https://universaldependencies.org/treebanks/fr_pud/index.html",
+      "sha256": "4dfed37b83d76e77fd2e9963d0be00d723e9a010e7e2a746f8b7640c48063c10"
+    },
+    {
+      "name": "Spanish",
+      "code": "es",
+      "source": "https://raw.githubusercontent.com/UniversalDependencies/UD_Spanish-PUD/r2.18/es_pud-ud-test.conllu",
+      "details": "https://universaldependencies.org/treebanks/es_pud/index.html",
+      "sha256": "48a7b5c7f409100b24eba90c7397e01f6fecaaf3207315a9a1bda029f77e98d3"
+    },
+    {
+      "name": "Italian",
+      "code": "it",
+      "source": "https://raw.githubusercontent.com/UniversalDependencies/UD_Italian-PUD/r2.18/it_pud-ud-test.conllu",
+      "details": "https://universaldependencies.org/treebanks/it_pud/index.html",
+      "sha256": "ad5d302bdfd05194155d9ad43dc54c3cb915076d66b3eb6ef33eca9a11f1372a"
+    },
+    {
+      "name": "Portuguese",
+      "code": "pt",
+      "source": "https://raw.githubusercontent.com/UniversalDependencies/UD_Portuguese-PUD/r2.18/pt_pud-ud-test.conllu",
+      "details": "https://universaldependencies.org/treebanks/pt_pud/index.html",
+      "sha256": "e2bd4012a3d0e17dc7ba5d699dd17e05f57986901bb24df07bd0a271cf23178c"
+    },
+    {
+      "name": "Finnish",
+      "code": "fi",
+      "source": "https://raw.githubusercontent.com/UniversalDependencies/UD_Finnish-PUD/r2.18/fi_pud-ud-test.conllu",
+      "details": "https://universaldependencies.org/treebanks/fi_pud/index.html",
+      "sha256": "303c3d03795ca8ddb3340d4d7c2ac28d2aaececa8f9ba962f0440f5c2c2412a0"
+    },
+    {
+      "name": "Turkish",
+      "code": "tr",
+      "source": "https://raw.githubusercontent.com/UniversalDependencies/UD_Turkish-PUD/r2.18/tr_pud-ud-test.conllu",
+      "details": "https://universaldependencies.org/treebanks/tr_pud/index.html",
+      "sha256": "7c1b6fe01662a7617758fbecdda6af6fc3914ace46b1809d6514af0a1c1df88c"
+    },
+    {
+      "name": "Swedish",
+      "code": "sv",
+      "source": "https://raw.githubusercontent.com/UniversalDependencies/UD_Swedish-PUD/r2.18/sv_pud-ud-test.conllu",
+      "details": "https://universaldependencies.org/treebanks/sv_pud/index.html",
+      "sha256": "4f978396f363c85a9c7ece193327529e4cdbe9ce0f6ad807eb8846e865043fff"
+    },
+    {
+      "name": "Czech",
+      "code": "cs",
+      "source": "https://raw.githubusercontent.com/UniversalDependencies/UD_Czech-PUD/r2.18/cs_pud-ud-test.conllu",
+      "details": "https://universaldependencies.org/treebanks/cs_pud/index.html",
+      "sha256": "af365749e569cc9daeeebee916dd33161e5c23b278077553f6ffbf4f82c5b652"
+    },
+    {
+      "name": "Indonesian",
+      "code": "id",
+      "source": "https://raw.githubusercontent.com/UniversalDependencies/UD_Indonesian-PUD/r2.18/id_pud-ud-test.conllu",
+      "details": "https://universaldependencies.org/treebanks/id_pud/index.html",
+      "sha256": "07efad4d64863ab442aef820afdb34c269f80366c6efb583225f943e5baf88b2"
+    },
+    {
+      "name": "Russian",
+      "code": "ru",
+      "source": "https://raw.githubusercontent.com/UniversalDependencies/UD_Russian-PUD/r2.18/ru_pud-ud-test.conllu",
+      "details": "https://universaldependencies.org/treebanks/ru_pud/index.html",
+      "sha256": "91a755eb4296451472cc9dd54fcb3b77e33d91378a50a2fd29360b8c94bc4c33"
+    },
+    {
+      "name": "Hindi",
+      "code": "hi",
+      "source": "https://raw.githubusercontent.com/UniversalDependencies/UD_Hindi-PUD/r2.18/hi_pud-ud-test.conllu",
+      "details": "https://universaldependencies.org/treebanks/hi_pud/index.html",
+      "sha256": "3562b7f49420912acad70a45a483f683dcb44624ea92f82e21b29f2ee41a9dff"
+    },
+    {
+      "name": "Korean",
+      "code": "ko",
+      "source": "https://raw.githubusercontent.com/UniversalDependencies/UD_Korean-PUD/r2.18/ko_pud-ud-test.conllu",
+      "details": "https://universaldependencies.org/treebanks/ko_pud/index.html",
+      "sha256": "55f9c8d465400e070664c5319091d31ce35a16ec220b0bebc5e3c9b12f530948"
+    },
+    {
+      "name": "Japanese",
+      "code": "ja",
+      "source": "https://raw.githubusercontent.com/UniversalDependencies/UD_Japanese-PUD/r2.18/ja_pud-ud-test.conllu",
+      "details": "https://universaldependencies.org/treebanks/ja_pud/index.html",
+      "sha256": "7ac51383189bdf5513102f9f8ac7ee1b967d5449f8c2dc1a9108fa21a8f1a688"
+    },
+    {
+      "name": "Arabic",
+      "code": "ar",
+      "source": "https://raw.githubusercontent.com/UniversalDependencies/UD_Arabic-PUD/r2.18/ar_pud-ud-test.conllu",
+      "details": "https://universaldependencies.org/treebanks/ar_pud/index.html",
+      "sha256": "befc6dd18b5b8803644ae8208e2e5f52c0957a36437627c05110914ec42281a3"
+    }
+  ]
+}

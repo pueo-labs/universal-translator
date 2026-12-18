@@ -17,29 +17,7 @@ pub(super) fn clean_translation(value: &serde_json::Value) -> UtResult<String> {
 }
 
 pub(super) fn hy_prompt(r: &TranslationRequest) -> UtResult<String> {
-    let lang = match r.target_lang.as_str() {
-        "en" => "English",
-        "de" => "German",
-        "it" => "Italian",
-        "ja" => "Japanese",
-        "zh" => "Chinese",
-        "es" => "Spanish",
-        "fr" => "French",
-        "ru" => "Russian",
-        "th" => "Thai",
-        "ar" => "Arabic",
-        "pt" => "Portuguese",
-        "ko" => "Korean",
-        "hi" => "Hindi",
-        "vi" => "Vietnamese",
-        "pl" => "Polish",
-        "uk" => "Ukrainian",
-        _ => {
-            return Err(UtError::Usage(
-                "Choose a supported Hy-MT3 target language.".into(),
-            ));
-        }
-    };
+    let lang = ut_core::languages::hy_target(&r.target_lang)?;
     let mut guidance = String::new();
     for t in &r.matched_terms {
         if let Some(target) = t.preferred_targets.first() {

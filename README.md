@@ -2,7 +2,7 @@
 
 Translate text, read a sign, or make an editable copy of a document. Practice a language with a local tutor, rework a joke for a new audience, or investigate writing you don’t recognize.
 
-[Download Preview 12](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.12) · [User guide and CLI examples](docs/guide.md) · [Roadmap](ROADMAP.md)
+[Download Preview 13](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.13) · [User guide and CLI examples](docs/guide.md) · [Roadmap](ROADMAP.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/quick-text-dark.png">
@@ -23,13 +23,16 @@ Translate text, read a sign, or make an editable copy of a document. Practice a 
 - **Pictures and speech** can use a [vision model](docs/screenshots/direct-image.png), a spoken turn or a short WAV. Check the result and read it aloud. Media can [split a caption and practice the line with a tutor](docs/preview-6.md).
 - **Make a joke** adapts an idea for a particular audience. **Tutor** explains a phrase and can use a second model for examples. Both use an installed chat model.
 - **Discover** can [learn a word pattern and revise it when an example contradicts it](docs/word-patterns.md). [Generate a language, test a solver and resume a folder study](docs/language-lab.md) without a model.
+- **Batch comparison** can [watch a folder, compare two local translations and resume after interruption](docs/local-comparison.md). Try it on an eight-line mystery. See which details survive the return trip.
 
 ## How well does it work?
+
+Two local models produced [720 translations across 15 languages](docs/local-comparison.md#what-did-the-two-models-actually-do). The results were close in most languages. In a separate story test, matching more of the reference text actually rewarded a contradiction in five of six cases. [See how translators check meaning and voice](docs/translation-practice.md).
 
 In local tests, three model configurations handled the train's time and platform correctly. They disagreed about a swimming duck. In a separate Finnish study, looking up another form of a noun helped predict its plural. Guessing that form gave no improvement. [Compare all 33 translations and repeat both experiments](docs/field-experiments.md).
 
 [What happens when a translation loses the departure time?](docs/translation-checks.md) · [When does the app ask which language you meant?](docs/source-identification.md) · [Can two cups tell you how to ask for three?](docs/count-contrast.md)
 
-[How linguists and translators work](docs/field-and-translation-methods.md) · [CPU and GPU trials](docs/model-trials.md) · [Undeciphered scripts](docs/decipherment.md) · [Open work and acceptance tests](docs/delivery-waves.md)
+[How linguists and translators work](docs/field-and-translation-methods.md) · [CPU and GPU trials](docs/model-trials.md) · [Testing an unknown script](docs/reading-unknown-scripts.md) · [Open work and acceptance tests](docs/delivery-waves.md)
 
 [Architecture](docs/architecture-and-stack.md) · [Security](docs/evaluation-and-security.md) · [Apache 2.0 license](LICENSE)

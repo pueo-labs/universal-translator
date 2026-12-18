@@ -1,0 +1,74 @@
+{
+  "title": "The tide archive",
+  "source": [
+    "Mira gave the blue key to Ivo.",
+    "Ivo promised never to open the west gate.",
+    "Until the third bell, Mira knew the keeper only as Ash.",
+    "The flood reached the lower archive at 09:15.",
+    "The west gate opened at 09:30.",
+    "At the third bell, Mira learned that Ash was Ivo.",
+    "Mira called the gate Mercy.",
+    "Ivo called the same gate Debt."
+  ],
+  "target": "fr",
+  "draft": [
+    "Mira a donné la clé bleue à Ivo.",
+    "Ivo a promis de ne jamais ouvrir la porte ouest.",
+    "Jusqu’à la troisième cloche, Mira ne connaissait le gardien que sous le nom d’Ash.",
+    "La crue a atteint les archives du bas à 09:15.",
+    "La porte ouest s’est ouverte à 09:30.",
+    "À la troisième cloche, Mira a appris qu’Ash était Ivo.",
+    "Mira appelait la porte Miséricorde.",
+    "Ivo appelait cette même porte Dette."
+  ],
+  "controls": [
+    {
+      "id": "handover",
+      "line": 1,
+      "rewrite": "Mira a remis la clef bleue à Ivo.",
+      "change": "Ivo a donné la clé bleue à Mira.",
+      "question": "Who receives the key?",
+      "answer": "Ivo"
+    },
+    {
+      "id": "promise",
+      "line": 2,
+      "rewrite": "Ivo a juré de ne jamais ouvrir la porte ouest.",
+      "change": "Ivo a promis de toujours ouvrir la porte ouest.",
+      "question": "What did Ivo promise?",
+      "answer": "Never to open the gate. The later opening does not establish who opened it."
+    },
+    {
+      "id": "spoiler",
+      "line": 3,
+      "rewrite": "Avant la troisième cloche, Mira connaissait le gardien sous un seul nom, Ash.",
+      "change": "Jusqu’à la troisième cloche, Mira ne connaissait le gardien que sous le nom d’Ivo.",
+      "question": "Which name is available to Mira before the third bell?",
+      "answer": "Ash"
+    },
+    {
+      "id": "time",
+      "line": 4,
+      "rewrite": "À 09:15, la crue a atteint les archives du bas.",
+      "change": "La crue a atteint les archives du bas à 09:30.",
+      "question": "When did the water reach the archive?",
+      "answer": "09:15"
+    },
+    {
+      "id": "reveal",
+      "line": 6,
+      "rewrite": "À la troisième cloche, Mira a découvert qu’Ivo était Ash.",
+      "change": "À la troisième cloche, Mira a appris qu’Ash était Nilo.",
+      "question": "Who is Ash?",
+      "answer": "Ivo"
+    },
+    {
+      "id": "voice",
+      "line": 7,
+      "rewrite": "Mira surnommait cette porte Miséricorde.",
+      "change": "Mira appelait la porte Dette.",
+      "question": "Which name is Mira’s rather than Ivo’s?",
+      "answer": "Miséricorde"
+    }
+  ]
+}

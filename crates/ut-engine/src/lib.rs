@@ -313,6 +313,14 @@ pub fn identify_route(
                 );
                 report.pair_support = "unsupported";
             }
+        } else if backend == "hy-mt3:7b" && report.source().is_ok() {
+            if ut_core::languages::hy_target(target).is_ok() {
+                report.pair_support = "prompt_configured";
+            } else {
+                report.action =
+                    format!("Hy-MT3 has no prompt for {target}. Choose another model or language.");
+                report.pair_support = "unsupported";
+            }
         } else if matches!(backend, "index:q4" | "index:q6")
             && let Ok(from) = report.source()
         {
@@ -701,6 +709,18 @@ impl<'a> WorkerSegmentBridge<'a> {
         source_lang: &str,
         target_lang: &str,
     ) -> UtResult<String> {
+        let out = self.generate_plain_str(seg_id, text, source_lang, target_lang)?;
+        self.push_past_context(text.to_string(), out.clone());
+        Ok(out)
+    }
+
+    fn generate_plain_str(
+        &mut self,
+        seg_id: &str,
+        text: &str,
+        source_lang: &str,
+        target_lang: &str,
+    ) -> UtResult<String> {
         let matched = self
             .glossary
             .map(|g| g.match_source(text, source_lang, target_lang))
@@ -724,7 +744,6 @@ impl<'a> WorkerSegmentBridge<'a> {
         };
         self.worker_calls += 1;
         let (out, _, _) = self.supervisor.translate(req, cfg, &self.cancel)?;
-        self.push_past_context(text.to_string(), out.clone());
         Ok(out)
     }
 }
@@ -896,6 +915,12 @@ fn resolve_worker_config(
     from: &str,
     to: &str,
 ) -> UtResult<WorkerConfig> {
+    if backend_spec == "hy-mt3:7b" {
+        ut_core::languages::hy_target(to).map_err(|_| UtError::UnsupportedInput {
+            code: "UNSUPPORTED_MODEL_PAIR".into(),
+            message: format!("Hy-MT3 has no prompt for {to}. Choose another model or language."),
+        })?;
+    }
     if matches!(backend_spec, "index:q4" | "index:q6") {
         ut_core::index::validate_pair(from, to).map_err(|_| UtError::UnsupportedInput {
             code: "UNSUPPORTED_MODEL_PAIR".into(),
@@ -1905,52 +1930,80 @@ fn translate_file_internal(
                     prompt_cfg,
                     cancel,
                 );
-                let mut out_lines = Vec::new();
-                let mut count = 0usize;
+                let mut rendered = String::with_capacity(src.len());
+                let mut coverage = Coverage::default();
+                let mut warnings = Vec::new();
+                let cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
                 let sep = if matches!(
-                    ut_core::glossary::primary_lang(&opts.target_lang)
-                        .to_ascii_lowercase()
-                        .as_str(),
+                    ut_core::glossary::primary_lang(&opts.target_lang),
                     "ja" | "zh" | "th"
                 ) {
                     ""
                 } else {
                     " "
                 };
-                for (i, line) in src.lines().enumerate() {
-                    if line.trim().is_empty() {
-                        out_lines.push(String::new());
-                    } else {
-                        let sents = segment_sentences_srx(line, &opts.source_lang);
-                        if sents.len() <= 1 {
-                            count += 1;
-                            out_lines.push(bridge.translate_plain_str(
-                                &format!("txt:{i}"),
-                                line,
-                                &opts.source_lang,
-                                &opts.target_lang,
-                            )?);
+                let input = if let Some(without) = src.strip_prefix('\u{feff}') {
+                    rendered.push('\u{feff}');
+                    without
+                } else {
+                    &src
+                };
+                for (i, chunk) in input.split_inclusive('\n').enumerate() {
+                    let line = chunk
+                        .strip_suffix("\r\n")
+                        .or_else(|| chunk.strip_suffix('\n'))
+                        .unwrap_or(chunk);
+                    let content = line.trim();
+                    if content.is_empty() {
+                        rendered.push_str(chunk);
+                        continue;
+                    }
+                    rendered.push_str(&line[..line.len() - line.trim_start().len()]);
+                    let sentences = segment_sentences_srx(content, &opts.source_lang);
+                    let mut emit = |id: &str, text: &str, join: bool| -> UtResult<()> {
+                        if join {
+                            rendered.push_str(sep);
+                        }
+                        let draft = bridge.generate_plain_str(
+                            id,
+                            text,
+                            &opts.source_lang,
+                            &opts.target_lang,
+                        )?;
+                        let locator = ut_core::Locator {
+                            part_path: "text".into(),
+                            line_number: Some((i + 1) as u32),
+                            native_anchor: Some(id.to_string()),
+                            display: format!("Line {}", i + 1),
+                            ..Default::default()
+                        };
+                        let accepted = checked_plain_segment(
+                            text,
+                            &draft,
+                            locator,
+                            &cfg,
+                            bridge.glossary,
+                            &mut coverage,
+                            &mut warnings,
+                        );
+                        if accepted {
+                            rendered.push_str(&draft);
+                            bridge.push_past_context(text.to_string(), draft);
                         } else {
-                            let mut tx_sents = Vec::with_capacity(sents.len());
-                            for (si, sent) in sents.iter().enumerate() {
-                                count += 1;
-                                tx_sents.push(bridge.translate_plain_str(
-                                    &format!("txt:{i}:{si}"),
-                                    sent,
-                                    &opts.source_lang,
-                                    &opts.target_lang,
-                                )?);
-                            }
-                            out_lines.push(tx_sents.join(sep));
+                            rendered.push_str(text);
+                        }
+                        Ok(())
+                    };
+                    if sentences.len() <= 1 {
+                        emit(&format!("txt:{i}"), content, false)?;
+                    } else {
+                        for (j, sent) in sentences.iter().enumerate() {
+                            emit(&format!("txt:{i}:{j}"), sent, j != 0)?;
                         }
                     }
+                    rendered.push_str(&chunk[line.trim_end().len()..]);
                 }
-                let cov = Coverage {
-                    total_segments: count,
-                    translated: count,
-                    ..Default::default()
-                };
-                Ok((out_lines.join("\n").into_bytes(), cov, vec![], "txt".into()))
+                Ok((rendered.into_bytes(), coverage, warnings, "txt".into()))
             }
             "json"
                 if opts
@@ -2073,6 +2126,93 @@ fn translate_file_internal(
         opts.collision,
         opts.write_receipt_file,
     )
+}
+
+/// Keep the source segment on a blocking change. Do not include private
+/// source/target values in a file receipt or in the next model turn.
+fn checked_plain_segment(
+    source: &str,
+    draft: &str,
+    locator: ut_core::Locator,
+    cfg: &QaConfig,
+    glossary: Option<&Glossary>,
+    coverage: &mut Coverage,
+    warnings: &mut Vec<Warning>,
+) -> bool {
+    let mut report = ut_core::check_segment_qa(
+        &SegmentIr::plain(source),
+        &SegmentIr::plain(draft),
+        glossary,
+        Some(&locator),
+        cfg,
+    );
+    if draft.trim().is_empty() || draft.contains(['\n', '\r', '\0']) {
+        report.warnings.push(Warning {
+            code: WarningCode::DegradedFormatting,
+            severity: Severity::Blocking,
+            locator: Some(locator),
+            message: "The model returned an empty segment or changed the line structure.".into(),
+            detail: None,
+        });
+    }
+    let accepted = !report.has_blocking();
+    coverage.total_segments += 1;
+    if accepted {
+        coverage.translated += 1;
+    } else {
+        coverage.unchanged += 1;
+    }
+    if !report.warnings.is_empty() {
+        coverage.suspicious += 1;
+    }
+    for mut w in report.warnings {
+        w.detail = None;
+        match w.code {
+            WarningCode::GlossaryForbidden => {
+                w.message = "The draft contains a forbidden glossary term.".into()
+            }
+            WarningCode::GlossaryMissing => w.message = "Check the preferred glossary term.".into(),
+            WarningCode::AmbiguousSlashDate => w.message = "Check the day and month order.".into(),
+            _ => {}
+        }
+        if w.severity == Severity::Blocking {
+            w.message.push_str(" The original segment was kept.");
+        }
+        warnings.push(w);
+    }
+    accepted
+}
+
+#[test]
+fn text_receipt_reports_rejected_segments_without_their_contents() {
+    let mut coverage = Coverage::default();
+    let mut warnings = Vec::new();
+    for invalid in [
+        "",
+        " \t",
+        "line\nbreak",
+        "a\0b",
+        "13 euros",
+        "13 dollars user@private.invalid",
+    ] {
+        assert!(!checked_plain_segment(
+            "13 dollars",
+            invalid,
+            ut_core::Locator::default(),
+            &QaConfig::new("en", "de"),
+            None,
+            &mut coverage,
+            &mut warnings
+        ));
+    }
+    assert_eq!(coverage.unchanged, 6);
+    assert_eq!(coverage.translated, 0);
+    assert!(
+        warnings
+            .iter()
+            .all(|w| w.detail.is_none() && !w.message.contains("private.invalid"))
+    );
+    assert_eq!(output_status(0, &warnings), "partial");
 }
 
 fn make_plain_bridge<'a>(

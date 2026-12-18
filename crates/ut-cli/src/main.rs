@@ -1440,7 +1440,7 @@ fn check_text_pair(args: &[String], json_mode: bool) -> UtResult<()> {
         println!("No automatic warnings. Check the meaning in context.");
     } else {
         for w in report.warnings {
-            println!("{}", w.message);
+            println!("{}", ut_core::sanitize_terminal_text(&w.message));
         }
     }
     Ok(())

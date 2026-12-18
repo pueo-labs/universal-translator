@@ -1,10 +1,12 @@
 # Roadmap
 
-**Updated December 17, 2026.** [Preview 12](docs/release-notes.md) adds [source choices in the editor](docs/source-identification.md) with [offline checks for saved translations](docs/translation-checks.md) and [a way to test competing interpretations](docs/count-contrast.md). [Delivery tests](docs/delivery-waves.md) map all eleven open issues to evidence, research and remaining work. [Previous plans](docs/roadmap-history.md) preserve the engineering history and older estimates.
+**Updated December 17, 2026.** [Preview 13](docs/release-notes.md) adds an optional [two-model comparison](docs/local-comparison.md), resumable folder processing and checks for contradictions in an eight-line story. [Delivery tests](docs/delivery-waves.md) map all eleven open issues to evidence and remaining work. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
 
 The [goal](VISION.md) is a local translator that can follow a passage from its source to a usable result. For unfamiliar material it should show what an interpretation rests on, where it fails and which example would help next.
 
 ## What changed our priorities
+
+- **Spend extra compute where it changes a decision.** In [720 translations](docs/local-comparison.md) only Finnish had a paired interval excluding zero. The next comparison should measure which consequential mistakes a second route fixes and which it introduces. Start with a text line, then compare a page crop against its transcript and an audio interval against the written cue. Keep the source attached to every change.
 
 - **A useful guess must be easy to correct.** On 2,100 held-out sentences the new detector assigned 30 wrong labels, down from 729. It withheld 981 answers. Spanish lost 21 correct labels. Test improvements on independent documents and retain the option to explore material outside the supported languages.
 
@@ -23,6 +25,8 @@ The [goal](VISION.md) is a local translator that can follow a passage from its s
 | 5. Translate a selection deliberately | Reuse the working composer from an explicit shortcut. Verify denial, sensitive controls, cancellation and focus changes on each supported OS. | [#4](https://github.com/pueo-labs/universal-translator/issues/4) |
 
 ## Discovery runs alongside delivery
+
+Follow the [evidence and control experiments](docs/reading-unknown-scripts.md). A proposed reading should predict something about a different artifact. A familiar-looking character, a convincing story or two agreeing models cannot establish the reading.
 
 1. **Find the evidence** ([#5](https://github.com/pueo-labs/universal-translator/issues/5)). Repeat the [masked Finnish pilot](docs/delivery-waves.md#unknown-text-and-word-forms) on unrelated word families. Use a [generated language](docs/language-lab.md) and a known transcription. Hide boundaries and labels, add distractors, retrieve competing parallels and hold out entire families. Preserve region citations and disputed analyses through [batch resume](docs/guide.md) and retraction. Score alignment, grammatical form and interpretation separately.
 2. **Choose what to ask** ([#3](https://github.com/pueo-labs/universal-translator/issues/3)). Extend the [six-rule experiment](docs/count-contrast.md) from labeled replies to glyphs and tones. Include a meaning outside the candidate list. Compare against a fixed order under the same budget. Test a new combination, a declined response, a correction and a partner switch. Never turn silence into agreement.

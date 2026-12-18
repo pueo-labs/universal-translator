@@ -68,10 +68,10 @@ pub enum ModalityBucket {
 
 pub fn extract_invariants(ir: &SegmentIr, locale: &str) -> InvariantManifest {
     let plain = ir.plain_text();
-    let (numbers, code_tokens) = extract_numbers_and_structured(&plain, locale);
-    let currencies = extract_currencies(&plain);
-    let units = extract_units(&plain);
-    let urls_and_emails = extract_urls_and_emails(&plain);
+    let (urls_and_emails, prose) = extract_contacts(&plain);
+    let (numbers, code_tokens) = numbers_in_prose(&prose, locale);
+    let currencies = extract_currencies(&prose, locale);
+    let units = extract_units(&prose);
     let mut required_tag_ids: Vec<u32> = ir
         .tags
         .iter()
@@ -537,23 +537,20 @@ fn normalize_digits(s: &str) -> String {
         .collect()
 }
 
-fn mask_urls_and_emails_with_spaces(text: &str) -> String {
-    let mut masked = text.to_string();
-    for (url, _) in extract_urls_and_emails(text) {
-        if !url.is_empty() {
-            masked = masked.replace(&url, " ");
-        }
-    }
-    masked
-}
-
 fn extract_numbers_and_structured(
     text: &str,
     locale: &str,
 ) -> (BTreeMap<String, usize>, BTreeMap<String, usize>) {
+    numbers_in_prose(&extract_contacts(text).1, locale)
+}
+
+fn numbers_in_prose(
+    text: &str,
+    locale: &str,
+) -> (BTreeMap<String, usize>, BTreeMap<String, usize>) {
     let lang = primary_lang(locale);
-    let cleaned = mask_urls_and_emails_with_spaces(text);
-    let norm = normalize_digits(&cleaned);
+    let norm = normalize_digits(text);
+    let norm = local_clocks(&norm, lang);
     let mut numbers = BTreeMap::new();
     let mut structured = BTreeMap::new();
     let norm = extract_clock_values(&norm, &mut numbers, lang);
@@ -667,6 +664,62 @@ fn extract_numbers_and_structured(
         }
     }
     (numbers, structured)
+}
+
+// Fold explicit numeric Korean and French hours and minutes into the existing clock parser.
+// A duration such as "2시간 5분", bare hours and spelled numbers stay separate.
+fn local_clocks<'a>(text: &'a str, lang: &str) -> std::borrow::Cow<'a, str> {
+    let sep = match lang {
+        "fr" => 'h',
+        "ko" => '시',
+        _ => return std::borrow::Cow::Borrowed(text),
+    };
+    let mut result = String::new();
+    let mut cursor = 0;
+    let spaces = [' ', '\t', '\u{00a0}', '\u{3000}', '\u{202f}'];
+    for (marker, _) in text.match_indices(sep) {
+        if marker < cursor {
+            continue;
+        }
+        let before = text[..marker].trim_end_matches(spaces);
+        let start = before.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        let hour = &before[start..];
+        if hour.len() > 2 || start < cursor || before[..start].ends_with(':') {
+            continue;
+        }
+        let after = text[marker + sep.len_utf8()..].trim_start_matches(spaces);
+        let rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
+        let minute = &after[..after.len() - rest.len()];
+        if minute.len() > 2 {
+            continue;
+        }
+        let (Ok(h), Ok(m), Some(tail)) = (
+            hour.parse::<u8>(),
+            minute.parse::<u8>(),
+            if lang == "ko" {
+                rest.trim_start_matches(spaces).strip_prefix('분')
+            } else if minute.len() == 2
+                && !rest.starts_with(char::is_alphanumeric)
+                && !before[..start].ends_with(char::is_alphanumeric)
+            {
+                Some(rest)
+            } else {
+                None
+            },
+        ) else {
+            continue;
+        };
+        if h <= 23 && m <= 59 {
+            result.push_str(&text[cursor..start]);
+            result.push_str(&format!(" {h:02}:{m:02} "));
+            cursor = text.len() - tail.len();
+        }
+    }
+    if cursor == 0 {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    result.push_str(&text[cursor..]);
+    std::borrow::Cow::Owned(result)
 }
 
 // Keep a clock value together, including in text without spaces. Otherwise
@@ -876,7 +929,7 @@ fn canonicalize_number_token(s: &str) -> Option<String> {
     Some(normalized)
 }
 
-fn extract_currencies(text: &str) -> BTreeMap<String, usize> {
+fn extract_currencies(text: &str, locale: &str) -> BTreeMap<String, usize> {
     let norm = normalize_digits(text);
     let mut map = BTreeMap::new();
     let mut sym_counts: BTreeMap<&'static str, usize> = BTreeMap::new();
@@ -887,6 +940,7 @@ fn extract_currencies(text: &str) -> BTreeMap<String, usize> {
             '$' | '＄' => Some("USD_OR_DOLLAR"),
             '€' => Some("EUR"),
             '£' => Some("GBP"),
+            '₩' | '￦' => Some("KRW"),
             '¥' | '￥' => Some("JPY_OR_CNY"),
             _ => None,
         };
@@ -902,6 +956,7 @@ fn extract_currencies(text: &str) -> BTreeMap<String, usize> {
             "GBP" => Some("GBP"),
             "JPY" | "CNY" => Some("JPY_OR_CNY"),
             "CHF" => Some("CHF"),
+            "KRW" => Some("KRW"),
             _ => None,
         };
         if let Some(c) = mapped {
@@ -918,17 +973,32 @@ fn extract_currencies(text: &str) -> BTreeMap<String, usize> {
         ("ポンド", "GBP"),
         ("英镑", "GBP"),
     ];
-    let mut skip_ranges: Vec<(usize, usize)> = Vec::new();
-    for &(needle, code) in cjk_currencies {
-        let mut search = 0usize;
-        while let Some(rel) = norm[search..].find(needle) {
-            let start = search + rel;
-            let end = start + needle.len();
-            if !skip_ranges.iter().any(|&(s, e)| start < e && end > s) {
-                *word_counts.entry(code).or_insert(0) += 1;
-                skip_ranges.push((start, end));
+    // Consume the longest suffix once. Comparing every match against all
+    // previous ranges was quadratic on long passages of repeated currencies.
+    let mut consumed = 0;
+    for (at, _) in norm.char_indices() {
+        if at < consumed {
+            continue;
+        }
+        let suffix = &norm[at..];
+        if let Some(&(needle, code)) = cjk_currencies.iter().find(|(n, _)| suffix.starts_with(n)) {
+            *word_counts.entry(code).or_insert(0) += 1;
+            consumed = at + needle.len();
+        }
+    }
+    if primary_lang(locale) == "ko" {
+        for (needle, code) in [("달러", "USD_OR_DOLLAR"), ("유로", "EUR"), ("원", "KRW")] {
+            for (at, _) in norm.match_indices(needle) {
+                // Avoid ordinary words such as 회원 and 이유로.
+                if norm[..at]
+                    .trim_end()
+                    .as_bytes()
+                    .last()
+                    .is_some_and(u8::is_ascii_digit)
+                {
+                    *word_counts.entry(code).or_insert(0) += 1;
+                }
             }
-            search = end;
         }
     }
     // Count "円" as JPY only when immediately preceded by a normalized digit (handles both "1000円" and "１０００円")
@@ -1018,7 +1088,8 @@ fn canonical_unit(u: &str) -> Option<&'static str> {
 }
 
 /// Extract URLs and email addresses even when embedded inside spaceless CJK/Thai text (e.g. `詳細はhttps://example.org/docsをご覧ください`).
-fn extract_urls_and_emails(text: &str) -> BTreeMap<String, usize> {
+fn extract_contacts(text: &str) -> (BTreeMap<String, usize>, std::borrow::Cow<'_, str>) {
+    let mut ranges = Vec::new();
     let mut map = BTreeMap::new();
     let is_url_char = |c: char| {
         c.is_ascii_alphanumeric()
@@ -1049,19 +1120,20 @@ fn extract_urls_and_emails(text: &str) -> BTreeMap<String, usize> {
             )
     };
 
-    // 1. Scan http:// and https:// substrings directly
+    // Search for both schemes together. Never rescan the unprocessed tail
+    // for the other scheme, or replace a matching substring elsewhere.
     let mut cursor = 0usize;
-    while cursor < text.len() {
-        let next_http = text[cursor..].find("http://").map(|p| cursor + p);
-        let next_https = text[cursor..].find("https://").map(|p| cursor + p);
-        let Some(start) = (match (next_http, next_https) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }) else {
-            break;
-        };
+    for (start, _) in text.match_indices(['h', 'H']) {
+        if start < cursor {
+            continue;
+        }
+        let rest = &text[start..];
+        if !["https://", "http://"].iter().any(|s| {
+            rest.get(..s.len())
+                .is_some_and(|part| part.eq_ignore_ascii_case(s))
+        }) {
+            continue;
+        }
         let mut end = start;
         for ch in text[start..].chars() {
             if is_url_char(ch) {
@@ -1078,6 +1150,7 @@ fn extract_urls_and_emails(text: &str) -> BTreeMap<String, usize> {
         });
         if url.len() > 8 {
             *map.entry(url.to_string()).or_insert(0) += 1;
+            ranges.push((start, start + url.len()));
         }
         cursor = end.max(start + 1);
     }
@@ -1086,7 +1159,15 @@ fn extract_urls_and_emails(text: &str) -> BTreeMap<String, usize> {
     let is_email_local =
         |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-');
     let is_email_domain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-');
+    let url_count = ranges.len();
+    let mut i = 0;
     for (at_idx, _) in text.match_indices('@') {
+        while i < url_count && ranges[i].1 <= at_idx {
+            i += 1;
+        }
+        if i < url_count && at_idx >= ranges[i].0 {
+            continue;
+        }
         let mut lstart = at_idx;
         for ch in text[..at_idx].chars().rev() {
             if is_email_local(ch) {
@@ -1115,15 +1196,27 @@ fn extract_urls_and_emails(text: &str) -> BTreeMap<String, usize> {
                 .next_back()
                 .is_some_and(|tld| tld.len() >= 2)
         {
-            *map.entry(format!(
-                "{}@{}",
-                local.to_lowercase(),
-                domain.to_lowercase()
-            ))
-            .or_insert(0) += 1;
+            // Mailbox names can be case-sensitive. Only fold the domain.
+            *map.entry(format!("{local}@{}", domain.to_ascii_lowercase()))
+                .or_insert(0) += 1;
+            ranges.push((at_idx - local.len(), at_idx + 1 + domain.len()));
         }
     }
-    map
+    if ranges.is_empty() {
+        return (map, std::borrow::Cow::Borrowed(text));
+    }
+    ranges.sort_unstable();
+    let mut masked = String::with_capacity(text.len());
+    let mut last = 0;
+    for (start, end) in ranges {
+        if start >= last {
+            masked.push_str(&text[last..start]);
+            masked.push(' ');
+        }
+        last = last.max(end);
+    }
+    masked.push_str(&text[last..]);
+    (map, std::borrow::Cow::Owned(masked))
 }
 
 fn find_ambiguous_slash_dates(text: &str) -> Vec<String> {
@@ -1539,6 +1632,103 @@ mod tests {
         assert!(!warns(price, "อย่าจ่ายเกิน 15 บาท", "th"));
         assert_eq!(count_negation_events("อย่างดี", "th"), 0);
         assert!(warns(price, "จ่าย 15 บาท", "th"));
+    }
+
+    #[test]
+    fn clock_words_preserve_minute_and_multiplicity() {
+        let korean_clocks = |s: &str| local_clocks(s, "ko").into_owned();
+        for t in ["9h05", "09 h 05", "9 h 05"] {
+            assert_eq!(
+                extract_numbers_and_structured(t, "fr-CA").0,
+                extract_numbers_and_structured("09:05", "en").0
+            );
+        }
+        for t in ["9h5", "9h65", "24h01", "X9h05", "9h05B", "9h05min"] {
+            assert_eq!(local_clocks(t, "fr"), t);
+        }
+        assert_eq!(local_clocks("09h05", "en"), "09h05");
+        let numbers = |s: &str| extract_numbers_and_structured(s, "ko-KR").0;
+        assert_eq!(numbers("09:05 09:05"), numbers("９시５분에 9 시 05 분"));
+        assert_ne!(numbers("09:05 09:05"), numbers("9시 5분"));
+        for h in 0..24 {
+            for m in 0..60 {
+                let expected = format!("{h:02}:{m:02}");
+                assert_eq!(korean_clocks(&format!("{h}시 {m}분")).trim(), expected);
+                assert_ne!(
+                    korean_clocks(&format!("{h}시 {}분", (m + 1) % 60)).trim(),
+                    expected
+                );
+            }
+        }
+        for x in [
+            "2시간 5분",
+            "4시",
+            "24시 1분",
+            "9시 60분",
+            "109시 15분",
+            "9시\n20분",
+            "11시 125분",
+        ] {
+            assert_eq!(korean_clocks(x), x);
+        }
+    }
+
+    #[test]
+    fn korean_currency_attached_to_amounts_preserves_identity() {
+        let compare = |a: &str, b: &str| {
+            check_segment_qa(
+                &SegmentIr::plain(a),
+                &SegmentIr::plain(b),
+                None,
+                None,
+                &QaConfig::new("en", "ko"),
+            )
+        };
+        for (a, b) in [
+            ("13 dollars", "13달러였습니다."),
+            ("13 euros", "13 유로입니다."),
+            ("13 KRW", "13원"),
+            ("₩13", "13원"),
+        ] {
+            assert!(!compare(a, b).has_blocking(), "{a} and {b}");
+        }
+        for b in ["13원", "13유로", "13"] {
+            assert!(compare("13 dollars", b).has_blocking());
+        }
+        assert!(extract_currencies("회원 이유로", "ko").is_empty());
+        assert_eq!(
+            extract_currencies(&"米ドル".repeat(4096), "ja")["USD_OR_DOLLAR"],
+            4096
+        );
+    }
+
+    #[test]
+    fn contact_checks_match_only_the_original_spans() {
+        let facts = |s: &str| extract_invariants(&SegmentIr::plain(s), "en");
+        let a = facts("Mail Agent@Example.org or HTTPS://shop.test/?price=$13 at 08:20.");
+        assert_eq!(a.canonical_numbers, facts("08:20").canonical_numbers);
+        assert!(a.currencies.is_empty());
+        assert!(a.urls_and_emails.contains_key("Agent@example.org"));
+        assert!(
+            a.urls_and_emails
+                .contains_key("HTTPS://shop.test/?price=$13")
+        );
+        assert_ne!(
+            a.urls_and_emails,
+            facts("Mail agent@example.org or HTTPS://shop.test/?price=$13 at 08:20.")
+                .urls_and_emails
+        );
+        assert_eq!(facts("https://site.test/a@b.net").urls_and_emails.len(), 1);
+        assert_eq!(
+            facts("https://host/1 https://host/12 5").canonical_numbers,
+            facts("5").canonical_numbers
+        );
+        let long = (0..2048)
+            .map(|n| format!("https://test.local/{n} "))
+            .collect::<String>();
+        let (keys, body) = extract_contacts(&long);
+        assert_eq!(keys.len(), 2048);
+        assert!(body.trim().is_empty());
     }
 
     #[test]

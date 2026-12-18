@@ -26,6 +26,14 @@ A local Windows build of the [Preview 11 candidate](https://github.com/pueo-labs
 - **Portuguese** and **Portuguese (Brazil)** preserved both times and both platform numbers. Both rendered platform as *vagão*. The English returns said *carriage* or *car*. A number checker cannot catch that.
 - **Czech** returned *station* in place of *platform*. This is another reason to inspect the exact object under discussion.
 
+## Localized clocks and protected details
+
+A separate local Windows replay compared Preview 12 with a Preview 13 build on 12 Korean outputs. The number checker flagged 10 of 12 before the change and zero after recognizing Korean clock forms. Removing, changing or duplicating the source time raised a warning in all 36 altered pairs. The original 45-language replay still catches the lost Korean departure. French `09h15` and `09:15` can describe the same time. Neither spelling says whether a passenger should board **at** that time or **before** it.
+
+The checks also distinguish Korean dollar and euro expressions with grammatical endings. Mailbox names retain case while domain comparisons allow case changes, following [RFC 5321 section 2.3.11](https://www.rfc-editor.org/rfc/rfc5321#section-2.3.11). A changed destination in a URL with an uppercase scheme can now trigger a warning. These are conservative text comparisons. Verify unfamiliar formats against the original.
+
+Ordinary plain text translations now report warnings against individual lines. A blocking error keeps the source line and marks the result partial. The [comparison runner](local-comparison.md) can retry through a second local model while retaining both results.
+
 ## Repeat all 45 cases
 
 From an unpacked archive, use Python 3 and the [included script](../scripts/research/train_qa.py). It uses temporary text files, standard library modules and the local CLI. From a source checkout add `--translator ./target/release/translator` or the path to your built executable.
