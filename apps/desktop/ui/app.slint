@@ -244,6 +244,8 @@ export component MainWindow inherits Window {
     title: "Universal Translator";
     background: Ink.page;
     in-out property <string> appearance: "System";
+    // Shortcuts work from the first key press, before anything is clicked.
+    forward-focus: shortcuts;
     out property <bool> dark: Ink.dark;
     callback save-theme(string);
     public function apply-theme(mode: string) {
@@ -546,7 +548,7 @@ export component MainWindow inherits Window {
     in-out property <string> fc-status: "Practice encounter. Export is restricted. Choose settings for a new encounter before starting it.";
     callback run-first-contact-proof();
 
-    FocusScope {
+    shortcuts := FocusScope {
         capture-key-pressed(event) => {
             if (event.text == Key.Escape && root.menu-open) { root.menu-open = false; return accept; }
             if event.modifiers.control && !root.is-busy && (event.text == "o" || event.text == "O") { root.compose-action("pick"); return accept; }
@@ -636,7 +638,7 @@ export component MainWindow inherits Window {
                             accessible-label: "Choose document or audio file to translate";
                             clicked => { root.choose-file(); }
                         }
-                        LineEdit {
+                        LineEdit { accessible-label: "File path";
                             text <=> root.selected-file;
                             placeholder-text: "Path to .docx, .pptx, .xlsx, .md, .html, .ftl, .mf2, .arb, .srt, .vtt, .po, .txt, .wav, .pdf…";
                             horizontal-stretch: 1;
@@ -663,24 +665,24 @@ export component MainWindow inherits Window {
                         Text { text: "To"; vertical-alignment: center; horizontal-stretch: 0; }
                         LanguagePicker { label: "Target language"; code <=> root.target-lang; enabled: !root.is-busy; }
                         Text { text: "Tone"; vertical-alignment: center; horizontal-stretch: 0; }
-                        ComboBox {
+                        ComboBox { accessible-label: "Tone";
                             model: ["Default", "Formal", "Informal", "Polite"];
                             current-value <=> root.tone-label;
                             width: 100px;
                         }
                         Text { text: "Project"; vertical-alignment: center; horizontal-stretch: 0; }
-                        LineEdit { text <=> root.project-id; horizontal-stretch: 1; }
+                        LineEdit { accessible-label: "Project"; text <=> root.project-id; horizontal-stretch: 1; }
                     }
                     HorizontalBox {
                         spacing: 8px;
                         Text { text: "Revision"; vertical-alignment: center; }
-                        LineEdit {
+                        LineEdit { accessible-label: "Revision to revise from";
                             text <=> root.revise-from-rev;
                             placeholder-text: "Optional revision ID";
                             width: 145px;
                         }
                         Text { text: "Model"; vertical-alignment: center; }
-                        LineEdit {
+                        LineEdit { accessible-label: "Model";
                             text <=> root.backend-spec;
                             placeholder-text: "fake | pack:<id> | ollama:<model> | llama-server-gguf:<gguf>";
                             horizontal-stretch: 1;
@@ -955,7 +957,7 @@ export component MainWindow inherits Window {
                         CheckBox { text: "Show original"; checked <=> root.track-reveal; }
                         if !root.track-still: LineEdit { width: 95px; text <=> root.track-time; accessible-label: "Milliseconds"; }
                         if !root.track-still: Button { text: "Seek (ms)"; enabled: !root.is-busy; clicked => { root.track-action("seek",0); } }
-                        LineEdit { text <=> root.track-input; enabled: !root.is-busy && root.track-index >= 0; placeholder-text: "Correct the selected source"; }
+                        LineEdit { accessible-label: "Correction for the selected source"; text <=> root.track-input; enabled: !root.is-busy && root.track-index >= 0; placeholder-text: "Correct the selected source"; }
                         Button { text: "Update line"; enabled: !root.is-busy && root.track-index >= 0; clicked => { root.track-action("one",0); } }
                         Button { text: root.demo ? "Demo all" : "Translate all"; primary: true; enabled: !root.is-busy; clicked => { root.track-action("all",0); } }
                     }
@@ -988,7 +990,7 @@ export component MainWindow inherits Window {
                     }
                     if root.cue-panel == "practice": VerticalLayout {
                         spacing: 12px;
-                        LineEdit { text <=> root.cue-attempt; font-size: 17px; placeholder-text: "Try your translation"; enabled: !root.is-busy;
+                        LineEdit { accessible-label: "Your translation"; text <=> root.cue-attempt; font-size: 17px; placeholder-text: "Try your translation"; enabled: !root.is-busy;
                             edited(value) => { root.cue-reply = ""; root.cue-error = ""; }
                         }
                         HorizontalLayout {
@@ -1030,7 +1032,7 @@ export component MainWindow inherits Window {
                         }
                         if root.is-busy: Button { text: "Stop"; clicked => { root.cancel-clicked(); } }
                     }
-                    if root.audio-recognizer == "Whisper.cpp": LineEdit { text <=> root.whisper-path; placeholder-text: "Path to Whisper model (.bin)"; enabled: !root.is-busy; }
+                    if root.audio-recognizer == "Whisper.cpp": LineEdit { accessible-label: "Whisper model path"; text <=> root.whisper-path; placeholder-text: "Path to Whisper model (.bin)"; enabled: !root.is-busy; }
                     HorizontalBox {
                         Text { text: "From"; vertical-alignment: center; color: Ink.muted; }
                         LanguagePicker { source: true; label: "Recording language"; code <=> root.source-lang; enabled: !root.is-busy; }
@@ -1361,7 +1363,7 @@ export component MainWindow inherits Window {
                     HorizontalBox {
                         spacing: 8px;
                         Text { text: "Pack ID:"; vertical-alignment: center; }
-                        LineEdit { text <=> root.import-pack-id; width: 128px; }
+                        LineEdit { accessible-label: "Pack ID"; text <=> root.import-pack-id; width: 128px; }
                         LineEdit { text <=> root.import-pairs; placeholder-text: "Pairs, e.g. en-de,en-ja"; width: 178px; accessible-label: "Supported language pairs"; }
                         Button {
                             text: "Import GGUF…";
@@ -1415,7 +1417,7 @@ export component MainWindow inherits Window {
                         text: "Device and available tools";
                         font-weight: 600;
                     }
-                    TextEdit {
+                    TextEdit { accessible-label: "Device report";
                         text: root.doctor-output;
                         read-only: true;
                         height: 150px;
@@ -1485,12 +1487,12 @@ export component MainWindow inherits Window {
                     TextEdit { text: root.archive-output; font-size: 16px; read-only: true; vertical-stretch: 1; accessible-label: "Original lines, possible readings and evidence"; }
                     HorizontalBox {
                         Text { text: "Document"; vertical-alignment: center; }
-                        LineEdit { text <=> root.anchor-doc; width: 50px; }
+                        LineEdit { accessible-label: "Document number"; text <=> root.anchor-doc; width: 50px; }
                         Text { text: "Line"; vertical-alignment: center; }
-                        LineEdit { text <=> root.anchor-line; width: 50px; }
-                        LineEdit { text <=> root.anchor-signal; placeholder-text: "Original token"; }
-                        ComboBox { model: ["glossary","grammar","parallel","name"]; current-value <=> root.anchor-kind; }
-                        LineEdit { text <=> root.anchor-meaning; placeholder-text: "Possible reading"; }
+                        LineEdit { accessible-label: "Line number"; text <=> root.anchor-line; width: 50px; }
+                        LineEdit { accessible-label: "Original token"; text <=> root.anchor-signal; placeholder-text: "Original token"; }
+                        ComboBox { accessible-label: "Kind of evidence"; model: ["glossary","grammar","parallel","name"]; current-value <=> root.anchor-kind; }
+                        LineEdit { accessible-label: "Possible reading"; text <=> root.anchor-meaning; placeholder-text: "Possible reading"; }
                         Button { text: "Split"; clicked => { root.archive("segment"); } }
                         Button { text: "Cite"; primary: true; clicked => { root.archive("anchor"); } }
                         Button { text: "Undo"; clicked => { root.archive("undo"); } }
@@ -1507,22 +1509,22 @@ export component MainWindow inherits Window {
                         Button { text: "ELAN…"; clicked => { root.encounter("elan"); } }
                     }
                     Text { text: root.fc-status; wrap: word-wrap; }
-                    TextEdit { text: root.fc-output; read-only: true; font-size: 16px; vertical-stretch: 1; }
+                    TextEdit { accessible-label: "First Contact results"; text: root.fc-output; read-only: true; font-size: 16px; vertical-stretch: 1; }
                     HorizontalBox {
                         Text { text: "Signal"; vertical-alignment: center; }
-                        LineEdit { text <=> root.fc-signal; placeholder-text: "Two tokens"; }
-                        LineEdit { text <=> root.fc-action; placeholder-text: "Action"; }
-                        LineEdit { text <=> root.fc-object; placeholder-text: "Object"; }
+                        LineEdit { accessible-label: "Signal, two tokens"; text <=> root.fc-signal; placeholder-text: "Two tokens"; }
+                        LineEdit { accessible-label: "Action"; text <=> root.fc-action; placeholder-text: "Action"; }
+                        LineEdit { accessible-label: "Object"; text <=> root.fc-object; placeholder-text: "Object"; }
                         Button { text: "Observe"; primary: true; clicked => { root.encounter("observe"); } }
                         Button { text: "Skip"; clicked => { root.encounter("skip"); } }
                         Button { text: "Interpret"; clicked => { root.encounter("test"); } }
                     }
                     HorizontalBox {
                         Text { text: "Observation"; vertical-alignment: center; }
-                        LineEdit { text <=> root.fc-event; width: 58px; }
+                        LineEdit { accessible-label: "Observation number"; text <=> root.fc-event; width: 58px; }
                         Button { text: "Correct"; clicked => { root.encounter("correct"); } }
-                        LineEdit { text <=> root.fc-token; placeholder-text: "One token"; }
-                        LineEdit { text <=> root.fc-meaning; placeholder-text: "Agreed meaning"; }
+                        LineEdit { accessible-label: "Token"; text <=> root.fc-token; placeholder-text: "One token"; }
+                        LineEdit { accessible-label: "Agreed meaning"; text <=> root.fc-meaning; placeholder-text: "Agreed meaning"; }
                         Button { text: "Confirm"; clicked => { root.encounter("confirm"); } }
                         Button { text: "Retract"; clicked => { root.encounter("retract"); } }
                         Button { text: "Synthetic test"; enabled: !root.is-busy; clicked => { root.run-first-contact-proof(); } }

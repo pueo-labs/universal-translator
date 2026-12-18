@@ -5167,6 +5167,7 @@ version = "0.1.0-preview.14"
 dependencies = [
  "fontique",
  "html5gum",
+ "i-slint-backend-testing",
  "image",
  "png",
  "rfd",

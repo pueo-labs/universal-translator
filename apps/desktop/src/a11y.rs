@@ -1,0 +1,221 @@
+//! Headless checks that every control has a name and the shortcuts work.
+//! These run without a display, so they cover each platform in CI. They do not
+//! show what a screen reader announces.
+
+use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
+use slint::platform::{Key, WindowEvent};
+use slint::{ComponentHandle, SharedString};
+
+use crate::MainWindow as AppWindow;
+
+const VIEWS: [(i32, &str); 8] = [
+    (0, "Files"),
+    (1, "Review"),
+    (2, "Media"),
+    (3, "Translate"),
+    (4, "Jobs"),
+    (5, "Models"),
+    (6, "Discover"),
+    (7, "Help"),
+];
+
+fn window() -> AppWindow {
+    // The platform can be set once per thread. A test may open several windows.
+    thread_local!(static READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    if !READY.replace(true) {
+        i_slint_backend_testing::init_no_event_loop();
+    }
+    let app = AppWindow::new().expect("window");
+    app.show().expect("show");
+    app.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    app
+}
+
+fn interactive(element: &ElementHandle) -> bool {
+    matches!(
+        element.accessible_role(),
+        Some(
+            AccessibleRole::Button
+                | AccessibleRole::Checkbox
+                | AccessibleRole::Combobox
+                | AccessibleRole::Slider
+                | AccessibleRole::Spinbox
+                | AccessibleRole::Switch
+                | AccessibleRole::Tab
+                | AccessibleRole::TextInput
+        )
+    )
+}
+
+fn unnamed(app: &AppWindow) -> Vec<String> {
+    ElementQuery::from_root(app)
+        .match_descendants()
+        .match_predicate(interactive)
+        .find_all()
+        .into_iter()
+        .filter(|e| e.accessible_label().is_none_or(|l| l.trim().is_empty()))
+        .map(|e| {
+            format!(
+                "{:?} {} {:?} value {:?} at {:?}",
+                e.accessible_role(),
+                e.type_name().unwrap_or_default(),
+                e.accessible_placeholder_text().unwrap_or_default(),
+                e.accessible_value().unwrap_or_default(),
+                e.absolute_position()
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn every_control_in_every_view_has_a_name() {
+    let app = window();
+    for (tab, name) in VIEWS {
+        app.set_active_tab(tab);
+        let missing = unnamed(&app);
+        assert!(
+            missing.is_empty(),
+            "{name}: controls without a name: {missing:#?}"
+        );
+        let named = ElementQuery::from_root(&app)
+            .match_descendants()
+            .match_predicate(interactive)
+            .find_all()
+            .len();
+        assert!(named > 3, "{name}: expected controls, found {named}");
+    }
+}
+
+#[test]
+fn the_menu_and_a_busy_window_keep_their_names() {
+    let app = window();
+    app.set_active_tab(3);
+    app.set_menu_open(true);
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+    app.set_menu_open(false);
+    app.set_is_busy(true);
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+}
+
+fn press(app: &AppWindow, text: impl Into<SharedString>) {
+    let text = text.into();
+    let window = app.window();
+    window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    window.dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+fn with_modifier(app: &AppWindow, modifier: Key, text: impl Into<SharedString>) {
+    let modifier = SharedString::from(modifier);
+    let window = app.window();
+    window.dispatch_event(WindowEvent::KeyPressed {
+        text: modifier.clone(),
+    });
+    press(app, text);
+    window.dispatch_event(WindowEvent::KeyReleased { text: modifier });
+}
+
+#[test]
+fn alt_and_a_digit_opens_each_view() {
+    let app = window();
+    for digit in 1..=8 {
+        with_modifier(&app, Key::Alt, digit.to_string());
+        assert_eq!(app.get_active_tab(), digit - 1, "Alt+{digit}");
+    }
+    // A digit alone types into the page. It does not change the view.
+    press(&app, "2");
+    assert_eq!(app.get_active_tab(), 7);
+}
+
+#[test]
+fn escape_closes_the_menu_and_cancels_a_running_job() {
+    let app = window();
+    app.set_menu_open(true);
+    press(&app, Key::Escape);
+    assert!(!app.get_menu_open());
+
+    let canceled = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = canceled.clone();
+    app.on_cancel_clicked(move || seen.set(seen.get() + 1));
+    press(&app, Key::Escape);
+    assert_eq!(canceled.get(), 0, "nothing is running");
+    app.set_is_busy(true);
+    press(&app, Key::Escape);
+    assert_eq!(canceled.get(), 1);
+}
+
+#[test]
+fn control_enter_submits_only_when_there_is_text() {
+    let app = window();
+    let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = actions.clone();
+    app.on_compose_action(move |action| seen.borrow_mut().push(action.to_string()));
+    app.set_active_tab(3);
+    app.set_quick_source("".into());
+    with_modifier(&app, Key::Control, Key::Return);
+    assert!(actions.borrow().is_empty());
+    app.set_quick_source("Please wait at the station.".into());
+    with_modifier(&app, Key::Control, Key::Return);
+    assert_eq!(*actions.borrow(), ["submit"]);
+    // A running job blocks a second submission.
+    app.set_is_busy(true);
+    with_modifier(&app, Key::Control, Key::Return);
+    assert_eq!(actions.borrow().len(), 1);
+}
+
+#[test]
+fn a_named_button_runs_its_default_action() {
+    let app = window();
+    let actions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = actions.clone();
+    app.on_compose_action(move |action| seen.borrow_mut().push(action.to_string()));
+    app.set_active_tab(3);
+    app.set_quick_source("Please wait at the station.".into());
+    let found: Vec<_> = ElementHandle::find_by_accessible_label(&app, "New")
+        .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .collect();
+    assert_eq!(found.len(), 1, "one New button");
+    found[0].invoke_accessible_default_action();
+    assert_eq!(*actions.borrow(), ["new"]);
+}
+
+/// What happened after pressing Tab some number of times and then Enter.
+fn outcome_after_tabs(tabs: usize) -> Vec<String> {
+    let app = window();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let actions = seen.clone();
+    app.on_compose_action(move |action| actions.borrow_mut().push(format!("action {action}")));
+    app.on_refresh_jobs(|| {});
+    app.set_active_tab(3);
+    app.set_quick_source("Please wait at the station.".into());
+    for _ in 0..tabs {
+        press(&app, Key::Tab);
+    }
+    press(&app, Key::Return);
+    let mut out = seen.borrow().clone();
+    if app.get_menu_open() {
+        out.push("menu opened".into());
+    }
+    if app.get_active_tab() != 3 {
+        out.push(format!("view {}", app.get_active_tab()));
+    }
+    out
+}
+
+#[test]
+fn tab_then_enter_reaches_the_header_and_composer_buttons() {
+    let reached: std::collections::BTreeSet<String> =
+        (1..=24).flat_map(outcome_after_tabs).collect();
+    for expected in [
+        "action new",
+        "view 4",
+        "menu opened",
+        "action pick",
+        "action submit",
+    ] {
+        assert!(
+            reached.contains(expected),
+            "{expected} not reached: {reached:?}"
+        );
+    }
+}

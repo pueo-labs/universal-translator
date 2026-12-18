@@ -76,6 +76,46 @@ A second test used [Parallel Universal Dependencies](https://universaldependenci
 
 Spanish matches on full sentences fell from 92 to 80. A local prototype tried to settle Spanish versus Catalan and Danish versus Norwegian using additional words found in only one of the two lists. We kept that change out of the app. On the fourth 100-sentence block per language in the original 21 treebanks, trusting one distinctive word recovered 42 correct decisions but added five wrong ones. Requiring two recovered six and added one error.
 
+## Passages and close relatives
+
+Earlier tables score one sentence at a time. People paste paragraphs, so a later check scores short passages. It takes up to 40 passages of three to eight consecutive sentences from the development split of 18 [Universal Dependencies](https://universaldependencies.org/) r2.18 treebanks and scores the first sentence and the whole passage. The [manifest](../scripts/research/identification-passages.json) pins each file by SHA-256 and the [script](../scripts/research/identification_passages.py) runs offline. No sentence from those files is stored here.
+
+On Preview 14, more text made the answer worse for languages that had no profile. A longer passage collected enough shared short words to pass the threshold for a neighbour. Hungarian passages were labeled Catalan 21 times out of 40. Afrikaans was labeled Dutch 23 times out of 24.
+
+The detector now adds profiles for Croatian, Slovenian, Slovak, Hungarian, Estonian, Latvian and Lithuanian, which the app already offered as sources. It adds profiles for Afrikaans, Galician and Icelandic only to stop a neighbour from claiming them. For those three the app reports that the sample resembles a language outside the offered list and asks for a source. A candidate also loses ground for each distinct word, up to three, that uses a letter its language never writes. That separates Czech from Slovak and Portuguese from Spanish when the common words are shared.
+
+Each cell gives matches, different labels and withheld decisions. "Before" is Preview 14.
+
+| Language | Passages | First sentence before | First sentence after | Passage before | Passage after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Spanish | 40 | 27 / 2 / 11 | 30 / 1 / 9 | 35 / 0 / 5 | 37 / 0 / 3 |
+| Portuguese | 40 | 36 / 1 / 3 | 35 / 1 / 4 | 38 / 0 / 2 | 37 / 0 / 3 |
+| Polish | 40 | 30 / 0 / 10 | 29 / 1 / 10 | 40 / 0 / 0 | 38 / 0 / 2 |
+| Danish | 40 | 8 / 0 / 32 | 8 / 0 / 32 | 1 / 0 / 39 | 1 / 0 / 39 |
+| Norwegian | 40 | 8 / 1 / 31 | 9 / 1 / 30 | 12 / 0 / 28 | 12 / 0 / 28 |
+| Catalan | 40 | 33 / 0 / 7 | 35 / 0 / 5 | 40 / 0 / 0 | 40 / 0 / 0 |
+| Czech | 40 | 18 / 0 / 22 | 37 / 0 / 3 | 37 / 0 / 3 | 40 / 0 / 0 |
+| Swedish | 40 | 27 / 0 / 13 | 33 / 0 / 7 | 36 / 0 / 4 | 40 / 0 / 0 |
+| Croatian | 40 | 0 / 2 / 38 | 29 / 1 / 10 | 0 / 15 / 25 | 38 / 0 / 2 |
+| Slovenian | 40 | 0 / 0 / 40 | 32 / 0 / 8 | 0 / 13 / 27 | 36 / 0 / 4 |
+| Slovak | 40 | 0 / 6 / 34 | 15 / 2 / 23 | 0 / 14 / 26 | 32 / 0 / 8 |
+| Latvian | 40 | 0 / 0 / 40 | 27 / 0 / 13 | 0 / 0 / 40 | 39 / 0 / 1 |
+| Lithuanian | 40 | 0 / 1 / 39 | 22 / 0 / 18 | 0 / 0 / 40 | 40 / 0 / 0 |
+| Estonian | 40 | 0 / 2 / 38 | 19 / 0 / 21 | 0 / 11 / 29 | 38 / 0 / 2 |
+| Hungarian | 40 | 0 / 0 / 40 | 40 / 0 / 0 | 0 / 21 / 19 | 40 / 0 / 0 |
+| Galician (outside the list) | 40 | 0 / 25 / 15 | 0 / 2 / 38 | 0 / 22 / 18 | 0 / 0 / 40 |
+| Afrikaans (outside the list) | 24 | 0 / 24 / 0 | 0 / 7 / 17 | 0 / 23 / 1 | 0 / 0 / 24 |
+| Icelandic (outside the list) | 40 | 0 / 2 / 38 | 0 / 0 / 40 | 0 / 8 / 32 | 0 / 0 / 40 |
+| **All 18** | **704** | **187 / 66 / 451** | **400 / 16 / 288** | **239 / 127 / 338** | **508 / 0 / 196** |
+
+These passages guided the word lists, so the table shows fit and cannot serve as an independent estimate. Two blocks of 100 sentences per language from the 21 test files above also guided the work. A third block, sentences 300 to 399, was scored once at the end with both builds. Matches rose from 1,137 to 1,482 of 2,100 and different labels fell from 30 to 15. Czech rose from 46 to 70 matches and Swedish from 76 to 90. Dutch fell from 89 to 85 and Finnish from 78 to 75, with the difference withheld. Slovak improved from 0 matches and 14 different labels to 41 matches and 5 different labels, and stays the weakest of the new profiles. Danish and Norwegian are unchanged and still usually need a choice.
+
+A single Afrikaans sentence is still labeled Dutch 7 times out of 24, and two Galician first sentences receive a Spanish or Portuguese label. Every news treebank shares a register, so letters, chats and technical text may behave differently.
+
+```sh
+python -I -B scripts/research/identification_passages.py --translator ./bin/translator --corpus ./identification-dev-data
+```
+
 ## Repeat the comparison
 
 The [manifest](../scripts/research/identification-sources.json) lists the exact test files and SHA-256 digests. Each language link above identifies the treebank, authors and license. No sentences or trained profiles are included from those files. The following optional PowerShell step downloads the public data to a new folder. It leaves existing files alone.

@@ -185,6 +185,11 @@ pub fn identify_text(input: &str) -> Identification {
             span.candidate = None;
         }
     }
+    // A profile can exist only to stop a neighbour being mislabeled.
+    let outside_offer = match candidates.as_slice() {
+        [only] if !detection.low_confidence => not_offered_name(only),
+        _ => None,
+    };
     let (status, evidence, action) = if letters < 4 {
         (
             Insufficient,
@@ -205,6 +210,12 @@ pub fn identify_text(input: &str) -> Identification {
         (
             Unknown,
             "No supported language profile has enough evidence.",
+            "Choose a source or keep the text for evidence review.",
+        )
+    } else if outside_offer.is_some() {
+        (
+            Unknown,
+            "The sample resembles a language outside the offered list.",
             "Choose a source or keep the text for evidence review.",
         )
     } else if candidates.len() > 1 || detection.low_confidence {
@@ -234,12 +245,33 @@ pub fn identify_text(input: &str) -> Identification {
         candidates,
         spans,
         truncated,
-        evidence: evidence.into(),
+        evidence: match outside_offer {
+            Some(name) => {
+                format!("The sample resembles {name}, which is outside the offered list.")
+            }
+            None => evidence.into(),
+        },
         action: action.into(),
         target: None,
         pair_support: "unchecked",
         operation: "translate_text",
         container_evidence: Vec::new(),
+    }
+}
+
+/// Names a profiled language that has no entry in the offered list.
+fn not_offered_name(code: &str) -> Option<&'static str> {
+    if crate::languages::LANGUAGES
+        .iter()
+        .any(|(tag, _)| *tag == code)
+    {
+        return None;
+    }
+    match code {
+        "af" => Some("Afrikaans"),
+        "gl" => Some("Galician"),
+        "is" => Some("Icelandic"),
+        _ => None,
     }
 }
 
@@ -294,6 +326,64 @@ mod tests {
             assert!(r.source().is_err());
             assert_eq!(r.detection.lang, "und");
             assert!(r.spans.iter().all(|s| s.candidate.is_none()));
+        }
+    }
+
+    #[test]
+    fn close_relatives_and_languages_outside_the_list_are_not_mislabeled() {
+        for (text, expected) in [
+            (
+                "Vláda dnes schválila návrh zákona, který má zlepšit přístup ke zdravotní péči ve všech krajích.",
+                "cs",
+            ),
+            (
+                "Vláda dnes schválila návrh zákona, ktorý má zlepšiť prístup k zdravotnej starostlivosti vo všetkých krajoch.",
+                "sk",
+            ),
+            (
+                "Vlada je danas usvojila prijedlog zakona koji će poboljšati pristup zdravstvenoj skrbi u svim županijama.",
+                "hr",
+            ),
+            (
+                "Vlada je danes sprejela predlog zakona, ki bo izboljšal dostop do zdravstvenega varstva v vseh regijah.",
+                "sl",
+            ),
+            (
+                "A kormány ma elfogadta a törvényjavaslatot, amely javítja az egészségügyi ellátáshoz való hozzáférést minden megyében.",
+                "hu",
+            ),
+            (
+                "Valitsus kiitis täna heaks seaduseelnõu, mis parandab juurdepääsu tervishoiule kõigis maakondades ja see on oluline.",
+                "et",
+            ),
+            (
+                "Valdība šodien apstiprināja likumprojektu, kas uzlabos piekļuvi veselības aprūpei visos novados, un tas ir svarīgi.",
+                "lv",
+            ),
+            (
+                "Vyriausybė šiandien patvirtino įstatymo projektą, kuris pagerins sveikatos priežiūros prieinamumą visose apskrityse ir tai yra svarbu.",
+                "lt",
+            ),
+        ] {
+            let report = identify_text(text);
+            assert_eq!(report.status, IdentificationStatus::Identified, "{text}");
+            assert_eq!(report.detection.lang, expected, "{text}");
+        }
+        for (text, name) in [
+            (
+                "Die regering het vandag die wetsontwerp goedgekeur en hulle sal nie die besluit verander nie, het hy vir die pers gesê.",
+                "Afrikaans",
+            ),
+            (
+                "Ríkisstjórnin samþykkti í dag frumvarpið sem á að bæta aðgengi að heilbrigðisþjónustu og það var ekki auðvelt fyrir þá.",
+                "Icelandic",
+            ),
+        ] {
+            let report = identify_text(text);
+            assert_eq!(report.status, IdentificationStatus::Unknown, "{text}");
+            assert_eq!(report.detection.lang, "und");
+            assert!(report.evidence.contains(name), "{}", report.evidence);
+            assert!(report.source().is_err());
         }
     }
 

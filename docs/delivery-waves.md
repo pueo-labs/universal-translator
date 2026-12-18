@@ -35,9 +35,11 @@ Use a disposable OS installation with no developer PATH or models. Inspect a dec
 
 A [Windows Sandbox configuration](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-sample-configuration) can disable networking and map an input folder read-only. Keep results in the disposable environment for the test. Separate this clean-profile test from physical audio, GPU and OS accessibility checks.
 
+After Preview 14, 22 unnamed fields gained names and shortcuts work in a new window before any click. Seven tests read the accessibility tree on every commit, and a Windows script found no unnamed control in eight views at three display scales. No screen reader has been listened to yet. See [keyboard and screen-reader checks](keyboard-and-screen-reader.md).
+
 ### Language identification
 
-[Issue #8](https://github.com/pueo-labs/universal-translator/issues/8) · [Source identification](source-identification.md) gained ten profiles and inline choices. On 500 sentences from five unprofiled languages, wrong labels fell from 206 to 15. Spanish lost 21 correct labels. A second comparison on separate documents reproduced the Spanish loss. Preview 11 checks Index prompt availability for the selected pair before starting a worker.
+[Issue #8](https://github.com/pueo-labs/universal-translator/issues/8) · [Source identification](source-identification.md) gained ten profiles and inline choices. On 500 sentences from five unprofiled languages, wrong labels fell from 206 to 15. Spanish lost 21 correct labels. A second comparison on separate documents reproduced the Spanish loss. Preview 11 checks Index prompt availability for the selected pair before starting a worker. After Preview 14, a check on whole passages showed that more text made unprofiled languages worse. Ten more profiles and a penalty for letters a language never writes cut wrong labels on 704 passages from 127 to 0, and from 30 to 15 on 2,100 sentences scored once at the end.
 
 Test Spanish recovery and Danish versus Norwegian on new documents while retaining the unprofiled controls. Hold out whole language varieties. Stratify by length, script and source. Include names, codes, transliteration, damaged OCR, code-switching and unrelated systems written with the same signs. Publish wrong confident labels, coverage and abstentions by group. Reopen the original bytes and span locations through GUI and CLI after a correction.
 

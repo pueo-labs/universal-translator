@@ -42,6 +42,9 @@ use ut_store::{SegmentProvenance, UtStore};
 
 slint::include_modules!();
 
+#[cfg(test)]
+mod a11y;
+
 fn confirm_removal(description: String) -> bool {
     rfd::MessageDialog::new()
         .set_title("Confirm removal")

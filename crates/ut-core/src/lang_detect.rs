@@ -190,7 +190,7 @@ pub(crate) fn latin_scores(text: &str) -> Vec<(&'static str, f64)> {
         ),
         (
             "de",
-            "der die das und ist ein eine für mit nicht sie auf von den des zu im dem werden oder alle sind war hat wird ich auch als an sich aus noch aber bei er zum zur dass nach sowie einer einem einen bitte um am hier unter wenn doch vom über dabei vor durch wie seit",
+            "der die das und ist ein eine für mit nicht sie auf von den des zu im dem werden oder alle sind war hat wird ich auch als an sich aus noch aber bei er zum zur dass nach sowie einer einem einen bitte um am hier unter wenn doch vom über dabei vor durch wie seit in es wir man nur kann sehr diese dieser haben wurde",
             "äöüß",
             "sch ung ein ich der die cht",
         ),
@@ -250,7 +250,7 @@ pub(crate) fn latin_scores(text: &str) -> Vec<(&'static str, f64)> {
         ),
         (
             "cs",
-            "je jsou jako tak tento který která které podle ale pro byl byla bylo byly být bude roku roce jeho že ve při nebo již také když není mezi však než toto jsem jsme vám kde tam už až aby protože tedy má co může jiné jejich jak ze před pouze ke velmi například ani pak kteří právě více dnes všech ještě zde přesto jim celý",
+            "a v na s z do o to k i po od za se si je jsou jako tak tento který která které podle ale pro byl byla bylo byly být bude roku roce jeho že ve při nebo již také když není mezi však než toto jsem jsme vám kde tam už až aby protože tedy má co může jiné jejich jak ze před pouze ke velmi například ani pak kteří právě více dnes všech ještě zde přesto jim celý",
             "áčďéěíňóřšťúůýž",
             "ých ský ské ého ním ost ová pře při ání ení ích",
         ),
@@ -290,6 +290,66 @@ pub(crate) fn latin_scores(text: &str) -> Vec<(&'static str, f64)> {
             "æøå",
             "het ene ing ere ers den lig ske til det",
         ),
+        (
+            "hr",
+            "i u je se na da za su od s a o koji koja koje kao što ili iz ne će biti bio bila to te po do sa nije već samo još ali kako kada sve može ove ovaj tako međutim također godine",
+            "čćđšž",
+            "ije nje ost ati ova ima oji ali kao jed",
+        ),
+        (
+            "sl",
+            "in je v na za da se so z s ki pa po od tudi kot ali bi ne ga bil bila bilo kar ter še pri do iz ko že če lahko med leta le ta to tem zelo vendar tega jih jim",
+            "čšž",
+            "pri nje anj ova sko ega ost eni lja ih",
+        ),
+        (
+            "sk",
+            "a v na s z do o to k i po od za sa si vo zo je som sú ako alebo keď podľa aj čo ktorý ktorá ktoré ktorí len nie bol bola bolo boli pre ešte môže však sme iba veľmi tiež kde viac pred medzi všetky tento táto toto pretože teda má majú bude budú napríklad dnes že ale už",
+            "áäčďéíĺľňóôŕšťúýž",
+            "ých ého nie ova ost pre kto rov ský ami",
+        ),
+        (
+            "hu",
+            "a az és hogy nem is egy van volt meg de ez még el ki csak már mint vagy azt be fel nagy lesz kell után szerint amely pedig sem így több majd ha akkor olyan minden mert voltak ezt lehet között két",
+            "áéíóöőúüű",
+            "sze ett meg ele ség nek ban ben tás ogy",
+        ),
+        (
+            "et",
+            "ja on ei et ta see oli kui ka mis ning aga või ma oma tema siis nii veel juba kes seda selle nad pole olnud kuid aasta sest ole välja üle pärast mida kõik ainult",
+            "äöõü",
+            "ist ele use mis tud aks ine lik sse ega",
+        ),
+        (
+            "lv",
+            "un ir ar no par ka kas uz to lai bet arī kā vai nav ne tā pēc bija gada es viņš viņa pie tas šo jau tikai ļoti kur var būt savu līdz kad nekā tiek",
+            "āčēģīķļņšūž",
+            "ība ies ana iem tie šan umu iju ais iet",
+        ),
+        (
+            "lt",
+            "ir yra kad į su iš tai bet ar kaip jo jos buvo taip pat nuo per po apie prie ne o tik dar jau kai kurie kuris metų gali būti arba nes už jie mes savo",
+            "ąčęėįšųūž",
+            "ini aus ijo imo uos tis iau kai yra pri",
+        ),
+        (
+            "af",
+            "die van het is en in nie vir hy sy sal word deur hulle jy ek se hierdie baie dié",
+            "êëïôû",
+            "die nie vir hul eur ies aar lik oor ver",
+        ),
+        (
+            "is",
+            "og að í er á sem til við um það var með af fyrir ekki en hann því frá hefur eru þess þar hún eftir þá þeir verið sér upp hafa þegar eða voru þau",
+            "áðéíóúýþæö",
+            "inn sem það rir nar ega ður fyr ein til",
+        ),
+        (
+            "gl",
+            "o a de e que do da en con non unha un súa máis tamén son pola polo cando ten moi el dunha coa co polos xa ou ata sen foron súas unhas nas pero onde despois",
+            "áéíóúñ",
+            "ción que dos das ent con par unh xer ión",
+        ),
     ];
 
     let mut scores = Vec::with_capacity(PROFILES.len());
@@ -317,12 +377,16 @@ pub(crate) fn latin_scores(text: &str) -> Vec<(&'static str, f64)> {
                 word.chars()
                     .any(|c| c.is_alphabetic() && !c.is_ascii() && !letters.contains(c))
             })
-            .take(2)
+            .take(3)
             .count();
         if (hits == 0 && score < 5.5) || (hits < 2 && words.len() >= 8 && score < 7.0) {
             score = score.min(2.4);
         } else if (outside >= 2 && hits < 4) || (hits <= 2 && words.len() >= 12 && parts < 3) {
             score = score.min(3.0);
+        } else if outside > 0 {
+            // A language that never writes these letters loses ground to a
+            // close relative that does, even when both share common words.
+            score *= 1.0 - 0.15 * outside as f64;
         }
         scores.push((lang, score));
     }

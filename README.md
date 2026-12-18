@@ -35,7 +35,7 @@ In local tests, three model configurations handled the train's time and platform
 
 The automatic checks catch a dropped time and a removed negation. They miss a swapped payer, amount, time or place in all 84 held-back swap cases. [See what the checks catch and miss](docs/check-cases.md).
 
-[What happens when a translation loses the departure time?](docs/translation-checks.md) · [When does the app ask which language you meant?](docs/source-identification.md) · [Can two cups tell you how to ask for three?](docs/count-contrast.md)
+[What happens when a translation loses the departure time?](docs/translation-checks.md) · [When does the app ask which language you meant?](docs/source-identification.md) · [Keyboard and screen-reader checks](docs/keyboard-and-screen-reader.md) · [Can two cups tell you how to ask for three?](docs/count-contrast.md)
 
 [How linguists and translators work](docs/field-and-translation-methods.md) · [CPU and GPU trials](docs/model-trials.md) · [Testing an unknown script](docs/reading-unknown-scripts.md) · [Open work and acceptance tests](docs/delivery-waves.md)
 
