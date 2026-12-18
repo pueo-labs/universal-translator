@@ -5,6 +5,7 @@ mod captions;
 mod composer;
 mod discover;
 mod encounter;
+mod interpret;
 #[cfg(windows)]
 mod launch;
 mod media;
@@ -336,6 +337,43 @@ fn register_cancel_token(slot: &Arc<Mutex<Option<CancelToken>>>) -> CancelToken 
         *guard = Some(cancel.clone());
     }
     cancel
+}
+
+/// One short text translation on the shared session. The Translate and
+/// Interpret views both use it, so they share the worker and its settings.
+#[allow(clippy::too_many_arguments)]
+fn quick_translate(
+    session: &Mutex<QuickSession>,
+    project: &str,
+    text: &str,
+    src_lang: &str,
+    tgt_lang: &str,
+    backend: &str,
+    gloss_path: &str,
+    formality: &str,
+    cancel: &CancelToken,
+) -> ut_core::UtResult<ut_engine::QuickResult> {
+    let glossary = load_glossary_auto(gloss_path, src_lang, tgt_lang);
+    if !gloss_path.is_empty() && glossary.is_none() {
+        return Err(ut_core::UtError::Usage(
+            "Cannot read the selected glossary. Check the file in Files.".into(),
+        ));
+    }
+    let style = style_from_ui(tgt_lang, formality);
+    session
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .translate(
+            project,
+            text,
+            src_lang,
+            tgt_lang,
+            backend,
+            &TranslateJobOptions::default_worker_exe(),
+            glossary.as_ref(),
+            &style,
+            cancel,
+        )
 }
 
 fn clear_cancel_token(slot: &Arc<Mutex<Option<CancelToken>>>) {
@@ -1571,6 +1609,12 @@ fn main() {
         voice_session.clone(),
         headless_window.is_none(),
     );
+    interpret::wire(
+        &ui,
+        active_cancel.clone(),
+        quick_session.clone(),
+        voice_session.clone(),
+    );
     let idle_timer = slint::Timer::default();
     {
         let session = Arc::clone(&quick_session);
@@ -1623,28 +1667,10 @@ fn main() {
             let cancel_done = Arc::clone(&cancel_slot);
             thread::spawn(move || {
                 let queue_ms = queue.elapsed().as_millis();
-                let glossary = load_glossary_auto(&gloss_path, &src_lang, &tgt_lang);
-                let style = style_from_ui(&tgt_lang, &formality);
-                let res = if !gloss_path.is_empty() && glossary.is_none() {
-                    Err(ut_core::UtError::Usage(
-                        "Cannot read the selected glossary. Check the file in Files.".into(),
-                    ))
-                } else {
-                    session
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner())
-                        .translate(
-                            &project,
-                            &src,
-                            &src_lang,
-                            &tgt_lang,
-                            &backend,
-                            &TranslateJobOptions::default_worker_exe(),
-                            glossary.as_ref(),
-                            &style,
-                            &cancel,
-                        )
-                };
+                let res = quick_translate(
+                    &session, &project, &src, &src_lang, &tgt_lang, &backend, &gloss_path,
+                    &formality, &cancel,
+                );
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = ui_cb.upgrade() else {
                         return;
@@ -2282,6 +2308,10 @@ fn main() {
         ui.show().expect("show headless window");
         let speech = ui.get_attachment_kind() == "speech";
         let run = args.iter().any(|a| a == "--run");
+        let interpret_turns = [
+            ("say-a", arg_val("--interpret-a")),
+            ("say-b", arg_val("--interpret-b")),
+        ];
         if run {
             if arg_val("--recording").is_none()
                 && arg_val("--backend").is_none_or(|s| s.trim().is_empty())
@@ -2297,8 +2327,9 @@ fn main() {
                     ui.invoke_compose_action("submit".into())
                 }
                 0 if !ui.get_selected_file().is_empty() => ui.invoke_translate_file_clicked(),
+                8 if interpret_turns.iter().any(|(_, text)| text.is_some()) => {}
                 _ => render_error(
-                    "Choose --sample, --text, --attach, --track with --media or --open with --run",
+                    "Choose --sample, --text, --attach, --track with --media, --open or --interpret-a with --run",
                 ),
             }
             let wait_for_completion = || {
@@ -2318,6 +2349,22 @@ fn main() {
                 }
             };
             wait_for_completion();
+            if ui.get_active_tab() == 8 {
+                for (action, text) in &interpret_turns {
+                    let Some(text) = text else { continue };
+                    let before = ui.get_turns().row_count();
+                    if *action == "say-a" {
+                        ui.set_interpret_a(text.as_str().into());
+                    } else {
+                        ui.set_interpret_b(text.as_str().into());
+                    }
+                    ui.invoke_interpret((*action).into());
+                    wait_for_completion();
+                    if ui.get_turns().row_count() != before + 1 {
+                        render_error(ui.get_interpret_status().as_str());
+                    }
+                }
+            }
             if args.iter().any(|s| s == "--review-captions") {
                 if arg_val("--backend").is_none() || ui.get_caption_rows().row_count() == 0 {
                     render_error(&format!(
@@ -2503,12 +2550,14 @@ fn main() {
             || (speech && !ui.get_quick_source().is_empty() && ui.get_attachment().is_empty())
             || ui.get_caption_rows().row_count() > 0
             || ui.get_track_done()
+            || ui.get_turns().row_count() > 0
             || !ui.get_quick_target().is_empty()
             || !ui.get_last_output_path().is_empty();
         println!(
             "{}",
             serde_json::json!({
                 "pattern_score":ui.get_pattern_score().as_str(),"caption_panel":ui.get_cue_panel().as_str(),"has_feedback":!ui.get_cue_reply().is_empty(),
+                "turns":ui.get_turns().row_count(),"interpret_status":ui.get_interpret_status().as_str(),
                 "captions":ui.get_caption_rows().row_count(),"translated_captions":ui.get_caption_ready(),"audio_status":ui.get_audio_status().as_str(),"theme":ui.get_appearance().as_str(),"dark":ui.get_dark(),
                 "source_label":language(ui.get_source_lang().as_str()), "target_label":language(ui.get_target_lang().as_str()),
                 "attachment":ui.get_attachment_kind().as_str(),"details":ui.get_quick_details().as_str(),

@@ -4,7 +4,7 @@
 
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
 use slint::platform::{Key, WindowEvent};
-use slint::{ComponentHandle, SharedString};
+use slint::{ComponentHandle, Model, SharedString};
 
 use crate::MainWindow as AppWindow;
 
@@ -349,4 +349,299 @@ fn a_recent_translation_is_a_named_button_that_puts_its_text_back() {
     assert_eq!(app.get_quick_source(), "Where is the\nstation?");
     assert_eq!(app.get_quick_target(), "Wo ist der Bahnhof?");
     assert_eq!(app.get_target_lang(), "de");
+}
+
+fn interpret_window(their: &str, yours: &str) -> AppWindow {
+    use std::sync::{Arc, Mutex};
+    let app = window();
+    crate::interpret::wire(
+        &app,
+        Arc::new(Mutex::new(None)),
+        Arc::new(Mutex::new(ut_engine::QuickSession::default())),
+        std::rc::Rc::new(crate::voice::Session::default()),
+    );
+    app.set_active_tab(8);
+    app.set_backend_spec("fake".into());
+    app.set_source_lang(their.into());
+    app.set_target_lang(yours.into());
+    app
+}
+
+fn interpret_request(side: crate::interpret::Side, text: &str) -> crate::interpret::Request {
+    crate::interpret::Request {
+        side,
+        text: text.into(),
+        their: "de".into(),
+        yours: "en".into(),
+        backend: "fake".into(),
+        project: String::new(),
+        glossary: String::new(),
+        formality: String::new(),
+    }
+}
+
+fn interpret_done(translation: &str, warnings: &[&str]) -> crate::interpret::Done {
+    crate::interpret::Done {
+        translation: translation.into(),
+        warnings: warnings.iter().map(|w| w.to_string()).collect(),
+    }
+}
+
+/// A refused action adds no turn, starts no work and keeps what was typed.
+fn assert_interpret_refused(app: &AppWindow, action: &str, reason: &str) {
+    let typed = (app.get_interpret_a(), app.get_interpret_b());
+    let turns = app.get_turns().row_count();
+    app.invoke_interpret(action.into());
+    let status = app.get_interpret_status();
+    assert!(status.contains(reason), "{action}: {status}");
+    assert!(!app.get_is_busy(), "{action} started work");
+    assert_eq!(app.get_turns().row_count(), turns, "{action} added a turn");
+    assert_eq!((app.get_interpret_a(), app.get_interpret_b()), typed);
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(app, status.as_str()).count(),
+        1,
+        "the reason is on screen"
+    );
+}
+
+#[test]
+fn interpret_does_nothing_with_empty_words_except_say_so() {
+    let app = interpret_window("de", "en");
+    assert_interpret_refused(&app, "say-a", "Type what they said first.");
+    app.set_interpret_b("   ".into());
+    assert_interpret_refused(&app, "say-b", "Type what you want to say first.");
+    assert_interpret_refused(&app, "read", "nothing to read");
+    assert_interpret_refused(&app, "save", "nothing to save");
+}
+
+#[test]
+fn interpret_refuses_a_reply_until_their_language_is_chosen() {
+    let app = interpret_window("auto", "en");
+    app.set_interpret_b("Platform 7.".into());
+    assert_interpret_refused(&app, "say-b", "Choose their language");
+    assert_eq!(app.get_interpret_b(), "Platform 7.");
+}
+
+#[test]
+fn interpret_refuses_two_identical_languages() {
+    let app = interpret_window("de", "de");
+    app.set_interpret_a("Wo ist das Gleis?".into());
+    app.set_interpret_b("Gleis 7.".into());
+    assert_interpret_refused(&app, "say-a", "Both languages are the same");
+    assert_interpret_refused(&app, "say-b", "Both languages are the same");
+}
+
+#[test]
+fn interpret_ignores_actions_while_busy() {
+    let app = interpret_window("de", "en");
+    crate::interpret::complete(
+        &app,
+        &interpret_request(crate::interpret::Side::Them, "Wo ist das Gleis?"),
+        false,
+        false,
+        Ok(interpret_done("Where is the platform?", &[])),
+    );
+    app.set_interpret_a("Danke.".into());
+    app.set_interpret_status("Translating…".into());
+    app.set_is_busy(true);
+    for action in [
+        "say-a", "say-b", "hear-a", "hear-b", "read", "save", "clear",
+    ] {
+        app.invoke_interpret(action.into());
+        assert_eq!(app.get_interpret_status(), "Translating…", "{action}");
+        assert_eq!(app.get_turns().row_count(), 1, "{action}");
+        assert_eq!(app.get_interpret_a(), "Danke.", "{action}");
+    }
+}
+
+#[test]
+fn a_finished_interpret_turn_goes_first_and_clears_only_its_own_field() {
+    use crate::interpret::{Side, complete};
+    let app = interpret_window("de", "en");
+    app.set_interpret_a("Wo ist das Gleis?".into());
+    app.set_interpret_b("draft reply".into());
+    app.set_is_busy(true);
+    let first = interpret_request(Side::Them, "Wo ist das Gleis?");
+    complete(
+        &app,
+        &first,
+        false,
+        false,
+        Ok(interpret_done(
+            "Where is the platform?",
+            &["A number differs."],
+        )),
+    );
+    assert!(!app.get_is_busy());
+    assert_eq!(app.get_interpret_a(), "");
+    assert_eq!(app.get_interpret_b(), "draft reply");
+    app.set_interpret_b("Platform 7.".into());
+    complete(
+        &app,
+        &interpret_request(Side::You, "Platform 7."),
+        false,
+        false,
+        Ok(interpret_done("Gleis 7.", &[])),
+    );
+    assert_eq!(app.get_interpret_b(), "");
+    let turns: Vec<_> = app.get_turns().iter().collect();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].who, "You said, in English");
+    assert_eq!(turns[0].original, "Platform 7.");
+    assert_eq!(turns[0].translation, "Gleis 7.");
+    assert_eq!(turns[0].lang, "de");
+    assert_eq!(turns[1].who, "They said, in German");
+    assert_eq!(turns[1].lang, "en");
+    // The demo backend is named on every turn, and warnings carry no codes.
+    assert!(
+        turns[0].note.contains("not a translation"),
+        "{}",
+        turns[0].note
+    );
+    assert!(
+        turns[1].note.contains("A number differs."),
+        "{}",
+        turns[1].note
+    );
+    assert!(app.get_interpret_status().contains("Demo turn added"));
+    for text in ["Gleis 7.", "Where is the platform?", "They said, in German"] {
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&app, text).count(),
+            1,
+            "{text} is on screen"
+        );
+    }
+    // A real backend leaves the note empty when there are no warnings.
+    let mut real = interpret_request(Side::Them, "Danke.");
+    real.backend = "ollama:some-model".into();
+    complete(
+        &app,
+        &real,
+        false,
+        false,
+        Ok(interpret_done("Thanks.", &[])),
+    );
+    let newest = app.get_turns().row_data(0).expect("turn");
+    assert_eq!(newest.note, "");
+    assert_eq!(app.get_interpret_status(), "Turn added, German to English.");
+}
+
+#[test]
+fn a_failed_or_stopped_interpret_turn_adds_nothing_and_keeps_the_words() {
+    use crate::interpret::{Side, complete};
+    let app = interpret_window("de", "en");
+    let req = interpret_request(Side::Them, "Wo ist das Gleis?");
+    app.set_interpret_a("Wo ist das Gleis?".into());
+    app.set_is_busy(true);
+    complete(
+        &app,
+        &req,
+        false,
+        false,
+        Err("No turn was added. worker error: gone".into()),
+    );
+    assert!(!app.get_is_busy());
+    assert_eq!(app.get_turns().row_count(), 0);
+    assert_eq!(app.get_interpret_a(), "Wo ist das Gleis?");
+    assert!(app.get_interpret_status().contains("No turn was added"));
+    // Stopped: a result that arrived anyway is not shown.
+    app.set_is_busy(true);
+    app.set_status_line("Cancelling active worker…".into());
+    complete(
+        &app,
+        &req,
+        false,
+        true,
+        Ok(interpret_done("Where is the platform?", &[])),
+    );
+    assert_eq!(app.get_turns().row_count(), 0);
+    assert_eq!(app.get_interpret_a(), "Wo ist das Gleis?");
+    assert_eq!(app.get_interpret_status(), "Stopped. No turn was added.");
+    assert_eq!(app.get_status_line(), "");
+    // Words that were heard are put in the field so they can be corrected.
+    app.set_interpret_a("".into());
+    complete(
+        &app,
+        &req,
+        true,
+        false,
+        Err("No turn was added. worker error: gone".into()),
+    );
+    assert_eq!(app.get_interpret_a(), "Wo ist das Gleis?");
+    assert_eq!(app.get_turns().row_count(), 0);
+}
+
+#[test]
+fn interpret_keeps_the_newest_two_hundred_turns_and_clear_removes_them() {
+    use crate::interpret::{LIMIT, Side, complete};
+    let app = interpret_window("de", "en");
+    for n in 0..LIMIT + 3 {
+        complete(
+            &app,
+            &interpret_request(Side::Them, &format!("Satz {n}")),
+            false,
+            false,
+            Ok(interpret_done(&format!("Sentence {n}"), &[])),
+        );
+    }
+    let turns = app.get_turns();
+    assert_eq!(turns.row_count(), LIMIT);
+    assert_eq!(
+        turns.row_data(0).expect("newest").translation,
+        format!("Sentence {}", LIMIT + 2)
+    );
+    assert_eq!(
+        turns.row_data(LIMIT - 1).expect("oldest").original,
+        "Satz 3"
+    );
+    app.set_interpret_a("still typing".into());
+    app.invoke_interpret("clear".into());
+    assert_eq!(app.get_turns().row_count(), 0);
+    assert_eq!(app.get_interpret_a(), "still typing");
+    assert_eq!(app.get_interpret_status(), "Cleared. Nothing was saved.");
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+}
+
+#[test]
+fn every_interpret_control_has_a_name_when_there_are_turns() {
+    use crate::interpret::{Side, complete};
+    let app = interpret_window("de", "en");
+    for voice in [false, true] {
+        app.set_voice_ready(voice);
+        assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+    }
+    complete(
+        &app,
+        &interpret_request(Side::Them, "Wo ist das Gleis?"),
+        false,
+        false,
+        Ok(interpret_done(
+            "Where is the platform?",
+            &["A number differs."],
+        )),
+    );
+    for busy in [false, true] {
+        app.set_is_busy(busy);
+        assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+    }
+    app.set_is_busy(false);
+    for name in [
+        "Their language",
+        "Your language",
+        "What they said",
+        "What you want to say",
+        "Listen to them for five seconds",
+        "Listen to me for five seconds",
+        "Read aloud",
+        "Save the conversation",
+        "Clear the conversation",
+    ] {
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&app, name)
+                .filter(interactive)
+                .count(),
+            1,
+            "{name}"
+        );
+    }
 }

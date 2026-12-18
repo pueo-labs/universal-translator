@@ -4,7 +4,7 @@ export struct CaptionRow { idx:int, stamp:string, source:string, target:string, 
 export struct TrackRow { idx:int, label:string, original:string, input:string, result:string, left:float, top:float,bw:float,bh:float, }
 export struct SpanRow { script: string, content: string, }
 export struct SourceChoice { code: string, name: string, }
-export struct TurnRow { who: string, original: string, translation: string, note: string, }
+export struct TurnRow { who: string, original: string, translation: string, note: string, lang: string, }
 export struct RecentRow { source: string, target: string, label: string, from: string, to: string, }
 
 export struct WarningRow {
@@ -666,7 +666,7 @@ export component MainWindow inherits Window {
             }
         }
         if root.active-tab != 3 && root.active-tab != 8: Rectangle { height: 1px; background: Ink.rule; }
-        if root.active-tab != 3 && (root.status-line != "" || root.is-busy): HorizontalBox {
+        if root.active-tab != 3 && root.active-tab != 8 && (root.status-line != "" || root.is-busy): HorizontalBox {
             padding-left: 28px;
             padding-right: 28px;
             Text { text: root.status-line; color: Ink.muted; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }

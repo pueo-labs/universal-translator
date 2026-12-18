@@ -65,7 +65,7 @@ fn wait_for_helper(
     }
 }
 
-fn invoke(
+pub(crate) fn invoke(
     action: &str,
     lang: &str,
     value: &str,
