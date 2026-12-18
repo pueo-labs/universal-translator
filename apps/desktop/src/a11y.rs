@@ -8,7 +8,7 @@ use slint::{ComponentHandle, SharedString};
 
 use crate::MainWindow as AppWindow;
 
-const VIEWS: [(i32, &str); 8] = [
+const VIEWS: [(i32, &str); 9] = [
     (0, "Files"),
     (1, "Review"),
     (2, "Media"),
@@ -17,6 +17,7 @@ const VIEWS: [(i32, &str); 8] = [
     (5, "Models"),
     (6, "Discover"),
     (7, "Help"),
+    (8, "Interpret"),
 ];
 
 fn window() -> AppWindow {
@@ -88,12 +89,15 @@ fn every_control_in_every_view_has_a_name() {
 }
 
 #[test]
-fn the_menu_and_a_busy_window_keep_their_names() {
+fn a_hidden_sidebar_and_a_busy_window_keep_their_names() {
     let app = window();
     app.set_active_tab(3);
-    app.set_menu_open(true);
+    assert!(app.get_sidebar_open(), "the sidebar starts open");
     assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
-    app.set_menu_open(false);
+    app.set_sidebar_open(false);
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+    app.set_quick_source("Please wait at the station.".into());
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
     app.set_is_busy(true);
     assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
 }
@@ -118,21 +122,20 @@ fn with_modifier(app: &AppWindow, modifier: Key, text: impl Into<SharedString>) 
 #[test]
 fn alt_and_a_digit_opens_each_view() {
     let app = window();
-    for digit in 1..=8 {
+    for digit in 1..=9 {
         with_modifier(&app, Key::Alt, digit.to_string());
         assert_eq!(app.get_active_tab(), digit - 1, "Alt+{digit}");
     }
     // A digit alone types into the page. It does not change the view.
     press(&app, "2");
-    assert_eq!(app.get_active_tab(), 7);
+    assert_eq!(app.get_active_tab(), 8);
 }
 
 #[test]
-fn escape_closes_the_menu_and_cancels_a_running_job() {
+fn escape_cancels_a_running_job_and_leaves_the_sidebar_alone() {
     let app = window();
-    app.set_menu_open(true);
     press(&app, Key::Escape);
-    assert!(!app.get_menu_open());
+    assert!(app.get_sidebar_open());
 
     let canceled = std::rc::Rc::new(std::cell::Cell::new(0));
     let seen = canceled.clone();
@@ -171,10 +174,10 @@ fn a_named_button_runs_its_default_action() {
     app.on_compose_action(move |action| seen.borrow_mut().push(action.to_string()));
     app.set_active_tab(3);
     app.set_quick_source("Please wait at the station.".into());
-    let found: Vec<_> = ElementHandle::find_by_accessible_label(&app, "New")
+    let found: Vec<_> = ElementHandle::find_by_accessible_label(&app, "New translation")
         .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
         .collect();
-    assert_eq!(found.len(), 1, "one New button");
+    assert_eq!(found.len(), 1, "one New translation button");
     found[0].invoke_accessible_default_action();
     assert_eq!(*actions.borrow(), ["new"]);
 }
@@ -193,8 +196,8 @@ fn outcome_after_tabs(tabs: usize) -> Vec<String> {
     }
     press(&app, Key::Return);
     let mut out = seen.borrow().clone();
-    if app.get_menu_open() {
-        out.push("menu opened".into());
+    if !app.get_sidebar_open() {
+        out.push("sidebar hidden".into());
     }
     if app.get_active_tab() != 3 {
         out.push(format!("view {}", app.get_active_tab()));
@@ -203,13 +206,14 @@ fn outcome_after_tabs(tabs: usize) -> Vec<String> {
 }
 
 #[test]
-fn tab_then_enter_reaches_the_header_and_composer_buttons() {
+fn tab_then_enter_reaches_the_sidebar_header_and_composer_buttons() {
     let reached: std::collections::BTreeSet<String> =
-        (1..=24).flat_map(outcome_after_tabs).collect();
+        (1..=30).flat_map(outcome_after_tabs).collect();
     for expected in [
         "action new",
         "view 4",
-        "menu opened",
+        "view 8",
+        "sidebar hidden",
         "action pick",
         "action submit",
     ] {
@@ -320,4 +324,29 @@ fn a_refused_selection_leaves_the_source_alone_and_gives_the_reason() {
         );
     }
     assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+}
+
+#[test]
+fn a_recent_translation_is_a_named_button_that_puts_its_text_back() {
+    let app = window();
+    crate::recent::wire(&app);
+    app.on_compose_action(|_| {});
+    app.set_active_tab(8);
+    crate::recent::remember(
+        &app,
+        "Where is the\nstation?",
+        "Wo ist der Bahnhof?",
+        "en",
+        "de",
+    );
+    let found: Vec<_> =
+        ElementHandle::find_by_accessible_label(&app, "Recent: Where is the station?").collect();
+    assert_eq!(found.len(), 1);
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+    app.set_target_lang("fr".into());
+    found[0].invoke_accessible_default_action();
+    assert_eq!(app.get_active_tab(), 3);
+    assert_eq!(app.get_quick_source(), "Where is the\nstation?");
+    assert_eq!(app.get_quick_target(), "Wo ist der Bahnhof?");
+    assert_eq!(app.get_target_lang(), "de");
 }

@@ -354,7 +354,6 @@ pub fn install(
             return;
         };
         ui.set_active_tab(3);
-        ui.set_menu_open(false);
         if let Err(e) = attach(&ui, Path::new(file.as_str()), &bytes) {
             ui.set_quick_status(e.into());
         }
@@ -364,7 +363,6 @@ pub fn install(
         let Some(ui) = weak.upgrade().filter(|u| !u.get_is_busy()) else {
             return;
         };
-        ui.set_menu_open(false);
         match action.as_str() {
             "mode" => {
                 if ui.get_task_mode() == "Translate" {

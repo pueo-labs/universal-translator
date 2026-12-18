@@ -11,6 +11,7 @@ mod media;
 mod page;
 mod patterns;
 mod preferences;
+mod recent;
 mod review;
 mod selection;
 mod transcript;
@@ -1672,6 +1673,7 @@ fn main() {
                             model,
                             timing,
                         }) => {
+                            recent::remember(&ui, &src, &tx, &src_lang, &tgt_lang);
                             ui.set_quick_target(SharedString::from(tx));
                             let from = if src_lang == "auto" {
                                 let assessment = ut_core::identify_text(&src);
@@ -2152,6 +2154,7 @@ fn main() {
             "models" => 5,
             "first-contact" | "fc" | "discover" | "patterns" => 6,
             "help" | "about" => 7,
+            "interpret" | "conversation" => 8,
             _ => 0,
         };
         ui.set_active_tab(idx);
@@ -2242,6 +2245,7 @@ fn main() {
             ui.invoke_run_first_contact_proof();
         }
     }
+    recent::wire(&ui);
     ui.invoke_refresh_jobs();
     populate_models_ui(&ui);
 
