@@ -2,7 +2,7 @@
 
 Translate text, read a sign, or make an editable copy of a document. Practice a language with a local tutor, rework a joke for a new audience, or investigate writing you don’t recognize.
 
-[Download Preview 13](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.13) · [User guide and CLI examples](docs/guide.md) · [Roadmap](ROADMAP.md)
+[Download Preview 14](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.14) · [User guide and CLI examples](docs/guide.md) · [Roadmap](ROADMAP.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/quick-text-dark.png">
@@ -23,9 +23,11 @@ Translate text, read a sign, or make an editable copy of a document. Practice a 
 - **Pictures and speech** can use a [vision model](docs/screenshots/direct-image.png), a spoken turn or a short WAV. Check the result and read it aloud. Media can [split a caption and practice the line with a tutor](docs/preview-6.md).
 - **Make a joke** adapts an idea for a particular audience. **Tutor** explains a phrase and can use a second model for examples. Both use an installed chat model.
 - **Discover** can [learn a word pattern and revise it when an example contradicts it](docs/word-patterns.md). [Generate a language, test a solver and resume a folder study](docs/language-lab.md) without a model.
-- **Batch comparison** can [watch a folder, compare two local translations and resume after interruption](docs/local-comparison.md). Try it on an eight-line mystery. See which details survive the return trip.
+- **Batch comparison** can [watch a folder, compare two local translations and resume after interruption](docs/local-comparison.md). Open the side-by-side review page to see which lines changed and why.
 
 ## How well does it work?
+
+One model dropped the departure time from a Korean announcement. The other preserved it. [See how the runner chose the second draft](docs/local-comparison.md#the-missing-departure-time). For unfamiliar material, [compare four ways of asking the next question](docs/question-selection.md).
 
 Two local models produced [720 translations across 15 languages](docs/local-comparison.md#what-did-the-two-models-actually-do). The results were close in most languages. In a separate story test, matching more of the reference text actually rewarded a contradiction in five of six cases. [See how translators check meaning and voice](docs/translation-practice.md).
 

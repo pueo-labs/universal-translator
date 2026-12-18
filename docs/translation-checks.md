@@ -32,7 +32,7 @@ A separate local Windows replay compared Preview 12 with a Preview 13 build on 1
 
 The checks also distinguish Korean dollar and euro expressions with grammatical endings. Mailbox names retain case while domain comparisons allow case changes, following [RFC 5321 section 2.3.11](https://www.rfc-editor.org/rfc/rfc5321#section-2.3.11). A changed destination in a URL with an uppercase scheme can now trigger a warning. These are conservative text comparisons. Verify unfamiliar formats against the original.
 
-Ordinary plain text translations now report warnings against individual lines. A blocking error keeps the source line and marks the result partial. The [comparison runner](local-comparison.md) can retry through a second local model while retaining both results.
+Ordinary plain text translations now report warnings against individual lines. A blocking error keeps the source segment and marks the result partial. The [comparison runner](local-comparison.md) can retry through a second local model while retaining both results.
 
 ## Repeat all 45 cases
 

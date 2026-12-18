@@ -1,6 +1,6 @@
 # Roadmap
 
-**Updated December 17, 2026.** [Preview 13](docs/release-notes.md) adds an optional [two-model comparison](docs/local-comparison.md), resumable folder processing and checks for contradictions in an eight-line story. [Delivery tests](docs/delivery-waves.md) map all eleven open issues to evidence and remaining work. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
+**Updated December 17, 2026.** [Preview 14](docs/release-notes.md) adds a [side-by-side review page](docs/local-comparison.md), better checks on localized times and fares, and [four ways to select examples](docs/question-selection.md). [Delivery tests](docs/delivery-waves.md) map all eleven open issues to evidence and remaining work. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
 
 The [goal](VISION.md) is a local translator that can follow a passage from its source to a usable result. For unfamiliar material it should show what an interpretation rests on, where it fails and which example would help next.
 
@@ -27,6 +27,8 @@ The [goal](VISION.md) is a local translator that can follow a passage from its s
 ## Discovery runs alongside delivery
 
 Follow the [evidence and control experiments](docs/reading-unknown-scripts.md). A proposed reading should predict something about a different artifact. A familiar-looking character, a convincing story or two agreeing models cannot establish the reading.
+
+The [question-selection comparison](docs/question-selection.md) used a fixed inventory and split. Repeat with different hidden pairs and unfamiliar concepts before drawing conclusions about the advantage of active questioning.
 
 1. **Find the evidence** ([#5](https://github.com/pueo-labs/universal-translator/issues/5)). Repeat the [masked Finnish pilot](docs/delivery-waves.md#unknown-text-and-word-forms) on unrelated word families. Use a [generated language](docs/language-lab.md) and a known transcription. Hide boundaries and labels, add distractors, retrieve competing parallels and hold out entire families. Preserve region citations and disputed analyses through [batch resume](docs/guide.md) and retraction. Score alignment, grammatical form and interpretation separately.
 2. **Choose what to ask** ([#3](https://github.com/pueo-labs/universal-translator/issues/3)). Extend the [six-rule experiment](docs/count-contrast.md) from labeled replies to glyphs and tones. Include a meaning outside the candidate list. Compare against a fixed order under the same budget. Test a new combination, a declined response, a correction and a partner switch. Never turn silence into agreement.

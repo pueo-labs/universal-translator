@@ -4,7 +4,7 @@ Use this optional batch workflow for a passage worth checking twice. If you just
 
 ## Try an eight-line story
 
-Use PowerShell 7 and Python 3.10 or newer from the extracted Preview 13 archive. Follow [model setup](local-models.md) to set `UT_LLAMA_SERVER`, `UT_INDEX_DIR` and `UT_HY_DIR` to absolute paths for the runtime and installed Q4_K_M weights. The two models run one at a time. The script uses only the Python standard library. Use a fresh, private folder outside cloud sync.
+Use PowerShell 7 and Python 3.10 or newer from the extracted Preview 14 archive. Follow [model setup](local-models.md) to set `UT_LLAMA_SERVER`, `UT_INDEX_DIR` and `UT_HY_DIR` to absolute paths for the runtime and installed Q4_K_M weights. The two models run one at a time. The script uses only the Python standard library. Use a fresh, private folder outside cloud sync.
 
 ```powershell
 $base = Join-Path $HOME ('Translation-' + [guid]::NewGuid())
@@ -17,6 +17,7 @@ $result = python -I -B scripts/compare-local.py @options --backcheck | ConvertFr
 if ($LASTEXITCODE -or !$result.run) { throw 'Comparison failed' }
 $run = Join-Path $work $result.run
 Get-Content "$run/draft.txt"
+Invoke-Item "$run/review.html"
 $report = Get-Content "$run/comparison.json" -Raw | ConvertFrom-Json
 $report.rows | Where-Object review | Format-List line,source,drafts,picked,reason,returns
 python -I -B scripts/research/story.py --draft "$run/draft.txt"
@@ -25,6 +26,10 @@ python -I -B scripts/research/story.py --draft "$run/draft.txt"
 In a source checkout, add `--translator` with the full path to the built CLI. For a rehearsal without models run `python -I -B scripts/compare-local.py --self-test`. It interrupts the second model, resumes, tests a changed input and rejects a corrupted checkpoint.
 
 Index 9B and Hy-MT3 7B each receive the original with a fresh project database. Neither sees the other's choices. The script checks job status, route, isolation metadata, input and output digests, line counts, coverage and warning locations. Each model has up to eight minutes per call. With `--backcheck`, Hy translates the Index result back and Index translates the Hy result back. Omit that option for two calls instead of four.
+
+### Read the review page
+
+The offline page uses your system theme and wraps the two drafts into a single column on a narrow screen. Use **Show only lines marked for review** when there is a mixture of flagged and unflagged text. Expand either return with the keyboard. The page contains the passages, displays markup as text and loads no external resources. Keep it private. This is a snapshot. Edit a separate copy of `draft.txt`.
 
 ### How the draft is selected
 
@@ -42,9 +47,36 @@ python -I -B scripts/compare-local.py @options --backcheck --watch 30
 
 - Each scan checks the top level for UTF-8 `.txt` files up to 64 KiB and 256 lines. Use LF or CRLF, optional UTF-8 BOM and at least one nonblank line. Write under a temporary extension and rename when finished. Watch mode waits for matching reads on consecutive polls and rechecks before publishing. One-shot runs assume complete inputs.
 - Use one writer per work folder. Keep the inbox and results separate. Use regular local files on a filesystem supporting hard links, such as NTFS. Keep both folders under your control. Names appear in the console. Drafts and JSON contain private text. Hashes detect accidental changes and cannot authenticate a malicious writer.
-- Read the JSON summary per file. A one-shot run returns nonzero on any failure and still tries other files. The watcher backs off repeated file failures for up to an hour between attempts, subject to the poll interval. Stop with Ctrl+C. Restart with the same options. No service is installed. Archive old inputs and results separately to limit disk use and polling time.
-- Treat `done.json` as the completion marker. It is published last. The run key covers source bytes, languages, return mode, CLI and scripts. Identical inputs can share a result. On restart the runner verifies cached stages and refuses conflicting artifacts. Use a new work directory to investigate damage or compare changed hardware or runtime settings. Edit a separate copy of the draft.
+- Read the JSON summary per file. A one-shot run returns nonzero on any failure and still tries other files. The watcher reports a short troubleshooting hint without echoing passages. If a folder goes missing, it waits for a regular directory to return. A change in file identity, size or modification time resets the retry delay. The watcher backs off repeated file failures for up to an hour between attempts, subject to the poll interval. Stop with Ctrl+C. Restart with the same options. No service is installed. Archive old inputs and results separately to limit disk use and polling time.
+- Treat `done.json` as the completion marker. It is published last and contains SHA-256 digests of the draft, the review page and the JSON comparison. The run key covers source bytes, languages, return mode, CLI and scripts. Identical inputs can share a result. On restart the runner verifies cached stages and refuses conflicting artifacts. Use a new work directory to investigate damage or compare changed hardware or runtime settings. Edit a separate copy of the draft.
 - Only the two named local routes are available. There is no provider fallback. Use explicit supported tags. An installed language choice does not guarantee equal model coverage. Check [Hy-MT3's model card](https://huggingface.co/tencent/Hy-MT3-7B). This runner compares lines of text. The [delivery plan](delivery-waves.md) extends the experiment to evidence from document regions and speech intervals.
+
+## The missing departure time
+
+In a local Windows run, the train was supposed to leave at 09:30. Boarding before 09:15 was prohibited. The Korean Index draft retained only 09:15. Hy retained both times. The number check selected Hy. Hy returned the Index draft without the departure time. Index returned the Hy draft with both times. In Japanese, a valid `9時30分` in one draft triggered an alert in Preview 13. Preview 14 checks numeric hours and minutes together.
+
+![Local comparison of the Korean train announcement. Only the selected Hy draft retains the 09:30 departure.](screenshots/korean-comparison.png)
+
+To replay, create a fresh inbox and use these six lines together in one UTF-8 text file. Set the output language to `ko`, then try `ja`. The example contact details are fictional.
+
+```text
+The train leaves at 09:30 from platform 4, not platform 7. Please do not board before 09:15.
+The last bus costs 13 dollars, not 30 dollars.
+Leave at 09:15, not before 09:15.
+Departure is at 00:01 on 3 May.
+Send details to Mira@Example.org or visit https://example.org/Help.
+The doctor saw her duck. It swam into the reeds.
+```
+
+For both builds we compared the two forward drafts on all six lines in Arabic, Chinese, Czech, Finnish, French, German, Hindi, Indonesian, Italian, Japanese, Korean, Portuguese, Russian, Spanish, Swedish and Turkish. The Preview 13 trial included optional returns. The Preview 14 development trial used just the forward passes. Both ran local Q4_K_M weights on an RTX 4090.
+
+| Decision across 96 lines | Preview 13 | Preview 14 candidate |
+| --- | ---: | ---: |
+| Index draft | 88 | 94 |
+| Hy draft | 1 | 2 |
+| Keep original after two blocks | 7 | 0 |
+
+All seven double blocks were fares. For example, `13 dollaria` in Finnish and `13 dolarů` in Czech can preserve the value and currency. The earlier checker missed these forms. Preview 14 recognizes additional currency names in seven languages and still blocks changed currency identities. Index remained blocked for the Russian fare. Hy supplied `13 долларов` and `30 долларов`. The example shows why a separate draft can help. Automatic selection counts alone cannot establish an accuracy gain. The text runner can retain individual source sentences inside a partially translated line, so check blocking warnings even when a draft looks fluent.
 
 ## What did the two models actually do?
 

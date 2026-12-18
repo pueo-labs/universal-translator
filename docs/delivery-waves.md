@@ -1,8 +1,8 @@
 # Delivery waves and qualification
 
-Updated December 17, 2026 for [Preview 13](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The first paragraph of each issue records existing evidence. The following paragraphs describe the next experiment and its rationale. The linked issues retain the full acceptance criteria.
+Updated December 17, 2026 for [Preview 14](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The first paragraph of each issue records existing evidence. The following paragraphs describe the next experiment and its rationale. The linked issues retain the full acceptance criteria.
 
-## Sequence after Preview 13
+## Sequence after Preview 14
 
 A person should be able to find the original passage, correct it and see exactly which outputs changed. A passage might be a slide shape, a paragraph, an interval of speech or a region of a scan. Keep the original, the proposed interpretation and the user's decision distinct. [Field methods and professional revision](field-and-translation-methods.md) explain the distinction.
 
@@ -18,7 +18,7 @@ Start clean-profile and input tests immediately. Run the [language experiments](
 4. **Speech.** Keep the audio interval for a conflicting name or time. Compare speech recognition with captions and correct one turn. Measure whether stale words were spoken after a correction. Include silence, overlap and a misleading caption.
 5. **Selection.** A deliberate invocation should pass only the selected text to the current project. Deny protected input and test cancellation, a focus change and a locked project before enabling repeated use.
 
-In parallel, [hold out a complete object](reading-unknown-scripts.md) from discovery. Test proposed readings against shuffled associations and unrelated writing. Preserve competing transcriptions even if the most fluent translation favors one. Keep the generated solutions outside the solver's inputs.
+In parallel, vary the [reserved question set](question-selection.md) while keeping the teaching budget fixed. Then [hold out a complete object](reading-unknown-scripts.md) from discovery. Test proposed readings against shuffled associations and unrelated writing. Preserve competing transcriptions even if the most fluent translation favors one. Keep the generated solutions outside the solver's inputs.
 
 ## How to run the work
 

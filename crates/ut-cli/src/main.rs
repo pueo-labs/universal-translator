@@ -2177,11 +2177,11 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
                 println!("{}", serde_json::to_string_pretty(&proposal)?);
             } else if let Some(p) = proposal {
                 println!(
-                    "Next Highest-EIG Experiment: action='{}' object='{}' (EIG={:.3} bits) — {}",
+                    "Try '{}' with '{}'. Priority {:.3}. {}",
                     p.action, p.object, p.expected_information_gain, p.rationale
                 );
             } else {
-                println!("No further experiment needed — posterior uniquely resolved.");
+                println!("No unused question remains. Check the evidence for unresolved readings.");
             }
             Ok(())
         }
@@ -2452,25 +2452,7 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&card)?);
             } else {
-                println!(
-                    "First Contact Synthetic Proof ({} seeds, budget={} turns):",
-                    card.seeds_evaluated, card.interaction_budget
-                );
-                for p in &card.policies {
-                    println!(
-                        "  {:?}: inbound_heldout={:.1}% outbound_heldout={:.1}% wrong_confident={:.2}% iso_abstain={:.0}% corr_ok={}",
-                        p.policy,
-                        p.inbound_heldout_accuracy * 100.0,
-                        p.outbound_heldout_accuracy * 100.0,
-                        p.wrong_confident_rate * 100.0,
-                        p.isomorphism_abstention_rate * 100.0,
-                        p.correction_recovery_ok
-                    );
-                }
-                println!(
-                    "  restart+adapter_swap_invariant={}  tone_wav_modality_verified={}",
-                    card.restart_and_adapter_swap_invariant, card.tone_modality_verified
-                );
+                println!("{}", card.summary());
             }
             Ok(())
         }

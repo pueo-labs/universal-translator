@@ -122,7 +122,7 @@ Use `--json` for machine-readable results. Exit codes are `0` success, `1` runti
 
 ## Compare two models
 
-[Run the folder workflow](local-comparison.md) for two independent local drafts and optional return translations. It saves the reason for each choice. Add `--watch 30` to pick up new files every 30 seconds between jobs. The desktop and ordinary CLI keep their existing single-route behavior.
+[Run the folder workflow](local-comparison.md) for two independent local drafts and optional return translations. Open `review.html` in each completed run to compare the original with both options. Filter to disputed lines or expand a return translation. Save your revision as a separate copy. Add `--watch 30` to pick up new files every 30 seconds between jobs. The desktop and ordinary CLI keep their existing single-route behavior.
 
 ## Check a saved translation
 

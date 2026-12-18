@@ -402,32 +402,18 @@ impl slint::platform::Platform for HeadlessShotPlatform {
 fn format_first_contact_proof_report() -> String {
     let card = ut_first_contact::run_synthetic_benchmark(40, 10);
     let contam = ut_first_contact::run_contamination_controls();
-    let mut report = String::new();
-    report.push_str(&format!(
-        "First Contact Synthetic Proof ({} seeds, budget={} turns):\n",
-        card.seeds_evaluated, card.interaction_budget
-    ));
-    for p in &card.policies {
-        report.push_str(&format!(
-            "  {:?}: inbound_heldout={:.1}% | outbound_heldout={:.1}% | wrong_confident={:.2}% | iso_abstain={:.0}% | corr_ok={}\n",
-            p.policy,
-            p.inbound_heldout_accuracy * 100.0,
-            p.outbound_heldout_accuracy * 100.0,
-            p.wrong_confident_rate * 100.0,
-            p.isomorphism_abstention_rate * 100.0,
-            p.correction_recovery_ok
-        ));
-    }
-    report.push_str(&format!(
-        "\nRestart + adapter swap invariant: {}\nTone/tap WAV modality verified: {}\n\nHistorical 5-layer contamination controls:\n  no_evidence_acc={:.1}% | bijective_relabel_ok={} | neg_markov_abstain={:.0}% | iso_abstain={:.0}%\n",
-        card.restart_and_adapter_swap_invariant,
-        card.tone_modality_verified,
+    format!(
+        "{}\n\nChecks without reliable evidence\nCorrect without examples {:.1}% · Relabeled symbols {}\nSkipped unrelated signals {:.0}% · Skipped ambiguous signals {:.0}%",
+        card.summary(),
         contam.no_evidence_baseline_accuracy * 100.0,
-        contam.bijective_relabel_invariance_ok,
+        if contam.bijective_relabel_invariance_ok {
+            "passed"
+        } else {
+            "failed"
+        },
         contam.negative_markov_abstention_rate * 100.0,
         contam.isomorphism_abstention_rate * 100.0
-    ));
-    report
+    )
 }
 
 fn write_software_screenshot_png(

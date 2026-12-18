@@ -666,18 +666,20 @@ fn numbers_in_prose(
     (numbers, structured)
 }
 
-// Fold explicit numeric Korean and French hours and minutes into the existing clock parser.
+// Fold explicit localized hours and minutes into the existing clock parser.
 // A duration such as "2시간 5분", bare hours and spelled numbers stay separate.
 fn local_clocks<'a>(text: &'a str, lang: &str) -> std::borrow::Cow<'a, str> {
-    let sep = match lang {
-        "fr" => 'h',
-        "ko" => '시',
+    let separators: &[char] = match lang {
+        "fr" => &['h'],
+        "ko" => &['시'],
+        "ja" => &['時'],
+        "zh" => &['点', '點'],
         _ => return std::borrow::Cow::Borrowed(text),
     };
     let mut result = String::new();
     let mut cursor = 0;
     let spaces = [' ', '\t', '\u{00a0}', '\u{3000}', '\u{202f}'];
-    for (marker, _) in text.match_indices(sep) {
+    for (marker, sep) in text.match_indices(separators) {
         if marker < cursor {
             continue;
         }
@@ -687,7 +689,7 @@ fn local_clocks<'a>(text: &'a str, lang: &str) -> std::borrow::Cow<'a, str> {
         if hour.len() > 2 || start < cursor || before[..start].ends_with(':') {
             continue;
         }
-        let after = text[marker + sep.len_utf8()..].trim_start_matches(spaces);
+        let after = text[marker + sep.len()..].trim_start_matches(spaces);
         let rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
         let minute = &after[..after.len() - rest.len()];
         if minute.len() > 2 {
@@ -696,8 +698,12 @@ fn local_clocks<'a>(text: &'a str, lang: &str) -> std::borrow::Cow<'a, str> {
         let (Ok(h), Ok(m), Some(tail)) = (
             hour.parse::<u8>(),
             minute.parse::<u8>(),
-            if lang == "ko" {
-                rest.trim_start_matches(spaces).strip_prefix('분')
+            if matches!(lang, "ja" | "zh" | "ko") {
+                let end = if lang == "ko" { '분' } else { '分' };
+                let tail = rest.trim_start_matches(spaces).strip_prefix(end);
+                tail.filter(|t| {
+                    !(lang == "zh" && t.starts_with('钟')) && !(lang == "zh" && t.starts_with('鐘'))
+                })
             } else if minute.len() == 2
                 && !rest.starts_with(char::is_alphanumeric)
                 && !before[..start].ends_with(char::is_alphanumeric)
@@ -948,8 +954,32 @@ fn extract_currencies(text: &str, locale: &str) -> BTreeMap<String, usize> {
             *sym_counts.entry(c).or_insert(0) += 1;
         }
     }
+    let lang = primary_lang(locale);
     for tok in norm.unicode_words() {
         let mapped = match tok {
+            // Inflected names are language-specific. Never accept an arbitrary prefix.
+            "dollari" | "dollaria" | "dollarin" | "dollarista" | "dollariin" | "dollarilla"
+                if lang == "fi" =>
+            {
+                Some("USD_OR_DOLLAR")
+            }
+            "euroa" | "euron" | "eurosta" | "euroon" | "eurolla" if lang == "fi" => Some("EUR"),
+            "dollaro" | "dollari" if lang == "it" => Some("USD_OR_DOLLAR"),
+            "dolar" | "dolary" | "dolarů" | "dolaru" | "dolarech" if lang == "cs" => {
+                Some("USD_OR_DOLLAR")
+            }
+            "eur" | "eura" | "eurech" if lang == "cs" => Some("EUR"),
+            "доллар" | "доллара" | "долларов" | "долларах" | "долларами" if lang == "ru" => {
+                Some("USD_OR_DOLLAR")
+            }
+            "евро" if lang == "ru" => Some("EUR"),
+            "dolar" | "doları" | "dolardır" | "dolara" | "dolarlık" if lang == "tr" => {
+                Some("USD_OR_DOLLAR")
+            }
+            "avro" | "avroya" | "avrodur" if lang == "tr" => Some("EUR"),
+            "डॉलर" if lang == "hi" => Some("USD_OR_DOLLAR"),
+            "यूरो" if lang == "hi" => Some("EUR"),
+            "dolar" if lang == "id" => Some("USD_OR_DOLLAR"),
             "USD" | "Dollar" | "Dollars" | "dollar" | "dollars" | "dólar" | "dólares" | "دولار"
             | "دولارًا" | "دولارات" => Some("USD_OR_DOLLAR"),
             "EUR" | "Euro" | "Euros" | "euro" | "euros" | "يورو" => Some("EUR"),
@@ -1632,6 +1662,60 @@ mod tests {
         assert!(!warns(price, "อย่าจ่ายเกิน 15 บาท", "th"));
         assert_eq!(count_negation_events("อย่างดี", "th"), 0);
         assert!(warns(price, "จ่าย 15 บาท", "th"));
+    }
+
+    #[test]
+    fn local_money_keeps_identity_and_count() {
+        let one = extract_currencies("13 dollars", "en");
+        for (locale, dollars, euros) in [
+            ("fi", "dollaria", "euroa"),
+            ("cs", "dolarů", "eur"),
+            ("it", "dollari", "euro"),
+            ("ru", "долларов", "евро"),
+            ("hi", "डॉलर", "यूरो"),
+            ("tr", "dolar", "avro"),
+            ("id", "dolar", "euro"),
+        ] {
+            assert_eq!(
+                extract_currencies(&format!("13 {dollars}."), locale),
+                one,
+                "{locale}"
+            );
+            assert_eq!(
+                extract_currencies(&format!("13 {euros}."), locale),
+                extract_currencies("13 euros", "en"),
+                "{locale}"
+            );
+            assert_ne!(
+                extract_currencies(&format!("13 {dollars} 30 {dollars}"), locale),
+                one
+            );
+            assert!(extract_currencies(&format!("13 {dollars}x"), locale).is_empty());
+        }
+        assert!(extract_currencies("13 dollaria", "en").is_empty());
+    }
+
+    #[test]
+    fn clocks_in_attached_east_asian_text() {
+        for (lang, clock) in [
+            ("ja", "から９時３０分に"),
+            ("zh-Hans", "早上9点30分"),
+            ("zh-Hant", "上午9點30分"),
+        ] {
+            let found = extract_numbers_and_structured(clock, lang).0;
+            assert_eq!(found, extract_numbers_and_structured("09:30", "en").0);
+            assert_ne!(found, extract_numbers_and_structured("09:31", "en").0);
+            assert_ne!(found, extract_numbers_and_structured("09:30 09:30", "en").0);
+        }
+        for t in ["9時間30分", "9時", "9時70分", "25時30分"] {
+            assert_eq!(local_clocks(t, "ja"), t);
+        }
+        assert_eq!(
+            extract_numbers_and_structured("9点30分、11點05分", "zh").0,
+            extract_numbers_and_structured("09:30 11:05", "en").0
+        );
+        assert_eq!(local_clocks("3点5分钟", "zh"), "3点5分钟");
+        assert_eq!(local_clocks("3點5分鐘", "zh"), "3點5分鐘");
     }
 
     #[test]

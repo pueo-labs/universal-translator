@@ -18,6 +18,7 @@ pub enum PolicyKind {
     Lookup,
     PassiveBayesian,
     ActiveBoedEig,
+    ShuffledBayesian,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +38,48 @@ pub struct BenchmarkScorecard {
     pub policies: Vec<PolicyMetrics>,
     pub restart_and_adapter_swap_invariant: bool,
     pub tone_modality_verified: bool,
+}
+
+impl BenchmarkScorecard {
+    /// Plain-language view shared by the desktop and CLI. Keep JSON field names stable.
+    pub fn summary(&self) -> String {
+        let mut summary = format!(
+            "{} generated languages · {} examples each\nSix unseen messages per language. Skipped answers count as misses.\n",
+            self.seeds_evaluated, self.interaction_budget
+        );
+        for p in &self.policies {
+            let label = match p.policy {
+                PolicyKind::Lookup => "Look up seen pairs",
+                PolicyKind::PassiveBayesian => "Random questions",
+                PolicyKind::ShuffledBayesian => "Random without repeats",
+                PolicyKind::ActiveBoedEig => "Choose informative questions",
+            };
+            let errors = if p.inbound_heldout_accuracy == 0.0
+                && p.outbound_heldout_accuracy == 0.0
+                && p.wrong_confident_rate == 0.0
+            {
+                String::from("No answers given")
+            } else {
+                format!(
+                    "Errors among answers {:.2}%",
+                    100.0 * p.wrong_confident_rate
+                )
+            };
+            summary.push_str(&format!(
+                "\n{label}\nRead {:.1}% · Write {:.1}% · {errors}\nSkipped ambiguous messages {:.0}% · Correction {}\n",
+                100.0 * p.inbound_heldout_accuracy,
+                100.0 * p.outbound_heldout_accuracy,
+                100.0 * p.isomorphism_abstention_rate,
+                if p.correction_recovery_ok { "passed" } else { "failed" }
+            ));
+        }
+        let status = |ok| if ok { "passed" } else { "failed" };
+        summary.push_str(&format!(
+            "\nRestart and switch methods {} · Tone recording {}\nThese trials assume a known set of actions and objects.",
+            status(self.restart_and_adapter_swap_invariant), status(self.tone_modality_verified)
+        ));
+        summary
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,6 +221,7 @@ pub fn run_synthetic_benchmark(num_seeds: usize, interaction_budget: usize) -> B
         PolicyKind::Lookup,
         PolicyKind::PassiveBayesian,
         PolicyKind::ActiveBoedEig,
+        PolicyKind::ShuffledBayesian,
     ] {
         let mut in_correct = 0usize;
         let mut out_correct = 0usize;
@@ -196,35 +240,23 @@ pub fn run_synthetic_benchmark(num_seeds: usize, interaction_budget: usize) -> B
 
             // Gather exactly `interaction_budget` grounded examples under the policy
             let mut rng = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            let mut pool = Vec::new();
             for turn in 0..interaction_budget {
                 let (act, obj) = match policy {
-                    PolicyKind::ActiveBoedEig => {
-                        // Propose max-EIG experiment strictly outside the held-out set
-                        let mut filtered = ontology.clone();
-                        let _ = &mut filtered;
-                        let mut prop = boed.propose_next_experiment(&session, &ontology);
-                        if prop.as_ref().is_some_and(|p| {
-                            held_out.contains(&(p.action.as_str(), p.object.as_str()))
-                        }) {
-                            // Fall back to highest-EIG trainable pair if top proposal landed in held-out split
-                            prop = trainable_ontology_pairs
-                                .iter()
-                                .find(|(a, o)| {
-                                    !session.events.iter().any(|e| {
-                                        e.world_context.demonstrated_pair.as_ref()
-                                            == Some(&(a.clone(), o.clone()))
-                                    })
-                                })
-                                .map(|(a, o)| crate::schema::ExperimentProposal {
-                                    action: a.clone(),
-                                    object: o.clone(),
-                                    expected_information_gain: 1.0,
-                                    rationale: "trainable fallback".into(),
-                                });
-                        }
-                        prop.map(|p| (p.action, p.object)).unwrap_or_else(|| {
+                    PolicyKind::ActiveBoedEig => boed
+                        .propose_allowed(&session, &ontology, |a, o| !held_out.contains(&(a, o)))
+                        .map(|p| (p.action, p.object))
+                        .unwrap_or_else(|| {
                             trainable_ontology_pairs[turn % trainable_ontology_pairs.len()].clone()
-                        })
+                        }),
+                    PolicyKind::ShuffledBayesian => {
+                        // Match the active policy's number of unique teaching examples.
+                        if pool.is_empty() {
+                            pool.clone_from(&trainable_ontology_pairs);
+                        }
+                        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        let idx = ((rng >> 32) as usize) % pool.len();
+                        pool.swap_remove(idx)
                     }
                     PolicyKind::Lookup | PolicyKind::PassiveBayesian => {
                         rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
@@ -233,6 +265,7 @@ pub fn run_synthetic_benchmark(num_seeds: usize, interaction_budget: usize) -> B
                     }
                 };
 
+                debug_assert!(!held_out.contains(&(act.as_str(), obj.as_str())));
                 let toks = lang.render(&act, &obj);
                 session.push_event(ExchangeEvent {
                     event_id: 0,
@@ -253,7 +286,9 @@ pub fn run_synthetic_benchmark(num_seeds: usize, interaction_budget: usize) -> B
             // Evaluate on held-out novel combinations (inbound + outbound)
             let adapter: &dyn InferenceAdapter = match policy {
                 PolicyKind::Lookup => &lookup,
-                PolicyKind::PassiveBayesian | PolicyKind::ActiveBoedEig => &boed,
+                PolicyKind::PassiveBayesian
+                | PolicyKind::ActiveBoedEig
+                | PolicyKind::ShuffledBayesian => &boed,
             };
 
             for &(a, o) in &held_out {
@@ -316,9 +351,37 @@ pub fn run_synthetic_benchmark(num_seeds: usize, interaction_budget: usize) -> B
                 iso_abstained += 1;
             }
 
-            // Contradictory partner correction recovery test (on seed 0)
-            if seed == 0 && policy == PolicyKind::ActiveBoedEig {
-                let mut corr_session = session.clone();
+            // A separate correction trial after scoring, for every seed and policy.
+            // Supply contrast demonstrations so an underdetermined order cannot
+            // masquerade as a failure to replace the error.
+            {
+                let mut corr_session =
+                    SessionBundle::new(format!("correction-{seed}"), ConsentManifest::default());
+                for (a, o) in [
+                    ("take", "cup"),
+                    ("give", "key"),
+                    ("give", "lamp"),
+                    ("take", "stone"),
+                    ("point", "ring"),
+                    ("drop", "cube"),
+                ] {
+                    corr_session.push_event(ExchangeEvent {
+                        event_id: 0,
+                        direction: Direction::Inbound,
+                        signal: SignalAnchor::Glyphs {
+                            tokens: lang.render(a, o),
+                        },
+                        segmentation_source: Provenance::HumanManual,
+                        world_context: GroundedContext {
+                            candidate_actions: vec![a.into()],
+                            candidate_objects: vec![o.into()],
+                            demonstrated_pair: Some((a.into(), o.into())),
+                            task_succeeded: Some(true),
+                        },
+                        partner_feedback: Some(PartnerFeedback::Accepted),
+                        superseded_by: None,
+                    });
+                }
                 // Inject an erroneous mapping for (give, cup) with bogus token, then immediately correct it!
                 let bad_ev = corr_session.push_event(ExchangeEvent {
                     event_id: 0,
@@ -331,9 +394,9 @@ pub fn run_synthetic_benchmark(num_seeds: usize, interaction_budget: usize) -> B
                         candidate_actions: vec!["give".into()],
                         candidate_objects: vec!["cup".into()],
                         demonstrated_pair: Some(("give".into(), "cup".into())),
-                        task_succeeded: Some(false),
+                        task_succeeded: Some(true),
                     },
-                    partner_feedback: Some(PartnerFeedback::Rejected),
+                    partner_feedback: Some(PartnerFeedback::Accepted),
                     superseded_by: None,
                 });
                 let fixed_toks = lang.render("give", "cup");
@@ -357,11 +420,15 @@ pub fn run_synthetic_benchmark(num_seeds: usize, interaction_budget: usize) -> B
                     }),
                     superseded_by: None,
                 });
-                let pred = boed.interpret_inbound(&corr_session, &ontology, &fixed_toks);
-                corr_ok_all = matches!(
-                    pred,
-                    PredictionOutcome::Confident { ref prediction, .. } if prediction == "give:cup"
-                );
+                let pred = adapter.interpret_inbound(&corr_session, &ontology, &fixed_toks);
+                corr_ok_all &= corr_session
+                    .events
+                    .iter()
+                    .any(|e| e.event_id == bad_ev && e.superseded_by.is_some())
+                    && matches!(
+                        pred,
+                        PredictionOutcome::Confident { ref prediction, .. } if prediction == "give:cup"
+                    );
             }
         }
 
@@ -682,6 +749,27 @@ mod tests {
         assert!(active.correction_recovery_ok);
         assert!(card.restart_and_adapter_swap_invariant);
         assert!(card.tone_modality_verified);
+    }
+
+    #[test]
+    fn controls_run_even_with_one_training_example() {
+        let card = run_synthetic_benchmark(8, 1);
+        assert_eq!(card.policies.len(), 4);
+        assert!(card.summary().contains("Random without repeats"));
+        assert!(!card.summary().contains("PassiveBayesian"));
+        for p in card.policies {
+            assert!(p.correction_recovery_ok, "{:?}", p.policy);
+            assert_eq!(p.inbound_heldout_accuracy, 0.0);
+            assert_eq!(p.wrong_confident_rate, 0.0);
+        }
+        let full = run_synthetic_benchmark(4, 19);
+        let shuffled = full
+            .policies
+            .iter()
+            .find(|p| p.policy == PolicyKind::ShuffledBayesian)
+            .expect("shuffled control");
+        assert_eq!(shuffled.inbound_heldout_accuracy, 1.0);
+        assert_eq!(shuffled.outbound_heldout_accuracy, 1.0);
     }
 
     #[test]

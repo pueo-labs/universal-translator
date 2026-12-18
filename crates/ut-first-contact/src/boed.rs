@@ -180,7 +180,7 @@ impl InferenceAdapter for LookupAdapter {
 
 /// Exact Factored Bayesian + Sequential BOED (Expected Information Gain) First Contact Adapter.
 /// - Infers compositional word order (`AO` vs `OA`) + per-slot lexical posteriors with exact equivalence-class abstention.
-/// - Automatically discovers "Grace & Rocky" minimal-pair discriminating experiments via exact EIG!
+/// - Ranks candidate demonstrations using uncertainty, minimal pairs and novelty.
 /// - Recovers in 1 turn on partner corrections while leaving unrelated entries undisturbed.
 #[derive(Debug, Clone)]
 pub struct ExactBoedAdapter {
@@ -675,13 +675,23 @@ impl InferenceAdapter for ExactBoedAdapter {
         )
     }
 
-    /// Exact Sequential BOED / Expected Information Gain (EIG) experiment selector:
-    /// Scores every candidate `(action, object)` demonstration by how much it reduces posterior entropy
-    /// across word-order ambiguity AND ungrounded lexical items — automatically discovering minimal pairs!
     fn propose_next_experiment(
         &self,
         session: &SessionBundle,
         ontology: &WorldOntology,
+    ) -> Option<ExperimentProposal> {
+        self.propose_allowed(session, ontology, |_, _| true)
+    }
+}
+
+impl ExactBoedAdapter {
+    /// Apply eligibility before ranking, so a reserved question cannot bias selection.
+    /// The score combines entropy, order contrast and novelty. It is a heuristic.
+    pub(crate) fn propose_allowed(
+        &self,
+        session: &SessionBundle,
+        ontology: &WorldOntology,
+        eligible: impl Fn(&str, &str) -> bool,
     ) -> Option<ExperimentProposal> {
         let belief = self.compute_belief(session, ontology);
         let cur_h = Self::belief_entropy(&belief, ontology);
@@ -709,10 +719,10 @@ impl InferenceAdapter for ExactBoedAdapter {
 
         for a in &ontology.actions {
             for o in &ontology.objects {
-                if seen_pairs.contains(&(a.clone(), o.clone())) {
+                if !eligible(a, o) || seen_pairs.contains(&(a.clone(), o.clone())) {
                     continue;
                 }
-                // Compute exact expected information gain:
+                // Score the remaining questions.
                 // 1) Action entropy reduction + Object entropy reduction
                 let mut h_a = 0.0;
                 let mut h_o = 0.0;
@@ -743,9 +753,7 @@ impl InferenceAdapter for ExactBoedAdapter {
                         "Minimal-pair contrast ({a}, {o}): holds one known factor fixed while varying the other to separate Action-Object vs Object-Action order"
                     )
                 } else {
-                    format!(
-                        "Maximizes Expected Information Gain ({eig:.2} nats) over ungrounded action/object mappings"
-                    )
+                    "Explore an unfamiliar action or object while uncertainty remains.".into()
                 };
 
                 if best
