@@ -23,6 +23,9 @@ use crate::{
 
 const EMU_PER_PT: f64 = 12_700.0;
 
+/// How many untranslated master or layout lines a receipt names one by one.
+const MASTER_TEXT_LISTED: usize = 24;
+
 struct PptxParaPlan {
     segment: Segment,
     xml_range: std::ops::Range<usize>,
@@ -166,16 +169,53 @@ fn discover_pptx_parts<R: Read + Seek>(
         .cloned()
         .collect();
     if !master_layouts.is_empty() && !policy.translate_master_static {
-        warnings.push(Warning {
-            code: WarningCode::MasterLayoutSkipped,
-            severity: Severity::Info,
-            locator: None,
-            message: format!(
-                "{} slide master/layout part(s) skipped by default policy (template placeholders are never translated)",
-                master_layouts.len()
-            ),
-            detail: None,
-        });
+        // Fixed text on a master or layout shows on every slide that uses it.
+        // Name each line so a reviewer can see what stayed in the source language.
+        let mut fixed = Vec::new();
+        for part in &master_layouts {
+            let plan = plan_pptx_part(archive, part, None, None, policy, running_total)?;
+            fixed.extend(plan.paragraphs.into_iter().map(|p| p.segment));
+        }
+        if fixed.is_empty() {
+            warnings.push(Warning {
+                code: WarningCode::MasterLayoutSkipped,
+                severity: Severity::Info,
+                locator: None,
+                message: format!(
+                    "{} slide master/layout part(s) hold no fixed text (template placeholders are never translated)",
+                    master_layouts.len()
+                ),
+                detail: None,
+            });
+        }
+        let more = fixed.len().saturating_sub(MASTER_TEXT_LISTED);
+        for segment in fixed.into_iter().take(MASTER_TEXT_LISTED) {
+            warnings.push(Warning {
+                code: WarningCode::MasterLayoutSkipped,
+                severity: Severity::Warning,
+                message: format!(
+                    "Left untranslated on {}: \"{}\"",
+                    segment.locator.part_path,
+                    segment.source_plain.chars().take(120).collect::<String>()
+                ),
+                locator: Some(segment.locator),
+                detail: Some(
+                    "This text is part of the slide master or layout and shows on every slide that uses it. Use --translate-master-text to include it."
+                        .into(),
+                ),
+            });
+        }
+        if more > 0 {
+            warnings.push(Warning {
+                code: WarningCode::MasterLayoutSkipped,
+                severity: Severity::Warning,
+                locator: None,
+                message: format!(
+                    "{more} more line(s) of master or layout text were left untranslated"
+                ),
+                detail: None,
+            });
+        }
     } else if policy.translate_master_static {
         for ml in master_layouts {
             parts.push((ml, None, None));

@@ -59,6 +59,8 @@ Use [WCAG focus visibility](https://www.w3.org/TR/WCAG22/#focus-not-obscured-min
 
 Use one deck and one document with a late correction to a name, a hyperlink, mixed fonts, translated right-to-left text and a narrow box with a final negation. Correct one passage, interrupt during a file, retry into a locked destination, reopen in the editor and save an edit. Compare source hashes, unchanged parts, displayed text, links and screen-reader order. Record Office and LibreOffice separately.
 
+After Preview 14, a deck no longer reports only a count of skipped master and layout parts. Each line of fixed text on a slide master or layout is named with its part, because it shows on every slide that uses it and would otherwise stay in the source language unnoticed. Placeholder prompts such as "Click to add title" are still never translated. `--translate-master-text` includes the fixed lines in the job and in review. A test corrects a master line, exports, corrects a slide line on top and exports again. Each export differs from the previous one in exactly one line and the earlier correction stays. This test uses a generated deck and a test translator. PowerPoint has not reopened a deck with translated master text yet.
+
 [PowerPoint text bounds](https://learn.microsoft.com/en-us/office/vba/api/powerpoint.textrange.boundheight) measure a box. Render before and after with fixed fonts to catch invisible text. [Bilingual revision](https://www.atanet.org/resources/revision-and-its-kin/) also has to catch a readable sentence with the wrong meaning.
 
 ### Text in pictures and clips
@@ -66,6 +68,10 @@ Use one deck and one document with a late correction to a name, a hyperlink, mix
 [Issue #9](https://github.com/pueo-labs/universal-translator/issues/9) · [Local image tests](model-trials.md#direct-text-and-image-tests) and [Media](guide.md) cover a still, editable regions, timed annotation replay and gaps. Automatic tracking through cuts and occlusion remains unverified.
 
 Use two instances of the same word in different places. Pan, obscure one, cut to an unrelated scene and seek backward. Edit only one occurrence. Check source image hash, box, time, identity switches, gaps, original reveal and exported text separately. Require stale overlays to disappear. Keep camera and screen capture out of the file test.
+
+After Preview 14, `translator replay link --frames <frames.json> --file <clip> --out <track.json>` turns per-frame text boxes from any reader into a track. It does not decode video or read text itself. Within a shot it links a box to the previous frame when the text matches and the boxes overlap by at least 0.35, and it refuses to choose when two signs with the same word are equally plausible. A covered sign that returns in place keeps its identity and shows no overlay while hidden. Position never carries across a cut. After a cut a sign is recognized again only when exactly one sign had that text before and exactly one has it after. `--occurrence <id> --text <correction>` corrects every block of one sign and leaves another sign with the same word alone.
+
+Generated scenes test two panning signs with the same word, a 20-frame occlusion, a cut, shuffled box order and a backward seek through every frame. Each query returns exactly the visible signs. These scenes are synthetic. No camera footage, compression or real reader output has been through the linker, and the desktop Media view still corrects one block at a time.
 
 [Video text detection](https://openaccess.thecvf.com/content/WACV2024/papers/Zhang_Sequential_Transformer_for_End-to-End_Video_Text_Detection_WACV_2024_paper.pdf) highlights motion blur and occlusion. [WebVTT](https://www.w3.org/TR/webvtt1/) supplies timing. Correct words alone cannot establish the right location.
 

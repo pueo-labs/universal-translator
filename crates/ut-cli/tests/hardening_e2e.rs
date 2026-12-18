@@ -506,6 +506,130 @@ fn auto_detect_live_revise_from_and_batch_directory_work_end_to_end() {
 }
 
 #[test]
+fn a_second_revision_keeps_the_first_and_changes_only_its_own_line() {
+    let dir = temp_test_dir("two-revisions");
+    let deck = dir.join("deck.pptx");
+    let db_path = dir.join("jobs.utdb");
+    fs::write(&deck, fixtures::synthetic_master_text_pptx()).expect("write deck");
+    let policy = OoxmlPolicy {
+        translate_master_static: true,
+        ..OoxmlPolicy::default()
+    };
+    let opts = TranslateJobOptions {
+        input_path: deck.clone(),
+        output_path: Some(dir.join("deck.de.pptx")),
+        source_lang: "en".into(),
+        target_lang: "de".into(),
+        backend_spec: "fake".into(),
+        asr_spec: "fake".into(),
+        worker_exe: translator_bin(),
+        project_id: "two-revisions".into(),
+        db_path: Some(db_path.clone()),
+        glossary: None,
+        style: StyleProfile::default_for("de"),
+        collision: CollisionPolicy::Fail,
+        allow_ffmpeg: false,
+        bilingual_subtitles: false,
+        subtitle_mode: SubtitleMode::PreserveCues,
+        write_receipt_file: false,
+        ooxml_policy: policy.clone(),
+        revise_from_doc_rev_id: None,
+    };
+    let job = translate_file(&opts, &CancelToken::new()).expect("translate deck");
+    let rev = format!("rev:{}", job.job_id);
+    let texts = |path: &std::path::Path| -> Vec<(String, String)> {
+        let (_, segments, _) =
+            extract_segments_stream(fs::File::open(path).expect("open export"), &policy)
+                .expect("extract export");
+        segments
+            .into_iter()
+            .map(|s| (s.id, s.source_plain))
+            .collect()
+    };
+    let changed = |before: &[(String, String)], after: &[(String, String)]| -> Vec<String> {
+        assert_eq!(
+            before.len(),
+            after.len(),
+            "the same lines in the same order"
+        );
+        before
+            .iter()
+            .zip(after)
+            .filter(|(a, b)| a != b)
+            .map(|(_, b)| b.1.clone())
+            .collect()
+    };
+
+    let rows = load_review_rows(&db_path, &rev).expect("review rows");
+    let master = rows
+        .iter()
+        .find(|r| r.source_plain == "Confidential draft")
+        .expect("the master line is offered for review");
+    let slide = rows
+        .iter()
+        .find(|r| r.source_plain == "Verified locally")
+        .expect("a slide table cell");
+    let untouched = dir.join("untouched.pptx");
+    export_reviewed_document(&db_path, &rev, &untouched, CollisionPolicy::Fail)
+        .expect("export before any correction");
+    let base = texts(&untouched);
+
+    // First revision: correct the line that lives on the slide master.
+    approve_review_segment(
+        &db_path,
+        &rev,
+        &master.seg_id,
+        Some(
+            &master
+                .target_wire
+                .replace(&master.target_plain, "Vertraulicher Entwurf"),
+        ),
+        false,
+    )
+    .expect("approve master line");
+    let first = dir.join("first.pptx");
+    export_reviewed_document(&db_path, &rev, &first, CollisionPolicy::Fail)
+        .expect("export first revision");
+    let after_first = texts(&first);
+    assert_eq!(changed(&base, &after_first), ["Vertraulicher Entwurf"]);
+
+    // Second revision on top: correct one slide line. The master correction stays.
+    approve_review_segment(
+        &db_path,
+        &rev,
+        &slide.seg_id,
+        Some(
+            &slide
+                .target_wire
+                .replace(&slide.target_plain, "Zweite Korrektur"),
+        ),
+        false,
+    )
+    .expect("approve slide line");
+    let second = dir.join("second.pptx");
+    export_reviewed_document(&db_path, &rev, &second, CollisionPolicy::Fail)
+        .expect("export second revision");
+    let after_second = texts(&second);
+    assert_eq!(changed(&after_first, &after_second), ["Zweite Korrektur"]);
+    assert!(
+        after_second
+            .iter()
+            .any(|(id, text)| id.contains("slideMasters") && text == "Vertraulicher Entwurf")
+    );
+
+    // The source deck and the earlier exports are never rewritten.
+    assert_eq!(
+        fs::read(&deck).expect("read source"),
+        fixtures::synthetic_master_text_pptx()
+    );
+    assert_eq!(texts(&first), after_first);
+    assert!(
+        export_reviewed_document(&db_path, &rev, &second, CollisionPolicy::Fail).is_err(),
+        "an existing export is not overwritten"
+    );
+}
+
+#[test]
 fn paired_check_cases_match_their_recorded_baselines() {
     let dir = temp_test_dir("twins");
     let eval = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/eval");

@@ -432,6 +432,40 @@ pub fn synthetic_rich_pptx() -> Vec<u8> {
 
 /// Valid XLSX covering shared strings (including two cells sharing one `<si>` index),
 /// inline strings, and formula cells (`=SUM(B2:B3)` + cached string formula `=IF(...)`) that MUST stay untouched!
+/// The rich deck with one fixed line on the slide master and one on the layout.
+/// Neither is a placeholder, so both show on every slide.
+pub fn synthetic_master_text_pptx() -> Vec<u8> {
+    let shape = |id: u32, text: &str| {
+        format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="Fixed text {id}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="6400800"/><a:ext cx="3657600" cy="365760"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree>"#
+        )
+    };
+    let source = synthetic_rich_pptx();
+    let mut archive = zip::ZipArchive::new(Cursor::new(&source)).expect("open fixture");
+    let mut entries = Vec::new();
+    for index in 0..archive.len() {
+        let mut file = archive.by_index(index).expect("fixture entry");
+        let name = file.name().expect("entry name").to_string();
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut data).expect("read fixture entry");
+        let fixed = match name.as_str() {
+            "ppt/slideMasters/slideMaster1.xml" => Some(shape(90, "Confidential draft")),
+            "ppt/slideLayouts/slideLayout1.xml" => Some(shape(91, "Internal use only")),
+            _ => None,
+        };
+        if let Some(fixed) = fixed {
+            let xml = String::from_utf8(data).expect("fixture XML");
+            data = xml.replacen("</p:spTree>", &fixed, 1).into_bytes();
+        }
+        entries.push((name, data));
+    }
+    let borrowed: Vec<(&str, &[u8])> = entries
+        .iter()
+        .map(|(name, data)| (name.as_str(), data.as_slice()))
+        .collect();
+    write_zip_entries(&borrowed)
+}
+
 pub fn synthetic_formula_xlsx() -> Vec<u8> {
     let content_types = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">

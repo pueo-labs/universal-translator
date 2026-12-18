@@ -8,6 +8,7 @@ pub mod patterns;
 mod quick;
 pub mod speech;
 pub mod track;
+pub mod track_link;
 pub mod vision;
 pub use quick::{QuickResult, QuickSession, QuickTiming};
 mod batch;

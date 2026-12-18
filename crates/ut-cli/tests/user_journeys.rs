@@ -1234,6 +1234,188 @@ fn no_capture_replay_keeps_visual_and_speech_separate() {
 }
 
 #[test]
+fn linked_frames_follow_one_sign_and_correct_it_by_occurrence() {
+    let p = Profile::new();
+    let bytes = b"synthetic frame source 02";
+    fs::write(p.0.join("clip.bin"), bytes).expect("source");
+    // Two panning "Gate 7" signs. The lower one is covered for 20 frames. A cut follows.
+    let frames: Vec<Value> = (0..80u32)
+        .map(|i| {
+            let mut boxes = vec![serde_json::json!({"text":"Exit 2","rect":[500,10,100,30]})];
+            if i < 60 {
+                boxes.push(serde_json::json!({"text":"Gate 7","rect":[40 + i,50,120,40]}));
+                if !(20..40).contains(&i) {
+                    boxes.insert(
+                        0,
+                        serde_json::json!({"text":"Gate 7","rect":[300 + i,150,120,40]}),
+                    );
+                }
+            } else {
+                boxes.push(serde_json::json!({"text":"Gate 7","rect":[99,50,120,40]}));
+            }
+            serde_json::json!({"at_ms": i * 40, "cut": i == 60, "boxes": boxes})
+        })
+        .collect();
+    let mut packet = serde_json::json!({"schema_version":1,"recognizer":"synthetic reader",
+        "width":640,"height":240,"source_sha256":ut_core::sha256_bytes(bytes),
+        "frames":frames,"end_ms":3200});
+    let save = |v: &Value| fs::write(p.0.join("frames.json"), v.to_string()).expect("frames");
+    save(&packet);
+    let link = [
+        "replay",
+        "link",
+        "--frames",
+        "frames.json",
+        "--file",
+        "clip.bin",
+        "--out",
+    ];
+    let to = |out: &'static str| [link.as_slice(), &[out]].concat();
+    let report = p.json(&to("track.json"));
+    assert_eq!(report["output"], "track.json");
+    assert_eq!(
+        [
+            &report["frames"],
+            &report["shots"],
+            &report["occurrences"],
+            &report["blocks"]
+        ],
+        [80, 2, 4, 7]
+    );
+    assert_eq!(report["ambiguous_position_refused"], 0);
+    assert_eq!(report["ambiguous_cut_refused"], 1);
+    assert_eq!(report["signs"][0]["text"], "Exit 2");
+    assert_eq!(report["signs"][0]["cut_link"], "text");
+    assert_eq!(report["signs"][2]["occurrence"], "o3");
+    assert!(report["signs"][2]["cut_link"].is_null());
+    // The same frames give the same bytes, and an existing track is never replaced.
+    let plain = p.ok(&to("again.json"));
+    assert!(plain.contains("Linked 80 frames in 2 shots into 7 blocks for 4 signs."));
+    assert!(plain.contains("o1 [0 to 3200 ms, 2 blocks, same text after a cut] Exit 2"));
+    assert!(plain.contains("1 ambiguous matches started new signs"));
+    let written = fs::read(p.0.join("track.json")).expect("track");
+    assert_eq!(written, fs::read(p.0.join("again.json")).expect("again"));
+    p.run(&to("track.json"), 5);
+    assert_eq!(written, fs::read(p.0.join("track.json")).expect("kept"));
+
+    let base = [
+        "replay",
+        "track.json",
+        "--file",
+        "clip.bin",
+        "--from",
+        "en",
+        "--to",
+        "de",
+        "--backend",
+        "fake",
+    ];
+    let signs = |v: &Value| -> Vec<(String, String)> {
+        let blocks = v["blocks"].as_array().expect("blocks").iter();
+        blocks
+            .map(|b| {
+                let text = |v: &Value| v.as_str().expect("text").to_string();
+                (text(&b["original"]["occurrence"]), text(&b["translation"]))
+            })
+            .collect()
+    };
+    let fix = ["--occurrence", "o3", "--text", "Boarding gate 7"];
+    // Seek forward, then backward. The hidden sign and the old shot leave no overlay.
+    for at in [
+        0, 760, 800, 1000, 1560, 1600, 2360, 2400, 3160, 2400, 1600, 1000, 0,
+    ] {
+        let time = at.to_string();
+        let seen = signs(&p.json(&[base.as_slice(), &["--at-ms", &time]].concat()));
+        let ids: Vec<_> = seen.iter().map(|s| s.0.as_str()).collect();
+        let expected: &[&str] = match at {
+            0..800 | 1600..2400 => &["o1", "o2", "o3"],
+            800..1600 => &["o1", "o2"],
+            _ => &["o1", "o4"],
+        };
+        assert_eq!(ids, expected, "at {at}");
+        let fixed = signs(&p.json(&[base.as_slice(), &fix, &["--at-ms", &time]].concat()));
+        assert_eq!(fixed.len(), seen.len());
+        for (sign, translation) in fixed {
+            let corrected = translation == "[de] Boarding gate 7";
+            assert_eq!(corrected, sign == "o3", "{sign} at {at}");
+        }
+    }
+    let all = p.json(&[base.as_slice(), &fix].concat());
+    let corrected: Vec<_> = all["blocks"]
+        .as_array()
+        .expect("blocks")
+        .iter()
+        .filter(|b| b["correction"] == "Boarding gate 7")
+        .map(|b| b["original"]["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(corrected, ["o3-1", "o3-2"]);
+    assert_eq!(all["blocks"][1]["original"]["text"], "Gate 7");
+    assert_eq!(all["blocks"][1]["translation"], "[de] Gate 7");
+    p.ok(&[base.as_slice(), &fix, &["--out", "fixed.vtt"]].concat());
+    let vtt = fs::read_to_string(p.0.join("fixed.vtt")).expect("vtt");
+    assert_eq!(vtt.matches("[de] Boarding gate 7").count(), 2);
+    assert_eq!(vtt.matches("[de] Gate 7").count(), 3);
+    // One block can still be corrected alone.
+    let one = p.json(&[base.as_slice(), &["--block", "o3-2", "--text", "Gate 9"]].concat());
+    assert_eq!(signs(&one), [("o3".to_string(), "[de] Gate 9".to_string())]);
+    for wrong in [
+        &["--occurrence", "o3-1", "--text", "Gate 9"][..],
+        &["--occurrence", "o9", "--text", "Gate 9"],
+        &["--occurrence", "o3"],
+        &["--occurrence", "o3", "--block", "o3-1", "--text", "Gate 9"],
+        &["--block", "o3", "--text", "Gate 9"],
+    ] {
+        p.run(&[base.as_slice(), wrong].concat(), 2);
+    }
+    assert!(
+        p.ok(&["replay", "link", "--help"])
+            .contains("translator replay link --frames <frames.json> --file <media> --out")
+    );
+
+    // A hand-written occurrence follows the same character rules as an ID.
+    let mut track: Value = serde_json::from_slice(&written).expect("json");
+    track["blocks"][0]["occurrence"] = "not valid".into();
+    fs::write(p.0.join("edited.json"), track.to_string()).expect("edited");
+    let edited = [&["replay", "edited.json"], &base[2..]].concat();
+    p.run(&edited, 2);
+    track["blocks"][0]["occurrence"] = Value::Null;
+    fs::write(p.0.join("edited.json"), track.to_string()).expect("edited");
+    assert!(
+        p.json(&edited)["blocks"][0]["original"]
+            .get("occurrence")
+            .is_none()
+    );
+
+    for missing in ["--frames", "--file", "--out"] {
+        let at = link.iter().position(|a| *a == missing).expect("flag");
+        let mut args = to("new.json");
+        args.drain(at..at + 2);
+        p.run(&args, 2);
+    }
+    packet["frames"][5]["at_ms"] = 160.into();
+    save(&packet);
+    p.run(&to("new.json"), 2);
+    packet["frames"][5]["at_ms"] = 200.into();
+    packet["frames"][0]["boxes"][0]["rect"] = serde_json::json!([600, 10, 100, 30]);
+    save(&packet);
+    p.run(&to("new.json"), 2);
+    packet["frames"][0]["boxes"] = (0..65)
+        .map(|x| serde_json::json!({"text":"A","rect":[x,0,9,9]}))
+        .collect();
+    save(&packet);
+    p.run(&to("new.json"), 2);
+    packet["frames"][0]["boxes"] = serde_json::json!([]);
+    packet["fps"] = 25.into();
+    save(&packet);
+    p.run(&to("new.json"), 1);
+    packet.as_object_mut().expect("packet").remove("fps");
+    save(&packet);
+    fs::write(p.0.join("clip.bin"), b"another clip").expect("different file");
+    p.run(&to("new.json"), 4);
+    assert!(!p.0.join("new.json").exists());
+}
+
+#[test]
 fn cancelling_quick_does_not_disturb_a_batch() {
     use std::time::{Duration, Instant};
     use ut_core::{CancelToken, StyleProfile, UtError};

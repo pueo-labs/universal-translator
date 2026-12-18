@@ -59,6 +59,8 @@ Try [the cup experiment](count-contrast.md) to choose between two interpretation
 
 Editable formats include Word, PowerPoint and Excel OOXML files, Markdown, HTML, plain text, SubRip, WebVTT, PO, Apple string catalogs, Android strings, Fluent, ICU MessageFormat and Flutter ARB. XLIFF 2.2 supports review exchange. The Office engine keeps formula and markup protections. Images can contain untranslated text and long translations can overflow. Check the result in the intended editor.
 
+Fixed text on a PowerPoint slide master or layout, such as a footer that repeats on every slide, is left alone by default. The result lists each such line as a warning. Add `--translate-master-text` to translate and review those lines too.
+
 PDF support is structural inspection only. WAV, FLAC, MP3, M4A and Vorbis use the Rust decoder. Some other containers require an explicitly enabled FFmpeg installation. A scripted replay is separate from automatic recognition.
 
 The command line, native Slint desktop, C API and agent tools share the Rust engine. The engine has no HTTP or TLS crate dependency. Optional local runtimes are separate programs and can have their own network behavior. A runtime policy label cannot establish OS isolation. See [the Linux check](../scripts/test-offline.sh) and [the security notes](evaluation-and-security.md).

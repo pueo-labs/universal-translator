@@ -464,6 +464,9 @@ fn cmd_translate(args: &[String], json_mode: bool) -> UtResult<()> {
     if has_flag(args, "--allow-tracked-changes") {
         ooxml_policy.allow_tracked_changes = true;
     }
+    if has_flag(args, "--translate-master-text") {
+        ooxml_policy.translate_master_static = true;
+    }
 
     let subtitle_mode = match flag_value(args, "--subtitle-mode").as_deref() {
         Some("resegment-turns") => SubtitleMode::ResegmentTurns,
@@ -2675,6 +2678,8 @@ const VALUE_FLAGS: &[&str] = &[
     "--line",
     "--event",
     "--block",
+    "--occurrence",
+    "--frames",
     "--at-ms",
     "--correct-event",
     "--audio-range",
@@ -2785,7 +2790,7 @@ USAGE:
                        [--revise-from <doc_rev_id>]
                        [--backend fake|fake:expand|index:q4|index:q6|hy-mt3:7b|pack:<id>@<version>|llama-cli:<gguf>|llama-server-gguf:<gguf>|ollama:<model>]
                        [--glossary <csv|tbx>] [--formality default|formal|informal|polite]
-                       [--collision fail|next-available|overwrite] [--mirror-vml-fallback] [--translate-comments] [--no-translate-notes]
+                       [--collision fail|next-available|overwrite] [--mirror-vml-fallback] [--translate-comments] [--no-translate-notes] [--translate-master-text]
                        [--subtitle-mode preserve-cues|resegment-turns] [--bilingual] [--receipt] [--project <id>] [--db <path>] [--json]
   translator batch <input_dir> --to <lang> --out-dir <dir> [--from auto|<lang>] [--preset <file>] [--formality <f>] [--recursive] [--resume] [--limit N] [--strict] [--ext docx,pptx,md] [--backend <spec>] [--json]
   translator joke|tutor [text | --file <document|image.png>] --to <lang> --audience <place-and-style> --backend ollama:<model> [--feedback <request>] [--previous <reply>] [--json]
@@ -2810,7 +2815,8 @@ USAGE:
   translator mcp-serve --allow-root <dir> [--backend <spec>]
   translator completions bash|zsh|fish|powershell
   translator --version | -V
-  translator replay <track.json> --file <media> --from <lang> --to <lang> --backend <spec> [--glossary <file>] [--block <id> --text <correction>] [--at-ms <ms>] [--out <track.vtt>] [--json]
+  translator replay <track.json> --file <media> --from <lang> --to <lang> --backend <spec> [--glossary <file>] [--block <id> --text <correction> | --occurrence <id> --text <correction>] [--at-ms <ms>] [--out <track.vtt>] [--json]
+  translator replay link --frames <frames.json> --file <media> --out <track.json> [--json]
   translator explore new|add <packet.json> --file <transcription.txt> [--no-export]
   translator explore patterns (--example 0|1|2 | --study FILE | --examples FILE --queries FILE [--answers FILE]) [--adaptive|--strict] [--save FILE] [--json]
   translator explore lab [--seed N] [--seeds N] [--out-dir <folder>] [--json]

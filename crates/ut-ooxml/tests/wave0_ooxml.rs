@@ -789,3 +789,130 @@ fn ooxml_hardening_regression_inline_drawings_mixed_runs_pptx_children_and_xlsx_
         "Japanese <rPh> furigana must NOT concatenate into translated cell text: {patched_ss}"
     );
 }
+
+#[test]
+fn pptx_names_fixed_master_text_and_translates_it_only_on_request() {
+    let plain = inspect_stream(
+        Cursor::new(fixtures::synthetic_rich_pptx()),
+        "rich.pptx",
+        &OoxmlPolicy::default(),
+    )
+    .expect("inspect rich deck")
+    .1;
+    let skipped: Vec<_> = plain
+        .warnings
+        .iter()
+        .filter(|w| w.code == WarningCode::MasterLayoutSkipped)
+        .collect();
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert_eq!(skipped[0].severity, ut_core::Severity::Info);
+    assert!(skipped[0].message.contains("hold no fixed text"));
+
+    let src = fixtures::synthetic_master_text_pptx();
+    let report = inspect_stream(Cursor::new(&src), "master.pptx", &OoxmlPolicy::default())
+        .expect("inspect deck with master text")
+        .1;
+    let named: Vec<_> = report
+        .warnings
+        .iter()
+        .filter(|w| w.code == WarningCode::MasterLayoutSkipped)
+        .collect();
+    assert_eq!(named.len(), 2, "{named:?}");
+    for (warning, part, text) in [
+        (
+            named[0],
+            "ppt/slideLayouts/slideLayout1.xml",
+            "Internal use only",
+        ),
+        (
+            named[1],
+            "ppt/slideMasters/slideMaster1.xml",
+            "Confidential draft",
+        ),
+    ] {
+        assert_eq!(warning.severity, ut_core::Severity::Warning);
+        assert!(warning.message.contains(text), "{}", warning.message);
+        assert!(!warning.message.contains("Click to add title"));
+        let locator = warning.locator.as_ref().expect("a location");
+        assert_eq!(locator.part_path, part);
+    }
+    assert_eq!(report.translatable_segments, plain.translatable_segments);
+
+    let mut fake = DeterministicFakeTranslator {
+        expand_german: false,
+        inject_markup_test: false,
+        corrupt_tags: false,
+    };
+    let mut skipped_out = Cursor::new(Vec::new());
+    translate_stream(
+        Cursor::new(&src),
+        &mut skipped_out,
+        "en",
+        "fr",
+        &OoxmlPolicy::default(),
+        None,
+        &mut fake,
+    )
+    .expect("translate without master text");
+    for part in [
+        "ppt/slideMasters/slideMaster1.xml",
+        "ppt/slideLayouts/slideLayout1.xml",
+    ] {
+        assert_eq!(
+            read_zip_entry(skipped_out.get_ref(), part),
+            read_zip_entry(&src, part),
+            "{part} must stay byte-identical by default"
+        );
+    }
+
+    let policy = OoxmlPolicy {
+        translate_master_static: true,
+        ..OoxmlPolicy::default()
+    };
+    let included = inspect_stream(Cursor::new(&src), "master.pptx", &policy)
+        .expect("inspect with master text")
+        .1;
+    assert_eq!(
+        included.translatable_segments,
+        plain.translatable_segments + 2
+    );
+    assert!(
+        !included
+            .warnings
+            .iter()
+            .any(|w| w.code == WarningCode::MasterLayoutSkipped)
+    );
+    let mut out = Cursor::new(Vec::new());
+    translate_stream(
+        Cursor::new(&src),
+        &mut out,
+        "en",
+        "fr",
+        &policy,
+        None,
+        &mut fake,
+    )
+    .expect("translate master text");
+    let master = String::from_utf8(read_zip_entry(
+        out.get_ref(),
+        "ppt/slideMasters/slideMaster1.xml",
+    ))
+    .expect("master XML");
+    assert!(master.contains("[fr] Confidential draft"), "{master}");
+    let layout = String::from_utf8(read_zip_entry(
+        out.get_ref(),
+        "ppt/slideLayouts/slideLayout1.xml",
+    ))
+    .expect("layout XML");
+    assert!(layout.contains("[fr] Internal use only"));
+    assert!(
+        layout.contains("Click to add title"),
+        "placeholder prompts stay"
+    );
+    // The translated copy still inspects cleanly and keeps the same parts.
+    let again = inspect_stream(Cursor::new(out.get_ref()), "out.pptx", &policy)
+        .expect("inspect translated deck")
+        .1;
+    assert!(again.supported);
+    assert_eq!(again.translatable_segments, included.translatable_segments);
+}

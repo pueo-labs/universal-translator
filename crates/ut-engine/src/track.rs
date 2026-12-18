@@ -13,7 +13,10 @@ pub enum Mode {
     Conversation,
 }
 
-#[derive(Clone, Deserialize)]
+/// Largest replay packet `Track::open` accepts.
+pub const MAX_PACKET_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Track {
     pub schema_version: u32,
@@ -34,6 +37,17 @@ pub struct Block {
     pub start_ms: Option<u64>,
     pub end_ms: Option<u64>,
     pub speaker: Option<String>,
+    /// Blocks that show the same physical sign share one value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence: Option<String>,
+}
+
+fn id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
 pub fn line_ok(text: &str) -> bool {
@@ -41,7 +55,7 @@ pub fn line_ok(text: &str) -> bool {
 }
 
 impl Track {
-    fn validate(&self) -> UtResult<()> {
+    pub(crate) fn validate(&self) -> UtResult<()> {
         if self.schema_version != 1
             || self.blocks.is_empty()
             || self.blocks.len() > 512
@@ -83,18 +97,14 @@ impl Track {
                 _ => false,
             };
             if !ids.insert(&b.id)
-                || b.id.is_empty()
-                || b.id.len() > 64
-                || !b
-                    .id
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                || !id_ok(&b.id)
+                || b.occurrence.as_deref().is_some_and(|o| !id_ok(o))
                 || !valid_role
                 || !valid_time
                 || b.text.as_deref().is_some_and(|s| !line_ok(s))
             {
                 return Err(UtError::Usage(format!(
-                    "Invalid block {:?}. Check unique IDs, line text, time order, bounds and speaker.",
+                    "Invalid block {:?}. Check unique IDs, occurrence, line text, time order, bounds and speaker.",
                     b.id
                 )));
             }
@@ -119,9 +129,9 @@ impl Track {
     pub fn open(packet: &Path, source: &Path) -> UtResult<Self> {
         let mut bytes = Vec::new();
         File::open(packet)?
-            .take(1024 * 1024 + 1)
+            .take(MAX_PACKET_BYTES as u64 + 1)
             .read_to_end(&mut bytes)?;
-        if bytes.len() > 1024 * 1024 {
+        if bytes.len() > MAX_PACKET_BYTES {
             return Err(UtError::Usage("Replay packets must be under 1 MiB.".into()));
         }
         let track: Self = serde_json::from_slice(&bytes)?;
@@ -143,6 +153,13 @@ impl Track {
                 b.start_ms.is_none_or(|t| t <= at) && b.end_ms.is_none_or(|t| t > at)
             })
             .map(|(i, _)| i)
+    }
+
+    /// Every block of one occurrence, in track order. Empty when the value is unknown.
+    pub fn occurrence_blocks(&self, occurrence: &str) -> Vec<usize> {
+        (0..self.blocks.len())
+            .filter(|&i| self.blocks[i].occurrence.as_deref() == Some(occurrence))
+            .collect()
     }
 
     #[allow(clippy::too_many_arguments)]
