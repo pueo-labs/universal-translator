@@ -2024,3 +2024,47 @@ fn optional_pattern_mode_persists_and_strict_comparison_remains_available() {
         2,
     );
 }
+
+#[test]
+fn compare_existing_files_without_model_or_revealing_contents() {
+    let p = Profile::new();
+    let a = p.0.join("original.txt");
+    let b = p.0.join("translation.txt");
+    let args = [
+        "review",
+        "check",
+        "original.txt",
+        "translation.txt",
+        "--from",
+        "en",
+        "--to",
+        "fi",
+    ];
+    let src = b"Private ref 87361. Departure at 09:30.";
+    fs::write(&a, src).expect("fixture");
+    fs::write(&b, "\u{feff}Viite 87361. Lähtö kello 9.30.").expect("translation");
+    let equal = p.json(&args);
+    assert_eq!(equal["warnings"], serde_json::json!([]));
+    fs::write(&b, "Viite 87361. Lähtö kello 9.31.").expect("changed");
+    let changed = p.json(&args);
+    assert!(!changed.to_string().contains("87361"));
+    assert!(
+        changed["warnings"]
+            .as_array()
+            .expect("warnings")
+            .iter()
+            .any(|w| w["code"] == "NUMBER_MISMATCH")
+    );
+    assert_eq!(fs::read(&a).expect("read"), src);
+    for bad in [vec![0xff], vec![b'Z'; 65537], Vec::new(), vec![0, 0, 0]] {
+        fs::write(&b, bad).expect("bad");
+        let r = Command::new(env!("CARGO_BIN_EXE_translator"))
+            .args(args)
+            .arg("--json")
+            .current_dir(&p.0)
+            .output()
+            .expect("run");
+        assert!(!r.status.success());
+        assert!(!String::from_utf8_lossy(&r.stdout).contains("87361"));
+    }
+}

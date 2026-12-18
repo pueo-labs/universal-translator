@@ -68,7 +68,7 @@ pub enum ModalityBucket {
 
 pub fn extract_invariants(ir: &SegmentIr, locale: &str) -> InvariantManifest {
     let plain = ir.plain_text();
-    let (numbers, code_tokens) = extract_numbers_and_structured(&plain);
+    let (numbers, code_tokens) = extract_numbers_and_structured(&plain, locale);
     let currencies = extract_currencies(&plain);
     let units = extract_units(&plain);
     let urls_and_emails = extract_urls_and_emails(&plain);
@@ -104,7 +104,7 @@ struct SpanContent {
     words: BTreeSet<u32>,
 }
 
-fn span_content(ir: &SegmentIr) -> SpanContent {
+fn span_content(ir: &SegmentIr, locale: &str) -> SpanContent {
     use crate::ir::InlineToken;
     let mut stack = Vec::new();
     let mut values = SpanContent::default();
@@ -119,7 +119,7 @@ fn span_content(ir: &SegmentIr) -> SpanContent {
                     if text.chars().any(char::is_alphabetic) {
                         values.words.insert(id);
                     }
-                    for (number, count) in extract_numbers_and_structured(text).0 {
+                    for (number, count) in extract_numbers_and_structured(text, locale).0 {
                         *values.numbers.entry((id, number)).or_default() += count;
                     }
                 }
@@ -175,8 +175,8 @@ pub fn check_segment_qa(
 
     let mut changed_format = !src_plain.contains("**") && tgt_plain.matches("**").count() >= 2;
     if !source.tags.is_empty() {
-        let before = span_content(source);
-        let after = span_content(target);
+        let before = span_content(source, &cfg.source_locale);
+        let after = span_content(target, &cfg.target_locale);
         changed_format |= !before.words.is_subset(&after.words);
         if !before.numbers.is_empty() && before.numbers != after.numbers {
             warnings.push(Warning {
@@ -518,12 +518,21 @@ pub fn verify_polish_invariants(
 
 fn normalize_digits(s: &str) -> String {
     s.chars()
-        .map(|c| match c {
-            '٠'..='٩' => char::from_u32('0' as u32 + (c as u32 - '٠' as u32)).unwrap_or(c),
-            '۰'..='۹' => char::from_u32('0' as u32 + (c as u32 - '۰' as u32)).unwrap_or(c),
-            '０'..='９' => char::from_u32('0' as u32 + (c as u32 - '０' as u32)).unwrap_or(c),
-            '−' => '-', // Normalize Unicode minus sign (U+2212) to ASCII hyphen-minus
-            other => other,
+        .map(|c| {
+            // Each range consists of ten consecutive decimal digits.
+            let zero = match c {
+                '٠'..='٩' => '٠',
+                '۰'..='۹' => '۰',
+                '０'..='９' => '０',
+                '०'..='९' => '०',
+                '০'..='৯' => '০',
+                '௦'..='௯' => '௦',
+                '๐'..='๙' => '๐',
+                '：' => return ':',
+                '−' => return '-',
+                other => return other,
+            };
+            char::from_u32('0' as u32 + (c as u32 - zero as u32)).unwrap_or(c)
         })
         .collect()
 }
@@ -540,11 +549,14 @@ fn mask_urls_and_emails_with_spaces(text: &str) -> String {
 
 fn extract_numbers_and_structured(
     text: &str,
+    locale: &str,
 ) -> (BTreeMap<String, usize>, BTreeMap<String, usize>) {
+    let lang = primary_lang(locale);
     let cleaned = mask_urls_and_emails_with_spaces(text);
     let norm = normalize_digits(&cleaned);
     let mut numbers = BTreeMap::new();
     let mut structured = BTreeMap::new();
+    let norm = extract_clock_values(&norm, &mut numbers, lang);
 
     for raw in norm.split_whitespace() {
         // Markdown emphasis can touch a number without changing its value.
@@ -568,6 +580,13 @@ fn extract_numbers_and_structured(
                         | '?'
                         | '。'
                         | '、'
+                        | '،'
+                        | '؛'
+                        | '؟'
+                        | '।'
+                        | '，'
+                        | '！'
+                        | '？'
                 )
             });
         let tok = tok.trim_end_matches(['.', ',']);
@@ -599,6 +618,27 @@ fn extract_numbers_and_structured(
             continue;
         }
 
+        // Numbered items can attach an inflection with a hyphen, as in
+        // Hungarian "4-es" or Lithuanian "4-ojo". Never strip arbitrary IDs.
+        let tok = match tok.split_once('-') {
+            Some((n, suffix))
+                if !n.is_empty()
+                    && n.bytes().all(|c| c.is_ascii_digit())
+                    && matches!(
+                        (lang, suffix),
+                        (
+                            "hu",
+                            "es" | "as" | "os" | "ös" | "esről" | "asról" | "osról" | "ösről"
+                        ) | ("lt", "ojo" | "oji" | "asis" | "ąją" | "ąjį" | "ajame")
+                            | ("ta", "ல்" | "லிருந்து" | "இல்" | "இலிருந்து")
+                            | ("ru" | "uk", "го" | "й" | "му" | "м" | "ый" | "ого")
+                    ) =>
+            {
+                n
+            }
+            _ => tok,
+        };
+
         // Handle CJK / Thai / non-space-delimited prose containing embedded numbers like "ローカル翻訳は、$2,500.00の予算を..."
         if tok.chars().any(is_cjk_char)
             || tok.chars().any(|c| (0x0E00..=0x0E7F).contains(&(c as u32)))
@@ -627,6 +667,73 @@ fn extract_numbers_and_structured(
         }
     }
     (numbers, structured)
+}
+
+// Keep a clock value together, including in text without spaces. Otherwise
+// "09:30" vanishes in English but contributes two unrelated numbers in Chinese.
+fn extract_clock_values<'a>(
+    text: &'a str,
+    numbers: &mut BTreeMap<String, usize>,
+    lang: &str,
+) -> std::borrow::Cow<'a, str> {
+    let bytes = text.as_bytes();
+    let mut masked = std::borrow::Cow::Borrowed(text);
+    let mut consumed = 0;
+    for (colon, separator) in text.match_indices([':', '.']) {
+        if colon < consumed || colon == 0 || !bytes[colon - 1].is_ascii_digit() {
+            continue;
+        }
+        let start = if colon > 1 && bytes[colon - 2].is_ascii_digit() {
+            colon - 2
+        } else {
+            colon - 1
+        };
+        if start > 0 && (bytes[start - 1].is_ascii_digit() || bytes[start - 1] == b':') {
+            continue;
+        }
+        // A dot can be a decimal or a date. Require an explicit clock cue
+        // within a bounded window and reject another dotted field.
+        if separator == "." {
+            let left = &text[text.floor_char_boundary(start.saturating_sub(12))..start];
+            let cue = left
+                .split_whitespace()
+                .next_back()
+                .unwrap_or("")
+                .trim_end_matches('.');
+            let named = ["kl", "klo", "kello", "kell", "kella"]
+                .iter()
+                .any(|word| cue.eq_ignore_ascii_case(word))
+                || (lang == "sl" && matches!(cue, "ob" | "pred"));
+            if !named
+                || (bytes.get(colon + 3) == Some(&b'.')
+                    && bytes.get(colon + 4).is_some_and(u8::is_ascii_digit))
+            {
+                continue;
+            }
+        }
+        let Ok(hour) = text[start..colon].parse::<u8>() else {
+            continue;
+        };
+        let pair = |at: usize| {
+            matches!(bytes.get(at..at + 2), Some([b'0'..=b'5', b'0'..=b'9']))
+                && !bytes.get(at + 2).is_some_and(u8::is_ascii_digit)
+        };
+        if hour > 23 || !pair(colon + 1) {
+            continue;
+        }
+        let mut end = colon + 3;
+        if bytes.get(end) == Some(&b':') && pair(end + 1) {
+            end += 3;
+        }
+        let clock = format!("{hour:02}:{}", &text[colon + 1..end]);
+        *numbers.entry(clock).or_default() += 1;
+        // Replacing ASCII with the same number of spaces keeps byte offsets stable.
+        masked
+            .to_mut()
+            .replace_range(start..end, &"        "[..end - start]);
+        consumed = end;
+    }
+    masked
 }
 
 fn is_dotted_calendar_date(tok: &str) -> bool {
@@ -1077,6 +1184,7 @@ fn count_negation_events(text: &str, locale: &str) -> usize {
     let lang = primary_lang(locale);
     let lower = text.to_lowercase();
     let words: Vec<&str> = lower.unicode_words().collect();
+    let count = |markers: &[&str]| words.iter().filter(|word| markers.contains(word)).count();
 
     match lang {
         "fr" => {
@@ -1126,7 +1234,7 @@ fn count_negation_events(text: &str, locale: &str) -> usize {
             markers.iter().filter(|m| text.contains(*m)).count()
         }
         "zh" => {
-            let markers = ["不", "没", "沒有", "禁止", "不得", "不可"];
+            let markers = ["不", "没", "沒有", "禁止", "不得", "不可", "而非"];
             markers.iter().filter(|m| text.contains(*m)).count()
         }
         "th" => {
@@ -1138,10 +1246,37 @@ fn count_negation_events(text: &str, locale: &str) -> usize {
                     .filter(|(pos, word)| !text[*pos + word.len()..].starts_with('ง'))
                     .count()
         }
-        "ar" => words
-            .iter()
-            .filter(|&&w| matches!(w, "لا" | "لم" | "لن" | "ليس" | "غير"))
-            .count(),
+        "ar" => count(&["لا", "لم", "لن", "ليس", "غير", "وليس", "عدم", "ولا"]),
+        "bn" => count(&["না", "নয়", "নয়", "নেই"]),
+        "bg" => count(&["не", "няма", "никога"]),
+        "da" | "no" | "nb" => count(&["ikke", "aldrig", "aldri", "ingen", "intet"]),
+        "sv" => count(&["inte", "aldrig", "ingen", "inget", "inga"]),
+        "fi" => count(&["ei", "eivät", "eikä", "älä", "älkää", "emme", "en", "ette"]),
+        "et" => count(&["ei", "mitte", "ärge", "ära"]),
+        "nl" => count(&["niet", "nooit", "geen"]),
+        "cs" => count(&["ne", "nikoli", "nikoliv", "nikdy", "není"]),
+        "hr" => count(&["ne", "nije", "nikada", "nemojte"]),
+        "el" => count(&["όχι", "δεν", "μη", "μην", "ποτέ"]),
+        "fa" => count(&["نه", "نیست", "هرگز", "نکنید"]),
+        "he" => count(&["לא", "ולא", "אין", "אל"]),
+        "hi" => count(&["नहीं", "मत", "न"]),
+        "hu" => count(&["nem", "ne", "nincs", "soha"]),
+        "id" | "ms" => count(&["tidak", "jangan", "bukan", "belum"]),
+        "it" => count(&["non", "mai", "nessuno", "nessuna"]),
+        "ko" => count(&["아닙니다", "마십시오", "않습니다", "마세요", "아니라"]),
+        "lt" => count(&["ne", "nėra", "niekada"]),
+        "lv" => count(&["ne", "nevis", "nav", "nekad"]),
+        "pl" => count(&["nie", "nigdy", "żaden", "żadna"]),
+        "pt" => count(&["não", "nunca", "jamais", "nenhum", "nenhuma"]),
+        "ro" => count(&["nu", "niciodată", "niciun"]),
+        "ru" | "uk" => count(&["не", "нет", "никогда", "немає", "ніколи"]),
+        "sk" => count(&["nie", "nikdy", "žiaden"]),
+        "sl" => count(&["ne", "ni", "nikoli"]),
+        "tr" => count(&["değil", "yok", "hiçbir", "asla"]),
+        "ur" => count(&["نہیں", "نہ", "مت"]),
+        "ta" => count(&["இல்லை", "அல்ல", "அல்லாமல்", "வேண்டாம்"]),
+        "sw" => count(&["si", "sio", "hapana", "wala"]),
+        "vi" => count(&["không", "chưa", "đừng"]),
         _ => words
             .iter()
             .filter(|&&w| {
@@ -1404,6 +1539,149 @@ mod tests {
         assert!(!warns(price, "อย่าจ่ายเกิน 15 บาท", "th"));
         assert_eq!(count_negation_events("อย่างดี", "th"), 0);
         assert!(warns(price, "จ่าย 15 บาท", "th"));
+    }
+
+    #[test]
+    fn departure_times_and_platforms_survive_localization() {
+        let original = "Train at 09:30 from platform 4, not 7. Do not board before 09:15.";
+        let expected = extract_numbers_and_structured(original, "en").0;
+        let ko = QaConfig::new("en", "ko");
+        let source = SegmentIr::plain(original);
+        let missing = SegmentIr::plain(
+            "기차는 4번 승강장에서 출발하며, 7번 승강장이 아닙니다. 09:15 이전에는 탑승하지 마십시오.",
+        );
+        let warned = check_segment_qa(&source, &missing, None, None, &ko);
+        assert!(
+            warned
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::NumberMismatch)
+        );
+        let fixed = SegmentIr::plain(
+            "기차는 09:30에 4번 승강장에서 출발하며, 7번 승강장이 아닙니다. 09:15 이전에는 탑승하지 마십시오.",
+        );
+        assert!(
+            !check_segment_qa(&source, &fixed, None, None, &ko)
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::NumberMismatch)
+        );
+        assert_eq!(expected.len(), 4);
+        for text in [
+            "الساعة ٩:٣٠ من الرصيف ٤، وليس ٧. يرجى عدم الصعود قبل ٠٩:١٥.",
+            "ট্রেনটি প্ল্যাটফর্ম ৪ থেকে ০৯:৩০ মিনিটে ছাড়বে, ৭ থেকে নয়। ০৯:১৫",
+            "火车将于０９：３０从４号站台出发，而非７号站台。请在０９：１５之后上车。",
+            "९:३० ४ ७ ०९:१५।",
+            "௯:௩௦ ௪ ௭ ௦௯:௧௫",
+            "๐๙:๓๐ ๔ ๗ ๐๙:๑๕",
+        ] {
+            assert_eq!(
+                expected,
+                extract_numbers_and_structured(text, "en").0,
+                "{text}"
+            );
+        }
+        for changed in [
+            "09:30 4 7 09:16",
+            "4 7 09:30",
+            "09:30 7 7 09:15",
+            "09:30 4 7 09:15 9:15",
+        ] {
+            assert_ne!(expected, extract_numbers_and_structured(changed, "en").0);
+        }
+        assert_eq!(
+            count_negation_events("وليس من الرصيف رقم ٧. يرجى عدم الصعود", "ar"),
+            2
+        );
+        assert_eq!(count_negation_events("আগে ট্রেনে উঠবেন না।", "bn"), 1);
+        assert_eq!(count_negation_events("Моля, не се качвайте.", "bg"), 1);
+    }
+
+    #[test]
+    fn locale_specific_endings_and_negations_do_not_hide_changes() {
+        for (lang, text) in [
+            ("ta", "7-ல் அல்லாமல் 4-லிருந்து"),
+            ("hu", "4-es peronról, nem a 7-esről"),
+            ("lt", "4-ojo, o ne iš 7-ojo"),
+            ("ru", "с 4-го, а не с 7-го"),
+        ] {
+            let control = extract_numbers_and_structured("4 7", "en").0;
+            assert_eq!(control, extract_numbers_and_structured(text, lang).0);
+            assert_ne!(
+                control,
+                extract_numbers_and_structured(&text.replace('4', "5"), lang).0
+            );
+            assert_ne!(control, extract_numbers_and_structured(text, "en").0);
+        }
+        for (lang, word) in [
+            ("no", "ikke"),
+            ("da", "ikke"),
+            ("sv", "inte"),
+            ("fi", "ei"),
+            ("et", "mitte"),
+            ("nl", "niet"),
+            ("cs", "nikoli"),
+            ("hr", "ne"),
+            ("fa", "نه"),
+            ("hi", "नहीं"),
+            ("he", "לא"),
+            ("el", "όχι"),
+            ("hu", "nem"),
+            ("ms", "jangan"),
+            ("id", "bukan"),
+            ("it", "non"),
+            ("ko", "아닙니다"),
+            ("lt", "ne"),
+            ("lv", "nevis"),
+            ("pl", "nie"),
+            ("pt-BR", "não"),
+            ("ro", "nu"),
+            ("ru", "нет"),
+            ("uk", "не"),
+            ("sk", "nie"),
+            ("sl", "ni"),
+            ("tr", "değil"),
+            ("ur", "نہیں"),
+            ("vi", "không"),
+        ] {
+            assert_eq!(count_negation_events(word, lang), 1, "{lang}");
+            assert_eq!(count_negation_events("007", lang), 0, "{lang}");
+        }
+        assert_eq!(
+            extract_numbers_and_structured("ob 09.30 pred 09.15", "sl").0,
+            extract_numbers_and_structured("09:30 09:15", "en").0
+        );
+        assert_eq!(count_negation_events("no trem", "pt"), 0);
+        let before = SegmentIr::plain("Do not enter.");
+        let after = SegmentIr::plain("Entra.");
+        let report = check_segment_qa(&before, &after, None, None, &QaConfig::new("en", "it"));
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::PolarityShift)
+        );
+    }
+    #[test]
+    fn clock_values_stay_bound_and_skip_urls_and_invalid_fields() {
+        let nums = |s: &str| extract_numbers_and_structured(s, "en").0;
+        for localized in ["kl. 09.30", "kello 9.30", "kell 09.30.", "Klo 9.30"] {
+            assert_eq!(nums(localized), nums("09:30"));
+        }
+        assert_ne!(nums("€9.30"), nums("09:30"));
+        assert!(!nums("klo 09.03.2026").contains_key("09:03"));
+        assert_eq!(nums("９：０２：０３, 9:02:03").get("09:02:03"), Some(&2));
+        assert!(nums("https://example.org/09:30 24:89 11:999 134:30 : あ:x").is_empty());
+        assert_ne!(nums("1:12 2:13"), nums("1:13 2:12"));
+        let source = SegmentIr::plain("Meet at 09:30.");
+        let changed = SegmentIr::plain("Treffen um 09:03.");
+        let report = check_segment_qa(&source, &changed, None, None, &QaConfig::new("en", "de"));
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::NumberMismatch)
+        );
     }
 
     #[test]

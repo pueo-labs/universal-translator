@@ -28,7 +28,7 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
         models) COMPREPLY=( $(compgen -W "list import verify remove" -- "${cur}") ) ;;
         glossary) COMPREPLY=( $(compgen -W "convert import diff" -- "${cur}") ) ;;
         preset) COMPREPLY=( $(compgen -W "init show validate" -- "${cur}") ) ;;
-        review) COMPREPLY=( $(compgen -W "revisions list approve retry polish reject-polish impact export-xliff import-xliff export-doc align" -- "${cur}") ) ;;
+        review) COMPREPLY=( $(compgen -W "check revisions list approve retry polish reject-polish impact export-xliff import-xliff export-doc align" -- "${cur}") ) ;;
         eval) COMPREPLY=( $(compgen -W "run quick index-prompt" -- "${cur}") ) ;;
         first-contact) COMPREPLY=( $(compgen -W "init propose observe confirm retract summary interpret compose export contrast benchmark contamination" -- "${cur}") ) ;;
         completions) COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "${cur}") ) ;;
@@ -87,7 +87,7 @@ complete -c translator -n "__fish_seen_subcommand_from tm" -a "import export sta
 complete -c translator -n "__fish_seen_subcommand_from models" -a "list import verify remove"
 complete -c translator -n "__fish_seen_subcommand_from glossary" -a "convert import diff"
 complete -c translator -n "__fish_seen_subcommand_from preset" -a "init show validate"
-complete -c translator -n "__fish_seen_subcommand_from review" -a "revisions list approve retry polish reject-polish impact export-xliff import-xliff export-doc align"
+complete -c translator -n "__fish_seen_subcommand_from review" -a "check revisions list approve retry polish reject-polish impact export-xliff import-xliff export-doc align"
 complete -c translator -n "__fish_seen_subcommand_from completions" -a "bash zsh fish powershell"
 complete -c translator -l to -d "Target BCP-47 language"
 complete -c translator -l from -d "Source language or auto"

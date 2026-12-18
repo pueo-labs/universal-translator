@@ -155,6 +155,7 @@ jobs:
           unshare -rn python3 -I -B scripts/research/repeat.py --translator target/release/translator --count 12 --history "$RUNNER_TEMP/language-runs-$GITHUB_RUN_ID"
           unshare -rn python3 -I -B scripts/research/principal_parts.py --translator target/release/translator --self-test
           unshare -rn python3 -I -B scripts/research/identification.py --translator target/release/translator --self-test
+          unshare -rn python3 -I -B scripts/research/train_qa.py --translator target/release/translator
           bash scripts/test-offline.sh "$PWD/target/release/translator"
 
       - name: Native Slint Desktop Clippy (-D warnings)

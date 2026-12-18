@@ -1,8 +1,8 @@
 # Delivery waves and qualification
 
-Updated December 17, 2026 for [Preview 11](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The first paragraph of each issue records existing evidence. The following paragraphs describe the next experiment and its rationale. The linked issues retain the full acceptance criteria.
+Updated December 17, 2026 for [Preview 12](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The first paragraph of each issue records existing evidence. The following paragraphs describe the next experiment and its rationale. The linked issues retain the full acceptance criteria.
 
-## Sequence after Preview 11
+## Sequence after Preview 12
 
 A person should be able to find the original passage, correct it and see exactly which outputs changed. A passage might be a slide shape, a paragraph, an interval of speech or a region of a scan. Keep the original, the proposed interpretation and the user's decision distinct. [Field methods and professional revision](field-and-translation-methods.md) explain the distinction.
 
@@ -57,6 +57,8 @@ Use two instances of the same word in different places. Pan, obscure one, cut to
 ### Model choice
 
 [Issue #2](https://github.com/pueo-labs/universal-translator/issues/2) · [Q4, Q6 and Hy trials](model-trials.md) cover local jobs. [The new English to German cases](field-experiments.md#translation-in-context) exposed opposite failures. Both Index variants missed the bird with a later clue. Hy-MT3 lost the bird when the sentences were joined. All 33 runs returned no warnings. These cases are development material. In 60 further translations on Preview 9, all three routes softened one prohibition into a possibility. Keep the current default and check whether revisions preserve the intended permission.
+
+The [45-route check](translation-checks.md) caught a lost time but missed a platform translated as a carriage. Hold out new passages with two times, an object change, a late correction and a reversal of permission. Compare missing values, wrong associations and false alarms separately.
 
 Blind the route names and compare fresh passages with early, late, missing and misleading clues. Change only the actor, date, negation or register in paired examples. Score the intended referent, consistency across segments, warning precision, revision time and peak memory separately. Include CPU, then each available accelerator. Retain the existing route unless the tradeoff improves a real job.
 

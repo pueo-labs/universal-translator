@@ -2,7 +2,7 @@
 
 Translate text, read a sign, or make an editable copy of a document. Practice a language with a local tutor, rework a joke for a new audience, or investigate writing you don’t recognize.
 
-[Download Preview 11](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.11) · [User guide and CLI examples](docs/guide.md) · [Roadmap](ROADMAP.md)
+[Download Preview 12](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.12) · [User guide and CLI examples](docs/guide.md) · [Roadmap](ROADMAP.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/quick-text-dark.png">
@@ -28,7 +28,7 @@ Translate text, read a sign, or make an editable copy of a document. Practice a 
 
 In local tests, three model configurations handled the train's time and platform correctly. They disagreed about a swimming duck. In a separate Finnish study, looking up another form of a noun helped predict its plural. Guessing that form gave no improvement. [Compare all 33 translations and repeat both experiments](docs/field-experiments.md).
 
-[When does the app ask which language you meant?](docs/source-identification.md) · [Can two cups tell you how to ask for three?](docs/count-contrast.md)
+[What happens when a translation loses the departure time?](docs/translation-checks.md) · [When does the app ask which language you meant?](docs/source-identification.md) · [Can two cups tell you how to ask for three?](docs/count-contrast.md)
 
 [How linguists and translators work](docs/field-and-translation-methods.md) · [CPU and GPU trials](docs/model-trials.md) · [Undeciphered scripts](docs/decipherment.md) · [Open work and acceptance tests](docs/delivery-waves.md)
 

@@ -1380,6 +1380,72 @@ fn cmd_glossary(args: &[String], json_mode: bool) -> UtResult<()> {
     }
 }
 
+fn check_text_pair(args: &[String], json_mode: bool) -> UtResult<()> {
+    let usage = || {
+        UtError::Usage(
+            "Use review check <source.txt> <translation.txt> --from <language> --to <language>."
+                .into(),
+        )
+    };
+    let from = flag_value(args, "--from").ok_or_else(usage)?;
+    let to = flag_value(args, "--to").ok_or_else(usage)?;
+    ut_core::validate_lang_code(&from, false)?;
+    ut_core::validate_lang_code(&to, false)?;
+    if positional(args, 2).is_some() {
+        return Err(usage());
+    }
+    let input = |index| -> UtResult<_> {
+        let path = positional(args, index).ok_or_else(usage)?;
+        const LIMIT: usize = 64 * 1024;
+        let invalid =
+            || UtError::Usage("Use two nonempty UTF-8 text files, each up to 64 KiB.".into());
+        if !fs::metadata(&path)?.is_file() {
+            return Err(invalid());
+        }
+        let file = fs::File::open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(invalid());
+        }
+        let mut bytes = Vec::new();
+        file.take((LIMIT + 1) as u64).read_to_end(&mut bytes)?;
+        if bytes.len() > LIMIT {
+            return Err(invalid());
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        if text.trim().is_empty() || text.contains('\0') {
+            return Err(invalid());
+        }
+        Ok(ut_core::ir::SegmentIr::plain(text))
+    };
+    let report = ut_core::check_segment_qa(
+        &input(0)?,
+        &input(1)?,
+        None,
+        None,
+        &ut_core::QaConfig::new(from, to),
+    );
+    if json_mode {
+        // Omit details that could contain the passage, addresses or amounts.
+        let warnings: Vec<_> = report
+            .warnings
+            .iter()
+            .map(|w| serde_json::json!({"code":w.code,"severity":w.severity}))
+            .collect();
+        println!(
+            "{}",
+            serde_json::json!({"schema_version":1,"blocking":report.has_blocking(),"warnings":warnings})
+        );
+    } else if report.warnings.is_empty() {
+        println!("No automatic warnings. Check the meaning in context.");
+    } else {
+        for w in report.warnings {
+            println!("{}", w.message);
+        }
+    }
+    Ok(())
+}
+
 fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
     let sub = args.first().map(String::as_str).unwrap_or("");
     let db_path = flag_value(args, "--db")
@@ -1399,6 +1465,7 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
         ))
     };
     match sub {
+        "check" => check_text_pair(&args[1..], json_mode),
         "revisions" => {
             let store = UtStore::open(&db_path)?;
             let revs = store.list_doc_revisions(50)?;
@@ -2680,6 +2747,7 @@ USAGE:
   translator models remove <id> [--json]   (removes all versions)
   translator glossary convert|import|diff <file> [<file2>] --from <src> --to <tgt> [--format tbx|csv] [--project <id>] [--db <path>]
   translator preset init|show|validate <file.ut-preset.json> [--name <n>] [--project <id>] [--from <l>] [--to <l>] [--formality <f>] [--glossary <g>] [--embed-glossary] [--json]
+  translator review check <source.txt> <translation.txt> --from <lang> --to <lang> [--json]
   translator review revisions|list|approve|retry|polish|reject-polish|impact|export-xliff|import-xliff|export-doc|align [--db <path>] [--json]
   translator eval index-prompt --file <examples.json> [--json]
   translator eval quick [--trials 1..100] --text <sample> --to <lang> --backend <spec> [--from <lang>] [--glossary <file>] [--json]\n  translator eval run --backend <spec> [--compare <spec_b>] [--cesa-out <file.jsonl>] [--json]

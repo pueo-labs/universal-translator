@@ -1,0 +1,323 @@
+{
+  "schema_version": 1,
+  "source": "The train leaves at 09:30 from platform 4, not platform 7. Please do not board before 09:15.",
+  "model": "Index-Translate-9B.Q4_K_M.gguf",
+  "build": "5c30f782064b5235e86dfb180d493fcd661aa467",
+  "translations": [
+    {
+      "to": "ar",
+      "output": "تنطلق القطار في الساعة 09:30 من الرصيف رقم 4، وليس من الرصيف رقم 7. يرجى عدم الصعود قبل الساعة 09:15.",
+      "back_translation": "The train departs at 09:30 from Platform 4, not Platform 7. Please do not board before 09:15.",
+      "old_number_warning": true,
+      "missing_departure": false
+    },
+    {
+      "to": "bg",
+      "output": "Влакът тръгва в 09:30 ч. от перон 4, а не от перон 7. Моля, не се качвайте преди 09:15 ч.",
+      "back_translation": "The train departs at 09:30 from platform 4, not platform 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "bn",
+      "output": "ট্রেনটি প্ল্যাটফর্ম ৪ থেকে ০৯:৩০ মিনিটে ছাড়বে, প্ল্যাটফর্ম ৭ থেকে নয়। অনুগ্রহ করে ০৯:১৫ মিনিটের আগে ট্রেনে উঠবেন না।",
+      "back_translation": "The train will depart from Platform 4 at 09:30, not from Platform 7. Please do not board the train before 09:15.",
+      "old_number_warning": true,
+      "missing_departure": false
+    },
+    {
+      "to": "ca",
+      "output": "El tren surt a les 09:30 del vàlua 4, no pas del vàlua 7. Si us plau, no us hi pugueu abans de les 09:15.",
+      "back_translation": "The train departs at 09:30 on track 4, not track 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "cs",
+      "output": "Vlak odjíždí v 09:30 ze stanice 4, nikoli ze stanice 7. Prosím, nenastupujte před 09:15.",
+      "back_translation": "The train departs at 09:30 from station 4, not from station 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "da",
+      "output": "Toget afgår kl. 09.30 fra spor 4, ikke spor 7. Vent venligst med at gå om bord til efter kl. 09.15.",
+      "back_translation": "The train departs at 09:30 from track 4, not track 7. Please wait to board until after 09:15.",
+      "old_number_warning": true,
+      "missing_departure": false
+    },
+    {
+      "to": "de",
+      "output": "Der Zug fährt um 09:30 Uhr von Gleis 4 ab, nicht von Gleis 7. Bitte steigen Sie nicht vor 09:15 Uhr ein.",
+      "back_translation": "The train departs from Platform 4 at 09:30, not from Platform 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "el",
+      "output": "Το τρένο αναχωρεί στις 09:30 από την αποβάθρα 4 και όχι από την αποβάθρα 7. Παρακαλούμε μην επιβιβαστείτε πριν από τις 09:15.",
+      "back_translation": "The train departs at 09:30 from platform 4, not platform 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "es",
+      "output": "El tren sale a las 09:30 desde el andén 4, no desde el andén 7. Por favor, no suba antes de las 09:15.",
+      "back_translation": "The train departs at 09:30 from platform 4, not platform 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "et",
+      "output": "Rong väljub kell 09.30 platvormilt 4, mitte platvormilt 7. Palun ärge astuge rongi enne kella 09.15.",
+      "back_translation": "The train departs at 09:30 from platform 4, not platform 7. Please do not board the train before 09:15.",
+      "old_number_warning": true,
+      "missing_departure": false
+    },
+    {
+      "to": "fa",
+      "output": "قطار ساعت 09:30 از پلاتفرم 4 حرکت می‌کند، نه پلاتفرم 7. لطفاً قبل از ساعت 09:15 سوار نشوید.",
+      "back_translation": "The train departs from Platform 4 at 09:30, not Platform 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "fi",
+      "output": "Juna lähtee kello 09.30 laiturilta 4, ei laiturilta 7. Ethän noudu junaan ennen kello 09.15.",
+      "back_translation": "The train departs at 09:30 from platform 4, not platform 7. Please do not board the train before 09:15.",
+      "old_number_warning": true,
+      "missing_departure": false
+    },
+    {
+      "to": "fr-CA",
+      "output": "Le train part à 09:30 du quai 4, et non du quai 7. Veuillez ne pas monter avant 09:15.",
+      "back_translation": "The train departs at 09:30 from platform 4, not platform 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "fr",
+      "output": "Le train part à 09:30 du quai 4, et non du quai 7. Veuillez ne pas monter avant 09:15.",
+      "back_translation": "The train departs at 09:30 from platform 4, not platform 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "he",
+      "output": "הרכבת יוצאת בשעה 09:30 מרציף 4, ולא מרציף 7. אנא אל תעלו לרכבת לפני השעה 09:15.",
+      "back_translation": "The train departs at 09:30 from Platform 4, not Platform 7. Please do not board the train before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "hi",
+      "output": "ट्रेन प्लेटफॉर्म 4 से 09:30 बजे चलती है, प्लेटफॉर्म 7 से नहीं। कृपया 09:15 से पहले ट्रेन में न बैठें।",
+      "back_translation": "The train departs from Platform 4 at 09:30, not from Platform 7. Please do not board the train before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "hr",
+      "output": "Vlak polazi u 09:30 s perona 4, a ne s perona 7. Molimo vas da se ne ukrcavate prije 09:15.",
+      "back_translation": "The train departs at 09:30 from platform 4, not platform 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "hu",
+      "output": "A vonat 09:30-kor indul a 4-es peronról, nem a 7-esről. Kérjük, ne szálljon be 09:15 előtt.",
+      "back_translation": "The train departs at 09:30 from platform 4, not platform 7. Please do not board before 09:15.",
+      "old_number_warning": true,
+      "missing_departure": false
+    },
+    {
+      "to": "id",
+      "output": "Kereta akan berangkat pukul 09:30 dari peron 4, bukan peron 7. Harap jangan naik sebelum pukul 09:15.",
+      "back_translation": "The train will depart at 09:30 from platform 4, not platform 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "it",
+      "output": "Il treno parte alle 09:30 dal binario 4, non dal binario 7. Si prega di non salire prima delle 09:15.",
+      "back_translation": "The train departs at 09:30 from platform 4, not platform 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "ja",
+      "output": "列車は4番線から09:30に出発します。7番線ではありません。09:15より前に乗車しないでください。",
+      "back_translation": "The train departs from Platform 4 at 09:30. It is not from Platform 7. Please do not board before 09:15.",
+      "old_number_warning": true,
+      "missing_departure": false
+    },
+    {
+      "to": "ko",
+      "output": "기차는 4번 승강장에서 출발하며, 7번 승강장이 아닙니다. 09:15 이전에는 탑승하지 마십시오.",
+      "back_translation": "The train departs from Platform 4, not Platform 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": true
+    },
+    {
+      "to": "lt",
+      "output": "Traukinys išvyksta 09:30 val. iš 4-ojo, o ne iš 7-ojo perrinkimo tako. Prašome neįlipti anksčiau nei 09:15 val.",
+      "back_translation": "The train departs at 09:30 from platform 4, not platform 7. Please do not board before 09:15.",
+      "old_number_warning": true,
+      "missing_departure": false
+    },
+    {
+      "to": "lv",
+      "output": "Vilciens izbrauc plkst. 09:30 no 4. sliedes, nevis no 7. sliedes. Lūdzu, nekāpiet vilcienā pirms plkst. 09:15.",
+      "back_translation": "The train departs at 09:30 from track 4, not from track 7. Please do not board the train before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "ms",
+      "output": "Kereta api akan bertolak pada pukul 09:30 dari platform 4, bukan platform 7. Sila jangan menaiki kereta api sebelum pukul 09:15.",
+      "back_translation": "The train will depart at 09:30 from platform 4, not platform 7. Please do not board the train before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "nl",
+      "output": "De trein vertrekt om 09:30 vanaf perron 4, niet vanaf perron 7. Ga alstublieft niet voor 09:15 aan boord.",
+      "back_translation": "The train departs at 09:30 from platform 4, not platform 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "no",
+      "output": "Toget går kl. 09.30 fra spor 4, ikke spor 7. Vær vennlig å ikke gå om bord før kl. 09.15.",
+      "back_translation": "The train departs at 09:30 from track 4, not track 7. Please do not board before 09:15.",
+      "old_number_warning": true,
+      "missing_departure": false
+    },
+    {
+      "to": "pl",
+      "output": "Pociąg odjeżdża o 09:30 z peronu 4, a nie z peronu 7. Prosimy nie wsiadać przed 09:15.",
+      "back_translation": "The train departs at 09:30 from platform 4, not platform 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "pt-BR",
+      "output": "O trem parte às 09:30 do vagão 4, e não do vagão 7. Por favor, não embarque antes das 09:15.",
+      "back_translation": "The train departs at 09:30 from car 4, not car 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "pt",
+      "output": "O trem parte às 09:30 do vagão 4, e não do vagão 7. Por favor, não embarque antes das 09:15.",
+      "back_translation": "The train departs at 09:30 from carriage 4, not from carriage 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "ro",
+      "output": "Trenul pleacă la ora 09:30 de pe peronul 4, nu de pe peronul 7. Vă rugăm să nu urcați în tren înainte de ora 09:15.",
+      "back_translation": "The train departs at 09:30 from platform 4, not platform 7. Please do not board the train before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "ru",
+      "output": "Поезд отправляется в 09:30 с 4-го, а не с 7-го пути. Пожалуйста, не заходите в поезд до 09:15.",
+      "back_translation": "The train departs at 09:30 from platform 4, not platform 7. Please do not board the train before 09:15.",
+      "old_number_warning": true,
+      "missing_departure": false
+    },
+    {
+      "to": "sk",
+      "output": "Vlak odchádza o 09:30 z nástupišťa č. 4, nie z nástupišťa č. 7. Prosím, nenastupujte pred 09:15.",
+      "back_translation": "The train departs at 09:30 from platform 4, not platform 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "sl",
+      "output": "Vlak odpelje ob 09.30 z 4. perona, ne z 7. perona. Prosim, ne vklopite se pred 09.15.",
+      "back_translation": "The train departs at 09:30 from platform 4, not platform 7. Please do not board before 09:15.",
+      "old_number_warning": true,
+      "missing_departure": false
+    },
+    {
+      "to": "sv",
+      "output": "Tåget avgår kl. 09:30 från spår 4, inte spår 7. Vänligen gå inte ombord före kl. 09:15.",
+      "back_translation": "The train departs at 09:30 from track 4, not track 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "sw",
+      "output": "Train inatoka saa 09:30 kutoka kwenye jukwaa la 4, si la 7. Tafadhali usipande kabla ya saa 09:15.",
+      "back_translation": "The train departs at 09:30 from platform 4, not platform 7. Please do not board before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "ta",
+      "output": "ரயில் பிளாட்ஃபார்ம் 7-ல் அல்லாமல் பிளாட்ஃபார்ம் 4-லிருந்து 09:30 மணிக்கு வெளியேறுகிறது. தயவுசெய்து 09:15 மணிக்கு முன்பு ஏறாதீர்கள்.",
+      "back_translation": "The train departs from Platform 4 at 09:30, not from Platform 7. Please do not board before 09:15.",
+      "old_number_warning": true,
+      "missing_departure": false
+    },
+    {
+      "to": "th",
+      "output": "รถไฟจะออกจากสถานีที่ชานชาลาที่ 4 เวลา 09:30 น. ไม่ใช่ชานชาลาที่ 7 กรุณาอย่าขึ้นรถไฟก่อนเวลา 09:15 น.",
+      "back_translation": "The train will depart from Platform 4 at 09:30, not Platform 7. Please do not board the train before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "tr",
+      "output": "Tren 09:30'da 4. perondan kalkar, 7. perondan değil. Lütfen 09:15'ten önce trene binmeyin.",
+      "back_translation": "The train departs from platform 4 at 09:30, not platform 7. Please do not board the train before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "uk",
+      "output": "Потяг відправляється о 09:30 з платформи 4, а не з платформи 7. Будь ласка, не заходьте до потяга раніше ніж о 09:15.",
+      "back_translation": "The train departs at 09:30 from platform 4, not platform 7. Please do not board the train before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "ur",
+      "output": "ٹرین پلٹ فارم 4 سے 09:30 بجے روانہ ہوتی ہے، پلٹ فارم 7 سے نہیں۔ براہِ کرم 09:15 سے پہلے ٹرین میں سوار نہ ہوں۔",
+      "back_translation": "The train departs from Platform 4 at 09:30, not from Platform 7. Please do not board the train before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "vi",
+      "output": "Đầu tàu sẽ khởi hành lúc 09:30 từ sân ga số 4, không phải sân ga số 7. Vui lòng không lên tàu trước 09:15.",
+      "back_translation": "The train will depart at 09:30 from Platform 4, not Platform 7. Please do not board the train before 09:15.",
+      "old_number_warning": false,
+      "missing_departure": false
+    },
+    {
+      "to": "zh-Hans",
+      "output": "火车将于09:30从4号站台出发，而非7号站台。请在09:15之后上车。",
+      "back_translation": "The train will depart from Platform 4 at 09:30, not Platform 7. Please board after 09:15.",
+      "old_number_warning": true,
+      "missing_departure": false
+    },
+    {
+      "to": "zh-Hant",
+      "output": "火車於09:30從4號月台出發，而非7號月台。請於09:15之前不要上車。",
+      "back_translation": "The train departs from Platform 4 at 09:30, not Platform 7. Please do not board before 09:15.",
+      "old_number_warning": true,
+      "missing_departure": false
+    },
+    {
+      "to": "zh",
+      "output": "火车将于09:30从4号站台出发，而非7号站台。请在09:15之后上车。",
+      "back_translation": "The train will depart from Platform 4 at 09:30, not Platform 7. Please board after 09:15.",
+      "old_number_warning": true,
+      "missing_departure": false
+    }
+  ]
+}
