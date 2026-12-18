@@ -20,6 +20,8 @@ Start clean-profile and input tests immediately. Run the [language experiments](
 
 In parallel, vary the [reserved question set](question-selection.md) while keeping the teaching budget fixed. Then [hold out a complete object](reading-unknown-scripts.md) from discovery. Test proposed readings against shuffled associations and unrelated writing. Preserve competing transcriptions even if the most fluent translation favors one. Keep the generated solutions outside the solver's inputs.
 
+The [paired-media example](paired-media.md) now checks an entire short passage against a PNG and a timed transcript. For #9 and #10, next vary only the picture or only the audio. Verify which conflicts appear, which decisions change, and whether an unrelated edit survives.
+
 ## How to run the work
 
 Start with a new profile and synthetic inputs. Run the shared Rust tests on every change. Keep working on the next independent row if a platform, model, editor or permission is unavailable. Record the missing combination as unverified. Run model-free negative controls in every case. Never substitute a demo for a requested model, obtain weights on startup, collect a recording or publish a release to clear a check.

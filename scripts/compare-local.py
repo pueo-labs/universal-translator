@@ -37,6 +37,10 @@ def hint(error):
     # Never echo raw exception text, model responses or source excerpts.
     if isinstance(error, subprocess.TimeoutExpired):
         return "The local job timed out. Split the input or check the runtime."
+    if isinstance(error, subprocess.CalledProcessError):
+        return "Check the media format, short recording duration and installed model files."
+    if isinstance(error, FileNotFoundError):
+        return "Check the source and all requested same-name evidence files."
     if isinstance(error, OSError):
         return "Check access, free space and hard-link support in the work folder."
     if isinstance(error, (UnicodeError, json.JSONDecodeError, RecursionError)):
@@ -50,7 +54,13 @@ def hint(error):
         "Input changed after polling",
         "Input changed during translation",
         "Restart after updating translator",
+        "Restart after updating the speech helper",
         "Source exceeds 64 KiB",
+        "Expected PNG data",
+        "Expected WAV data",
+        "Unexpected speech interval",
+        "No usable speech in this recording",
+        "Use exactly one source line for paired media",
     }:
         return str(error)
     return "Check both installed models, language tags and the work folder."
@@ -191,6 +201,144 @@ def compare(original, first, second, back):
     return rows, raw
 
 
+MEDIA_LIMITS = {"png": 8 * 1024 * 1024, "wav": 16 * 1024 * 1024}
+
+
+def evidence_bytes(path, kinds):
+    result = {}
+    for kind in kinds:
+        file = path.with_suffix("." + kind)
+        data = read(file, MEDIA_LIMITS[kind])
+        if kind == "png" and not data.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("Expected PNG data")
+        if kind == "wav" and (data[:4] != b"RIFF" or data[8:12] != b"WAVE"):
+            raise ValueError("Expected WAV data")
+        result[kind] = data
+    return result
+
+
+def snapshot(original, media):
+    return digest(encoded([digest(original), {k: digest(v) for k, v in media.items()}]))
+
+
+def checked_evidence(kind, receipt, raw, origin, target):
+    if receipt["schema_version"] != 1:
+        raise ValueError("Unexpected evidence version")
+    if kind == "png":
+        model = receipt["model"]
+        if (
+            receipt["source_sha256"] != digest(raw)
+            or receipt["from"] != origin
+            or receipt["to"] != target
+            or model["backend_id"] != "index-translate"
+            or model["execution_mode"] != "local_isolated_worker"
+            or model["network_egress"] != "denied"
+            or not receipt["translation"].strip()
+            or len(receipt["translation"]) > 65536
+        ):
+            raise ValueError("Unexpected image result")
+        return dict(text=receipt["translation"], model=model["model_id"])
+    transcript = receipt["transcript"]
+    duration = transcript["duration_ms"]
+    if (
+        kind != "wav"
+        or transcript["recording_sha256"] != digest(raw)
+        or transcript["demo"] is not False
+        or transcript["source_lang"] != origin
+        or type(duration) is not int
+        or not 0 < duration <= 120000
+        or len(transcript["units"]) > 1024
+    ):
+        raise ValueError("Unexpected speech result")
+    prior = 0
+    spans = []
+    for unit in transcript["units"]:
+        a, b = unit["start_ms"], unit["end_ms"]
+        if (
+            type(a) is not int
+            or type(b) is not int
+            or not 0 <= a < b <= duration
+            or a < prior
+        ):
+            raise ValueError("Unexpected speech interval")
+        prior = a
+        if unit["kind"] == "speech" and unit["text"].strip():
+            spans.append(
+                dict(
+                    start_ms=a, end_ms=b, text=unit["text"], overlap=unit["has_overlap"]
+                )
+            )
+    text = " ".join(x["text"] for x in spans)
+    if not text or len(text) > 65536:
+        raise ValueError("No usable speech in this recording")
+    return dict(
+        text=text, spans=spans, model="Parakeet", warnings=len(transcript["warnings"])
+    )
+
+
+def media_job(cli, kind, lang, data, origin):
+    with tempfile.TemporaryDirectory(prefix="ut-evidence-") as root:
+        file = Path(root) / ("input." + kind)
+        file.write_bytes(data)
+        if kind == "png":
+            opts = [
+                "image",
+                str(file),
+                "--from",
+                origin,
+                "--to",
+                lang,
+                "--backend",
+                INDEX,
+            ]
+        elif kind == "wav":
+            opts = [
+                "transcribe",
+                str(file),
+                "--from",
+                origin,
+                "--asr",
+                "parakeet",
+                "--out",
+                str(Path(root) / "speech.ut-transcript.json"),
+            ]
+        else:
+            raise ValueError("Unexpected evidence type")
+        result = subprocess.run(
+            [str(cli), *opts, "--json"],
+            cwd=root,
+            capture_output=True,
+            timeout=480,
+            check=True,
+        )
+        return checked_evidence(kind, json.loads(result.stdout), data, origin, lang)
+
+
+def link_evidence(row, media):
+    def normalize(s):
+        return " ".join(unicodedata.normalize("NFC", s).split())
+
+    if "wav" in media:
+        item = media["wav"]
+        item["same_words"] = (
+            normalize(item["text"]).casefold() == normalize(row["source"]).casefold()
+        )
+        if (
+            not item["same_words"]
+            or item["warnings"]
+            or any(s["overlap"] for s in item["spans"])
+        ):
+            row["review"] = True
+    if "png" in media:
+        item = media["png"]
+        item["matches_drafts"] = [
+            normalize(item["text"]) == normalize(x) for x in row["drafts"]
+        ]
+        # Inspect the original layout even when the direct translation agrees.
+        row["review"] = True
+    row["evidence"] = media
+
+
 def review_page(rows, summary, origin, target):
     """Build a self-contained local view. Keep user text out of markup and URLs."""
     reasons = {
@@ -261,6 +409,49 @@ article{border:1px solid var(--rule);border-radius:14px;background:var(--card);p
         cls = "review" if r["review"] else "agree"
         page.append(f'<section class="{cls}"><h2>Line {r["line"]} · {status}</h2>')
         page.append("<small>Source</small>" + passage(r["source"], origin))
+        media = r.get("evidence", {})
+        if "wav" in media:
+            item = media["wav"]
+            page.append("<h2>Speech · Parakeet</h2>")
+            page.append(
+                "<small>Matches the source after spacing and case checks.</small>"
+                if item["same_words"]
+                else '<small class="warn">The transcript differs from the source. Check the recording.</small>'
+            )
+            if item["warnings"]:
+                page.append(
+                    '<small class="warn">The recognizer reported warnings.</small>'
+                )
+            for part in item["spans"]:
+                overlap = " · Overlap" if part["overlap"] else ""
+                page.append(
+                    f"<small>{part['start_ms'] / 1000:.3f} to {part['end_ms'] / 1000:.3f} seconds{overlap}</small>"
+                )
+                page.append(passage(part["text"], origin))
+        if "png" in media:
+            item = media["png"]
+            page.append("<h2>Direct image translation · Index</h2>")
+            page.append(passage(item["text"], target))
+            matches = [
+                label
+                for label, ok in zip(
+                    ["Index", "Hy"], item["matches_drafts"], strict=True
+                )
+                if ok
+            ]
+            page.append(
+                "<small>"
+                + (
+                    "Same wording as " + " and ".join(matches) + "."
+                    if matches
+                    else "Wording differs from both text drafts."
+                )
+                + " Check the image layout.</small>"
+            )
+        if media:
+            page.append(
+                "<h2>Text drafts</h2><small>Image and speech checks never replace the written source.</small>"
+            )
         page.append("<p>" + reasons[r["reason"]] + '</p><div class="pair">')
         for index, (code, label, other) in enumerate(
             [("index", "Index 9B", "Hy-MT3"), ("hy", "Hy-MT3 7B", "Index")]
@@ -285,12 +476,18 @@ article{border:1px solid var(--rule);border-radius:14px;background:var(--card);p
     return "\n".join(page).encode()
 
 
-def process(path, work, origin, target, reverse, identity, job, expected=None):
+def process(
+    path, work, origin, target, reverse, identity, job, expected=None, kinds=()
+):
     original = read(path, LIMIT)
-    if expected is not None and digest(original) != expected:
+    evidence = evidence_bytes(path, kinds)
+    if evidence and len(original.decode("utf-8-sig").splitlines()) != 1:
+        raise ValueError("Use exactly one source line for paired media")
+    if expected is not None and snapshot(original, evidence) != expected:
         raise ValueError("Input changed after polling")
     details = dict(
         schema=1,
+        evidence_sha256={k: digest(v) for k, v in evidence.items()},
         source_sha256=digest(original),
         origin=origin,
         target=target,
@@ -312,7 +509,13 @@ def process(path, work, origin, target, reverse, identity, job, expected=None):
             data = ("\n".join(forward["lines"]) + "\n").encode()
             back.append(step(folder, label, other, target, origin, data, job))
     rows, raw = compare(original, first, second, back)
-    if read(path, LIMIT) != original:
+    if evidence:
+        readings = {
+            kind: step(folder, kind, kind, origin, target, raw_media, job)
+            for kind, raw_media in evidence.items()
+        }
+        link_evidence(rows[0], readings)
+    if read(path, LIMIT) != original or evidence_bytes(path, kinds) != evidence:
         raise ValueError("Input changed during translation")
     summary = dict(
         run=run,
@@ -321,6 +524,14 @@ def process(path, work, origin, target, reverse, identity, job, expected=None):
         reasons=dict(Counter(r["reason"] for r in rows)),
         draft_sha256=digest(raw),
     )
+    if evidence:
+        summary["evidence"] = {}
+        if "wav" in readings:
+            summary["evidence"]["speech_matches_source"] = readings["wav"]["same_words"]
+        if "png" in readings:
+            summary["evidence"]["image_matches_drafts"] = readings["png"][
+                "matches_drafts"
+            ]
     page = review_page(rows, summary, origin, target)
     publish(folder / "draft.txt", raw)
     report = encoded(
@@ -333,7 +544,7 @@ def process(path, work, origin, target, reverse, identity, job, expected=None):
     )
     publish(folder / "comparison.json", report)
     publish(folder / "review.html", page)
-    if read(path, LIMIT) != original:
+    if read(path, LIMIT) != original or evidence_bytes(path, kinds) != evidence:
         raise ValueError("Input changed during translation")
     publish(
         folder / "done.json",
@@ -344,7 +555,125 @@ def process(path, work, origin, target, reverse, identity, job, expected=None):
     return summary
 
 
+def test_evidence():
+    image = b"\x89PNG\r\n\x1a\nfixture"
+    wav = b"RIFF0000WAVE"
+    img = dict(
+        schema_version=1,
+        source_sha256=digest(image),
+        **{"from": "en", "to": "fr"},
+        model=dict(
+            backend_id="index-translate",
+            execution_mode="local_isolated_worker",
+            network_egress="denied",
+            model_id="index",
+        ),
+        translation="Banque",
+    )
+    sample = dict(
+        schema_version=1,
+        transcript=dict(
+            demo=False,
+            duration_ms=500,
+            recording_sha256=digest(wav),
+            source_lang="en",
+            units=[
+                dict(
+                    start_ms=20,
+                    end_ms=410,
+                    has_overlap=False,
+                    kind="speech",
+                    text="Bag",
+                )
+            ],
+            warnings=[],
+        ),
+    )
+    calls = []
+
+    def trial(kind, target, data, origin):
+        calls.append(kind)
+        if kind in MEDIA_LIMITS:
+            return checked_evidence(
+                kind, img if kind == "png" else sample, data, origin, target
+            )
+        return dict(model=kind, lines=["Banque"], warnings=[])
+
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "notice.txt"
+        source.write_bytes(b"Bank")
+        source.with_suffix(".png").write_bytes(image)
+        sound = source.with_suffix(".wav")
+        sound.write_bytes(wav)
+
+        def run():
+            return process(
+                source,
+                source.parent,
+                "en",
+                "fr",
+                False,
+                "check",
+                trial,
+                kinds=("png", "wav"),
+            )
+
+        result = run()
+        assert (
+            result == run()
+            and calls == [INDEX, HY, "png", "wav"]
+            and result["review"] == 1
+        )
+        folder = source.parent / result["run"]
+        row = json.loads((folder / "comparison.json").read_bytes())["rows"][0]
+        assert not row["evidence"]["wav"]["same_words"]
+        assert row["evidence"]["png"]["matches_drafts"] == [True, True]
+        assert (
+            row["picked"] == "index"
+            and (folder / "draft.txt").read_bytes() == b"Banque"
+        )
+        assert b"0.020 to 0.410 seconds" in (folder / "review.html").read_bytes()
+        updated = wav + b"2"
+        sound.write_bytes(updated)
+        try:
+            run()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("wrong audio digest")
+        sample["transcript"].update(recording_sha256=digest(updated), demo=True)
+        try:
+            run()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("demo substitution")
+        sample["transcript"]["demo"] = False
+        sample["transcript"]["units"][0]["text"] = "<img src=x>"
+        new = run()
+        assert new["run"] != result["run"]
+        assert (
+            b"&lt;img src=x&gt;"
+            in (source.parent / new["run"] / "review.html").read_bytes()
+        )
+        sample["transcript"]["units"][0]["end_ms"] = 501
+        try:
+            trial("wav", "fr", updated, "en")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("out-of-range timestamps")
+        img["model"]["network_egress"] = "allowed"
+        try:
+            trial("png", "fr", image, "en")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("nonlocal image job")
+
+
 def self_test():
+    test_evidence()
     calls = []
 
     def mock(model, target, data, origin):
@@ -458,6 +787,13 @@ def main():
     p.add_argument("--from", dest="origin")
     p.add_argument("--to", dest="target")
     p.add_argument("--backcheck", action="store_true")
+    p.add_argument(
+        "--evidence",
+        choices=tuple(MEDIA_LIMITS),
+        nargs="+",
+        default=[],
+        help="Require same-name .png and/or .wav for every single-line .txt",
+    )
     p.add_argument("--watch", type=int, metavar="SECONDS")
     p.add_argument("--self-test", action="store_true")
     args = p.parse_args()
@@ -479,6 +815,7 @@ def main():
         p.error(
             "Provide separate --input and --work folders and two distinct explicit language tags"
         )
+    kinds = tuple(sorted(set(args.evidence)))
     if args.watch is not None and not 5 <= args.watch <= 86400:
         p.error("Choose a poll interval between 5 and 86400 seconds")
     work = args.work.resolve()
@@ -503,9 +840,28 @@ def main():
         version=version["version"],
     )
 
+    if "wav" in kinds:
+        voice_helper = Path(
+            os.environ.get(
+                "UT_VOICE_SCRIPT", cli.parent.parent / "scripts" / "local_voice.py"
+            )
+        )
+        if not voice_helper.is_absolute() or not voice_helper.is_file():
+            p.error(
+                "Use the installed speech helper or set an absolute UT_VOICE_SCRIPT"
+            )
+        identity["speech_helper"] = digest(voice_helper.read_bytes())
+
     def job(*params):
         if digest(cli.read_bytes()) != identity["binary"]:
             raise ValueError("Restart after updating translator")
+        if (
+            params[0] == "wav"
+            and digest(voice_helper.read_bytes()) != identity["speech_helper"]
+        ):
+            raise ValueError("Restart after updating the speech helper")
+        if params[0] in MEDIA_LIMITS:
+            return media_job(cli, *params)
         return API["local_job"](cli, *params)
 
     retry = {}
@@ -537,8 +893,11 @@ def main():
             fingerprint = None
             try:
                 if args.watch:
-                    info = path.lstat()
-                    fingerprint = (info.st_ino, info.st_size, info.st_mtime_ns)
+                    parts = [path] + [path.with_suffix("." + k) for k in kinds]
+                    fingerprint = tuple(
+                        (i.st_ino, i.st_size, i.st_mtime_ns)
+                        for i in (f.lstat() for f in parts)
+                    )
                     if path in retry:
                         deadline, _, prev = retry[path]
                         if prev != fingerprint:
@@ -547,7 +906,7 @@ def main():
                             continue
                 stamp = None
                 if args.watch:
-                    stamp = digest(read(path, LIMIT))
+                    stamp = snapshot(read(path, LIMIT), evidence_bytes(path, kinds))
                     if seen.get(path) != stamp:
                         seen[path] = stamp
                         seen.pop((path, "done"), None)
@@ -563,6 +922,7 @@ def main():
                     identity,
                     job,
                     stamp,
+                    kinds,
                 )
                 retry.pop(path, None)
                 print(json.dumps(dict(file=path.name, **summary)), flush=True)

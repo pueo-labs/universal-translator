@@ -23,7 +23,7 @@ Translate text, read a sign, or make an editable copy of a document. Practice a 
 - **Pictures and speech** can use a [vision model](docs/screenshots/direct-image.png), a spoken turn or a short WAV. Check the result and read it aloud. Media can [split a caption and practice the line with a tutor](docs/preview-6.md).
 - **Make a joke** adapts an idea for a particular audience. **Tutor** explains a phrase and can use a second model for examples. Both use an installed chat model.
 - **Discover** can [learn a word pattern and revise it when an example contradicts it](docs/word-patterns.md). [Generate a language, test a solver and resume a folder study](docs/language-lab.md) without a model.
-- **Batch comparison** can [watch a folder, compare two local translations and resume after interruption](docs/local-comparison.md). Open the side-by-side review page to see which lines changed and why.
+- **Batch comparison** can [watch a folder, compare two local translations and resume after interruption](docs/local-comparison.md). Open the side-by-side review page or [check a passage against a sign and a recording](docs/paired-media.md).
 
 ## How well does it work?
 

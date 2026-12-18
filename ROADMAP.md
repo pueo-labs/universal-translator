@@ -6,7 +6,7 @@ The [goal](VISION.md) is a local translator that can follow a passage from its s
 
 ## What changed our priorities
 
-- **Spend extra compute where it changes a decision.** In [720 translations](docs/local-comparison.md) only Finnish had a paired interval excluding zero. The next comparison should measure which consequential mistakes a second route fixes and which it introduces. Start with a text line, then compare a page crop against its transcript and an audio interval against the written cue. Keep the source attached to every change.
+- **Spend extra compute where it changes a decision.** In [720 translations](docs/local-comparison.md) only Finnish had a paired interval excluding zero. The next comparison should measure which consequential mistakes a second route fixes and which it introduces. The [paired-media test](docs/paired-media.md) caught a shared mistake on a single passage. Next locate the relevant page region and audio interval, then test whether a correction improves the delivered file. Keep the source attached to every change.
 
 - **A useful guess must be easy to correct.** On 2,100 held-out sentences the new detector assigned 30 wrong labels, down from 729. It withheld 981 answers. Spanish lost 21 correct labels. Test improvements on independent documents and retain the option to explore material outside the supported languages.
 
