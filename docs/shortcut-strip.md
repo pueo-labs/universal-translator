@@ -140,6 +140,7 @@ The script is only reliable on a computer that is left alone. Two earlier runs o
 
 ## What was not checked
 
+- **The hot key tests on the build service.** The Windows build machine runs without an interactive desktop and cannot register a hot key, so the two hot key thread tests skip themselves there. They run on a developer's machine.
 - **Real applications.** Only the script's own text boxes were read. Word, a browser, a terminal, a PDF reader and others were not tried. Their text interfaces differ and some will only ever give a refusal. See [selection.md](selection.md#what-was-not-tested).
 - **An administrator's window.** The refusal is covered by the reader's rules tests only.
 - **Focus in real use.** The script confirms that the strip came to the front and that Esc reached it, once per case, on one machine, with the script's own window in front before. It was not checked over a full-screen application, a game, a remote desktop session or a window that refuses to give up the front. If Windows does not let the strip come forward, Esc will not reach it until you click it. Close still works with the mouse.
