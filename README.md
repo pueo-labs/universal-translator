@@ -2,14 +2,14 @@
 
 Translate text, read a sign, or make an editable copy of a document. Practice a language with a local tutor, rework a joke for a new audience, or investigate writing you don’t recognize.
 
-[Download Preview 14](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.14) · [User guide and CLI examples](docs/guide.md) · [Roadmap](ROADMAP.md)
+[Download Preview 15](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.15) · [User guide and CLI examples](docs/guide.md) · [Roadmap](ROADMAP.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/quick-text-dark.png">
   <img src="docs/screenshots/quick-text.png" alt="Universal Translator on Windows. A sidebar lists the modes. A message about a train leaving at 09:30 from platform 4 is on the left and its German translation is on the right.">
 </picture>
 
-*English to German in the current source on a Windows PC. Qwen2.5 14B translated this sample through Ollama on the processor in about a minute. Preview 14 has an earlier layout. For faster runs on a graphics card, see [real translation and timings](docs/local-validation.md).*
+*English to German in the current source on a Windows PC. Qwen2.5 14B translated this sample through Ollama on the processor in about a minute. For faster runs on a graphics card, see [real translation and timings](docs/local-validation.md).*
 
 ## Try it
 
@@ -19,8 +19,8 @@ Translate text, read a sign, or make an editable copy of a document. Practice a 
 
 ## Beyond text
 
-- **Interpret** translates a two-way conversation one turn at a time. Type on either side, or record five seconds with the voice helper. [What it does and its limits](docs/interpret.md). This arrives after Preview 14.
-- On Windows, **Ctrl+Alt+T** translates the text selected in another application and shows it in a small window that stays on top. The app must be running. It was checked with the script's own text boxes, not yet with Word, browsers or terminals. [How it works and what was not checked](docs/shortcut-strip.md). This arrives after Preview 14.
+- **Interpret** translates a two-way conversation one turn at a time. Type on either side, or record five seconds with the voice helper. [What it does and its limits](docs/interpret.md).
+- On Windows, **Ctrl+Alt+T** translates the text selected in another application and shows it in a small window that stays on top. The app must be running. It was checked with the script's own text boxes, not yet with Word, browsers or terminals. [How it works and what was not checked](docs/shortcut-strip.md).
 - **Documents and Review** translate a Word document or PowerPoint deck, flag layout risks and let you correct a passage without starting over. A partial result may still contain untranslated text in images or protected fields.
 - **Pictures and speech** can use a [vision model](docs/screenshots/direct-image.png), a spoken turn or a short WAV. Check the result and read it aloud. Speech recognition and read-aloud use an optional [Python voice helper](docs/local-models.md) installed separately. Media can [split a caption and practice the line with a tutor](docs/preview-6.md).
 - **Make a joke** adapts an idea for a particular audience. **Tutor** explains a phrase and can use a second model for examples. Both use an installed chat model.

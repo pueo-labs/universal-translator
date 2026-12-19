@@ -1,6 +1,6 @@
 # Delivery waves and qualification
 
-Updated December 17, 2026 for [Preview 14](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The first paragraph of each issue records existing evidence. The following paragraphs describe the next experiment and its rationale. The linked issues retain the full acceptance criteria.
+Updated December 18, 2026 for [Preview 15](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The first paragraph of each issue records existing evidence. The following paragraphs describe the next experiment and its rationale. The linked issues retain the full acceptance criteria.
 
 ## Sequence after Preview 14
 

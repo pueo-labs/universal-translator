@@ -1,6 +1,6 @@
 # Roadmap
 
-**Updated December 18, 2026.** [Preview 14](docs/release-notes.md) adds a [side-by-side review page](docs/local-comparison.md), better checks on localized times and fares, and [four ways to select examples](docs/question-selection.md). [Delivery tests](docs/delivery-waves.md) map all eleven open issues to evidence and remaining work. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
+**Updated December 18, 2026.** [Preview 15](docs/release-notes.md) starts the desktop on a model found on the computer, puts the modes in a sidebar, adds [Interpret](docs/interpret.md) and translates a selection on Windows with [Ctrl+Alt+T](docs/shortcut-strip.md). [Delivery tests](docs/delivery-waves.md) map all eleven open issues to evidence and remaining work. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
 
 The [goal](VISION.md) is a local translator that can follow a passage from its source to a usable result. For unfamiliar material it should show what an interpretation rests on, where it fails and which example would help next.
 

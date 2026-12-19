@@ -1,30 +1,27 @@
-Preview 14 adds side-by-side review for local batch jobs and improves how First Contact chooses its next question. The unsigned archives include the CLI, desktop and libraries for Windows x64, Apple silicon, Linux x64 and Linux ARM64.
+Preview 15 rebuilds the desktop around a sidebar and a two-pane Translate view, starts on a model it finds on the computer, adds a two-way Interpret view and, on Windows, translates a selection in another application with Ctrl+Alt+T. The unsigned archives include the CLI, desktop and libraries for Windows x64, Apple silicon, Linux x64 and Linux ARM64.
 
 ### Try it
 
 1. Download your archive and `SHA256SUMS.txt`. Compare its SHA-256 against the matching row with `Get-FileHash`, `shasum -a 256` or `sha256sum`.
-2. Extract the whole archive and open `bin/ut-desktop` or `bin/ut-desktop.exe`. Windows users can also [install for one account](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/windows.md). **Try sample** and **Run demo** show scripted output.
-3. Follow [model and voice setup](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/local-models.md) to use installed models. Weights, inference runtimes and the optional Python speech environment come separately.
+2. Extract the whole archive and open `bin/ut-desktop` or `bin/ut-desktop.exe`. Windows users can also [install for one account](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/windows.md).
+3. The app looks for models already on the computer, including those of a local Ollama, and starts on the best fit. With none it says so. Follow [model and voice setup](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/local-models.md) to add one. Weights, inference runtimes and the optional Python speech environment are not included.
 
-### New in Preview 14
+### New in Preview 15
 
-- [Check one passage against a sign and a recording](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/paired-media.md) with `--evidence png wav`. Inspect the timed transcript and direct image translation alongside the two text drafts. This option requires separately installed local models.
-
-- Open `review.html` beside the completed draft. See both translations, filter disputed lines and expand the return translations. The page works offline and contains private text. [Try the eight-line story](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/local-comparison.md).
-- The folder watcher now recovers when an inbox disappears, reports troubleshooting hints and notices replaced files during retry delays. Keep work in a private local directory.
-- [Replay the Korean departure time and seven fares](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/local-comparison.md#the-missing-departure-time). The checker understands more currency forms and additional Japanese and Chinese clocks.
-- [Compare four question strategies](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/question-selection.md) in the CLI or open **Discover**, **First Contact**, **Synthetic test**. We now rank eligible questions directly and test corrections separately for each method. Results apply to a small generated system with a known inventory.
-
-### Included from the Preview 13 test build
-
-- [Run the optional batch comparison](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/local-comparison.md) with Index 9B and Hy-MT3 7B. Use Python 3.10 or newer with both local models installed. Keep the original and both drafts. Add a return translation or watch for new files. The runner handles short UTF-8 text files. Its working folder contains the full text.
-- [Compare 720 translations across 15 languages](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/local-comparison.md#what-did-the-two-models-actually-do). Try an eight-line mystery and see when [a fluent draft changes the story](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/translation-practice.md). The new checks identify specific inconsistencies. They cannot certify accuracy.
-- Plain text jobs now locate warnings by line and preserve the source on blocking errors. Checks recognize additional Korean and French clock formats, Korean currency endings and changes to protected links and addresses. [Replay the cases](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/translation-checks.md).
-- [Explore unfamiliar writing](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/reading-unknown-scripts.md) with controls for misleading similarities, competing readings and held-out evidence.
+- **A real model from the first launch.** The app no longer opens on a demo. It picks an installed model, remembers the one you choose and says plainly when none is installed. On one Windows PC, Qwen2.5 14B through Ollama on the processor translated two sentences in about a minute.
+- **Sidebar and two panes.** The modes and this session's recent translations sit in a sidebar. Translate shows the original on the left and the result on the right. See the [guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/guide.md).
+- **[Interpret](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/interpret.md)** translates a two-way conversation one turn at a time, typed or from five seconds of speech with the voice helper.
+- **[Ctrl+Alt+T on Windows](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/shortcut-strip.md)** reads the selected text in another application, translates it and shows it in a small window on top with Copy, Open in app and Close. Password fields are refused. Start with `--no-shortcut` to turn it off. **Use selection** in the app reads the [last window's selection](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/selection.md) on request.
+- **Keyboard and screen-reader names.** Every control has a name, shortcuts work before the first click and nineteen tests read the accessibility tree on each commit. No screen reader has been listened to yet. See [the checks](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/keyboard-and-screen-reader.md).
+- **Source identification** gained ten language profiles and no longer mislabels close languages as often. See [the measurements](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/source-identification.md).
+- **[Paired cases](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/check-cases.md)** measure what the translation checks catch and what they flag wrongly.
+- **Decks and tracks.** Untranslated text on slide masters is named line by line, and per-frame text boxes can be linked into a corrected track.
+- **[Live caption policy](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/live-captions.md).** A word is shown only after two recognition passes agree on it. This is a policy with tests, not a live captions feature.
+- The record of what was run for each open issue is in the [delivery tests](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/delivery-waves.md).
 
 ### Known limits
 
-Both models can agree on the same mistake. Paired media can flag disagreements. It cannot yet reconcile individual regions, Office edits or audio turns. Speech tests use synthetic samples. Names, amounts and spontaneous corrections need particular care. PDF support covers structural inspection. Protected Office content may remain untranslated. Discovery experiments with known words and generated languages cannot establish a reading of an unknown script. See the [roadmap](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/ROADMAP.md).
+The Ctrl+Alt+T strip was checked with test text boxes only, not with Word, browsers or terminals, and exists on Windows only. Interpret works one typed or five-second spoken turn at a time; it does not listen continuously. Captions for system audio are not built. Voice, the Save dialog and screen readers were not checked in this build. Both models can agree on the same mistake. Paired media can flag disagreements. It cannot yet reconcile individual regions, Office edits or audio turns. Speech tests use synthetic samples. Names, amounts and spontaneous corrections need particular care. PDF support covers structural inspection. Protected Office content may remain untranslated. Discovery experiments with known words and generated languages cannot establish a reading of an unknown script. See the [roadmap](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/ROADMAP.md).
 
 ### Linux compatibility
 
