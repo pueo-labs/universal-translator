@@ -1,4 +1,8 @@
 import { Palette, Button, CheckBox, ComboBox, LineEdit, TextEdit, ListView, VerticalBox, HorizontalBox, AboutSlint } from "std-widgets.slint";
+import { Ink } from "ink.slint";
+// The small window for the selection shortcut. See docs/shortcut-strip.md.
+import { TranslationStrip } from "strip.slint";
+export { TranslationStrip }
 
 export struct CaptionRow { idx:int, stamp:string, source:string, target:string, editable:bool, changed:bool, warning:string, }
 export struct TrackRow { idx:int, label:string, original:string, input:string, result:string, left:float, top:float,bw:float,bh:float, }
@@ -39,21 +43,6 @@ export struct ModelPackRow {
     backend: string,
     license: string,
     sha_short: string,
-}
-
-global Ink {
-    // Follow the effective widget palette, including live changes in System mode.
-    out property <color> surface: Palette.background;
-    out property <bool> dark: surface.red < 128;
-    out property <color> page: dark ? #19191a : #fafaf9;
-    out property <color> panel: dark ? #232325 : #ffffff;
-    out property <color> text: dark ? #f5f5f4 : #212122;
-    out property <color> muted: dark ? #b6b6bc : #616166;
-    out property <color> rule: dark ? #3b3b3f : #e4e4e4;
-    out property <color> hover: dark ? #333337 : #f0f0ef;
-    out property <color> active: dark ? #39393c : #eaeae9;
-    out property <color> accent: dark ? #9ab4ff : #365bc1;
-    out property <color> warning: dark ? #ffc383 : #925000;
 }
 
 export global Languages {
@@ -441,6 +430,8 @@ export component MainWindow inherits Window {
     in-out property <string> selection-status;
     in-out property <string> selection-taken;
     callback read-selection();
+    // Whether the selection shortcut is on. See docs/shortcut-strip.md.
+    in property <string> shortcut-help;
     property <bool> demo: root.backend-spec == "fake" || root.backend-spec.starts-with("fake:");
     in-out property <string> quick-warnings-summary: "";
 
@@ -1679,6 +1670,10 @@ export component MainWindow inherits Window {
                         alignment: start; spacing: 10px;
                         Text { text: "Theme"; color: Ink.muted; vertical-alignment: center; }
                         ComboBox { width: 112px; accessible-label: "Theme"; model: ["System", "Light", "Dark"]; current-value <=> root.appearance; selected(value) => { root.apply-theme(value); root.save-theme(value); } }
+                    }
+                    Text {
+                        text: root.shortcut-help;
+                        wrap: word-wrap;
                     }
                     AboutSlint {
                         preferred-height: 96px;

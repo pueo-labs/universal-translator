@@ -16,6 +16,7 @@ mod recent;
 mod review;
 mod selection;
 mod startup_model;
+mod strip;
 mod transcript;
 mod voice;
 use preferences::language;
@@ -145,6 +146,43 @@ fn style_from_ui(target_lang: &str, formality: &str) -> StyleProfile {
         s.formality = f;
     }
     s
+}
+
+/// One short translation with the settings of the Translate view. The view
+/// and the selection strip both go through this call and the shared session.
+#[allow(clippy::too_many_arguments)]
+fn quick_translate(
+    session: &Mutex<QuickSession>,
+    project: &str,
+    text: &str,
+    src_lang: &str,
+    tgt_lang: &str,
+    backend: &str,
+    formality: &str,
+    gloss_path: &str,
+    cancel: &CancelToken,
+) -> ut_core::UtResult<ut_engine::QuickResult> {
+    let glossary = load_glossary_auto(gloss_path, src_lang, tgt_lang);
+    let style = style_from_ui(tgt_lang, formality);
+    if !gloss_path.is_empty() && glossary.is_none() {
+        return Err(ut_core::UtError::Usage(
+            "Cannot read the selected glossary. Check the file in Files.".into(),
+        ));
+    }
+    session
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .translate(
+            project,
+            text,
+            src_lang,
+            tgt_lang,
+            backend,
+            &TranslateJobOptions::default_worker_exe(),
+            glossary.as_ref(),
+            &style,
+            cancel,
+        )
 }
 
 fn format_doctor_report(rep: &DeviceDoctorReport) -> String {
@@ -340,43 +378,6 @@ fn register_cancel_token(slot: &Arc<Mutex<Option<CancelToken>>>) -> CancelToken 
     cancel
 }
 
-/// One short text translation on the shared session. The Translate and
-/// Interpret views both use it, so they share the worker and its settings.
-#[allow(clippy::too_many_arguments)]
-fn quick_translate(
-    session: &Mutex<QuickSession>,
-    project: &str,
-    text: &str,
-    src_lang: &str,
-    tgt_lang: &str,
-    backend: &str,
-    gloss_path: &str,
-    formality: &str,
-    cancel: &CancelToken,
-) -> ut_core::UtResult<ut_engine::QuickResult> {
-    let glossary = load_glossary_auto(gloss_path, src_lang, tgt_lang);
-    if !gloss_path.is_empty() && glossary.is_none() {
-        return Err(ut_core::UtError::Usage(
-            "Cannot read the selected glossary. Check the file in Files.".into(),
-        ));
-    }
-    let style = style_from_ui(tgt_lang, formality);
-    session
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .translate(
-            project,
-            text,
-            src_lang,
-            tgt_lang,
-            backend,
-            &TranslateJobOptions::default_worker_exe(),
-            glossary.as_ref(),
-            &style,
-            cancel,
-        )
-}
-
 fn clear_cancel_token(slot: &Arc<Mutex<Option<CancelToken>>>) {
     if let Ok(mut guard) = slot.lock() {
         *guard = None;
@@ -522,6 +523,10 @@ fn main() {
 
     #[cfg(windows)]
     launch::configure(&args);
+    // Draw the selection strip to a file. It opens no window.
+    if let Some(code) = strip::render_command(&args) {
+        std::process::exit(code);
+    }
     let render_shot_path = args
         .windows(2)
         .find(|w| w[0] == "--render-screenshot")
@@ -1616,6 +1621,14 @@ fn main() {
         quick_session.clone(),
         voice_session.clone(),
     );
+    // The global shortcut and its small window. See docs/shortcut-strip.md.
+    let _shortcut = strip::install(
+        &ui,
+        &args,
+        Arc::clone(&quick_session),
+        Arc::clone(&active_cancel),
+        headless_window.is_none(),
+    );
     let idle_timer = slint::Timer::default();
     {
         let session = Arc::clone(&quick_session);
@@ -1669,8 +1682,15 @@ fn main() {
             thread::spawn(move || {
                 let queue_ms = queue.elapsed().as_millis();
                 let res = quick_translate(
-                    &session, &project, &src, &src_lang, &tgt_lang, &backend, &gloss_path,
-                    &formality, &cancel,
+                    &session,
+                    &project,
+                    &src,
+                    &src_lang,
+                    &tgt_lang,
+                    &backend,
+                    &formality,
+                    &gloss_path,
+                    &cancel,
                 );
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = ui_cb.upgrade() else {

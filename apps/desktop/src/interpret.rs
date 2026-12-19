@@ -193,8 +193,8 @@ fn translate(
         &from,
         &to,
         &req.backend,
-        glossary,
         &req.formality,
+        glossary,
         cancel,
     )
     .map(|result| Done {

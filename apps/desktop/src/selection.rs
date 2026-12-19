@@ -77,6 +77,26 @@ pub enum Refusal {
     Failed,
 }
 
+/// Every refusal, for code that goes through them all.
+pub const ALL_REFUSALS: [Refusal; 16] = [
+    Refusal::Unavailable,
+    Refusal::NoWindow,
+    Refusal::WindowGone,
+    Refusal::OwnWindow,
+    Refusal::Elevated,
+    Refusal::ElevationUnknown,
+    Refusal::AccessDenied,
+    Refusal::Password,
+    Refusal::PasswordUnknown,
+    Refusal::NoTextSupport,
+    Refusal::NoSelection,
+    Refusal::MultipleRanges,
+    Refusal::SeveralControls,
+    Refusal::TooLong,
+    Refusal::Changed,
+    Refusal::Failed,
+];
+
 impl Refusal {
     /// A stable name for scripts and tests.
     pub fn code(self) -> &'static str {
