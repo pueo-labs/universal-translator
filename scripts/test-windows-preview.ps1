@@ -112,7 +112,9 @@ try {
     }
     $short = Invoke-PreviewDesktop short --text 'OK' --identify --to ja
     if ($short.quick_status -notmatch 'Choose the source language' -or $short.target -ne 'ja') { throw 'Ambiguous language guessed' }
-    $nordic = 'Vi åker med tåget till Göteborg i morgon.'
+    # Close enough to Danish and Norwegian that the app offers a choice. A sentence with
+    # clearly Swedish spelling is named outright and offers none.
+    $nordic = 'Vi tar tåget till staden i morgon.'
     $finnish = Invoke-PreviewCli detect 'Tämä on tärkeä kysymys. Tänään lähdemme yhdessä kävelylle.' --to en --backend index:q4
     if ($finnish.lang -ne 'fi' -or $finnish.pair_support -ne 'prompt_configured') {throw 'Missing Index prompt for Finnish'}
     $choices = Invoke-PreviewDesktop choices --text $nordic --identify --to ja
