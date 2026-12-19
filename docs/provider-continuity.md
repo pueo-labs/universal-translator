@@ -12,6 +12,22 @@ A hosted-model policy change is not a reason to copy private chats or rush train
 | Input and checks | [Preview 15 development examples](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/index-examples.json): `quick-budget` plus one controlled negation case below | Source fixtures verified at the release tag. Judge preservation of meaning and invariants, not verbatim equality or the model's rating of itself. |
 | Evidence | Existing [local model tests](local-validation.md) and [network-isolated synthetic CLI script](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/scripts/test-offline.sh) | Separate evidence: a real translation on an installed runtime, and synthetic cases in a blocked-network namespace. Neither is a from-scratch restore of that exact real configuration. **Clean restore not yet run.** |
 
+## Windows runtime preflight: CPU first, CUDA separately
+
+If the exact Preview 15 archive, reviewed Index Q4 file, and b13171 Windows x64 CPU archive are already retained, do the first clean Windows restore with `UT_LLAMA_DEVICE=cpu`. Check the package and actual runtime placement; a successful CPU run proves recovery of the task, not performance or GPU compatibility. If that CPU kit is absent, record what's missing or use a separately documented retained lane. No auto-download or replacement.
+
+The prior Windows report names b13171 and CUDA without identifying a toolkit variant. For a GPU repeat, inventory the matched runtime/DLL pair (or independently identify equivalent retained libraries), record the driver, verify the loaded device, and don't infer the toolkit from `llama-server.exe`. A clean guest with networking disabled and read-only material is one option if already available; test working loopback and blocked egress separately. A failure before model load could be a missing runtime dependency, not a model failure.
+
+[Expected publisher digests](https://github.com/ggml-org/llama.cpp/attestations/79689881#subjects), not a list of files confirmed retained:
+
+| Windows x64 artifact | Expected SHA-256 |
+| --- | --- |
+| `llama-b13171-bin-win-cpu-x64.zip` | `5d91f747a77f5418ba825ec7f6b7a51c31fdbada720a51ad6ba3c3982525fbef` |
+| `llama-b13171-bin-win-cuda-12.4-x64.zip` | `eeb76673d161f9711eccc069628d922ed2e21447f9204908a8b51c48bf07207b` |
+| `cudart-llama-bin-win-cuda-12.4-x64.zip` | `8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6` |
+| `llama-b13171-bin-win-cuda-13.5-x64.zip` | `a3dda258640781774c571ad944708a854f8058970c5a64494c8e9af7d13b106a` |
+| `cudart-llama-bin-win-cuda-13.5-x64.zip` | `c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba` |
+
 ## Procedure: use already retained, authorized files
 
 1. Copy only the reviewed installer/archive, local runtime/licenses and exact compatible model file to a scratch destination from approved media. Save a clean checklist of dependency and driver prerequisites. No `latest` tag, no auto-pull, no third-party repository code, and no hosted provider key. If something is missing, stop with the named prerequisite; do not purchase or download it as part of this drill. Use an unprivileged test account with no pre-existing model cache and keep the existing app/vault untouched.
