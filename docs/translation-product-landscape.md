@@ -21,6 +21,31 @@ Reviewed 2026-12-15. This is a capability map, not a provider benchmark, endorse
 - [memoQ](https://docs.memoq.com/helpcenter/memoQ-desktop-app/Getting-Started/Dont-Type-Use-TM.htm) separates terminology from previously translated segments; [inline tag handling](https://docs.memoq.com/current/en/Concepts/concepts-tags.html) and segment review are strong professional references. Borrow the evidence and review behavior, not the complexity of a full translation management suite.
 - [Argos Translate / LibreTranslate](https://github.com/argosopentech/argos-translate) illustrate installable local language pairs and pivoting. Any pivot must be visible and independently evaluated; do not make a Python stack a requirement. [Index-Translate](https://github.com/bilibili/Index-Translate) provides a candidate for exact-version offline trials, not a claim that every advertised language or modality is qualified on desktop hardware.
 
+## Interface patterns in other translators
+
+Checked in December 2026 from vendor pages, store listings and third-party write-ups. We did not use each app. Where a detail comes from one unofficial source, it says so.
+
+| Product | Pattern |
+| --- | --- |
+| [DeepL desktop](https://support.deepl.com/hc/en-us/articles/360020613059-Use-DeepL-shortcuts-for-desktop-apps) | Select text in any app and press Ctrl+C twice. A small window opens over that app. A second shortcut captures text from a region of the screen. |
+| [Bob](https://github.com/ripperhe/bob) and [Easydict](https://github.com/tisfeng/Easydict) on macOS | Driven by shortcuts: one for the selection, one for a screenshot, one for typed input. The result is a floating panel. History and favorites are lists. |
+| [Windows live captions](https://www.microsoft.com/en-us/windows/learning-center/impact-of-copilot-plus-pc-live-captions) | A caption bar docked to the screen and fed by the computer's sound. It runs on the device. Translated captions need a Copilot+ PC. |
+| [Apple Live Translation](https://www.apple.com/newsroom/2025/09/new-apple-intelligence-features-are-available-today/) | Built into Messages, FaceTime and Phone as a per-conversation switch or as captions on a call. There is no separate window to operate. |
+| Google Translate | Two panes for text on the web. A [redesign found in an Android build](https://www.androidauthority.com/google-translate-redesign-3684635/), not yet released, has tabs for Translate, Live, Camera and Practice, with recent translations under the input. [Live translate](https://9to5google.com/2025/08/26/google-translate-ai/) shows a two-language transcript. |
+| [Immersive Translate](https://immersivetranslate.com/en/) | On a page or PDF each translated paragraph sits under its original. A PDF can be saved as translation only or as both languages. |
+
+None of these uses a chat thread for ordinary translation. A thread appears only for a live conversation, where a transcript is the natural record.
+
+What the desktop takes from this:
+
+- **Two panes for text.** The original is on the left and the translation on the right.
+- **Modes in a sidebar.** Translate, Interpret, Documents, Captions and media, and Unknown language each need a different screen.
+- **A thread only in Interpret.** Each turn shows both languages.
+- **A shortcut and a small window over other apps** for the selection. See [the shortcut strip](shortcut-strip.md).
+- **Recent translations as a list**, kept in memory for this run only.
+
+What the desktop does not have yet: captions for the computer's sound, continuous listening, a tray icon, alternatives for a single word, and a both-languages export for documents.
+
 ## Product priorities and proof
 
 1. First valuable flow: one installed command or desktop drop, explicit model/target, editable copy, annotated gaps and an unchanged original. Measure language quality, formatting/package integrity, and visible layout separately. Keep synthetic fixtures for overflow, text in images, links, tables, placeholders, fonts, right-to-left and mixed-language text. Start with one installed editor and one honest target pair.

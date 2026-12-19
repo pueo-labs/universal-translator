@@ -75,7 +75,7 @@ A pure-Rust custom-drawn GUI does **not** mean minimal dependencies — usually 
 Items already verified vs. still tracked for Wave 7 OS qualification:
 
 1. **Native File Picker & Drag-and-Drop:** Native file dialogs (`rfd` — Win32 `IFileDialog`, macOS `NSOpenPanel`, Linux GTK/portal) are shipped in `apps/desktop/`; OS file `DropArea` drag-and-drop and portal-only Linux builds (dropping `libgtk-3-dev`) remain Wave 7 items.
-2. **End-to-End Screen Reader Flow:** AccessKit (`accessibility` feature) and keyboard shortcuts (`Ctrl+Enter`, `Esc`, `Alt+1..8`) are enabled; full manual VoiceOver (macOS), NVDA (Windows), and Orca (Linux) walkthrough qualification moves to Wave 7.
+2. **End-to-End Screen Reader Flow:** AccessKit (`accessibility` feature) and keyboard shortcuts (`Ctrl+Enter`, `Esc`, `Alt+1..9`) are enabled; full manual VoiceOver (macOS), NVDA (Windows), and Orca (Linux) walkthrough qualification moves to Wave 7.
 3. **Multilingual Complex Script & IME Torture:** A 5,000-row virtualized Latin/Arabic BiDi/CJK/Devanagari/Thai stress fixture is built into the Review tab; interactive BiDi caret/CJK IME qualification per OS moves to Wave 7.
 4. **5,000-Row Virtualized Segment Table:** Implemented with `ListView` virtualization, fixed-stretch column layout, provenance filtering, and warning-locator jump.
 5. **Custom Media Surfaces:** Editable timestamped transcript and subtitle export are shipped; interactive 10-minute audio waveform scrubbing and visual slide bounding-box preview move to Wave 6/7.

@@ -6,23 +6,25 @@ Translate text, read a sign, or make an editable copy of a document. Practice a 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/quick-text-dark.png">
-  <img src="docs/screenshots/quick-text.png" alt="Universal Translator on Windows showing a message about a train leaving at 09:30 from platform 4 alongside its German translation.">
+  <img src="docs/screenshots/quick-text.png" alt="Universal Translator on Windows. A sidebar lists the modes. A message about a train leaving at 09:30 from platform 4 is on the left and its German translation is on the right.">
 </picture>
 
-*English to German on a Windows PC with an RTX 4090. Index 9B translated this sample on the device. [Reproduce this run](docs/local-validation.md).*
+*English to German in the current source on a Windows PC. Qwen2.5 14B translated this sample through Ollama on the processor in about a minute. Preview 14 has an earlier layout. For faster runs on a graphics card, see [real translation and timings](docs/local-validation.md).*
 
 ## Try it
 
 1. Download the archive for your platform and check it against `SHA256SUMS.txt`. Extract the whole archive and open `bin/ut-desktop` or `bin/ut-desktop.exe`. You can also [add the app to Windows Start](docs/windows.md).
-2. Type, drop a file or paste an HTTPS link. **Load page** contacts the site only when you select it. **Try sample** and **Run demo** work without weights.
+2. Type, drop a file or paste an HTTPS link. **Load page** contacts the site only when you select it. The app looks for models already on the computer when it opens, including the ones a local Ollama has, and starts on the best fit. It remembers the model you choose. With none installed it says so and points to **Models**. **Try sample** fills in a short message to translate.
 3. Choose an installed model below the editor or use **Settings** and **Find models**. See [model and voice setup](docs/local-models.md).
 
 ## Beyond text
 
-- **Files and Review** translate a Word document or PowerPoint deck, flag layout risks and let you correct a passage without starting over. A partial result may still contain untranslated text in images or protected fields.
+- **Interpret** translates a two-way conversation one turn at a time. Type on either side, or record five seconds with the voice helper. [What it does and its limits](docs/interpret.md). This arrives after Preview 14.
+- On Windows, **Ctrl+Alt+T** translates the text selected in another application and shows it in a small window that stays on top. The app must be running. It was checked with the script's own text boxes, not yet with Word, browsers or terminals. [How it works and what was not checked](docs/shortcut-strip.md). This arrives after Preview 14.
+- **Documents and Review** translate a Word document or PowerPoint deck, flag layout risks and let you correct a passage without starting over. A partial result may still contain untranslated text in images or protected fields.
 - **Pictures and speech** can use a [vision model](docs/screenshots/direct-image.png), a spoken turn or a short WAV. Check the result and read it aloud. Speech recognition and read-aloud use an optional [Python voice helper](docs/local-models.md) installed separately. Media can [split a caption and practice the line with a tutor](docs/preview-6.md).
 - **Make a joke** adapts an idea for a particular audience. **Tutor** explains a phrase and can use a second model for examples. Both use an installed chat model.
-- **Discover** can [learn a word pattern and revise it when an example contradicts it](docs/word-patterns.md). [Generate a language, test a solver and resume a folder study](docs/language-lab.md) without a model.
+- **Unknown language** can [learn a word pattern and revise it when an example contradicts it](docs/word-patterns.md). [Generate a language, test a solver and resume a folder study](docs/language-lab.md) without a model.
 - **Batch comparison** is a Python script beside the CLI. It can [watch a folder, compare two local translations and resume after interruption](docs/local-comparison.md). Open the side-by-side review page or [check a passage against a sign and a recording](docs/paired-media.md).
 
 ## How well does it work?

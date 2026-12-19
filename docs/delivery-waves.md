@@ -35,7 +35,7 @@ Use a disposable OS installation with no developer PATH or models. Inspect a dec
 
 A [Windows Sandbox configuration](https://learn.microsoft.com/en-us/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-sample-configuration) can disable networking and map an input folder read-only. Keep results in the disposable environment for the test. Separate this clean-profile test from physical audio, GPU and OS accessibility checks.
 
-After Preview 14, 22 unnamed fields gained names and shortcuts work in a new window before any click. Seven tests read the accessibility tree on every commit, and a Windows script found no unnamed control in eight views at three display scales. No screen reader has been listened to yet. See [keyboard and screen-reader checks](keyboard-and-screen-reader.md).
+After Preview 14, 22 unnamed fields gained names and shortcuts work in a new window before any click. Nineteen tests read the accessibility tree on every commit, and a Windows script found no unnamed control in nine views at three display scales. No screen reader has been listened to yet. See [keyboard and screen-reader checks](keyboard-and-screen-reader.md).
 
 ### Language identification
 
@@ -121,7 +121,7 @@ Run the [cup experiment](field-and-translation-methods.md#how-a-field-linguist-l
 
 ### Deliberate selection
 
-[Issue #4](https://github.com/pueo-labs/universal-translator/issues/4) · The [ordinary desktop](guide.md) offers paste, edit, copy and export. A system-wide shortcut remains a proposal. It depends on the ordinary recovery path in #6 and #11.
+[Issue #4](https://github.com/pueo-labs/universal-translator/issues/4) · The [ordinary desktop](guide.md) offers paste, edit, copy and export. On Windows, Ctrl+Alt+T now translates a selection into a [small window on top](shortcut-strip.md), checked with test text boxes only. macOS and Linux have no shortcut yet. Real applications, focus changes and the recovery path in #6 and #11 remain open.
 
 After Preview 14, the Windows desktop has a read-only first step. With an empty composer, **Use selection from last window** reads the selected text from the window that was in front before the app and places it in the composer. It refuses a password field, a field that does not state whether it is one, an elevated window, an empty or split selection and anything over 20,000 characters. It never writes to the other application and never touches the clipboard. A script ran 18 cases against its own test windows with the expected results. The button has not been pressed against Notepad, Word or a browser, and replacing a selection is not built. See [selection](selection.md).
 
@@ -131,16 +131,19 @@ Windows [selection ranges](https://learn.microsoft.com/en-us/windows/win32/api/u
 
 ## Desktop map and settings
 
+The sidebar lists these views. The button at the top left hides it. Preview 14 reached them through a Menu button.
+
 | Entry | User action and state retained | Failure and recovery |
 | --- | --- | --- |
 | Translate, Alt+4 | Paste or type, choose project, pair, register, preset, glossary and backend. Translate, edit, copy or export. Try sample inserts text. The backend determines demo or real output. | The last result stays visible on cancellation, changed input or failure. Choose the source if evidence is ambiguous. |
-| Files, Alt+1 | Inspect before spending inference time. Translate a copy. Pass the same revision ID and warning location into Review. | An image or other uneditable warning points back to the original. Inspect blocked content without running a worker. |
+| Documents, Alt+1 | Inspect before spending inference time. Translate a copy. Pass the same revision ID and warning location into Review. | An image or other uneditable warning points back to the original. Inspect blocked content without running a worker. |
 | Review, Alt+2 | Approve here affects one document. Save to project also writes project translation memory. Retry and polish use the recorded revision context. | Repair broken inline tags, retain the base for polish and export a separate reviewed copy. |
-| Media, Alt+3 | Open a clip for transcription or use Look and replay to inspect an annotation track with its matching source. | Keep inaudible spans visible. No mic or speaker permission is needed for file replay. |
-| Jobs, Alt+5 | Resume from checkpoints or retry the pending save. Open Review by job ID. | Restore the exact original if its digest changed. Retry Save uses the next free name and no inference. Purge needs explicit confirmation. |
+| Captions and media, Alt+3 | Open a clip for transcription or use Look and replay to inspect an annotation track with its matching source. | Keep inaudible spans visible. No mic or speaker permission is needed for file replay. |
+| History, Alt+5 | Resume from checkpoints or retry the pending save. Open Review by job ID. | Restore the exact original if its digest changed. Retry Save uses the next free name and no inference. Purge needs explicit confirmation. |
 | Models, Alt+6 | Import local weights, declare pairs, verify hashes and select a version. | A missing model, undeclared pair or bad digest ends that operation. Selecting a replacement is explicit. Removal covers all versions of that pack. |
-| Discover, Alt+7 | Explore unfamiliar text, review evidence or start First Contact for a separate encounter. | No global vocabulary promotion. Keep restricted evidence in its own file. |
-| Help, Alt+8 | Check navigation and shortcut hints. | If a global shortcut is unavailable, use the focused text field. |
+| Unknown language, Alt+7 | Explore unfamiliar text, review evidence or start First Contact for a separate encounter. | No global vocabulary promotion. Keep restricted evidence in its own file. |
+| Help, Alt+8 | Check navigation and shortcut hints. Choose the theme. | If a global shortcut is unavailable, use the focused text field. |
+| Interpret, Alt+9 | Type or speak one turn on either side of a two-way conversation. Each turn shows both languages. | A failed or stopped turn adds nothing and keeps the typed text. Nothing is saved without Save. |
 
 Device settings cover installed packs and runtimes. Project settings cover terminology and presets. Each job captures effective translation options, source digest and revision. Per-result changes have the smallest scope. Future settings work should expose these scopes before saving, with a reset action at each level. Preserve the original bytes on handoff, even when detection uses a shortened sample.
 

@@ -14,7 +14,7 @@ Run it in an interactive Windows session with Windows PowerShell 5.1.
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
     [double[]]$Scale = @(1.0, 1.5, 2.0),
-    [string[]]$Tab = @('files', 'review', 'media', 'translate', 'jobs', 'models', 'discover', 'help'),
+    [string[]]$Tab = @('files', 'review', 'media', 'translate', 'jobs', 'models', 'discover', 'help', 'interpret'),
     [int]$Presses = 60,
     [string]$Out
 )

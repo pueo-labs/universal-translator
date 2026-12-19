@@ -88,7 +88,7 @@ To write a WAV without playing it, pipe UTF-8 text to `scripts/local_voice.py --
 
 For timed transcription, save the Silero download as `silero-vad-v6.3.onnx` directly inside `UT_VOICE_MODELS`. Keep the extracted Parakeet directory beside it. The helper verifies the detector digest. The other voice models require manual verification. The quick speech path still accepts short 16 kHz mono clips without Silero.
 
-Open **Media**, select a recording and choose **Parakeet**. Review the timed words before export. **Use text in Translate** sends the editable words to an empty composer. **Demo** produces scripted text. A real translator refuses demo ASR on a raw recording. **Allow FFmpeg** opts into an external decoder. The built-in and external decoders limit output to an hour. Parakeet handles up to 30 minutes. The helper sees only decoded audio, and infers neither speaker names nor confidence scores.
+Open **Captions and media**, select a recording and choose **Parakeet**. Review the timed words before export. **Use text in Translate** sends the editable words to an empty composer. **Demo** produces scripted text. A real translator refuses demo ASR on a raw recording. **Allow FFmpeg** opts into an external decoder. The built-in and external decoders limit output to an hour. Parakeet handles up to 30 minutes. The helper sees only decoded audio, and infers neither speaker names nor confidence scores.
 
 ```sh
 translator transcribe train.wav --from auto --asr parakeet --out train.ut-transcript.json

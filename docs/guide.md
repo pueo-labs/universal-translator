@@ -2,11 +2,13 @@
 
 [Overview](../README.md) · [Real translation and timings](local-validation.md) · [Validation](preview-validation.md) · [Roadmap](../ROADMAP.md)
 
+This guide follows the current source. Preview 14 has an earlier layout with a **Menu** button; read [its guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/guide.md) for that build.
+
 ## Make it yours
 
 Leave the source on automatic to [check a passage](source-identification.md). If several names appear, select one or add a sentence. You can also explore an unfamiliar sample without translating it.
 
-The app follows your device's appearance. Open **Menu** and choose **Light** or **Dark** from **Theme** to override it, or **System** to follow the device again. This setting applies across the desktop and survives a restart. For a one-time override, launch `ut-desktop --theme dark`. See the [light screenshot](screenshots/quick-text.png) and [dark screenshot](screenshots/quick-text-dark.png).
+The app follows your device's appearance. Open **Help** in the sidebar and choose **Light** or **Dark** from **Theme** to override it, or **System** to follow the device again. This setting applies across the desktop and survives a restart. For a one-time override, launch `ut-desktop --theme dark`. See the [light screenshot](screenshots/quick-text.png) and [dark screenshot](screenshots/quick-text-dark.png).
 
 Choose a language by name, or select **Detect language** for the original. For a regional tag outside the list, choose **Other code** and enter a language code such as `fr-BE`. The menu lists language choices. Each model has its own supported pairs. CLI commands and preset files use language codes.
 
@@ -14,34 +16,38 @@ Choose a language by name, or select **Detect language** for the original. For a
 
 ## One place to start
 
-![The new desktop composer](screenshots/composer.png)
+![The Translate view with the original on the left, the translation on the right and the sidebar of modes](screenshots/composer.png)
 
-Drop a file, use **Attach** or press Ctrl+O. Type or paste text. Ctrl+Enter submits, Esc stops the worker and Ctrl+N starts a new draft. Open **Menu** for the specialized views. The design draws on [ChatGPT for Windows](https://help.openai.com/en/articles/9982051-using-the-chatgpt-windows-app) and the [Google Translate file and website workflows](https://support.google.com/translate/answer/2534559).
+Drop a file, use **Attach** or press Ctrl+O. Type or paste text. Ctrl+Enter submits, Esc stops the worker and Ctrl+N starts a new draft. The original stays on the left and the translation appears on the right. The sidebar lists the modes, the text translations from this run of the app and the other views. **Recent** is kept in memory only and is empty after a restart. The button at the top left hides the sidebar. The layout follows [what other translators do](translation-product-landscape.md#interface-patterns-in-other-translators).
 
 A pasted HTTPS link or Windows internet shortcut stays in the editor. **Load page** sends a request to that site and shows the resulting text for review. Use a public HTTPS domain on port 443 with a direct UTF-8 HTML or plain text response. The app uses the system curl with a pinned public IPv4 address. It does not follow redirects, execute JavaScript or load subresources. The page limit is 1 MiB, with 40 KiB of extracted text. Treat page text as untrusted. A site can see the address you requested, including its query, and your network address.
 
-Choose **Translate**, **Make a joke** or **Tutor** below the editor. See [model setup, voice and chat commands](local-models.md), [trial results](model-trials.md) and [historical script research](decipherment.md). Try the [bank picture](eval/bank.png) with Index and the vision projector. For a recording, check the [recognized words](screenshots/voice-input.png) before translating.
+Choose **Translate**, **Make a joke** or **Tutor** below the two panes. See [model setup, voice and chat commands](local-models.md), [trial results](model-trials.md) and [historical script research](decipherment.md). Try the [bank picture](eval/bank.png) with Index and the vision projector. For a recording, check the [recognized words](screenshots/voice-input.png) before translating.
 
 [Canadian French joke example](screenshots/quebec.png) · [Language lesson](screenshots/tutor.png)
+
+The pictures of the other views on this page were taken in Preview 14 and show its header with the Menu button.
 
 ## Choose a workflow
 
 | Task | Where to start | What to check |
 | --- | --- | --- |
-| Translate a phrase | **Translate** opens with an editable source and result. Paste or type, select the target, then use Ctrl+Enter. | **Try sample** inserts a train message. **Run demo** uses synthetic output. Choose **Settings** for a real local backend and terminology. Esc cancels active work. |
+| Translate a phrase | **Translate** opens with an editable source and result. Paste or type, select the target, then use Ctrl+Enter. | **Try sample** inserts a train message. The app starts on a model it finds on the computer and remembers the one you choose. With none installed, **Translate** stays off and a notice offers **Set up a model** and **Look again**. Choose **Settings** for another model and terminology. Esc cancels active work. |
 | Identify a passage | **Identify** lists script evidence and offers individual passages when the text changes script or language. | Set the source explicitly for short or ambiguous text. Check the original and target before translating. |
-| Work on a document | **Files** can inspect a document before loading weights. Choose the output language and translate a separate copy. | **Review** opens the saved revision. Check each warning at its location. **Approve here** affects this document. **Approve and save to project** also adds to approved memory. |
+| Hold a two-way conversation | **Interpret** has a field for each side. Type a sentence and press Enter. | Choose both languages before you reply. Each turn shows the words and the translation. Nothing is saved without **Save**. See [Interpret](interpret.md). |
+| Translate a selection in another application | On Windows, select text and press **Ctrl+Alt+T** while the app is running. | A small window at the bottom of the screen shows the result with **Copy**, **Open in app** and **Close**. Esc closes it. Password fields are refused. Start the app with `--no-shortcut` to turn it off. See [the shortcut strip](shortcut-strip.md). |
+| Work on a document | **Documents** can inspect a document before loading weights. Choose the output language and translate a separate copy. | **Review** opens the saved revision. Check each warning at its location. **Approve here** affects this document. **Approve and save to project** also adds to approved memory. |
 | Resume a job | Open **History** for the saved job and output path. | Retry a locked save to deliver the staged bytes. Restore the matching original before resuming interrupted work. |
-| Translate captions | Open a recording in **Media**, choose a local recognizer and edit the timestamped text. | The default recognizer is a demo. For speech choose an installed model. Export original, translated or bilingual captions separately. |
-| Review a still or clip | Open **Menu** then **Media**. Choose **Open track**, then the annotation JSON and matching original. | Select a line by region or list. Use **Show original** to compare, **Update line** to correct the source and **Export results** for a new text or caption file. |
-| Explore unfamiliar text | From Translate, use **Explore**, or add local transcriptions in **Discover**. | Check each token against the cited document and line. A reading stays provisional. Save a session or export findings explicitly. |
-| Record an agreement | Choose **Discover** then **First Contact**. Enter two tokens with a demonstrated action and object. | A demonstration and a confirmed interpretation are separate. Skip adds no evidence. Correct a numbered observation or retract a particular agreement. Changes stay in this encounter. |
+| Translate captions | Open a recording in **Captions and media**, choose a local recognizer and edit the timestamped text. | Parakeet is chosen when its files are installed. Otherwise choose Whisper.cpp and give the path to its model. Export original, translated or bilingual captions separately. |
+| Review a still or clip | Open **Captions and media**. Choose **Open track**, then the annotation JSON and matching original. | Select a line by region or list. Use **Show original** to compare, **Update line** to correct the source and **Export results** for a new text or caption file. |
+| Explore unfamiliar text | From Translate, use **Explore**, or add local transcriptions in **Unknown language**. | Check each token against the cited document and line. A reading stays provisional. Save a session or export findings explicitly. |
+| Record an agreement | Choose **Unknown language** then **First Contact**. Enter two tokens with a demonstrated action and object. | A demonstration and a confirmed interpretation are separate. Skip adds no evidence. Correct a numbered observation or retract a particular agreement. Changes stay in this encounter. |
 
 ### Try a conversation or image
 
 In **Audio and subtitles**, edit the words after each timestamp. Keep the timestamps, line order and [inaudible] markers intact. **Keep timing** exports one caption per spoken or inaudible interval. **Split long lines** can divide a long translation within its interval. **Bilingual** keeps both languages together for each turn. Review long lines and reading speed before sharing.
 
-Run `translator fixtures generate demo` once in a new folder. From **Media** select **Look and replay**, then open `demo/turns.json` followed by `demo/interview-sample.wav`. Choose **English** for speaker A and **German** for B. **Demo all** runs without weights. The recording is synthetic and the turns are scripted. Seek to 400 ms for a gap or 430 ms for the reply. Select the reply, edit its source and choose **Update line**. A changed language pair or model requires updating the whole track. The original stays intact.
+Run `translator fixtures generate demo` once in a new folder. From **Captions and media** select **Look and replay**, then open `demo/turns.json` followed by `demo/interview-sample.wav`. Choose **English** for speaker A and **German** for B. **Demo all** runs without weights. The recording is synthetic and the turns are scripted. Seek to 400 ms for a gap or 430 ms for the reply. Select the reply, edit its source and choose **Update line**. A changed language pair or model requires updating the whole track. The original stays intact.
 
 For visual text, create a Windows OCR annotation file using the [image procedure](preview-validation.md) and open it with the original PNG. The preview accepts still PNGs up to 32 MiB, 16 megapixels and 8,192 pixels per edge. Use **Choose glossary** for terminology in a still or a visual caption track. Conversation replay reverses direction with the speaker and ignores one-way glossaries. Save results before closing a track. Time selection uses annotations. It does not play or recognize video.
 
@@ -65,7 +71,7 @@ PDF support is structural inspection only. WAV, FLAC, MP3, M4A and Vorbis use th
 
 The command line, native Slint desktop, C API and agent tools share the Rust engine. The engine has no HTTP or TLS crate dependency. Optional local runtimes are separate programs and can have their own network behavior. A runtime policy label cannot establish OS isolation. See [the Linux check](../scripts/test-offline.sh) and [the security notes](evaluation-and-security.md).
 
-For recorded speech, open **Media**, choose **Audio and subtitles** and a recording, then **Parakeet** and **Transcribe**. Select **Play original** on a line to check it. Edit the words and choose **Translate captions** or **Update captions**. Choose **Original**, **Translation** or **Both languages** and export a new VTT or SRT. Save a transcript to keep your edits. Drop it into Translate to resume and link the same recording to listen. See the [worked example](preview-5.md).
+For recorded speech, open **Captions and media**, choose **Audio and subtitles** and a recording, then **Parakeet** and **Transcribe**. Select **Play original** on a line to check it. Edit the words and choose **Translate captions** or **Update captions**. Choose **Original**, **Translation** or **Both languages** and export a new VTT or SRT. Save a transcript to keep your edits. Drop it into Translate to resume and link the same recording to listen. See the [worked example](preview-5.md).
 
 When one line contains two phrases, choose **Split**. Check both phrases and the estimated time from the start of the recording. **Back to captions** cancels. **Split caption** applies the break. Listen to each part. **Undo split** restores the previous timing and translation until you edit, save or change settings. Update captions and save a new transcript. Select **Practice** on a translated line to try your own wording, reveal the model’s answer or ask a configured local tutor. Returning clears the attempt and keeps your draft. [See the result](preview-6.md).
 

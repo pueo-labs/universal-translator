@@ -61,9 +61,11 @@ Run on 18 December 2026 on Windows 11 with a debug build.
 - `cargo test --locked` in `apps/desktop`. The tests for this view cover: which language each side translates into; the refusals for empty words, a reply with their language on automatic, and two identical languages; that nothing happens while another task is running; that a finished turn goes first and clears only its own field; that a failed or stopped turn adds nothing and keeps the words; that words which were heard are put back in the field after a failure; the 200-turn limit; Clear; the wording of notes; the layout of the saved text; and that every control in the view has an accessible name, with and without turns and with the voice buttons shown. These tests use a headless window and hand the view a finished result. They do not start a translation worker.
 - A headless render with the demo backend, which does run the worker: one turn from each side, a turn with their language on automatic and a German sentence, and two long sentences. Each produced the expected turns, and the pictures were read to confirm that nothing overlaps or is cut off. A reply with their language on automatic and a turn with two identical languages were refused with the messages above.
 
+- A headless render with a real model: Qwen2.5 14B through Ollama on the processor, one turn from each side between English and German. Both turns were added. The German for "platform" in the first turn was "Plattform", where a railway station would say "Gleis" or "Bahnsteig". See the [picture](screenshots/interpret.png).
+
 Not checked:
 
-- A real translation model. Only the demo backend was run.
+- Translation quality. See the one real-model turn pair above; nothing was scored.
 - **Listen 5s** and **Read aloud**. The voice helper was not set up on the test machine, so no recording, recognition or playback was run, and the voice buttons were not seen in a rendered picture.
 - **Save** through the real file dialog, and pressing **Stop** during a running turn. The saved text and the stopped state are covered by the tests above only.
 - macOS and Linux. Nothing here was run on them.
