@@ -426,7 +426,7 @@ export component MainWindow inherits Window {
     // Models & Privacy tab state
     in-out property <string> import-pairs: "";
     in-out property <string> import-pack-id: "local-gguf";
-    in-out property <string> models-status: "Choose an installed model or try the demo.";
+    in-out property <string> models-status: "Choose an installed model.";
     in-out property <string> doctor-output: "Select Check device to see your memory, installed tools and supported formats.";
     in-out property <[ModelPackRow]> model-packs: [];
 
@@ -1471,6 +1471,15 @@ export component MainWindow inherits Window {
             if root.active-tab == 5: VerticalBox {
                     spacing: 8px;
                     padding: 8px;
+
+                    HorizontalBox {
+                        spacing: 8px;
+                        Text {
+                            text: root.backend-spec == "" ? "No model is in use yet. The quickest way to get one is Ollama: install it, download a general model with it, then choose Look for models. You can also add a model file as a pack below." : "In use: " + root.friendly-model(root.backend-spec) + ". Models that a local Ollama has are found by themselves. Add a model file as a pack below.";
+                            wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center;
+                        }
+                        Button { text: "Look for models"; enabled: !root.is-busy; clicked => { root.compose-action("models"); } }
+                    }
 
                     Text {
                         text: "Give the model an ID and list its language pairs. For English to German and Japanese, enter en-de,en-ja.";
