@@ -1,0 +1,17 @@
+// The colours every window of the app draws with.
+import { Palette } from "std-widgets.slint";
+
+export global Ink {
+    // Follow the effective widget palette, including live changes in System mode.
+    out property <color> surface: Palette.background;
+    out property <bool> dark: surface.red < 128;
+    out property <color> page: dark ? #19191a : #fafaf9;
+    out property <color> panel: dark ? #232325 : #ffffff;
+    out property <color> text: dark ? #f5f5f4 : #212122;
+    out property <color> muted: dark ? #b6b6bc : #616166;
+    out property <color> rule: dark ? #3b3b3f : #e4e4e4;
+    out property <color> hover: dark ? #333337 : #f0f0ef;
+    out property <color> active: dark ? #39393c : #eaeae9;
+    out property <color> accent: dark ? #9ab4ff : #365bc1;
+    out property <color> warning: dark ? #ffc383 : #925000;
+}

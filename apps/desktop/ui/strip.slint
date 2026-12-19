@@ -1,0 +1,155 @@
+// The small window that shows the translation of a selection.
+// See docs/shortcut-strip.md. The logic is in src/strip.rs.
+import { Palette, ScrollView } from "std-widgets.slint";
+import { Ink } from "ink.slint";
+
+component StripButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    height: 32px;
+    min-width: caption.preferred-width + 28px;
+    horizontal-stretch: 0;
+    opacity: enabled ? 1 : 0.45;
+    background: primary ? (pointer.has-hover ? Ink.accent : Ink.text) : pointer.has-hover ? Ink.hover : Ink.panel;
+    border-width: keyboard.has-focus ? 2px : primary ? 0px : 1px;
+    border-color: keyboard.has-focus ? Ink.accent : Ink.rule;
+    border-radius: 16px;
+    caption := Text {
+        text: root.label;
+        color: root.primary ? Ink.page : Ink.text;
+        font-size: 14px;
+        font-weight: root.primary ? 600 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    pointer := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+    keyboard := FocusScope {
+        enabled: root.enabled;
+        focus-on-tab-navigation: true;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+}
+
+export component TranslationStrip inherits Window {
+    title: "Universal Translator selection";
+    no-frame: true;
+    always-on-top: true;
+    width: 720px;
+    height: 170px;
+    background: Ink.page;
+    // Esc works from the first key press, before anything is clicked.
+    forward-focus: keys;
+
+    // One small line, such as "English to German" or "Demo · English to German".
+    in property <string> heading;
+    // The translation. Empty while working and when there is none.
+    in property <string> translation;
+    // Shown in place of a translation: "Translating…" or the reason there is none.
+    in property <string> notice;
+    // One plain line under the text. Empty when there is nothing to say.
+    in property <string> warning;
+    // Whether the main window can take the text over.
+    in property <bool> can-open;
+    in-out property <bool> copied;
+    out property <bool> dark: Ink.dark;
+    // Copy has already written the translation to the clipboard when this runs.
+    callback copy-clicked();
+    callback open-clicked();
+    callback close-clicked();
+    public function apply-theme(mode: string) {
+        Palette.color-scheme = mode == "Dark" ? ColorScheme.dark : mode == "Light" ? ColorScheme.light : ColorScheme.unknown;
+    }
+    changed translation => { root.copied = false; }
+
+    keys := FocusScope {
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape { root.close-clicked(); return accept; }
+            return reject;
+        }
+
+        Rectangle {
+            background: Ink.page;
+            border-width: 1px;
+            border-color: Ink.rule;
+        }
+
+        VerticalLayout {
+            padding-left: 20px;
+            padding-right: 16px;
+            padding-top: 12px;
+            padding-bottom: 12px;
+            spacing: 6px;
+            Text {
+                text: root.heading == "" ? "Selection" : root.heading;
+                color: Ink.muted;
+                font-size: 13px;
+                overflow: elide;
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, field.preferred-height);
+                field := TextInput {
+                    // Leave room for the scroll bar on the right.
+                    x: 0;
+                    width: parent.content-width - 14px;
+                    height: parent.content-height;
+                    text: root.translation != "" ? root.translation : root.notice;
+                    read-only: true;
+                    single-line: false;
+                    wrap: word-wrap;
+                    color: root.translation != "" ? Ink.text : Ink.muted;
+                    font-size: root.translation == "" ? 17px : root.translation.character-count > 140 ? 17px : 23px;
+                    selection-background-color: Ink.accent;
+                    selection-foreground-color: Ink.page;
+                    accessible-label: root.translation != "" ? "Translation" : "Message";
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.warning != "" ? root.warning : root.copied ? "Copied." : "";
+                    color: root.warning != "" ? Ink.warning : Ink.muted;
+                    font-size: 13px;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                StripButton {
+                    label: "Copy";
+                    primary: true;
+                    enabled: root.translation != "";
+                    clicked => {
+                        field.select-all();
+                        field.copy();
+                        field.clear-selection();
+                        root.copied = true;
+                        root.copy-clicked();
+                    }
+                }
+                StripButton {
+                    label: "Open in app";
+                    enabled: root.can-open;
+                    clicked => { root.open-clicked(); }
+                }
+                StripButton {
+                    label: "Close";
+                    clicked => { root.close-clicked(); }
+                }
+            }
+        }
+    }
+}

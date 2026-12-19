@@ -1,0 +1,1498 @@
+//! Translate the text selected in another application on a global shortcut
+//! and show the result in a small window, the strip.
+//!
+//! The selection is read by `selection.rs` with all of its refusals. The
+//! clipboard is never read. It is written only when Copy is pressed. Nothing
+//! is written to the other application. See docs/shortcut-strip.md.
+//!
+//! The rules and the strip itself are the same on every system. Only the
+//! shortcut is Windows-only. It lives in `strip/hotkey.rs`.
+
+// Other systems build the strip and test it but have no shortcut to open it.
+#![cfg_attr(not(windows), allow(dead_code))]
+
+#[cfg(windows)]
+mod hotkey;
+
+use crate::preferences::language;
+use crate::selection::{self, Outcome, Refusal};
+use crate::{MainWindow, TranslationStrip};
+use slint::ComponentHandle;
+use std::cell::RefCell;
+use std::io::Write;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use ut_core::CancelToken;
+use ut_engine::QuickSession;
+
+/// The keys, as written for people.
+pub const SHORTCUT: &str = "Ctrl+Alt+T";
+
+/// The size of the strip in logical pixels. `ui/strip.slint` uses the same.
+const WIDTH: f64 = 720.0;
+const HEIGHT: f64 = 170.0;
+/// The gap between the strip and the bottom of the screen, in logical pixels.
+/// It keeps the strip clear of a taskbar of the usual height.
+const BOTTOM_GAP: f64 = 96.0;
+
+const WORKING: &str = "Translating…";
+const READING: &str = "Reading the selection…";
+const BUSY: &str = "The app is working on something else. Try again when it has finished.";
+const UNKNOWN_SOURCE: &str = "The language of the selection could not be identified. Choose Open in app and pick the source language.";
+const NO_MODEL: &str = "No translation model is set up yet. Open the app to set one up.";
+const EMPTY_RESULT: &str = "The translation came back empty.";
+
+/// Whether the shortcut works, for the line in Help.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Availability {
+    On,
+    Off,
+    Unavailable,
+    Taken,
+    Failed,
+}
+
+impl Availability {
+    /// A stable name for the diagnostic file.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Off => "off",
+            Self::Unavailable => "unavailable",
+            Self::Taken => "taken",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// One or two plain sentences for the Help view.
+    pub fn help_line(self) -> &'static str {
+        match self {
+            Self::On => {
+                "Ctrl+Alt+T translates the text selected in another application and shows it in a small window. The shortcut is on. Start the app with --no-shortcut to turn it off."
+            }
+            Self::Off => {
+                "The Ctrl+Alt+T selection shortcut is off for this session. Start the app without --no-shortcut to turn it on."
+            }
+            Self::Unavailable => "The selection shortcut is not available on this system.",
+            Self::Taken => {
+                "The Ctrl+Alt+T selection shortcut could not be registered because another program is using it. Close that program and start the app again."
+            }
+            Self::Failed => {
+                "Windows did not accept the Ctrl+Alt+T selection shortcut, so it is off."
+            }
+        }
+    }
+}
+
+/// Where one run of the shortcut stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Nothing is shown and nothing runs.
+    Idle,
+    /// The selection is being read. The strip is not opened yet.
+    Reading,
+    Translating,
+    /// A translation is on screen.
+    Shown,
+    /// A reason is on screen and there is no translation.
+    Refused,
+}
+
+/// The order of events for the shortcut. It holds no text and makes no calls,
+/// so the same rules are tested on every system.
+///
+/// Each press that starts work gets a new run number. A result is used only
+/// when it carries the current number and arrives in the phase that waits for
+/// it, so the result of a run that was closed or replaced is dropped.
+#[derive(Debug)]
+pub struct Flow {
+    phase: Phase,
+    run: u64,
+}
+
+impl Default for Flow {
+    fn default() -> Self {
+        Self {
+            phase: Phase::Idle,
+            run: 0,
+        }
+    }
+}
+
+impl Flow {
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    fn current(&self, run: u64, phase: Phase) -> bool {
+        self.run == run && self.phase == phase
+    }
+
+    /// A press of the shortcut. `None` while a run is reading or translating:
+    /// that press is ignored. Otherwise a new run starts with its number.
+    pub fn press(&mut self) -> Option<u64> {
+        if matches!(self.phase, Phase::Reading | Phase::Translating) {
+            return None;
+        }
+        self.run += 1;
+        self.phase = Phase::Reading;
+        Some(self.run)
+    }
+
+    /// The selection was read and will be translated.
+    pub fn accepted(&mut self, run: u64) -> bool {
+        let ok = self.current(run, Phase::Reading);
+        if ok {
+            self.phase = Phase::Translating;
+        }
+        ok
+    }
+
+    /// The run ends with a reason and no translation.
+    pub fn refused(&mut self, run: u64) -> bool {
+        let ok = self.current(run, Phase::Reading) || self.current(run, Phase::Translating);
+        if ok {
+            self.phase = Phase::Refused;
+        }
+        ok
+    }
+
+    /// The translation arrived.
+    pub fn translated(&mut self, run: u64) -> bool {
+        let ok = self.current(run, Phase::Translating);
+        if ok {
+            self.phase = Phase::Shown;
+        }
+        ok
+    }
+
+    /// The strip is closed. Returns whether a translation was still running
+    /// and has to be stopped. Whatever that run delivers later is dropped.
+    pub fn close(&mut self) -> bool {
+        let running = self.phase == Phase::Translating;
+        self.run += 1;
+        self.phase = Phase::Idle;
+        running
+    }
+}
+
+/// Everything the strip shows. Built without a window so it can be tested.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct View {
+    pub heading: String,
+    pub translation: String,
+    /// Shown in place of a translation.
+    pub notice: String,
+    pub warning: String,
+    /// Whether Open in app has text to take over.
+    pub can_open: bool,
+}
+
+impl View {
+    pub fn working(heading: String) -> Self {
+        Self {
+            heading,
+            notice: WORKING.into(),
+            ..Self::default()
+        }
+    }
+
+    /// The reader's own sentence, as the main window shows it.
+    pub fn refused(refusal: Refusal) -> Self {
+        Self::notice(refusal.message())
+    }
+
+    pub fn notice(message: &str) -> Self {
+        Self {
+            notice: message.into(),
+            ..Self::default()
+        }
+    }
+
+    /// The text was read but there is no translation.
+    pub fn failed(heading: String, message: String) -> Self {
+        Self {
+            heading,
+            notice: message,
+            can_open: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn shown(heading: String, translation: String, warnings: &[String]) -> Self {
+        Self {
+            heading,
+            translation,
+            warning: warning_line(warnings),
+            can_open: true,
+            ..Self::default()
+        }
+    }
+}
+
+fn is_demo(backend: &str) -> bool {
+    backend == "fake" || backend.starts_with("fake:")
+}
+
+/// The small line, such as "English to German". The demo backend is named so
+/// that sample output is never mistaken for a translation.
+pub fn heading(text: &str, source: &str, target: &str, backend: &str) -> String {
+    let from = if source.eq_ignore_ascii_case("auto") {
+        ut_core::identify_text(text)
+            .source()
+            .map(language)
+            .unwrap_or("Original")
+            .to_owned()
+    } else {
+        language(source).to_owned()
+    };
+    let demo = if is_demo(backend) { "Demo · " } else { "" };
+    format!("{demo}{from} to {}", language(target))
+}
+
+/// All warnings in one plain line: the first one and how many more there are.
+pub fn warning_line(warnings: &[String]) -> String {
+    let Some(first) = warnings.first() else {
+        return String::new();
+    };
+    let first = first.split_whitespace().collect::<Vec<_>>().join(" ");
+    match warnings.len() - 1 {
+        0 => first,
+        1 => format!("{first} (and 1 more warning)"),
+        n => format!("{first} (and {n} more warnings)"),
+    }
+}
+
+/// The top-left corner that puts a window at the bottom centre of a screen.
+/// All values are physical pixels. The window stays on the screen even when
+/// it is larger than the screen.
+pub fn bottom_centre(
+    screen_origin: (i32, i32),
+    screen_size: (u32, u32),
+    window_size: (u32, u32),
+    gap: u32,
+) -> (i32, i32) {
+    let free_x = i64::from(screen_size.0) - i64::from(window_size.0);
+    let free_y = i64::from(screen_size.1) - i64::from(window_size.1) - i64::from(gap);
+    let x = i64::from(screen_origin.0) + (free_x / 2).max(0);
+    let y = i64::from(screen_origin.1) + free_y.max(0);
+    (x as i32, y as i32)
+}
+
+fn apply(strip: &TranslationStrip, view: &View) {
+    strip.set_heading(view.heading.as_str().into());
+    strip.set_translation(view.translation.as_str().into());
+    strip.set_notice(view.notice.as_str().into());
+    strip.set_warning(view.warning.as_str().into());
+    strip.set_can_open(view.can_open);
+    strip.set_copied(false);
+}
+
+/// The settings of the Translate view at one moment.
+#[derive(Debug, Clone)]
+struct Settings {
+    project: String,
+    source: String,
+    target: String,
+    formality: String,
+    backend: String,
+    glossary: String,
+}
+
+impl Settings {
+    fn of(ui: &MainWindow) -> Self {
+        Self {
+            project: ui.get_project_id().to_string(),
+            source: ui.get_source_lang().to_string(),
+            target: ui.get_target_lang().to_string(),
+            formality: ui.get_formality().to_string(),
+            backend: ui.get_backend_spec().to_string(),
+            glossary: ui.get_glossary_file().to_string(),
+        }
+    }
+
+    fn heading(&self, text: &str) -> String {
+        heading(text, &self.source, &self.target, &self.backend)
+    }
+}
+
+/// What Open in app hands to the main window.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Taken {
+    pub source: String,
+    pub heading: String,
+    pub translation: String,
+    pub warning: String,
+}
+
+/// Put the selection and its translation into the Translate view. The draft
+/// that was there is replaced. Nothing is submitted.
+pub fn fill_main(ui: &MainWindow, taken: &Taken) {
+    // Drops an attached file and clears the old result.
+    ui.invoke_compose_action("new".into());
+    ui.set_task_mode("Translate".into());
+    ui.set_menu_open(false);
+    ui.set_active_tab(3);
+    ui.set_selection_status("".into());
+    ui.set_quick_source(taken.source.as_str().into());
+    ui.set_quick_target(taken.translation.as_str().into());
+    ui.set_quick_result_label(taken.heading.as_str().into());
+    ui.set_quick_warnings_summary(taken.warning.as_str().into());
+    ui.set_quick_details("".into());
+    ui.set_quick_status(if taken.translation.is_empty() {
+        "Brought in from the selection shortcut. Not translated yet.".into()
+    } else {
+        "Brought in from the selection shortcut.".into()
+    });
+}
+
+/// The handle of the system window behind a Slint window, when there is one.
+#[cfg(windows)]
+fn system_handle(window: &slint::Window) -> Option<isize> {
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    window
+        .with_winit_window(|window| match window.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+            _ => None,
+        })
+        .flatten()
+}
+
+/// Put one of our windows in front so that Esc reaches it.
+fn bring_forward(window: &slint::Window) {
+    #[cfg(windows)]
+    if let Some(handle) = system_handle(window) {
+        hotkey::bring_forward(handle);
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
+/// Where the strip goes on the primary screen. `None` without a real window.
+fn placement(window: &slint::Window) -> Option<slint::PhysicalPosition> {
+    use slint::winit_030::WinitWindowAccessor;
+    window
+        .with_winit_window(|window| {
+            let screen = window
+                .primary_monitor()
+                .or_else(|| window.current_monitor())?;
+            let scale = screen.scale_factor();
+            let px = |logical: f64| (logical * scale).round() as u32;
+            let (x, y) = bottom_centre(
+                (screen.position().x, screen.position().y),
+                (screen.size().width, screen.size().height),
+                (px(WIDTH), px(HEIGHT)),
+                px(BOTTOM_GAP),
+            );
+            Some(slint::PhysicalPosition::new(x, y))
+        })
+        .flatten()
+}
+
+type CancelSlot = Arc<Mutex<Option<CancelToken>>>;
+
+/// What a finished translation hands back to the window: the text and the
+/// warning messages, or the error sentence.
+type Translated = Result<(String, Vec<String>), String>;
+
+struct Controller {
+    ui: slint::Weak<MainWindow>,
+    strip: TranslationStrip,
+    flow: RefCell<Flow>,
+    taken: RefCell<Option<Taken>>,
+    session: Arc<Mutex<QuickSession>>,
+    cancel: CancelSlot,
+    log: Option<PathBuf>,
+}
+
+thread_local! {
+    /// The controller of the running app. Used on the window's thread only.
+    static ACTIVE: RefCell<Option<Rc<Controller>>> = const { RefCell::new(None) };
+}
+
+/// Run `work` on the window's thread, if the app is still running.
+fn on_ui(work: impl FnOnce(&Controller) + Send + 'static) {
+    let _ = slint::invoke_from_event_loop(move || {
+        let controller = ACTIVE.with(|slot| slot.borrow().clone());
+        if let Some(controller) = controller {
+            work(&controller);
+        }
+    });
+}
+
+/// Add one line to the diagnostic file named by `--strip-log`.
+fn append(path: &std::path::Path, event: &str, mut details: serde_json::Value) {
+    details["event"] = event.into();
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{details}");
+    }
+}
+
+impl Controller {
+    /// One line in the diagnostic file. It never contains selected or
+    /// translated text, only a count and a digest.
+    fn record(&self, event: &str, mut details: serde_json::Value) {
+        if let Some(path) = &self.log {
+            details["phase"] = format!("{:?}", self.flow.borrow().phase()).into();
+            append(path, event, details);
+        }
+    }
+
+    fn present(&self, event: &str, view: &View) {
+        apply(&self.strip, view);
+        if let Some(ui) = self.ui.upgrade() {
+            self.strip.invoke_apply_theme(ui.get_appearance());
+        }
+        let window = self.strip.window();
+        if !window.is_visible() {
+            let position = self
+                .ui
+                .upgrade()
+                .and_then(|ui| placement(ui.window()))
+                .or_else(|| placement(window));
+            if let Some(position) = position {
+                window.set_position(position);
+            }
+            let _ = self.strip.show();
+            // The first time, the system window exists only now.
+            if let Some(position) = position.or_else(|| placement(window)) {
+                window.set_position(position);
+            }
+            bring_forward(window);
+        }
+        self.record(
+            event,
+            serde_json::json!({
+                "heading": view.heading,
+                "chars": view.translation.chars().count(),
+                "sha256": if view.translation.is_empty() {
+                    String::new()
+                } else {
+                    ut_core::sha256_str(&view.translation).to_string()
+                },
+                "notice": view.notice,
+                "has_warning": !view.warning.is_empty(),
+                "can_open": view.can_open,
+                "visible": window.is_visible(),
+            }),
+        );
+    }
+
+    fn refuse(&self, run: u64, event: &str, view: &View) {
+        if self.flow.borrow_mut().refused(run) {
+            self.present(event, view);
+        }
+    }
+
+    /// The shortcut was pressed while `window` was in front.
+    fn press(&self, window: isize) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let Some(run) = self.flow.borrow_mut().press() else {
+            self.record("ignored", serde_json::json!({}));
+            return;
+        };
+        *self.taken.borrow_mut() = None;
+        if ui.get_is_busy() || ui.get_selection_busy() {
+            self.refuse(run, "busy", &View::notice(BUSY));
+            return;
+        }
+        // An older result must not stay on screen as if it were the new one.
+        // The strip is not opened here: the other window keeps the keyboard
+        // until its selection has been read.
+        if self.strip.window().is_visible() {
+            apply(&self.strip, &View::notice(READING));
+        }
+        self.record("reading", serde_json::json!({}));
+        let spawned = std::thread::Builder::new()
+            .name("strip-selection".into())
+            .spawn(move || {
+                let outcome = if window == 0 {
+                    Outcome::Refused(Refusal::NoWindow)
+                } else {
+                    selection::read_window(window)
+                };
+                on_ui(move |controller| controller.read(run, outcome));
+            });
+        if spawned.is_err() {
+            self.refuse(run, "refused", &View::refused(Refusal::Failed));
+        }
+    }
+
+    /// The read finished.
+    fn read(&self, run: u64, outcome: Outcome) {
+        let text = match outcome {
+            Outcome::Accepted { text, .. } => text,
+            Outcome::Refused(refusal) => {
+                if self.flow.borrow_mut().refused(run) {
+                    self.present("refused", &View::refused(refusal));
+                    self.record("refusal", serde_json::json!({ "refusal": refusal.code() }));
+                }
+                return;
+            }
+        };
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        if ui.get_is_busy() {
+            self.refuse(run, "busy", &View::notice(BUSY));
+            return;
+        }
+        // The settings as they are now. No backend is ever assumed.
+        let settings = Settings::of(&ui);
+        let heading = settings.heading(&text);
+        if settings.backend.trim().is_empty() {
+            if self.flow.borrow_mut().refused(run) {
+                *self.taken.borrow_mut() = Some(Taken {
+                    source: text,
+                    ..Taken::default()
+                });
+                self.present("no-model", &View::failed(heading, NO_MODEL.into()));
+            }
+            return;
+        }
+        if settings.source.eq_ignore_ascii_case("auto")
+            && ut_core::identify_text(&text).source().is_err()
+        {
+            if self.flow.borrow_mut().refused(run) {
+                *self.taken.borrow_mut() = Some(Taken {
+                    source: text,
+                    ..Taken::default()
+                });
+                self.present("failed", &View::failed(heading, UNKNOWN_SOURCE.into()));
+            }
+            return;
+        }
+        if !self.flow.borrow_mut().accepted(run) {
+            return;
+        }
+        // One job at a time, as in the main window. Its Esc stops this too.
+        ui.set_is_busy(true);
+        let cancel = crate::register_cancel_token(&self.cancel);
+        self.present("translating", &View::working(heading));
+        let session = Arc::clone(&self.session);
+        let job = (text.clone(), settings.clone(), cancel.clone());
+        let spawned = std::thread::Builder::new()
+            .name("strip-translate".into())
+            .spawn(move || {
+                let (text, settings, cancel) = job;
+                let result: Translated = crate::quick_translate(
+                    &session,
+                    &settings.project,
+                    &text,
+                    &settings.source,
+                    &settings.target,
+                    &settings.backend,
+                    &settings.formality,
+                    &settings.glossary,
+                    &cancel,
+                )
+                .map(|done| {
+                    let warnings = done.warnings.into_iter().map(|w| w.message).collect();
+                    (done.translation, warnings)
+                })
+                .map_err(|error| format!("Error: {error}"));
+                on_ui(move |controller| controller.translated(run, text, settings, cancel, result));
+            });
+        if spawned.is_err() {
+            self.translated(
+                run,
+                text,
+                settings,
+                cancel,
+                Err("Error: the translation could not be started.".into()),
+            );
+        }
+    }
+
+    /// The translation finished, was stopped, or belongs to a closed run.
+    fn translated(
+        &self,
+        run: u64,
+        text: String,
+        settings: Settings,
+        cancel: CancelToken,
+        result: Translated,
+    ) {
+        // This run set the busy flag, so it clears it, current or not.
+        crate::clear_cancel_token(&self.cancel);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_is_busy(false);
+        }
+        if cancel.is_cancelled() {
+            // Stopped from the main window. A closed strip is already idle.
+            if self.flow.borrow_mut().refused(run) {
+                self.close();
+            }
+            return;
+        }
+        let heading = settings.heading(&text);
+        match result {
+            Ok((translation, warnings)) if !translation.trim().is_empty() => {
+                if !self.flow.borrow_mut().translated(run) {
+                    self.record("dropped", serde_json::json!({}));
+                    return;
+                }
+                let view = View::shown(heading, translation, &warnings);
+                *self.taken.borrow_mut() = Some(Taken {
+                    source: text,
+                    heading: view.heading.clone(),
+                    translation: view.translation.clone(),
+                    warning: view.warning.clone(),
+                });
+                self.present("shown", &view);
+            }
+            other => {
+                if !self.flow.borrow_mut().refused(run) {
+                    self.record("dropped", serde_json::json!({}));
+                    return;
+                }
+                *self.taken.borrow_mut() = Some(Taken {
+                    source: text,
+                    ..Taken::default()
+                });
+                let message = other.err().unwrap_or_else(|| EMPTY_RESULT.into());
+                self.present("failed", &View::failed(heading, message));
+            }
+        }
+    }
+
+    /// Close or Esc. A running translation is stopped and its result dropped.
+    fn close(&self) {
+        if self.flow.borrow_mut().close()
+            && let Ok(slot) = self.cancel.lock()
+            && let Some(cancel) = slot.as_ref()
+        {
+            cancel.cancel();
+        }
+        *self.taken.borrow_mut() = None;
+        let _ = self.strip.hide();
+        apply(&self.strip, &View::default());
+        self.record("closed", serde_json::json!({}));
+    }
+
+    fn open_in_app(&self) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let Some(taken) = self.taken.borrow().clone() else {
+            return;
+        };
+        if ui.get_is_busy() {
+            self.strip.set_warning(BUSY.into());
+            return;
+        }
+        fill_main(&ui, &taken);
+        self.close();
+        ui.window().set_minimized(false);
+        let _ = ui.show();
+        bring_forward(ui.window());
+        self.record("opened", serde_json::json!({}));
+    }
+}
+
+/// Keeps the shortcut registered. Dropping it unregisters the shortcut and
+/// lets go of the strip.
+pub struct Shortcut {
+    #[cfg(windows)]
+    _hotkey: Option<hotkey::Hotkey>,
+}
+
+impl Drop for Shortcut {
+    fn drop(&mut self) {
+        ACTIVE.with(|slot| slot.borrow_mut().take());
+    }
+}
+
+/// Register the shortcut and say whether that worked.
+#[cfg(windows)]
+fn register() -> (Availability, Option<hotkey::Hotkey>) {
+    let pressed = |window| on_ui(move |controller| controller.press(window));
+    match hotkey::register(hotkey::control_alt_t(), pressed) {
+        Ok(hotkey) => (Availability::On, Some(hotkey)),
+        Err(hotkey::Failure::Taken) => (Availability::Taken, None),
+        Err(hotkey::Failure::Other) => (Availability::Failed, None),
+    }
+}
+
+/// What Help says when the shortcut is not registered by choice or by system.
+/// `None` means it should be registered now.
+pub fn without_registering(supported: bool, off: bool, windowed: bool) -> Option<Availability> {
+    if !supported {
+        Some(Availability::Unavailable)
+    } else if off || !windowed {
+        Some(Availability::Off)
+    } else {
+        None
+    }
+}
+
+fn argument(args: &[String], flag: &str) -> Option<String> {
+    args.windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].clone())
+}
+
+/// Set up the shortcut and the strip. `windowed` is false when the app only
+/// draws a screenshot. `--no-shortcut` turns the shortcut off. Keep the
+/// returned value for as long as the app runs.
+pub fn install(
+    ui: &MainWindow,
+    args: &[String],
+    session: Arc<Mutex<QuickSession>>,
+    cancel: CancelSlot,
+    windowed: bool,
+) -> Shortcut {
+    let off = args.iter().any(|a| a == "--no-shortcut");
+    let fixed = without_registering(cfg!(windows), off, windowed);
+    #[cfg(windows)]
+    let (availability, hotkey) = match fixed {
+        Some(availability) => (availability, None),
+        None => register(),
+    };
+    #[cfg(not(windows))]
+    let availability = fixed.unwrap_or(Availability::Unavailable);
+    ui.set_shortcut_help(availability.help_line().into());
+    // A diagnostic for scripts/test-shortcut-strip.ps1.
+    let log = argument(args, "--strip-log").map(PathBuf::from);
+    if let Some(path) = &log {
+        append(
+            path,
+            "shortcut",
+            serde_json::json!({ "state": availability.code(), "keys": SHORTCUT }),
+        );
+    }
+
+    // The strip is made only when something can open it.
+    if availability == Availability::On
+        && let Ok(strip) = TranslationStrip::new()
+    {
+        let controller = Rc::new(Controller {
+            ui: ui.as_weak(),
+            strip,
+            flow: RefCell::new(Flow::default()),
+            taken: RefCell::new(None),
+            session,
+            cancel,
+            log,
+        });
+        let weak = Rc::downgrade(&controller);
+        controller.strip.on_close_clicked({
+            let weak = weak.clone();
+            move || {
+                if let Some(controller) = weak.upgrade() {
+                    controller.close();
+                }
+            }
+        });
+        controller.strip.on_open_clicked({
+            let weak = weak.clone();
+            move || {
+                if let Some(controller) = weak.upgrade() {
+                    controller.open_in_app();
+                }
+            }
+        });
+        controller.strip.on_copy_clicked(move || {
+            if let Some(controller) = weak.upgrade() {
+                controller.record("copied", serde_json::json!({}));
+            }
+        });
+        ACTIVE.with(|slot| *slot.borrow_mut() = Some(controller));
+    }
+    Shortcut {
+        #[cfg(windows)]
+        _hotkey: hotkey,
+    }
+}
+
+/// `--render-strip <png>`: draw the strip to a new file without opening a
+/// window and without the shortcut. With `--text` the text is translated
+/// through the same call as the shortcut uses. `--refusal <code>` draws a
+/// refusal instead, `--working` the waiting state, and `--warning <text>`
+/// adds a warning line. Returns the exit code.
+pub fn render_command(args: &[String]) -> Option<i32> {
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    const SCALE: f32 = 1.5;
+    let out = PathBuf::from(argument(args, "--render-strip")?);
+    if out.exists() {
+        crate::render_error("Choose a new screenshot filename");
+    }
+    let width = (WIDTH as f32 * SCALE) as u32;
+    let height = (HEIGHT as f32 * SCALE) as u32;
+    let surface = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    surface.set_size(slint::PhysicalSize::new(width, height));
+    surface.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+        scale_factor: SCALE,
+    });
+    let (events, _inbox) = std::sync::mpsc::channel();
+    slint::platform::set_platform(Box::new(crate::HeadlessShotPlatform {
+        window: Rc::clone(&surface),
+        events,
+    }))
+    .expect("install headless software platform");
+
+    let source = argument(args, "--from").unwrap_or_else(|| "auto".into());
+    let target = argument(args, "--to").unwrap_or_else(|| "de".into());
+    // No backend is assumed. Without one the strip says that none is set up.
+    let backend = argument(args, "--backend").unwrap_or_default();
+    let view = if let Some(code) = argument(args, "--refusal") {
+        let Some(refusal) = selection::ALL_REFUSALS
+            .into_iter()
+            .find(|refusal| refusal.code() == code)
+        else {
+            crate::render_error("Choose a refusal code from docs/selection.md");
+        };
+        View::refused(refusal)
+    } else {
+        let Some(text) = argument(args, "--text") else {
+            crate::render_error("Choose --text or --refusal with --render-strip");
+        };
+        let heading = heading(&text, &source, &target, &backend);
+        if backend.trim().is_empty() {
+            View::failed(heading, NO_MODEL.into())
+        } else if args.iter().any(|a| a == "--working") {
+            View::working(heading)
+        } else {
+            match crate::quick_translate(
+                &Mutex::new(QuickSession::default()),
+                "default",
+                &text,
+                &source,
+                &target,
+                &backend,
+                &argument(args, "--formality").unwrap_or_else(|| "default".into()),
+                "",
+                &CancelToken::new(),
+            ) {
+                Ok(done) => {
+                    let mut warnings: Vec<String> =
+                        done.warnings.into_iter().map(|w| w.message).collect();
+                    warnings.extend(argument(args, "--warning"));
+                    View::shown(heading, done.translation, &warnings)
+                }
+                Err(error) => View::failed(heading, format!("Error: {error}")),
+            }
+        }
+    };
+
+    let strip = TranslationStrip::new().expect("failed to make the strip");
+    let theme = match argument(args, "--theme") {
+        Some(name) if name.eq_ignore_ascii_case("dark") => "Dark",
+        Some(name) if name.eq_ignore_ascii_case("light") => "Light",
+        Some(name) if name.eq_ignore_ascii_case("system") => "System",
+        Some(_) => crate::render_error("Choose --theme system, light or dark."),
+        None => "System",
+    };
+    strip.invoke_apply_theme(theme.into());
+    apply(&strip, &view);
+    strip.show().expect("show headless strip");
+    if let Err(error) =
+        crate::write_software_screenshot_png(&surface, &out, width as usize, height as usize)
+    {
+        crate::render_error(&format!("Cannot save screenshot: {error}"));
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "heading": view.heading,
+            "chars": view.translation.chars().count(),
+            "result_sha256": ut_core::sha256_str(&view.translation).to_string(),
+            "notice": view.notice,
+            "warning": view.warning,
+            "can_open": view.can_open,
+            "dark": strip.get_dark(),
+        })
+    );
+    Some(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
+    use slint::platform::{Key, WindowEvent};
+    use std::cell::Cell;
+
+    #[test]
+    fn a_run_goes_from_idle_through_reading_and_translating_to_shown() {
+        let mut flow = Flow::default();
+        assert_eq!(flow.phase(), Phase::Idle);
+        let run = flow.press().expect("a press starts a run");
+        assert_eq!(flow.phase(), Phase::Reading);
+        assert!(flow.accepted(run));
+        assert_eq!(flow.phase(), Phase::Translating);
+        assert!(flow.translated(run));
+        assert_eq!(flow.phase(), Phase::Shown);
+        assert!(!flow.close(), "nothing is left to stop");
+        assert_eq!(flow.phase(), Phase::Idle);
+    }
+
+    #[test]
+    fn a_refused_read_ends_the_run_without_translating() {
+        let mut flow = Flow::default();
+        let run = flow.press().expect("run");
+        assert!(flow.refused(run));
+        assert_eq!(flow.phase(), Phase::Refused);
+        // Nothing of that run is accepted afterwards.
+        assert!(!flow.accepted(run));
+        assert!(!flow.translated(run));
+        assert_eq!(flow.phase(), Phase::Refused);
+    }
+
+    #[test]
+    fn a_failed_translation_ends_the_run_with_a_reason() {
+        let mut flow = Flow::default();
+        let run = flow.press().expect("run");
+        assert!(flow.accepted(run));
+        assert!(flow.refused(run));
+        assert_eq!(flow.phase(), Phase::Refused);
+    }
+
+    #[test]
+    fn a_second_press_while_busy_is_ignored() {
+        let mut flow = Flow::default();
+        let run = flow.press().expect("run");
+        assert_eq!(flow.press(), None, "ignored while reading");
+        assert_eq!(flow.phase(), Phase::Reading);
+        assert!(flow.accepted(run));
+        assert_eq!(flow.press(), None, "ignored while translating");
+        assert_eq!(flow.phase(), Phase::Translating);
+        // The first run is untouched and still delivers.
+        assert!(flow.translated(run));
+        assert_eq!(flow.phase(), Phase::Shown);
+    }
+
+    #[test]
+    fn a_press_after_a_result_or_a_refusal_starts_a_new_run() {
+        let mut flow = Flow::default();
+        let first = flow.press().expect("first");
+        assert!(flow.accepted(first));
+        assert!(flow.translated(first));
+        let second = flow.press().expect("a shown result can be replaced");
+        assert_ne!(first, second);
+        assert_eq!(flow.phase(), Phase::Reading);
+        assert!(flow.refused(second));
+        let third = flow.press().expect("a refusal can be replaced");
+        assert_ne!(second, third);
+        // Late news from the earlier runs is not taken for the new one.
+        assert!(!flow.accepted(first));
+        assert!(!flow.refused(second));
+        assert_eq!(flow.phase(), Phase::Reading);
+    }
+
+    #[test]
+    fn closing_stops_a_running_translation_and_drops_its_result() {
+        let mut flow = Flow::default();
+        let run = flow.press().expect("run");
+        assert!(flow.accepted(run));
+        assert!(flow.close(), "the translation has to be stopped");
+        assert_eq!(flow.phase(), Phase::Idle);
+        assert!(!flow.translated(run), "a stale result is dropped");
+        assert!(!flow.refused(run), "a stale error is dropped");
+        assert_eq!(flow.phase(), Phase::Idle);
+        // The next press starts cleanly and the old run cannot finish it.
+        let next = flow.press().expect("next");
+        assert!(flow.accepted(next));
+        assert!(!flow.translated(run));
+        assert_eq!(flow.phase(), Phase::Translating);
+        assert!(flow.translated(next));
+    }
+
+    #[test]
+    fn a_result_is_taken_only_in_the_phase_that_waits_for_it() {
+        let mut flow = Flow::default();
+        assert!(!flow.accepted(0));
+        assert!(!flow.translated(0));
+        assert!(!flow.refused(0));
+        let run = flow.press().expect("run");
+        assert!(!flow.translated(run), "not before the text was read");
+        assert!(flow.accepted(run));
+        assert!(!flow.accepted(run), "the text is taken once");
+        assert!(flow.translated(run));
+        assert!(!flow.translated(run));
+        assert!(!flow.refused(run), "a shown result is not withdrawn");
+        assert_eq!(flow.phase(), Phase::Shown);
+    }
+
+    #[test]
+    fn the_heading_names_both_languages_and_marks_the_demo() {
+        let text = "The train leaves at 09:30 from platform 4. Please bring the tickets.";
+        assert_eq!(heading(text, "en", "de", "index:q4"), "English to German");
+        assert_eq!(heading(text, "auto", "de", "index:q4"), "English to German");
+        assert_eq!(
+            heading(text, "en", "de", "fake"),
+            "Demo · English to German"
+        );
+        assert_eq!(
+            heading(text, "EN", "fr-CA", "fake:slow"),
+            "Demo · English to French (Canada)"
+        );
+        // Only the demo backend is called a demo. No backend is not one.
+        assert_eq!(heading(text, "en", "de", ""), "English to German");
+        assert_eq!(
+            heading(text, "en", "de", "ollama:qwen2.5:14b"),
+            "English to German"
+        );
+        for view in [
+            View::failed(heading(text, "auto", "de", ""), NO_MODEL.into()),
+            View::working(heading(text, "auto", "de", "index:q4")),
+            View::refused(Refusal::NoSelection),
+        ] {
+            let words = format!("{} {} {}", view.heading, view.notice, view.warning).to_lowercase();
+            assert!(
+                !words.contains("demo") && !words.contains("sample"),
+                "{words}"
+            );
+        }
+        // Too little to tell the language from.
+        assert_eq!(heading("7", "auto", "de", "index:q4"), "Original to German");
+    }
+
+    #[test]
+    fn warnings_become_one_plain_line() {
+        assert_eq!(warning_line(&[]), "");
+        assert_eq!(
+            warning_line(&["A number\n changed.".into()]),
+            "A number changed."
+        );
+        assert_eq!(
+            warning_line(&["First.".into(), "Second.".into()]),
+            "First. (and 1 more warning)"
+        );
+        assert_eq!(
+            warning_line(&["First.".into(), "Second.".into(), "Third.".into()]),
+            "First. (and 2 more warnings)"
+        );
+    }
+
+    #[test]
+    fn a_refusal_view_carries_the_readers_sentence_and_nothing_to_use() {
+        for refusal in selection::ALL_REFUSALS {
+            let view = View::refused(refusal);
+            assert_eq!(view.notice, refusal.message());
+            assert!(view.translation.is_empty());
+            assert!(!view.can_open, "{refusal:?}");
+        }
+        let failed = View::failed("English to German".into(), "Error: no model".into());
+        assert!(failed.translation.is_empty());
+        assert!(
+            failed.can_open,
+            "the text that was read can still be opened"
+        );
+        let working = View::working("English to German".into());
+        assert_eq!(working.notice, "Translating…");
+        assert!(!working.can_open);
+    }
+
+    #[test]
+    fn the_strip_sits_at_the_bottom_centre_and_stays_on_the_screen() {
+        assert_eq!(
+            bottom_centre((0, 0), (1920, 1080), (720, 170), 96),
+            (600, 814)
+        );
+        // A screen at 150 percent, placed to the left of the first one.
+        assert_eq!(
+            bottom_centre((-2560, 120), (2560, 1440), (1080, 255), 144),
+            (-1820, 1161)
+        );
+        // Larger than the screen: start at the screen's corner.
+        assert_eq!(
+            bottom_centre((10, 20), (640, 200), (720, 170), 96),
+            (10, 20)
+        );
+    }
+
+    #[test]
+    fn help_says_whether_the_shortcut_is_on_off_or_unavailable() {
+        assert_eq!(without_registering(true, false, true), None);
+        assert_eq!(
+            without_registering(true, true, true),
+            Some(Availability::Off)
+        );
+        assert_eq!(
+            without_registering(true, false, false),
+            Some(Availability::Off)
+        );
+        for off in [false, true] {
+            assert_eq!(
+                without_registering(false, off, true),
+                Some(Availability::Unavailable)
+            );
+        }
+        let all = [
+            Availability::On,
+            Availability::Off,
+            Availability::Unavailable,
+            Availability::Taken,
+            Availability::Failed,
+        ];
+        let lines: std::collections::BTreeSet<_> = all.iter().map(|a| a.help_line()).collect();
+        let codes: std::collections::BTreeSet<_> = all.iter().map(|a| a.code()).collect();
+        assert_eq!(lines.len(), all.len());
+        assert_eq!(codes.len(), all.len());
+        assert!(Availability::On.help_line().contains("is on"));
+        assert!(Availability::On.help_line().contains("--no-shortcut"));
+        assert!(Availability::Off.help_line().contains("is off"));
+        assert!(
+            Availability::Unavailable
+                .help_line()
+                .contains("not available on this system")
+        );
+        assert!(
+            Availability::Taken
+                .help_line()
+                .contains("another program is using it")
+        );
+        for availability in all {
+            assert!(availability.help_line().ends_with('.'), "{availability:?}");
+            assert!(!availability.help_line().contains('—'));
+        }
+    }
+
+    fn start_platform() {
+        // The platform can be set once per thread.
+        thread_local!(static READY: Cell<bool> = const { Cell::new(false) });
+        if !READY.replace(true) {
+            i_slint_backend_testing::init_no_event_loop();
+        }
+    }
+
+    fn strip() -> TranslationStrip {
+        start_platform();
+        let strip = TranslationStrip::new().expect("strip");
+        strip.show().expect("show");
+        strip
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        strip
+    }
+
+    fn controls(strip: &TranslationStrip) -> Vec<ElementHandle> {
+        ElementQuery::from_root(strip)
+            .match_descendants()
+            .match_predicate(|element| {
+                matches!(
+                    element.accessible_role(),
+                    Some(
+                        AccessibleRole::Button
+                            | AccessibleRole::Checkbox
+                            | AccessibleRole::Combobox
+                            | AccessibleRole::Slider
+                            | AccessibleRole::Spinbox
+                            | AccessibleRole::Switch
+                            | AccessibleRole::Tab
+                            | AccessibleRole::TextInput
+                    )
+                )
+            })
+            .find_all()
+    }
+
+    /// The names of the buttons, in order. The query can list a control more
+    /// than once, so repeats are dropped. `button` checks that each name
+    /// belongs to one button only.
+    fn buttons(strip: &TranslationStrip) -> Vec<String> {
+        let mut names: Vec<String> = controls(strip)
+            .iter()
+            .filter(|element| element.accessible_role() == Some(AccessibleRole::Button))
+            .map(|element| element.accessible_label().unwrap_or_default().to_string())
+            .collect();
+        let mut seen = std::collections::BTreeSet::new();
+        names.retain(|name| seen.insert(name.clone()));
+        names
+    }
+
+    fn button(strip: &TranslationStrip, label: &str) -> ElementHandle {
+        let mut found: Vec<_> = ElementHandle::find_by_accessible_label(strip, label)
+            .filter(|element| element.accessible_role() == Some(AccessibleRole::Button))
+            .collect();
+        assert_eq!(found.len(), 1, "one button named {label}");
+        found.remove(0)
+    }
+
+    fn count(
+        strip: &TranslationStrip,
+        connect: impl FnOnce(&TranslationStrip, Rc<Cell<u32>>),
+    ) -> Rc<Cell<u32>> {
+        let seen = Rc::new(Cell::new(0));
+        connect(strip, seen.clone());
+        seen
+    }
+
+    fn shown() -> View {
+        View::shown(
+            "Demo · English to German".into(),
+            "Der Zug fährt um 09:30 von Gleis 4.".into(),
+            &["The time format was kept.".into()],
+        )
+    }
+
+    fn states() -> Vec<(&'static str, View)> {
+        vec![
+            ("empty", View::default()),
+            ("working", View::working("English to German".into())),
+            ("shown", shown()),
+            ("refused", View::refused(Refusal::Password)),
+            (
+                "failed",
+                View::failed("English to German".into(), "Error: no model".into()),
+            ),
+        ]
+    }
+
+    #[test]
+    fn every_control_has_a_name_in_every_state_and_there_are_three_buttons() {
+        let strip = strip();
+        for (name, view) in states() {
+            apply(&strip, &view);
+            let unnamed: Vec<_> = controls(&strip)
+                .into_iter()
+                .filter(|e| e.accessible_label().is_none_or(|l| l.trim().is_empty()))
+                .map(|e| format!("{:?} at {:?}", e.accessible_role(), e.absolute_position()))
+                .collect();
+            assert!(unnamed.is_empty(), "{name}: without a name: {unnamed:#?}");
+            assert_eq!(
+                buttons(&strip),
+                ["Copy", "Open in app", "Close"],
+                "{name}: exactly these buttons"
+            );
+            for label in ["Copy", "Open in app", "Close"] {
+                button(&strip, label);
+            }
+            let field = if view.translation.is_empty() {
+                "Message"
+            } else {
+                "Translation"
+            };
+            assert_eq!(
+                ElementHandle::find_by_accessible_label(&strip, field)
+                    .filter(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
+                    .count(),
+                1,
+                "{name}: one text area named {field}"
+            );
+        }
+    }
+
+    #[test]
+    fn escape_closes_the_strip_in_every_state() {
+        let strip = strip();
+        let closed = count(&strip, |strip, seen| {
+            strip.on_close_clicked(move || seen.set(seen.get() + 1));
+        });
+        let mut expected = 0;
+        for (name, view) in states() {
+            apply(&strip, &view);
+            let window = strip.window();
+            let text = slint::SharedString::from(Key::Escape);
+            window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            window.dispatch_event(WindowEvent::KeyReleased { text });
+            expected += 1;
+            assert_eq!(closed.get(), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn copy_open_and_close_each_run_their_own_callback() {
+        let strip = strip();
+        apply(&strip, &shown());
+        let copied = count(&strip, |strip, seen| {
+            strip.on_copy_clicked(move || seen.set(seen.get() + 1));
+        });
+        let opened = count(&strip, |strip, seen| {
+            strip.on_open_clicked(move || seen.set(seen.get() + 1));
+        });
+        let closed = count(&strip, |strip, seen| {
+            strip.on_close_clicked(move || seen.set(seen.get() + 1));
+        });
+        let seen = || (copied.get(), opened.get(), closed.get());
+
+        assert!(!strip.get_copied());
+        button(&strip, "Copy").invoke_accessible_default_action();
+        assert_eq!(seen(), (1, 0, 0));
+        assert!(strip.get_copied(), "Copy says that it copied");
+        button(&strip, "Open in app").invoke_accessible_default_action();
+        assert_eq!(seen(), (1, 1, 0));
+        button(&strip, "Close").invoke_accessible_default_action();
+        assert_eq!(seen(), (1, 1, 1));
+        // The translation is shown as it is and named for a screen reader.
+        let text: Vec<_> = ElementHandle::find_by_accessible_label(&strip, "Translation").collect();
+        assert_eq!(text.len(), 1);
+        assert_eq!(
+            text[0].accessible_value().as_deref(),
+            Some("Der Zug fährt um 09:30 von Gleis 4.")
+        );
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&strip, "The time format was kept.").count(),
+            1,
+            "the warning is on screen"
+        );
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&strip, "Demo · English to German").count(),
+            1,
+            "the heading names the demo"
+        );
+    }
+
+    #[test]
+    fn a_refusal_shows_the_reason_and_no_translation() {
+        let strip = strip();
+        let copied = count(&strip, |strip, seen| {
+            strip.on_copy_clicked(move || seen.set(seen.get() + 1));
+        });
+        let opened = count(&strip, |strip, seen| {
+            strip.on_open_clicked(move || seen.set(seen.get() + 1));
+        });
+        let closed = count(&strip, |strip, seen| {
+            strip.on_close_clicked(move || seen.set(seen.get() + 1));
+        });
+        // A result was on screen before. None of it may stay.
+        apply(&strip, &shown());
+        for refusal in [Refusal::Password, Refusal::NoSelection, Refusal::Elevated] {
+            apply(&strip, &View::refused(refusal));
+            assert_eq!(strip.get_translation(), "");
+            assert_eq!(
+                ElementHandle::find_by_accessible_label(&strip, "Translation").count(),
+                0
+            );
+            let message: Vec<_> =
+                ElementHandle::find_by_accessible_label(&strip, "Message").collect();
+            assert_eq!(message.len(), 1);
+            assert_eq!(
+                message[0].accessible_value().as_deref(),
+                Some(refusal.message()),
+                "the same sentence as the main window"
+            );
+            assert_eq!(
+                ElementHandle::find_by_accessible_label(&strip, "The time format was kept.")
+                    .count(),
+                0,
+                "the old warning is gone"
+            );
+            // Nothing to copy and nothing to open.
+            button(&strip, "Copy").invoke_accessible_default_action();
+            button(&strip, "Open in app").invoke_accessible_default_action();
+            assert_eq!((copied.get(), opened.get()), (0, 0), "{refusal:?}");
+            assert!(!strip.get_copied());
+        }
+        button(&strip, "Close").invoke_accessible_default_action();
+        assert_eq!(closed.get(), 1);
+    }
+
+    #[test]
+    fn while_translating_only_close_does_anything() {
+        let strip = strip();
+        let copied = count(&strip, |strip, seen| {
+            strip.on_copy_clicked(move || seen.set(seen.get() + 1));
+        });
+        let opened = count(&strip, |strip, seen| {
+            strip.on_open_clicked(move || seen.set(seen.get() + 1));
+        });
+        apply(&strip, &View::working("English to German".into()));
+        let message: Vec<_> = ElementHandle::find_by_accessible_label(&strip, "Message").collect();
+        assert_eq!(message.len(), 1);
+        assert_eq!(
+            message[0].accessible_value().as_deref(),
+            Some("Translating…")
+        );
+        button(&strip, "Copy").invoke_accessible_default_action();
+        button(&strip, "Open in app").invoke_accessible_default_action();
+        assert_eq!((copied.get(), opened.get()), (0, 0));
+    }
+
+    #[test]
+    fn a_new_translation_resets_the_copied_note() {
+        let strip = strip();
+        apply(&strip, &shown());
+        button(&strip, "Copy").invoke_accessible_default_action();
+        assert!(strip.get_copied());
+        apply(&strip, &View::refused(Refusal::NoSelection));
+        assert!(!strip.get_copied());
+    }
+
+    #[test]
+    fn open_in_app_fills_the_translate_view_and_submits_nothing() {
+        start_platform();
+        let ui = MainWindow::new().expect("window");
+        ui.show().expect("show");
+        ui.set_active_tab(7);
+        ui.set_quick_source("An older draft".into());
+        let submitted = Rc::new(Cell::new(0));
+        let seen = submitted.clone();
+        ui.on_translate_text_clicked(move || seen.set(seen.get() + 1));
+        let taken = Taken {
+            source: "The train leaves at 09:30.".into(),
+            heading: "Demo · English to German".into(),
+            translation: "Der Zug fährt um 09:30.".into(),
+            warning: "The time format was kept.".into(),
+        };
+        fill_main(&ui, &taken);
+        assert_eq!(ui.get_active_tab(), 3);
+        assert_eq!(ui.get_quick_source(), "The train leaves at 09:30.");
+        assert_eq!(ui.get_quick_target(), "Der Zug fährt um 09:30.");
+        assert_eq!(ui.get_quick_result_label(), "Demo · English to German");
+        assert_eq!(ui.get_quick_warnings_summary(), "The time format was kept.");
+        assert_eq!(submitted.get(), 0);
+
+        // Text that could not be translated arrives without a result.
+        fill_main(
+            &ui,
+            &Taken {
+                source: "7".into(),
+                ..Taken::default()
+            },
+        );
+        assert_eq!(ui.get_quick_source(), "7");
+        assert_eq!(ui.get_quick_target(), "");
+        assert!(ui.get_quick_status().contains("Not translated yet"));
+        assert_eq!(submitted.get(), 0);
+    }
+
+    #[test]
+    fn the_main_window_shows_the_help_line_it_is_given() {
+        start_platform();
+        let ui = MainWindow::new().expect("window");
+        ui.show().expect("show");
+        ui.set_active_tab(7);
+        for availability in [
+            Availability::On,
+            Availability::Off,
+            Availability::Unavailable,
+            Availability::Taken,
+        ] {
+            ui.set_shortcut_help(availability.help_line().into());
+            assert_eq!(
+                ElementHandle::find_by_accessible_label(&ui, availability.help_line()).count(),
+                1,
+                "{availability:?}"
+            );
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn other_systems_say_that_the_shortcut_is_not_available() {
+        start_platform();
+        let ui = MainWindow::new().expect("window");
+        let _shortcut = install(
+            &ui,
+            &[],
+            Arc::new(Mutex::new(QuickSession::default())),
+            Arc::new(Mutex::new(None)),
+            true,
+        );
+        assert_eq!(
+            ui.get_shortcut_help(),
+            Availability::Unavailable.help_line()
+        );
+        assert!(ACTIVE.with(|slot| slot.borrow().is_none()));
+    }
+}
