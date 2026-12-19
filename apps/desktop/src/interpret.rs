@@ -278,6 +278,10 @@ fn start_turn(
     }
     .to_string();
     let mut req = request(ui, side, typed);
+    if req.backend.trim().is_empty() {
+        ui.set_interpret_status("Choose a model in Translate first.".into());
+        return;
+    }
     if listen {
         if !voice::available() {
             ui.set_interpret_status("Set up the voice helper first.".into());

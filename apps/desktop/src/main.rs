@@ -15,6 +15,7 @@ mod preferences;
 mod recent;
 mod review;
 mod selection;
+mod startup_model;
 mod transcript;
 mod voice;
 use preferences::language;
@@ -2125,6 +2126,8 @@ fn main() {
     };
     if let Some(backend) = arg_val("--backend") {
         ui.set_backend_spec(SharedString::from(backend));
+    } else if headless_window.is_none() {
+        startup_model::start(&ui, arg_val("--asr").as_deref() == Some("fake"));
     }
     if let Some(src) = arg_val("--from") {
         ui.set_source_lang(src.into());

@@ -374,6 +374,8 @@ export component MainWindow inherits Window {
     in-out property <string> audio-file: "";
     callback use-transcript();
     in-out property <string> audio-recognizer: "Demo";
+    // The demo recogniser is a test fixture. The app removes it at start.
+    in-out property <[string]> recognizers: ["Parakeet","Whisper.cpp","Demo"];
     in-out property <string> whisper-path;
     out property <string> audio-asr-spec: audio-recognizer == "Demo" ? "fake" : audio-recognizer == "Parakeet" ? "parakeet" : "whisper-cli:" + whisper-path;
     in-out property <string> audio-subtitle-mode: "Keep timing";
@@ -1070,11 +1072,11 @@ export component MainWindow inherits Window {
                         if root.can-link: Action { label: "Link recording…"; framed: true; enabled: !root.is-busy; clicked => { root.caption-action("link"); } }
                         if root.audio-file != "": ComboBox {
                             accessible-label: "Speech model"; enabled: !root.is-busy;
-                            model: ["Parakeet","Whisper.cpp","Demo"]; current-value <=> root.audio-recognizer; width: 140px;
+                            model: root.recognizers; current-value <=> root.audio-recognizer; width: 140px;
                         }
                         if root.audio-file != "": CheckBox { text: "FFmpeg"; checked <=> root.audio-allow-ffmpeg; enabled: !root.is-busy; }
                         if !root.is-busy && root.audio-file != "": Action {
-                            label: root.audio-recognizer == "Demo" ? "Run demo" : root.caption-rows.length > 0 ? "Transcribe again" : "Transcribe";
+                            label: root.audio-recognizer == "Demo" ? "Transcribe sample" : root.caption-rows.length > 0 ? "Transcribe again" : "Transcribe";
                             primary: root.caption-rows.length == 0;
                             enabled: root.audio-recognizer != "Whisper.cpp" || root.whisper-path != "";
                             clicked => { root.transcribe-audio-clicked(); }
@@ -1212,7 +1214,7 @@ export component MainWindow inherits Window {
                                 Rectangle { horizontal-stretch: 1; }
                                 if root.attachment == "" && root.width > 1180px: Text { text: root.character-count(root.quick-source); color: Ink.muted; font-size: 12px; vertical-alignment: center; }
                                 if !root.is-busy: Action {
-                                    label: root.attachment-kind == "transcript" ? "Review captions" : root.attachment-kind == "audio" ? "Audio options" : root.attachment-kind == "speech" ? "Transcribe" : root.attachment-kind == "unsupported" ? "Details" : root.creative ? (root.quick-target != "" ? (root.task-mode == "Tutor" ? "Ask again" : "New version") : root.task-mode == "Tutor" ? "Ask" : "Write joke") : root.demo ? (root.attachment-kind == "image" ? "Choose model" : "Run demo") : root.span-text != "" ? "Translate passage" : "Translate";
+                                    label: root.attachment-kind == "transcript" ? "Review captions" : root.attachment-kind == "audio" ? "Audio options" : root.attachment-kind == "speech" ? "Transcribe" : root.attachment-kind == "unsupported" ? "Details" : root.creative ? (root.quick-target != "" ? (root.task-mode == "Tutor" ? "Ask again" : "New version") : root.task-mode == "Tutor" ? "Ask" : "Write joke") : root.demo && root.attachment-kind == "image" ? "Choose model" : root.span-text != "" ? "Translate passage" : "Translate";
                                     icon: "M12 21 V3 M5 10 L12 3 L19 10"; primary: true; size: 40px;
                                     enabled: root.has-content && root.backend-spec != "";
                                     clicked => { root.compose-action("submit"); }
@@ -1270,6 +1272,13 @@ export component MainWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                 }
                 if root.quick-warnings-summary != "": Text { text: root.quick-warnings-summary; color: Ink.warning; font-size: 13px; wrap: word-wrap; }
+                if root.backend-spec == "" && !root.is-busy: HorizontalLayout {
+                    spacing: 10px; height: 36px; padding-left: 4px;
+                    Text { text: "No translation model is set up on this computer yet."; color: Ink.warning; vertical-alignment: center; }
+                    Action { label: "Set up a model"; framed: true; clicked => { root.active-tab = 5; } }
+                    Action { label: "Look again"; clicked => { root.compose-action("models"); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
                 if root.creative && root.quick-target != "": HorizontalLayout {
                     LineEdit { enabled: !root.is-busy; horizontal-stretch: 1; text <=> root.feedback; accessible-label: "Follow up"; placeholder-text: root.task-mode == "Tutor" ? "Answer or ask a follow-up" : "Try a different angle, tone or length"; accepted => { root.compose-action("submit"); } }
                     if root.voice-ready: Action { label: "Speak 5s"; enabled: !root.is-busy; clicked => { root.compose-action("record"); } }
@@ -1279,7 +1288,7 @@ export component MainWindow inherits Window {
                     spacing: 8px; height: 36px; padding-left: 2px; padding-right: 4px;
                     ComboBox {
                         accessible-label: "Translation model"; enabled: !root.is-busy;
-                        model: root.model-labels; current-index: root.model-index; width: 224px;
+                        model: root.model-labels; current-index <=> root.model-index; width: 224px;
                         selected(_) => { root.compose-model(self.current-index); }
                     }
                     ComboBox { accessible-label: "Task"; enabled: !root.is-busy; width: 150px;

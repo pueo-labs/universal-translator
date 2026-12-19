@@ -10,7 +10,7 @@ use std::{
 type Session = Arc<Mutex<QuickSession>>;
 type Slot = Arc<Mutex<Option<CancelToken>>>;
 
-fn choices() -> Vec<String> {
+pub(super) fn choices() -> Vec<String> {
     let mut values = vec!["fake".to_string()];
     if let Ok(spec) = std::env::var("UT_CHAT_BACKEND")
         && spec.starts_with("ollama:")
@@ -77,6 +77,17 @@ fn sync(ui: &MainWindow, models: &[String]) {
     labels.push("Find models…".into());
     ui.set_model_labels(ModelRc::new(VecModel::from(labels)));
     ui.set_model_index(index as i32);
+    // The list box goes back to its first row when its rows change. Put the
+    // selection back once it has done so.
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_millis(40), move || {
+        if let Some(ui) = weak.upgrade() {
+            let rows = ui.get_model_labels().row_count() as i32;
+            if index as i32 != ui.get_model_index() && (index as i32) < rows - 1 {
+                ui.set_model_index(index as i32);
+            }
+        }
+    });
 }
 
 fn reset_result(ui: &MainWindow) {
@@ -345,6 +356,9 @@ pub fn install(
         } else if let Some(spec) = values.borrow().get(i as usize) {
             ui.set_backend_spec(spec.as_str().into());
             ui.set_model_index(i);
+            if native {
+                super::startup_model::save(spec);
+            }
         }
     });
     let weak = ui.as_weak();
@@ -486,11 +500,38 @@ pub fn install(
         items.extend(list.iter().map(|m| format!("ollama:{m}")));
         let mut seen = std::collections::HashSet::new();
         items.retain(|s| seen.insert(s.clone()));
-        let count = items.len() - 1;
+        // The demo backend is a test fixture. A person sees it only when the
+        // app was started on it.
+        let demo = ui.get_backend_spec() == "fake";
+        if !demo {
+            items.retain(|s| s != "fake");
+        }
+        let count = items.iter().filter(|s| *s != "fake").count();
+        // With nothing chosen yet, start on the best model that is here.
+        let picked = if ui.get_backend_spec().is_empty() {
+            let installed: Vec<String> = list.iter().map(|m| m.to_string()).collect();
+            let ready: Vec<String> = items
+                .iter()
+                .filter(|s| !s.starts_with("ollama:"))
+                .cloned()
+                .collect();
+            super::startup_model::choose(super::startup_model::saved(), &ready, &installed)
+        } else {
+            None
+        };
         *models.borrow_mut() = items;
+        if let Some(spec) = &picked {
+            ui.set_backend_spec(spec.as_str().into());
+        }
         sync(&ui, &models.borrow());
-        ui.set_quick_status(if count == 0 {
-            "No models found. Open Models to import a pack.".into()
+        ui.set_quick_status(if let Some(spec) = picked {
+            format!(
+                "Using {} on this computer.",
+                ui.invoke_friendly_model(spec.as_str().into())
+            )
+            .into()
+        } else if count == 0 {
+            "No translation model found on this computer.".into()
         } else {
             format!("Found {count} local models. Choose one from the list.").into()
         });

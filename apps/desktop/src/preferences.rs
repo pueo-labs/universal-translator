@@ -110,6 +110,7 @@ pub fn install(ui: &MainWindow, requested: Option<&str>) {
         }
     });
     ui.on_friendly_model(|spec| match spec.as_str() {
+        "" => "No model yet".into(),
         s if s == "fake" || s.starts_with("fake:") => "Demo".into(),
         "index:q4" => "Index 9B · Q4".into(),
         "index:q6" => "Index 9B · Q6".into(),
@@ -117,11 +118,10 @@ pub fn install(ui: &MainWindow, requested: Option<&str>) {
         "ollama:gemma4:26b" => "Gemma 4 26B".into(),
         "ollama:gemma4:e2b" => "Gemma 4 E2B".into(),
         "ollama:ministral-3:8b" => "Ministral 3 8B".into(),
-        s => s
-            .strip_prefix("ollama:")
-            .or_else(|| s.strip_prefix("pack:"))
-            .unwrap_or(s)
-            .into(),
+        s => match s.strip_prefix("ollama:") {
+            Some(name) => ollama_name(name).into(),
+            None => s.strip_prefix("pack:").unwrap_or(s).into(),
+        },
     });
     ui.on_character_count(|s| match s.chars().count() {
         0 => "".into(),
@@ -130,9 +130,32 @@ pub fn install(ui: &MainWindow, requested: Option<&str>) {
     });
 }
 
+/// `qwen2.5:14b` reads as `Qwen2.5 14B`. The `latest` tag says nothing and is dropped.
+fn ollama_name(name: &str) -> String {
+    let (model, tag) = name.split_once(':').unwrap_or((name, ""));
+    let mut letters = model.chars();
+    let model = match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect::<String>(),
+        None => String::new(),
+    };
+    if tag.is_empty() || tag == "latest" {
+        model
+    } else {
+        format!("{model} {}", tag.to_uppercase())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ollama_tags_read_as_names() {
+        assert_eq!(ollama_name("qwen2.5:14b"), "Qwen2.5 14B");
+        assert_eq!(ollama_name("mistral:latest"), "Mistral");
+        assert_eq!(ollama_name("aya"), "Aya");
+    }
+
     #[test]
     fn persists_only_valid_theme_choices() {
         let dir = std::env::temp_dir().join(ut_core::JobId::new().0);
