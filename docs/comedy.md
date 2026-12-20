@@ -4,7 +4,39 @@
 
 Bring a situation, an existing joke or a rough set. Leave with a version you can actually say to a particular audience, a recording to rehearse against and a way to change one line after a show. The first test is an English-speaking performer addressing peers in Japanese. A Japanese-speaking writer starting from Japanese gets the same tools without a translation step.
 
-**Available today.** [Make a joke](local-models.md#humor-and-language-practice) already takes ordinary material. The [worker](../crates/ut-worker/src/assistant.rs) asks for three drafts, then one short answer. Each call is capped at 640 generated tokens. [Desktop](../apps/desktop/src/assistant.rs) supports revision. [Read aloud](../scripts/local_voice.py) has English, German and French voices. The set and Japanese audio below are experiments outside the app.
+**Preview 15 baseline.** [Make a joke](local-models.md#humor-and-language-practice) already takes ordinary material. The [worker](../crates/ut-worker/src/assistant.rs) asks for three drafts, then one short answer. Each call is capped at 640 generated tokens. [Desktop](../apps/desktop/src/assistant.rs) supports revision. [Read aloud](../scripts/local_voice.py) has English, German and French voices. The initial pilot below used a separate script. Current source adds Comedy and Japanese rehearsal.
+
+## Try the development build
+
+In **Translate**, open the task menu below the editor and choose **Comedy**. Pick Japanese and an installed local Ollama chat model. Type a situation, attach a document or use a picture with a vision model. Describe the room, who is talking, who the joke is on and anything off limits. To protect a fact, enter a short phrase in the target language under **Keep exact text**. The check is literal. It cannot detect a contradiction somewhere else.
+
+Choose **Three angles** to explore ideas. Put the chosen angle into the follow-up, switch to **Adapt a joke**, **Dialogue**, **One minute** or **Five-part set**, then request a new version. The set uses a private outline and five separate requests for eight lines each. It checks repeated endings and retries an incomplete or rejected section once. Durations are targets. Keep an eye on the timer after rendering.
+
+Edit in the right pane. **Save** writes the script. **Save set** creates a new local `.utset` with the text, room, feedback, format, exact phrase and language pair. Choose **Open set** from an empty Comedy draft to resume. Reattach pictures or documents for a new model run. Save a separate take before generating a new version, which can rewrite the entire script. Manual edits leave other lines intact. Check callbacks yourself.
+
+### Listen and revise
+
+[Configure the helper](local-models.md) with an isolated Python 3.12 environment. For Japanese install `pyopenjtalk-plus==0.4.1.post11`, `numpy==2.5.5` and `sudachidict-core==20261015` there. Playback also requires sounddevice. Point `UT_VOICE_MODELS` to an existing directory even if you only use the bundled Japanese voice. For a source build set `UT_VOICE_SCRIPT` to the absolute path of `scripts/local_voice.py`. Nothing is installed by the app. Optional ONNX prediction for 何 was unavailable in this test. Listen for reading errors.
+
+Use **Rehearse** after reviewing the draft. **Export rehearsal** asks for a new folder name. It writes a 16 kHz mono PCM16 WAV, the editable script, WebVTT and a JSON cue sheet with sample boundaries and voice information. Both roles currently use the same voice. Speaker prefixes are visible in captions and silent in the recording. Other text is spoken, so remove stage notes. Put the pause first, followed by an optional role and the words. A line without a cue gets 180 ms of extra silence except at the start. The allowed range is 0 to 5,000 ms.
+
+```text
+A: {10分|じゅっぷん}ごとに手を振る係を雇ったんだ。
+[600] B: スイッチ買えよ。
+```
+
+### Use the CLI
+
+Run this PowerShell example in a clean folder with UTF-8 output and a configured helper. Choose a fresh filename or directory for each export. To try another ending, edit the last line in `script.txt` between the two renders. The second command with `--reuse` uses the earlier local audio for unchanged role and reading pairs. Only use a trusted take with the desired voice. Leave out `--reuse` when changing voices or dictionaries.
+
+```powershell
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+translator comedy "Our office lights switch off after ten minutes unless someone waves. New staff mistake the wave for a friendly welcome." --from en --to ja --backend ollama:qwen2.5:14b --audience "Tokyo office peers, new hire, target the system" --keep "10分間動かないと電気が消える" --format set --out script.txt
+Get-Content script.txt -Raw -Encoding utf8 | & $env:UT_VOICE_PYTHON -I -B $env:UT_VOICE_SCRIPT --models $env:UT_VOICE_MODELS --lang ja --bundle first
+Get-Content script.txt -Raw -Encoding utf8 | & $env:UT_VOICE_PYTHON -I -B $env:UT_VOICE_SCRIPT --models $env:UT_VOICE_MODELS --lang ja --bundle second --reuse first
+```
+
+**Development measurements.** On this Windows machine, Qwen2.5 14B and the Japanese helper rendered an eight-line story in 57.06 seconds, six dialogue turns in 33.81 seconds and a 40-line set in 259.895 seconds. A different last line and pause gave 257.83 seconds. All 39 other lines retained identical PCM hashes. These are audio lengths, not inference times. The exact number alone survived a draft that reversed the effect of waving. Pinning the full Japanese condition made it appear literally. No native audience rating, live performance, second voice or automatic semantic guarantee is implied.
 
 ## What makes the work hard
 
@@ -56,9 +88,9 @@ For a five-minute booking, start with a 20-second greeting, 65 seconds on the mi
 
 Maintain a list of what must be established before each return. If the performer cuts the first wave, flag the final greeting. Offer to restore the setup, replace the closer or drop both. If the audience is quiet, skip the extra roster jokes. If laughter continues, let the performer hold the next cue. [Pope, Stewart and Chew](https://www.isca-archive.org/lw_2018/pope18_lw.html) studied relative laughter timing across performances. A fixed delay for every joke would miss that variation.
 
-## How to build it in this repository
+## Design goals and remaining engineering work
 
-1. **Preserve the short path.** Keep `translator joke` and the existing [request protocol](../crates/ut-model-ipc/src/protocol.rs) compatible. Add a Comedy view with Quick joke, Adapt, Dialogue and Set. A proposed `translator comedy` command would take the same material, language, audience and backend plus format, duration and an optional saved project. Treat pasted material and model output as data. Never send creative text to approved terminology, translation memory or automatic playback.
+1. **Preserve the short path.** Keep `translator joke` and the existing [request protocol](../crates/ut-model-ipc/src/protocol.rs) compatible. Add a Comedy view with Quick joke, Adapt, Dialogue and Set. The `translator comedy` command takes the same material, language, audience and backend plus format and an optional exact phrase. Treat pasted material and model output as data. Never send creative text to approved terminology, translation memory or automatic playback.
 2. **Make edits local.** Add a versioned project record for the brief, source spans, protected facts, invented details, roles, beat order and takes. Each beat needs a stable ID, revision, speaker, display text, spoken reading, cue, pause, dependencies and approval state. Save after each accepted edit. Keep stage directions and glosses in separate fields that cannot enter speech. Check a returned draft for missing beats, duplicate endings, changed facts and an ending that refers to a deleted setup. Flag uncertain meaning for a person.
 3. **Generate in bounded passes.** Give the writer the approved outline, persona, preceding transition, protected facts, what the audience knows and the next reveal to withhold. Request one bit. Validate structured fields and retry only the failed bit. A final continuity pass proposes edits and cannot silently rewrite locked lines. Keep the original, alternatives and revision feedback. Measure time to the first usable line, total time and rejected drafts.
 4. **Extend the [local voice helper](../scripts/local_voice.py).** Discover explicitly configured capabilities by language and voice. Start with the [Open JTalk](https://open-jtalk.sourceforge.net/) baseline below. Compare an optional installed [VOICEVOX Engine](https://github.com/VOICEVOX/voicevox_engine) via local `/audio_query`, editable accent phrases and `/synthesis`. Inspect kana, mora length, pitch accent, speech rate and silence before rendering. Check [voice-specific conditions](https://voicevox.hiroshiba.jp/qa/) before export. No background downloads, remote fallback or imitation of a real performer.

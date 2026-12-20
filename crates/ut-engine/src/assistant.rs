@@ -1,7 +1,7 @@
 //! Explicit, disposable creative and teaching turns. No translation memory writes.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
-pub use ut_model_ipc::{AssistantReply, AssistantRequest, Purpose, TutorTools};
+pub use ut_model_ipc::{AssistantReply, AssistantRequest, ComedyFormat, Purpose, TutorTools};
 
 pub fn file_text(path: &Path) -> UtResult<String> {
     let text = match ext_lower(path).as_str() {
@@ -55,8 +55,16 @@ pub fn run(
     }
     ut_core::validate_lang_code(&req.source, true)?;
     ut_core::validate_lang_code(&req.target, false)?;
-    if req.input.len() > 6000
-        || req.previous.len() > 4000
+    if req.keep.len() > 128
+        || req.keep.chars().any(char::is_control)
+        || (!req.keep.is_empty() && !matches!(req.purpose, Purpose::Comedy(_)))
+        || req.input.len() > 6000
+        || req.previous.len()
+            > if matches!(req.purpose, Purpose::Comedy(_)) {
+                16000
+            } else {
+                4000
+            }
         || req.audience.len() > 512
         || req.feedback.len() > 1024
         || req.input.trim().is_empty() && req.image.is_none()
@@ -65,7 +73,7 @@ pub fn run(
             "Choose a short passage or image and a brief request.".into(),
         ));
     }
-    if req.purpose == Purpose::Joke && req.audience.trim().is_empty() {
+    if req.purpose != Purpose::Tutor && req.audience.trim().is_empty() {
         return Err(UtError::Usage(
             "Describe the audience and place for your joke.".into(),
         ));
@@ -84,6 +92,7 @@ mod tests {
     fn invalid_or_cancelled_requests_cannot_start_workers() {
         let cancel = CancelToken::new();
         let mut req = AssistantRequest {
+            keep: String::new(),
             source: "auto".into(),
             target: "fr-CA".into(),
             input: "text".into(),

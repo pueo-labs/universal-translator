@@ -99,6 +99,7 @@ jobs:
           print("All Markdown relative links and embedded screenshots verified.")
           PY
           python3 -I -B scripts/check-roadmap.py
+          python3 -I -B scripts/test_rehearsal.py
 
       - name: Ensure Linux Desktop Native Libs
         if: matrix.os == 'Linux'

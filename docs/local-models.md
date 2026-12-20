@@ -38,6 +38,8 @@ Run `translator doctor --verify-models --json` to check the specialist files and
 
 ## Humor and language practice
 
+Current source adds [Comedy, spoken Japanese and rehearsal exports](comedy.md#try-the-development-build).
+
 Choose **Settings**, **Find models** to query the local Ollama service. Choose an installed chat model such as `ollama:gemma4:26b`. This is a model selection, separate from the task menu. Optionally set `UT_CHAT_BACKEND` to the name of an installed Ollama backend to switch to it when leaving translation mode. Configure a trusted local service. The default loopback port is 11434. The runtime can have network settings outside the app's control.
 
 - **Make a joke** takes a subject and a description of the intended audience, setting and register. Select **French (Canada)** and try “Montréal coworkers, dry, a single line.” A writer generates several angles. A separate editor request gets the source and candidates, then returns one joke. Ask for a revision in the follow-up field. Inspect the result for regional fit, stereotypes and invented details.
@@ -80,7 +82,7 @@ $env:UT_CHAT_BACKEND = 'ollama:gemma4:26b'
 
 The packaged app locates the script beside its bin directory. For a source checkout set `UT_VOICE_SCRIPT` to the absolute path of the trusted script. Only configure executables and model directories you trust. Verify downloaded archives during setup.
 
-Choose **Speak 5s** to request five seconds from the default microphone. The helper holds that recording in memory, transcribes it and returns editable text. **Stop** terminates the helper. Closing the app cancels an active voice task and waits for the helper to exit. With a recorded file use mono PCM16 WAV at 16 kHz up to 30 seconds. Choose **Listen** for input text or **Read aloud** for the visible reply. Select the source language if detection is uncertain. The configured voices cover English, German and French. French uses a France voice even for Canadian text. A reply mixing two languages may sound unnatural. Speech synthesis uses the selected target language. This workflow handles one turn at a time.
+Choose **Speak 5s** to request five seconds from the default microphone. The helper holds that recording in memory, transcribes it and returns editable text. **Stop** terminates the helper. Closing the app cancels an active voice task and waits for the helper to exit. With a recorded file use mono PCM16 WAV at 16 kHz up to 30 seconds. Choose **Listen** for input text or **Read aloud** for the visible reply. Select the source language if detection is uncertain. The Piper voices cover English, German and French. Japanese uses the optional pyopenjtalk-plus environment. French uses a France voice even for Canadian text. A reply mixing two languages may sound unnatural. Speech synthesis uses the selected target language. This workflow handles one turn at a time.
 
 To write a WAV without playing it, pipe UTF-8 text to `scripts/local_voice.py --models <folder> --lang de --speak <new.wav>` using the configured Python. Pass `--hear <clip.wav>` to recognize a file. The [evaluation runner](model-trials.md) uses those same model adapters and saves examples for comparison.
 

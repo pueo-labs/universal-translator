@@ -48,7 +48,18 @@ pub enum WorkerResponse {
 #[serde(rename_all = "snake_case")]
 pub enum Purpose {
     Joke,
+    Comedy(ComedyFormat),
     Tutor,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ComedyFormat {
+    Angles,
+    Adapt,
+    Dialogue,
+    Minute,
+    Set,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -59,6 +70,8 @@ pub struct AssistantRequest {
     pub target: String,
     pub input: String,
     pub audience: String,
+    #[serde(default)]
+    pub keep: String,
     pub previous: String,
     pub feedback: String,
     pub image: Option<String>,

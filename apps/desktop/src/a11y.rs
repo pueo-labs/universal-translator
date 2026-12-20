@@ -645,3 +645,17 @@ fn every_interpret_control_has_a_name_when_there_are_turns() {
         );
     }
 }
+
+#[test]
+fn comedy_controls_are_named_and_brief_edits_keep_the_set() {
+    let app = window();
+    app.set_active_tab(3);
+    app.set_task_mode("Comedy".into());
+    app.set_voice_ready(true);
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+    app.set_quick_target("A: はい。\n[600] B: え？".into());
+    app.set_quick_source("A new brief".into());
+    app.set_comedy_format(2);
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+    assert!(app.get_quick_target().contains("[600]"));
+}

@@ -1508,12 +1508,16 @@ fn main() {
             }
             if let Some(save_path) = rfd::FileDialog::new()
                 .add_filter("Plain Text / Markdown", &["txt", "md"])
-                .set_file_name("translation.txt")
+                .set_file_name(if ui.get_task_mode() == "Comedy" {
+                    "script.txt"
+                } else {
+                    "translation.txt"
+                })
                 .save_file()
             {
                 match std::fs::write(&save_path, content) {
                     Ok(()) => ui.set_quick_status(SharedString::from(format!(
-                        "Exported translation -> {}",
+                        "Saved text to {}",
                         save_path.display()
                     ))),
                     Err(e) => ui.set_quick_status(SharedString::from(format!("Export error: {e}"))),
@@ -2303,10 +2307,21 @@ fn main() {
             match mode.as_str() {
                 "tutor" => "Tutor",
                 "joke" => "Make a joke",
+                "comedy" => "Comedy",
                 _ => "Translate",
             }
             .into(),
         );
+    }
+    if let Some(format) = arg_val("--comedy-format") {
+        ui.set_comedy_format(match format.as_str() {
+            "angles" => 0,
+            "adapt" => 1,
+            "dialogue" => 2,
+            "minute" => 3,
+            "set" => 4,
+            _ => render_error("Choose angles, adapt, dialogue, minute or set"),
+        });
     }
     if let Some(audience) = arg_val("--audience") {
         ui.set_audience(audience.into());

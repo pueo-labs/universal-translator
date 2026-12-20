@@ -6,3 +6,6 @@ crates/ut-cli/tests/user_journeys.rs
 crates/ut-cli/tests/local_runtime.rs
 apps/desktop/src/main.rs
 apps/desktop/ui/app.slint
+crates/ut-worker/src/assistant.rs
+apps/desktop/src/assistant.rs
+crates/ut-model-ipc/src/protocol.rs

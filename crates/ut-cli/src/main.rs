@@ -109,7 +109,7 @@ fn run_cli(args: &[String], json_mode: bool) -> UtResult<()> {
         "detect" => cmd_detect(&args[1..], json_mode),
         "translate" => cmd_translate(&args[1..], json_mode),
         "batch" => cmd_batch(&args[1..], json_mode),
-        "joke" | "tutor" => cmd_assist(cmd, &args[1..], json_mode),
+        "joke" | "comedy" | "tutor" => cmd_assist(cmd, &args[1..], json_mode),
         "image" => cmd_image(&args[1..], json_mode),
         "text" => cmd_text(&args[1..], json_mode),
         "transcribe" => cmd_transcribe(&args[1..], json_mode),
@@ -765,7 +765,7 @@ fn print_receipt(receipt: &ut_core::TranslationReceipt, json_mode: bool) -> UtRe
 }
 
 fn cmd_assist(cmd: &str, args: &[String], json_mode: bool) -> UtResult<()> {
-    use ut_engine::assistant::{self, AssistantRequest, Purpose, TutorTools};
+    use ut_engine::assistant::{self, AssistantRequest, ComedyFormat, Purpose, TutorTools};
     let backend = flag_value(args, "--backend")
         .ok_or_else(|| UtError::Usage("Choose --backend ollama:<model>.".into()))?;
     let mut input = positional(args, 0).unwrap_or_default();
@@ -788,7 +788,7 @@ fn cmd_assist(cmd: &str, args: &[String], json_mode: bool) -> UtResult<()> {
             input = assistant::file_text(path)?;
         }
     }
-    for flag in ["--tool-budget", "--tool-model"] {
+    for flag in ["--tool-budget", "--tool-model", "--keep", "--out"] {
         if has_flag(args, flag) && flag_value(args, flag).is_none() {
             return Err(UtError::Usage(format!("Missing value for {flag}")));
         }
@@ -805,8 +805,23 @@ fn cmd_assist(cmd: &str, args: &[String], json_mode: bool) -> UtResult<()> {
     tools.translator = flag_value(args, "--tool-model");
     let req = AssistantRequest {
         tools: tools.clone(),
+        keep: flag_value(args, "--keep").unwrap_or_default(),
         purpose: if cmd == "joke" {
             Purpose::Joke
+        } else if cmd == "comedy" {
+            Purpose::Comedy(match flag_value(args, "--format").as_deref() {
+                Some("angles") => ComedyFormat::Angles,
+                Some("adapt") => ComedyFormat::Adapt,
+                Some("dialogue") => ComedyFormat::Dialogue,
+                Some("minute") => ComedyFormat::Minute,
+                Some("set") => ComedyFormat::Set,
+                None if !has_flag(args, "--format") => ComedyFormat::Minute,
+                _ => {
+                    return Err(UtError::Usage(
+                        "Choose --format angles, adapt, dialogue, minute or set.".into(),
+                    ));
+                }
+            })
         } else {
             Purpose::Tutor
         },
@@ -824,6 +839,17 @@ fn cmd_assist(cmd: &str, args: &[String], json_mode: bool) -> UtResult<()> {
         &TranslateJobOptions::default_worker_exe(),
         &CancelToken::new(),
     )?;
+    if cmd == "comedy"
+        && let Some(path) = flag_value(args, "--out")
+    {
+        let path = Path::new(&path);
+        let staged =
+            StagedOutput::write_bytes(path, &ut_core::JobId::new(), result.text.as_bytes())?;
+        if let Err(error) = commit_staged_file(&staged.staged_path, path, CollisionPolicy::Fail) {
+            let _ = fs::remove_file(&staged.staged_path);
+            return Err(error);
+        }
+    }
     if json_mode {
         println!(
             "{}",
@@ -2669,6 +2695,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--tool-model",
     "--feedback",
     "--audience",
+    "--keep",
     "--previous",
     "--compare",
     "--cesa-out",
@@ -2811,6 +2838,7 @@ USAGE:
                        [--collision fail|next-available|overwrite] [--mirror-vml-fallback] [--translate-comments] [--no-translate-notes] [--translate-master-text]
                        [--subtitle-mode preserve-cues|resegment-turns] [--bilingual] [--receipt] [--project <id>] [--db <path>] [--json]
   translator batch <input_dir> --to <lang> --out-dir <dir> [--from auto|<lang>] [--preset <file>] [--formality <f>] [--recursive] [--resume] [--limit N] [--strict] [--ext docx,pptx,md] [--backend <spec>] [--json]
+  translator comedy [text | --file <path>] --to <lang> --audience <room-and-style> --backend ollama:<model> [--format angles|adapt|dialogue|minute|set] [--keep exact-phrase] [--out script.txt] [--json]
   translator joke|tutor [text | --file <document|image.png>] --to <lang> --audience <place-and-style> --backend ollama:<model> [--feedback <request>] [--previous <reply>] [--json]
   Tutor options include --tool-budget <0..6> and --tool-model <index:q4|index:q6|hy-mt3:7b|ollama:model>
   translator image <file.png> --to <lang> [--from auto|<lang>] --backend index:q4|index:q6|ollama:<vision-model> [--out <file>] [--json]

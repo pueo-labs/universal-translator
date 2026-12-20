@@ -1,5 +1,5 @@
 use super::*;
-use ut_engine::assistant::{self, AssistantRequest, Purpose, TutorTools};
+use ut_engine::assistant::{self, AssistantRequest, ComedyFormat, Purpose, TutorTools};
 
 pub fn submit(
     ui: &MainWindow,
@@ -15,8 +15,11 @@ pub fn submit(
         return;
     }
     let joke = mode == "Make a joke";
+    let comedy = mode == "Comedy";
+    let format = ui.get_comedy_format();
+    let previous = ui.get_quick_target();
     let mut tools = TutorTools::default();
-    if !joke {
+    if !joke && !comedy {
         tools.max_calls = match ui.get_tutor_effort() {
             0 => 0,
             2 => 6,
@@ -31,7 +34,24 @@ pub fn submit(
     }
     let mut req = AssistantRequest {
         tools,
-        purpose: if joke { Purpose::Joke } else { Purpose::Tutor },
+        keep: if comedy {
+            ui.get_comedy_keep().trim().to_owned()
+        } else {
+            String::new()
+        },
+        purpose: if comedy {
+            Purpose::Comedy(match format {
+                0 => ComedyFormat::Angles,
+                1 => ComedyFormat::Adapt,
+                2 => ComedyFormat::Dialogue,
+                4 => ComedyFormat::Set,
+                _ => ComedyFormat::Minute,
+            })
+        } else if joke {
+            Purpose::Joke
+        } else {
+            Purpose::Tutor
+        },
         input: if ui.get_attachment().is_empty() {
             ui.get_quick_source().to_string()
         } else {
@@ -41,20 +61,23 @@ pub fn submit(
         source: ui.get_source_lang().to_string(),
         target: ui.get_target_lang().to_string(),
         audience: ui.get_audience().to_string(),
-        previous: ui.get_quick_target().to_string(),
+        previous: previous.to_string(),
         feedback: ui.get_feedback().to_string(),
     };
     let path = ui.get_attached_path().to_string();
     let token = register_cancel_token(&slot);
     ui.set_is_busy(true);
     ui.set_quick_status(
-        if joke {
+        if comedy {
+            "Writing for your audience…"
+        } else if joke {
             "Writing and editing a joke…"
         } else {
             "Preparing a reply…"
         }
         .into(),
     );
+    let previous = previous.to_string();
     let weak = ui.as_weak();
     thread::spawn(move || {
         if let Ok(mut s) = session.lock() {
@@ -82,6 +105,8 @@ pub fn submit(
             if token.is_cancelled()
                 || ui.get_backend_spec().as_str() != backend
                 || ui.get_task_mode().as_str() != mode
+                || ui.get_quick_target().as_str() != previous
+                || (comedy && ui.get_comedy_format() != format)
             {
                 ui.set_quick_status("Stopped.".into());
                 return;
@@ -91,7 +116,9 @@ pub fn submit(
                     ui.set_quick_target(reply.text.into());
                     ui.set_feedback("".into());
                     ui.set_quick_result_label(
-                        if joke {
+                        if comedy {
+                            "Comedy draft"
+                        } else if joke {
                             "Original joke"
                         } else {
                             "Language tutor"
@@ -110,4 +137,106 @@ pub fn submit(
             }
         });
     });
+}
+
+/// A portable snapshot has no model credentials, paths or automatic actions.
+pub fn project(ui: &MainWindow) -> Result<(), String> {
+    use std::io::Read;
+    let dialog = rfd::FileDialog::new().add_filter("Comedy set", &["utset"]);
+    if !ui.get_quick_target().is_empty() {
+        let Some(path) = dialog.set_file_name("show.utset").save_file() else {
+            return Ok(());
+        };
+        let data = serde_json::json!({
+            "version":1,"format":ui.get_comedy_format(),"source":ui.get_source_lang().as_str(),
+            "target":ui.get_target_lang().as_str(),"brief":ui.get_quick_source().as_str(),
+            "script":ui.get_quick_target().as_str(),"audience":ui.get_audience().as_str(),
+            "keep":ui.get_comedy_keep().as_str(),"feedback":ui.get_feedback().as_str()
+        })
+        .to_string();
+        validate_project(data.as_bytes())?;
+        save_new_file(&path, data.as_bytes()).map_err(|e| e.to_string())?;
+        ui.set_quick_status("Saved the text and brief. Attachments stay separate.".into());
+        return Ok(());
+    }
+    if !ui.get_attachment().is_empty()
+        || !ui.get_quick_source().is_empty()
+        || !ui.get_audience().is_empty()
+        || !ui.get_comedy_keep().is_empty()
+    {
+        return Err("Start an empty draft before opening a saved set.".into());
+    }
+    let Some(path) = dialog.pick_file() else {
+        return Ok(());
+    };
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|f| f.take(128001).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    let obj = validate_project(&bytes)?;
+    let field = |key: &str| SharedString::from(obj[key].as_str().unwrap_or_default());
+    ui.set_comedy_format(obj["format"].as_i64().unwrap_or_default() as i32);
+    ui.set_source_lang(field("source"));
+    ui.set_target_lang(field("target"));
+    ui.set_quick_source(field("brief"));
+    ui.set_audience(field("audience"));
+    ui.set_comedy_keep(field("keep"));
+    ui.set_feedback(field("feedback"));
+    ui.set_quick_target(field("script"));
+    ui.set_quick_result_label("Comedy draft".into());
+    ui.set_quick_status("Set opened. Review readings and pauses before playback.".into());
+    Ok(())
+}
+
+fn validate_project(bytes: &[u8]) -> Result<serde_json::Value, String> {
+    let error = "Invalid or oversized comedy set.";
+    if bytes.len() > 128000 {
+        return Err(error.into());
+    }
+    let obj: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| error)?;
+    if obj["version"] != 1 || !matches!(obj["format"].as_u64(), Some(0..=4)) {
+        return Err(error.into());
+    }
+    for (key, max) in [
+        ("source", 64),
+        ("target", 64),
+        ("script", 32000),
+        ("brief", 6000),
+        ("audience", 512),
+        ("keep", 128),
+        ("feedback", 1024),
+    ] {
+        let s = obj[key].as_str().ok_or(error)?;
+        if s.len() > max || s.contains('\0') || key == "script" && s.trim().is_empty() {
+            return Err(error.into());
+        }
+        if matches!(key, "source" | "target") {
+            ut_core::validate_lang_code(s, key == "source").map_err(|_| error)?;
+        }
+    }
+    Ok(obj)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn portable_set_preserves_lines_without_loading_assets() {
+        let mut obj = serde_json::json!({"version":1,"format":4,"source":"auto","target":"ja","script":"A: 彼です。\n[600] B: え？","brief":"hi","audience":"peers","keep":"","feedback":""});
+        assert_eq!(
+            validate_project(obj.to_string().as_bytes()).expect("valid"),
+            obj
+        );
+        for (key, bad) in [
+            ("version", serde_json::json!(2)),
+            ("format", serde_json::json!(5)),
+            ("target", serde_json::json!("auto")),
+            ("script", serde_json::json!(" ")),
+        ] {
+            let old = obj[key].take();
+            obj[key] = bad;
+            assert!(validate_project(obj.to_string().as_bytes()).is_err());
+            obj[key] = old;
+        }
+    }
 }

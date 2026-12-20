@@ -22,7 +22,7 @@ Drop a file, use **Attach** or press Ctrl+O. Type or paste text. Ctrl+Enter subm
 
 A pasted HTTPS link or Windows internet shortcut stays in the editor. **Load page** sends a request to that site and shows the resulting text for review. Use a public HTTPS domain on port 443 with a direct UTF-8 HTML or plain text response. The app uses the system curl with a pinned public IPv4 address. It does not follow redirects, execute JavaScript or load subresources. The page limit is 1 MiB, with 40 KiB of extracted text. Treat page text as untrusted. A site can see the address you requested, including its query, and your network address.
 
-Choose **Translate**, **Make a joke** or **Tutor** below the two panes. See [model setup, voice and chat commands](local-models.md), [trial results](model-trials.md) and [historical script research](decipherment.md). Try the [bank picture](eval/bank.png) with Index and the vision projector. For a recording, check the [recognized words](screenshots/voice-input.png) before translating.
+Choose **Translate**, **Make a joke**, [**Comedy**](comedy.md) or **Tutor** below the two panes. See [model setup, voice and chat commands](local-models.md), [trial results](model-trials.md) and [historical script research](decipherment.md). Try the [bank picture](eval/bank.png) with Index and the vision projector. For a recording, check the [recognized words](screenshots/voice-input.png) before translating.
 
 [Canadian French joke example](screenshots/quebec.png) · [Language lesson](screenshots/tutor.png)
 

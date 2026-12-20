@@ -1,4 +1,4 @@
-"""Local Parakeet, Silero and Piper. Only --record, --play and --play-cue use an audio device."""
+"""Local Parakeet, Silero, Piper and Japanese rehearsal. Only --record, --play and --play-cue use an audio device."""
 import argparse
 import hashlib
 import json
@@ -63,6 +63,136 @@ def refine_intervals(coarse, fine):
     if len(result) > 8192:
         raise ValueError("Too many speech intervals")
     return result
+
+
+def japanese(text):
+    import numpy as np
+    from importlib.metadata import version, PackageNotFoundError
+    try:
+        version("pyopenjtalk-plus")
+    except PackageNotFoundError as error:
+        raise ValueError("Install pyopenjtalk-plus in the voice environment.") from error
+    import pyopenjtalk
+    samples, rate = pyopenjtalk.tts(text)
+    if rate != 48000 or not np.isfinite(samples).all() or not np.any(samples):
+        raise ValueError("Invalid Japanese audio.")
+    # Low-pass before converting the bundled 48 kHz voice to the helper's 16 kHz.
+    taps = np.arange(-48, 49)
+    kernel = np.sinc(0.30 * taps) * np.hamming(len(taps))
+    samples = np.convolve(samples, kernel / kernel.sum(), mode="same")[::3]
+    return (samples / max(32768, np.max(np.abs(samples)))).astype(np.float32)
+
+
+def parse_script(text, gap):
+    """One spoken line per beat. Cues and pronunciation overrides are explicit."""
+    import re
+    if not 0 <= gap <= 5000:
+        raise ValueError("Choose a pause from 0 to 5000 ms.")
+    beats = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        pause = gap if beats else 0
+        cue = re.match(r"^\[([0-9]{1,4})\]\s*", line)
+        if cue:
+            pause = int(cue[1])
+            line = line[cue.end():]
+        role = re.match(r"^([AB])[:：]\s*", line)
+        if role:
+            line = line[role.end():]
+        pattern = r"\{([^{}|]+)\|([^{}|]+)\}"
+        spoken = re.sub(pattern, r"\2", line)
+        display = re.sub(pattern, r"\1", line)
+        if (pause > 5000 or len(beats) >= 120 or len(line) > 500
+                or not spoken.strip() or not display.strip()
+                or any(c in spoken + display for c in "[]{}")
+                or "-->" in display):
+            raise ValueError("Check script line, [pause] and {text|reading}.")
+        beats.append((pause, role[1] if role else "", display, spoken))
+    if not beats:
+        raise ValueError("Choose a script with spoken lines.")
+    return beats
+
+
+def previous_take(folder, lang):
+    """Only use explicitly selected, bounded local audio with matching cues."""
+    import numpy as np
+    with (folder / "cues.json").open("rb") as stream:
+        raw = stream.read(512001)
+    if len(raw) > 512000:
+        raise ValueError("Oversized cue sheet.")
+    data = json.loads(raw)
+    if (data["version"] != 1 or data["language"] != lang or data["sample_rate"] != RATE
+            or not 1 <= len(data["cues"]) <= 120):
+        raise ValueError("Incompatible take.")
+    bank = {}
+    with wave.open(str(folder / "rehearsal.wav")) as wav:
+        if (wav.getframerate() != RATE or wav.getnchannels() != 1 or wav.getsampwidth() != 2
+                or not 0 < wav.getnframes() <= 600 * RATE or wav.getnframes() != data["frames"]):
+            raise ValueError("Invalid rehearsal audio.")
+        end = 0
+        for cue in data["cues"]:
+            start, stop = cue["start_frame"], cue["end_frame"]
+            if not end <= start < stop <= wav.getnframes():
+                raise ValueError("Invalid cue boundaries.")
+            wav.setpos(start)
+            pcm = wav.readframes(stop - start)
+            if len(pcm) != (stop - start) * 2 or hashlib.sha256(pcm).hexdigest() != cue["pcm_sha256"]:
+                raise ValueError("Rehearsal audio changed.")
+            key = (cue["role"], cue["reading"])
+            bank.setdefault(key, []).append(np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32767)
+            end = stop
+    return bank
+
+
+def rehearse(engine, text, lang, gap, previous=None):
+    import numpy as np
+    cues, chunks = [], []
+    frames = 0
+    for pause, role, display, spoken in parse_script(text, gap):
+        takes = previous.get((role, spoken)) if previous else None
+        audio = takes.pop(0) if takes else engine.say(spoken, lang)
+        silence = pause * (RATE // 1000)
+        start = frames + silence
+        frames = start + len(audio)
+        if frames > RATE * 600:
+            raise ValueError("Choose a script under ten minutes.")
+        chunks.extend([np.zeros(silence, dtype=np.float32), audio])
+        pcm = (np.clip(audio, -1, 1) * 32767).round().astype("<i2")
+        cues.append(dict(role=role, text=display, reading=spoken, pause_ms=pause,
+                         pcm_sha256=hashlib.sha256(pcm.tobytes()).hexdigest(),
+                         start_frame=start, end_frame=frames))
+    return np.concatenate(chunks), cues
+
+
+def bundle(folder, text, lang, audio, cues):
+    import html
+
+    def stamp(frame):
+        seconds, ms = divmod(frame * 1000 // RATE, 1000)
+        return f"00:{seconds // 60:02d}:{seconds % 60:02d}.{ms:03d}"
+
+    captions = ["WEBVTT", ""]
+    for cue in cues:
+        label = cue["role"] + ": " if cue["role"] else ""
+        captions.extend([f'{stamp(cue["start_frame"])} --> {stamp(cue["end_frame"])}',
+                         label + html.escape(cue["text"]), ""])
+    manifest = dict(version=1, language=lang, sample_rate=RATE, frames=len(audio), cues=cues)
+    if lang == "ja":
+        manifest["voice"] = ("HTS Voice Mei, MMDAgent Project Team, copyright 2009-2013 Nagoya "
+                             "Institute of Technology, Department of Computer Science. "
+                             "https://creativecommons.org/licenses/by/3.0/ "
+                             "Resampled and assembled with pauses.")
+    else:
+        manifest["voice"] = VOICES[lang]
+    folder.mkdir()
+    save(folder / "rehearsal.wav", audio)
+    for name, data in [("script.txt", text), ("captions.vtt", "\n".join(captions)),
+                       ("cues.json", json.dumps(manifest, ensure_ascii=False, indent=2))]:
+        with (folder / name).open("x", encoding="utf8") as f:
+            f.write(data)
+    print(json.dumps({"beats": len(cues), "seconds": len(audio) / RATE}))
 
 
 class Speech:
@@ -135,6 +265,8 @@ class Speech:
         import numpy as np
         if not text.strip() or len(text) > 500:
             raise ValueError("Choose 1 to 500 characters.")
+        if lang == "ja":
+            return japanese(text)
         if lang not in self.tts:
             name = VOICES[lang]
             d = self.root / ("vits-piper-" + name)
@@ -155,7 +287,10 @@ if __name__ == "__main__":
     import sys
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--models", type=Path, required=True)
-    p.add_argument("--lang", choices=VOICES)
+    p.add_argument("--lang", choices=[*VOICES, "ja"])
+    p.add_argument("--rehearse", action="store_true", help="Use speaker, pause and reading cues.")
+    p.add_argument("--reuse", type=Path, help="Reuse unchanged lines from a trusted rehearsal folder.")
+    p.add_argument("--gap-ms", type=int, default=180)
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--play-cue", action="store_true", help="Play at most 30 seconds of mono float32 LE audio.")
     mode.add_argument("--segments", action="store_true", help="Read mono float32 LE at 16 kHz from stdin.")
@@ -163,7 +298,10 @@ if __name__ == "__main__":
     mode.add_argument("--record", action="store_true", help="Record one deliberate five-second turn.")
     mode.add_argument("--play", action="store_true", help="Read UTF-8 text from stdin and speak it.")
     mode.add_argument("--speak", type=Path, help="New WAV to write. Read UTF-8 text from stdin.")
+    mode.add_argument("--bundle", type=Path, help="New folder for script, WAV, cues and WebVTT.")
     args = p.parse_args()
+    if args.reuse and not args.bundle:
+        p.error("--reuse requires a new --bundle destination.")
     engine = Speech(args.models)
     if args.segments or args.play_cue:
         import numpy as np
@@ -191,8 +329,21 @@ if __name__ == "__main__":
     elif not args.lang:
         p.error("Select a language for speech.")
     else:
-        text = sys.stdin.buffer.read(32001).decode("utf8").strip()
-        if args.play:
+        raw = sys.stdin.buffer.read(32001)
+        if len(raw) > 32000:
+            p.error("Choose up to 32,000 bytes.")
+        text = raw.decode("utf-8-sig").strip()
+        if args.rehearse or args.bundle:
+            previous = previous_take(args.reuse, args.lang) if args.reuse else None
+            audio, cues = rehearse(engine, text, args.lang, args.gap_ms, previous)
+            if args.play:
+                import sounddevice as sd
+                sd.play(audio, RATE, blocking=True)
+            elif args.bundle:
+                bundle(args.bundle, text, args.lang, audio, cues)
+            else:
+                save(args.speak, audio)
+        elif args.play:
             import sounddevice as sd
             if not text or len(text.encode("utf8")) > 32000:
                 p.error("Select up to 32,000 bytes of text.")

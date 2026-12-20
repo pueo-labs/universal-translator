@@ -353,3 +353,81 @@ fn valid_pixels_reach_the_selected_vision_worker_and_are_marked_for_review() {
     assert!(joke.contains("a joke"));
     std::fs::remove_file(tmp).expect("remove fixture");
 }
+
+#[test]
+fn comedy_formats_preserve_the_brief_and_separate_spoken_lines() {
+    let run = |kind: &str, replies: Vec<&str>, expected| {
+        let mut exchanges = vec![tags()];
+        exchanges.extend(replies.into_iter().map(chat));
+        let out = session(
+            &[
+                "comedy",
+                "ten minutes",
+                "--audience",
+                "coworkers",
+                "--format",
+                kind,
+                "--keep",
+                "10",
+            ],
+            "ollama:sample",
+            exchanges,
+            expected,
+        );
+        serde_json::from_str::<Value>(&out).expect("answer")
+    };
+    assert_eq!(
+        run("angles", vec![r#"["10","B","C"]"#], 0)["answer"],
+        "10\n\nB\n\nC"
+    );
+    assert_eq!(run("adapt", vec![r#"["10","B"]"#], 0)["answer"], "10\nB");
+    assert_eq!(
+        run("dialogue", vec![r#"["10","B","C","D","E","F"]"#], 0)["answer"],
+        "A: 10\nB: B\nA: C\nB: D\nA: E\nB: F"
+    );
+    assert!(
+        run("adapt", vec![r#"["A","B"]"#], 1)["error"]
+            .as_str()
+            .expect("valid comedy fixture")
+            .contains("omitted")
+    );
+    let plan = r#"["intro","reveal","roster","switch","callback"]"#;
+    let first = r#"["10","2","3","4","5","6","7","8"]"#;
+    let last = r#"["a","b","c","d","e","f","g","end"]"#;
+    let minute = run("minute", vec![plan, last, first], 0);
+    assert_eq!(minute["steps"][1], "Retry part 1");
+    assert!(
+        !minute["answer"]
+            .as_str()
+            .expect("valid comedy fixture")
+            .contains("intro")
+    );
+    let full = run(
+        "set",
+        vec![
+            plan,
+            first,
+            first,
+            r#"["a","b","c","d","e","f","g","middle"]"#,
+            r#"["a","b","c","d","e","f","g","later"]"#,
+            r#"["a","b","c","d","e","f","g","almost"]"#,
+            last,
+        ],
+        0,
+    );
+    assert_eq!(
+        full["answer"]
+            .as_str()
+            .expect("valid comedy fixture")
+            .split("\n\n")
+            .count(),
+        5
+    );
+    assert_eq!(full["steps"][2], "Retry part 2");
+    assert!(
+        run("set", vec![plan, first, first, first], 1)["error"]
+            .as_str()
+            .expect("valid comedy fixture")
+            .contains("Repeated ending")
+    );
+}

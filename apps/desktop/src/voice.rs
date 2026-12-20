@@ -71,6 +71,16 @@ pub(crate) fn invoke(
     value: &str,
     cancel: &CancelToken,
 ) -> Result<String, &'static str> {
+    invoke_with_export(action, lang, value, cancel, None)
+}
+
+fn invoke_with_export(
+    action: &str,
+    lang: &str,
+    value: &str,
+    cancel: &CancelToken,
+    export: Option<&Path>,
+) -> Result<String, &'static str> {
     let (exe, dir, script) = runtime().ok_or("Set up the voice helper first.")?;
     let mut cmd = Command::new(exe);
     #[cfg(windows)]
@@ -79,7 +89,7 @@ pub(crate) fn invoke(
         cmd.creation_flags(0x08000000);
     }
     cmd.args(["-I", "-B"]).arg(script).arg("--models").arg(dir);
-    let playing = action == "play";
+    let playing = matches!(action, "play" | "rehearse");
     let error = match action {
         "record" => {
             cmd.arg("--record");
@@ -89,16 +99,28 @@ pub(crate) fn invoke(
             cmd.arg("--hear").arg(value);
             "Choose mono PCM16 WAV at 16 kHz, up to 30 seconds."
         }
-        "play" => {
+        "play" | "rehearse" => {
+            if action == "rehearse" {
+                cmd.arg("--rehearse");
+            }
             let code = lang.split(['-', '_']).next().unwrap_or_default();
-            if !matches!(code, "en" | "de" | "fr") {
-                return Err("Choose English, German or French for this voice pack.");
+            if !matches!(code, "en" | "de" | "fr" | "ja") {
+                return Err("Choose English, German, French or Japanese for this voice pack.");
             }
             if value.trim().is_empty() || value.len() > 32000 {
                 return Err("Choose a passage up to 32,000 UTF-8 bytes.");
             }
-            cmd.args(["--play", "--lang", code]);
-            "Check the selected voice and audio output."
+            if let Some(folder) = export {
+                cmd.arg("--bundle").arg(folder);
+            } else {
+                cmd.arg("--play");
+            }
+            cmd.args(["--lang", code]);
+            if code == "ja" {
+                "Check pyopenjtalk-plus and the audio output in the configured voice environment."
+            } else {
+                "Check the selected voice and audio output."
+            }
         }
         _ => return Err("Unknown voice action."),
     };
@@ -127,11 +149,17 @@ pub(crate) fn invoke(
         reader.take(65537).read_to_string(&mut out).map(|_| out)
     });
     wait_for_helper(&mut child, cancel, Duration::from_secs(limit), error)?;
-    if playing {
+    let out = output.join().map_err(|_| error)?.map_err(|_| error)?;
+    if playing && export.is_none() {
         return Ok(String::new());
     }
-    let out = output.join().map_err(|_| error)?.map_err(|_| error)?;
     let reply: serde_json::Value = serde_json::from_str(&out).map_err(|_| error)?;
+    if export.is_some() {
+        let seconds = reply["seconds"].as_f64().ok_or(error)?;
+        return Ok(format!(
+            "Saved script, captions, cues and {seconds:.2} s of audio."
+        ));
+    }
     let text = reply["transcript"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
@@ -140,10 +168,28 @@ pub(crate) fn invoke(
 }
 
 pub fn start(ui: &MainWindow, op: &str, slot: Arc<Mutex<Option<CancelToken>>>, session: &Session) {
+    let export = if op == "bundle" {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Choose a new rehearsal folder name")
+            .set_file_name("rehearsal")
+            .save_file()
+        else {
+            return;
+        };
+        if path.exists() {
+            ui.set_quick_status("Choose a new folder name.".into());
+            return;
+        }
+        Some(path)
+    } else {
+        None
+    };
     let follow =
         op == "record" && !ui.get_quick_target().is_empty() && ui.get_task_mode() != "Translate";
     let reference = op == "reference";
-    let action = if matches!(op, "listen" | "original" | "reference") {
+    let action = if matches!(op, "listen" | "bundle") && ui.get_task_mode() == "Comedy" {
+        "rehearse"
+    } else if matches!(op, "listen" | "original" | "reference") {
         "play"
     } else {
         op
@@ -158,10 +204,13 @@ pub fn start(ui: &MainWindow, op: &str, slot: Arc<Mutex<Option<CancelToken>>>, s
             };
             (ui.get_target_lang(), row.target)
         }
-        "listen" => (ui.get_target_lang(), ui.get_quick_target()),
+        "listen" | "bundle" => (ui.get_target_lang(), ui.get_quick_target()),
         _ => (SharedString::default(), SharedString::default()),
     };
-    if action != "play" && !follow && !ui.get_quick_source().is_empty() {
+    if !matches!(action.as_str(), "play" | "rehearse")
+        && !follow
+        && !ui.get_quick_source().is_empty()
+    {
         ui.set_quick_status("Start a new draft before transcribing over existing text.".into());
         return;
     }
@@ -179,6 +228,7 @@ pub fn start(ui: &MainWindow, op: &str, slot: Arc<Mutex<Option<CancelToken>>>, s
         ui.set_quick_status(
             match action.as_str() {
                 "play" => "Reading aloud…",
+                "rehearse" => "Preparing rehearsal…",
                 "record" => "Listening for five seconds, then transcribing…",
                 _ => "Transcribing…",
             }
@@ -187,7 +237,7 @@ pub fn start(ui: &MainWindow, op: &str, slot: Arc<Mutex<Option<CancelToken>>>, s
     }
     let weak = ui.as_weak();
     session.launch(token.clone(), move || {
-        let result = invoke(&action, &lang, &value, &token);
+        let result = invoke_with_export(&action, &lang, &value, &token, export.as_deref());
         clear_cancel_token(&slot);
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = weak.upgrade() else {
@@ -205,7 +255,7 @@ pub fn start(ui: &MainWindow, op: &str, slot: Arc<Mutex<Option<CancelToken>>>, s
                 return;
             }
             match result {
-                Ok(text) if action != "play" => {
+                Ok(text) if !matches!(action.as_str(), "play" | "rehearse") => {
                     if follow {
                         ui.set_feedback(text.into());
                     } else {
@@ -214,7 +264,7 @@ pub fn start(ui: &MainWindow, op: &str, slot: Arc<Mutex<Option<CancelToken>>>, s
                     }
                     ui.set_quick_status("Check the transcript before sending.".into());
                 }
-                Ok(_) => ui.set_quick_status("".into()),
+                Ok(status) => ui.set_quick_status(status.into()),
                 Err(msg) => ui.set_quick_status(msg.into()),
             }
         });

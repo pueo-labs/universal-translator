@@ -454,6 +454,7 @@ fn coach(ui: &MainWindow, slot: Slot, session: Arc<Mutex<QuickSession>>) {
         return;
     }
     let request = AssistantRequest {
+            keep: String::new(),
         purpose:Purpose::Tutor, input:row.source.to_string(),image:None,
         source:ui.get_source_lang().to_string(),target:ui.get_target_lang().to_string(),
         audience:"Give brief feedback on my translation in the source language. Accept natural alternatives. If necessary, give one corrected version and explain one difference.".into(),

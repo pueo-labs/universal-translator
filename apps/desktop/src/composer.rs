@@ -378,6 +378,11 @@ pub fn install(
             return;
         };
         match action.as_str() {
+            "comedy-project" if ui.get_task_mode() == "Comedy" => {
+                if let Err(e) = super::assistant::project(&ui) {
+                    ui.set_quick_status(e.into());
+                }
+            }
             "mode" => {
                 if ui.get_task_mode() == "Translate" {
                     let previous = translation_model.take();
@@ -393,9 +398,10 @@ pub fn install(
                 }
 
                 reset_result(&ui);
+                ui.set_comedy_keep("".into());
                 ui.set_audience("".into());
             }
-            "original" | "listen" | "record" => {
+            "original" | "listen" | "record" | "bundle" => {
                 super::voice::start(&ui, action.as_str(), slot.clone(), &voice)
             }
             "new" | "detach" => {
@@ -403,6 +409,7 @@ pub fn install(
                 ui.set_active_tab(3);
                 if action == "new" {
                     ui.set_quick_source("".into());
+                    ui.set_comedy_keep("".into());
                     ui.set_audience("".into());
                     ui.set_show_options(false);
                 }
