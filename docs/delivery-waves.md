@@ -37,7 +37,7 @@ Take an ordinary incident and an existing joke through a one-liner, a timed solo
 
 [Issue #14](https://github.com/pueo-labs/universal-translator/issues/14) · Next after #13. [Preview 15 compatibility](release-notes.md#linux-compatibility).
 
-Build x64 in a pinned [Ubuntu 24.04](https://packages.ubuntu.com/noble/amd64/libc6) environment with matching native libraries. Lower the [release ceiling](../.github/workflows/release.yml) from 2.43 to 2.39 with that change. Run the [symbol check](../scripts/check-glibc.sh) on both binaries and the shared library. Verify the identical unpacked archive on clean Ubuntu 24.04 and [Debian 13](https://packages.debian.org/trixie/libc6). Capture missing libraries, CLI diagnostics, FFI load and visible desktop results. Repeat [first launch](#first-launch-and-recovery), [desktop workflow](#desktop-workflow) and [speech repair](#speech-and-repair) without developer tools or system libc changes.
+Build x64 in a pinned [Ubuntu 24.04](https://packages.ubuntu.com/noble/amd64/libc6) environment with matching native libraries. The [x64 packaging check](../scripts/linux-preview.sh) requires Docker or Podman on the builder. The release workflow now sets a 2.39 ceiling for both Linux architectures. Run the [symbol check](../scripts/check-glibc.sh) on both binaries and the shared library. Verify the identical unpacked archive on clean Ubuntu 24.04 and [Debian 13](https://packages.debian.org/trixie/libc6). Capture missing libraries, CLI diagnostics, FFI load and visible desktop results. Repeat [first launch](#first-launch-and-recovery), [desktop workflow](#desktop-workflow) and [speech repair](#speech-and-repair) without developer tools or system libc changes.
 
 ### Selective caption undo
 

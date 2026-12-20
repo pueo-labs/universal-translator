@@ -14,10 +14,12 @@ newest() {
 status=0
 for file in "$@"; do
   test -f "$file" || { echo "Missing $file"; exit 1; }
+  readelf --dyn-syms --wide "$file" >/dev/null
   glibc=$(newest "$file" GLIBC)
   cxx=$(newest "$file" GLIBCXX)
-  echo "$(basename "$file"): glibc ${glibc:-none}, libstdc++ ${cxx:-none}"
-  if [ -n "$glibc" ] && [ "$(printf '%s\n%s\n' "$glibc" "$ceiling" | sort -t. -k1,1n -k2,2n | tail -1)" != "$ceiling" ]; then
+  abi=$(newest "$file" CXXABI)
+  echo "$(basename "$file"): glibc ${glibc:-none}, libstdc++ ${cxx:-none}, CXXABI ${abi:-none}"
+  if [ -n "$glibc" ] && [ "$(printf '%s\n%s\n' "$glibc" "$ceiling" | sort -V | tail -1)" != "$ceiling" ]; then
     echo "::error::$(basename "$file") needs glibc $glibc, above the $ceiling ceiling."
     status=1
   fi

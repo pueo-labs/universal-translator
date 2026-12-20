@@ -74,7 +74,12 @@ jobs:
             fi
           fi
 
+      - name: Build x64 on the Ubuntu 24.04 baseline
+        if: matrix.target_label == 'linux-x86_64'
+        run: bash scripts/linux-preview.sh build
+
       - name: Build Release Binaries (CLI, C-ABI FFI, Native Slint Desktop)
+        if: matrix.target_label != 'linux-x86_64'
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: |
@@ -119,8 +124,7 @@ jobs:
           fi
           # Record the newest glibc symbols the Linux binaries need. Fail if the floor rises.
           if [[ "$TARGET_LABEL" == linux-* ]]; then
-            ceiling=2.43
-            [[ "$TARGET_LABEL" == linux-aarch64 ]] && ceiling=2.39
+            ceiling=2.39
             bash scripts/check-glibc.sh "$ceiling" "$STAGE/bin/translator" "$STAGE/bin/ut-desktop" target/release/libut_ffi.so
           fi
           "$STAGE/bin/translator" completions bash > "$STAGE/completions/translator.bash"
@@ -149,6 +153,11 @@ jobs:
 
           tar -czf "dist/${STAGE}.tar.gz" "$STAGE"
           ls -lh "dist/${STAGE}.tar.gz"
+
+      - name: Test the same archive on Ubuntu 24.04 and Debian 13
+        if: matrix.target_label == 'linux-x86_64'
+        shell: bash
+        run: bash scripts/linux-preview.sh verify dist/*-linux-x86_64.tar.gz
 
       - name: Package Windows Archive (zip)
         if: matrix.os == 'Windows'

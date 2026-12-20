@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Linux x64 only. Never install build tools or replace libc on a tester's machine.
+set -euo pipefail
+[[ $(uname -m) == x86_64 ]]
+ubuntu=ubuntu:24.04@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+debian=debian:13-slim@sha256:110eb7328fd5fe79e6ffe98b9049db1d444f645f6978f5b3575aefdf998d4dea
+engine=
+for candidate in docker podman; do
+  if "$candidate" info >/dev/null 2>&1; then engine=$candidate; break; fi
+done
+[[ -n $engine ]] || { echo "Linux x64 preview needs Docker or Podman on this runner." >&2; exit 1; }
+user=(--user "$(id -u):$(id -g)")
+if [[ $engine == podman ]]; then user+=(--userns=keep-id); fi
+make_image() {
+  local base=$1 packages=$2
+  echo "Base $base" >&2
+  "$engine" build -q - <<EOF
+FROM $base
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $packages
+EOF
+}
+
+if [[ ${1:-} == build ]]; then
+  image=$(make_image "$ubuntu" "ca-certificates build-essential pkg-config libxkbcommon-dev libfontconfig1-dev libgtk-3-dev libwayland-dev libgl-dev libegl-dev libx11-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcursor-dev libxrandr-dev libxi-dev")
+  mkdir -p target/noble
+  "$engine" run --rm "${user[@]}" -v "$PWD:/src:ro" -v "$PWD/target/noble:/out" \
+    -v "$(rustc --print sysroot):/rust:ro" -w /src -e HOME=/tmp -e CARGO_TARGET_DIR=/out "$image" bash -euc '
+      export PATH="/rust/bin:$PATH"
+      getconf GNU_LIBC_VERSION
+      rustc -Vv
+      dpkg-query -W libc6 libc6-dev libstdc++6
+      cargo build --release --locked -p ut-cli -p ut-ffi
+      cargo build --release --locked --manifest-path apps/desktop/Cargo.toml
+    '
+  mkdir -p target/release
+  cp target/noble/release/{translator,ut-desktop,libut_ffi.so,libut_ffi.a} target/release/
+  exit 0
+fi
+
+[[ ${1:-} == verify && -f ${2:-} ]] || { echo "Use build or verify ARCHIVE" >&2; exit 1; }
+archive=$(realpath "$2")
+digest=$(sha256sum "$archive" | cut -d' ' -f1)
+for base in "$ubuntu" "$debian"; do
+  image=$(make_image "$base" "python3 libstdc++6 libfontconfig1 fonts-dejavu-core libxkbcommon0 libwayland-client0 libgl1 libegl1 libx11-6 libxcb-shape0 libxcb-xfixes0 libxcb-render0 libxcursor1 libxrandr2 libxi6 libgtk-3-0t64")
+  "$engine" run --rm --network none "${user[@]}" -v "$archive:/preview.tar.gz:ro" \
+    -e HOME=/tmp -e EXPECTED="$digest" -w /tmp "$image" bash -euc '
+      echo "$EXPECTED  /preview.tar.gz" | sha256sum -c -
+      getconf GNU_LIBC_VERSION
+      tar -xzf /preview.tar.gz --strip-components=1
+      export UT_DB_PATH=/tmp/new.utdb UT_MODEL_DIR=/tmp/models
+      for binary in bin/translator bin/ut-desktop lib/libut_ffi.so; do
+        ldd "$binary" >deps
+        if grep -F "not found" deps; then exit 1; fi
+      done
+      python3 -c "import ctypes; lib=ctypes.CDLL(\"./lib/libut_ffi.so\"); assert lib.ut_version_json"
+      bin/translator doctor --json >doctor.json
+      grep -q "\"network_egress\": \"denied\"" doctor.json
+      bin/ut-desktop --text "Hello" --from en --to de --render-screenshot launch.png
+      bin/translator fixtures generate /tmp/fixtures
+      bin/translator transcribe fixtures/interview-sample.wav --asr fake --from en --out demo.ut-transcript.json
+      bin/ut-desktop --attach demo.ut-transcript.json --from en --to de --backend fake --run \
+        --review-captions --correct-caption "1=Mara pays 12 euros." --export-captions demo.vtt \
+        --render-screenshot caption.png
+      test -s launch.png && test -s caption.png || exit 1
+      grep -F "Mara pays 12 euros" demo.vtt
+    '
+done
