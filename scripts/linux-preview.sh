@@ -22,18 +22,21 @@ EOF
 
 if [[ ${1:-} == build ]]; then
   image=$(make_image "$ubuntu" "ca-certificates build-essential pkg-config libxkbcommon-dev libfontconfig1-dev libgtk-3-dev libwayland-dev libgl-dev libegl-dev libx11-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcursor-dev libxrandr-dev libxi-dev")
-  mkdir -p target/noble
-  "$engine" run --rm "${user[@]}" -v "$PWD:/src:ro" -v "$PWD/target/noble:/out" \
-    -v "$(rustc --print sysroot):/rust:ro" -w /src -e HOME=/tmp -e CARGO_TARGET_DIR=/out "$image" bash -euc '
-      export PATH="/rust/bin:$PATH"
-      getconf GNU_LIBC_VERSION
-      rustc -Vv
-      dpkg-query -W libc6 libc6-dev libstdc++6
-      cargo build --release --locked -p ut-cli -p ut-ffi
-      cargo build --release --locked --manifest-path apps/desktop/Cargo.toml
-    '
+  # Keep build writes in the container even on runners with remapped user IDs.
+  # stdout carries only the four package files, diagnostics go to stderr.
   mkdir -p target/release
-  cp target/noble/release/{translator,ut-desktop,libut_ffi.so,libut_ffi.a} target/release/
+  "$engine" run --rm "${user[@]}" -v "$PWD:/src:ro" \
+    -v "$(rustc --print sysroot):/rust:ro" -w /src -e HOME=/tmp -e CARGO_TARGET_DIR=/tmp/build "$image" bash -euc '
+      export PATH="/rust/bin:$PATH"
+      {
+        getconf GNU_LIBC_VERSION
+        rustc -Vv
+        dpkg-query -W libc6 libc6-dev libstdc++6
+        cargo build --release --locked -p ut-cli -p ut-ffi
+        cargo build --release --locked --manifest-path apps/desktop/Cargo.toml
+      } >&2
+      tar -C /tmp/build/release -cf - translator ut-desktop libut_ffi.so libut_ffi.a
+    ' | tar -C target/release -xf - translator ut-desktop libut_ffi.so libut_ffi.a
   exit 0
 fi
 
@@ -42,11 +45,12 @@ archive=$(realpath "$2")
 digest=$(sha256sum "$archive" | cut -d' ' -f1)
 for base in "$ubuntu" "$debian"; do
   image=$(make_image "$base" "python3 libstdc++6 libfontconfig1 fonts-dejavu-core libxkbcommon0 libwayland-client0 libgl1 libegl1 libx11-6 libxcb-shape0 libxcb-xfixes0 libxcb-render0 libxcursor1 libxrandr2 libxi6 libgtk-3-0t64")
-  "$engine" run --rm --network none "${user[@]}" -v "$archive:/preview.tar.gz:ro" \
+  "$engine" run --rm -i --network none "${user[@]}" \
     -e HOME=/tmp -e EXPECTED="$digest" -w /tmp "$image" bash -euc '
-      echo "$EXPECTED  /preview.tar.gz" | sha256sum -c -
+      cat >preview.tar.gz
+      echo "$EXPECTED  preview.tar.gz" | sha256sum -c -
       getconf GNU_LIBC_VERSION
-      tar -xzf /preview.tar.gz --strip-components=1
+      tar -xzf preview.tar.gz --strip-components=1
       export UT_DB_PATH=/tmp/new.utdb UT_MODEL_DIR=/tmp/models
       for binary in bin/translator bin/ut-desktop lib/libut_ffi.so; do
         ldd "$binary" >deps
@@ -63,5 +67,5 @@ for base in "$ubuntu" "$debian"; do
         --render-screenshot caption.png
       test -s launch.png && test -s caption.png || exit 1
       grep -F "Mara pays 12 euros" demo.vtt
-    '
+    ' <"$archive"
 done
