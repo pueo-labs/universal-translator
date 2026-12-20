@@ -1,14 +1,14 @@
 # Delivery waves and qualification
 
-Updated December 18, 2026 for [Preview 15](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The first paragraph of each issue records existing evidence. The following paragraphs describe the next experiment and its rationale. The linked issues retain the full acceptance criteria.
+Updated December 20, 2026 for [Preview 15](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The linked issues retain the full acceptance criteria.
 
-## Sequence after Preview 14
+## Sequence after Preview 15
 
 A person should be able to find the original passage, correct it and see exactly which outputs changed. A passage might be a slide shape, a paragraph, an interval of speech or a region of a scan. Keep the original, the proposed interpretation and the user's decision distinct. [Field methods and professional revision](field-and-translation-methods.md) explain the distinction.
 
 [Preview 9 checkpoint recovery](preview-validation.md#preview-9-checkpoint-recovery) covers a long path failure and an interrupted 512-file study for #5 and #11. File recovery and linguistic accuracy need separate checks.
 
-Start clean-profile and input tests immediately. Run the [language experiments](field-experiments.md) independently on CPU. Reuse the same corrections to compare document delivery, visual regions and model choices. Time translation in a busy session before committing live speech to playback. Keep the optional system shortcut behind the ordinary desktop workflow.
+Start with [Japanese comedy and rehearsal](#japanese-comedy-and-rehearsal). Follow with [Linux preview and first run](#linux-preview-and-first-run). Reuse the same corrections to compare document delivery, visual regions and model choices.
 
 ## Tests shared across waves
 
@@ -26,6 +26,24 @@ The [paired-media example](paired-media.md) now checks an entire short passage a
 ## How to run the work
 
 Start with a new profile and synthetic inputs. Run the shared Rust tests on every change. Keep working on the next independent row if a platform, model, editor or permission is unavailable. Record the missing combination as unverified. Run model-free negative controls in every case. Never substitute a demo for a requested model, obtain weights on startup, collect a recording or publish a release to clear a check.
+
+### Japanese comedy and rehearsal
+
+[Issue #13](https://github.com/pueo-labs/universal-translator/issues/13) · First priority. [Research, scripts and listening test](comedy.md).
+
+Take an ordinary incident and an existing joke through a one-liner, a timed solo set and a two-person exchange. Compare different rooms, check a revised callback after restart and export only approved speech. Test pronunciation and timing independently. Require judgments from intended listeners before expanding to another language.
+
+### Linux preview and first run
+
+[Issue #14](https://github.com/pueo-labs/universal-translator/issues/14) · Next after #13. [Preview 15 compatibility](release-notes.md#linux-compatibility).
+
+Build x64 in a pinned [Ubuntu 24.04](https://packages.ubuntu.com/noble/amd64/libc6) environment with matching native libraries. Lower the [release ceiling](../.github/workflows/release.yml) from 2.43 to 2.39 with that change. Run the [symbol check](../scripts/check-glibc.sh) on both binaries and the shared library. Verify the identical unpacked archive on clean Ubuntu 24.04 and [Debian 13](https://packages.debian.org/trixie/libc6). Capture missing libraries, CLI diagnostics, FFI load and visible desktop results. Repeat [first launch](#first-launch-and-recovery), [desktop workflow](#desktop-workflow) and [speech repair](#speech-and-repair) without developer tools or system libc changes.
+
+### Selective caption undo
+
+[Issue #12](https://github.com/pueo-labs/universal-translator/issues/12) · Ordinary undo already exists.
+
+Apply a suggested phrase, retime the same cue and edit a different cue. Preview and cancel, then remove only the suggestion. Compare exported WebVTT against independently specified text, IDs, order and times. Reject a planted timing rollback even when the file parses.
 
 ### First launch and recovery
 
@@ -162,7 +180,7 @@ Device settings cover installed packs and runtimes. Project settings cover termi
 
 ## Longer roadmap
 
-The eleven linked issues cover current delivery. PDF extraction, OS worker restrictions, mobile packaging and custom voices below have no dedicated open issue. The visual region, installation and speech tests above provide starting points. Assign separate acceptance tests when these enter active development.
+The linked issues cover current delivery. PDF extraction, OS worker restrictions, mobile packaging and custom voices below have no dedicated open issue. The visual region, installation and speech tests above provide starting points. Assign separate acceptance tests when these enter active development.
 
 1. **Wave 6** can proceed as independent local adapters. Start PDF reading with page and region citations for selectable text, then compare scanned pages against known transcriptions. Keep the current structural-only PDF notice until extraction passes. Test a licensed local VAD and recognizer on timing, words, names and silence before enabling a neural pack. Track model tests by exact version and direction.
 2. **Wave 7** starts with least-privilege worker policies and denial tests on each OS. Pair unsigned archive checks with clean installs, editor round trips, keyboard and screen-reader checks. Exercise mobile bindings on real devices before advertising a shell. Signing and distribution are separate release operations.

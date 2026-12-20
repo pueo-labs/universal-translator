@@ -1,6 +1,11 @@
 # Roadmap
 
-**Updated December 18, 2026.** [Preview 15](docs/release-notes.md) starts the desktop on a model found on the computer, puts the modes in a sidebar, adds [Interpret](docs/interpret.md) and translates a selection on Windows with [Ctrl+Alt+T](docs/shortcut-strip.md). [Delivery tests](docs/delivery-waves.md) map all eleven open issues to evidence and remaining work. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
+**Updated December 20, 2026.** [Preview 15](docs/release-notes.md) includes Make a joke. The [delivery tests](docs/delivery-waves.md) track what works and what remains open. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
+
+## What comes first
+
+1. **Write and rehearse comedy in another language** ([#13](https://github.com/pueo-labs/universal-translator/issues/13)). Start with Japanese. Turn ordinary context or an existing joke into a line, a short exchange and a complete timed set. Let the performer hear it in Japanese, change the reading or pause on one line, and repair a callback without losing the rest. The [first local trial](docs/comedy.md) missed a key fact and ran over twice the requested time. Require blind listener comparisons, a live read and a second room before calling this ready.
+2. **Then qualify the Linux preview and first run** ([#14](https://github.com/pueo-labs/universal-translator/issues/14)). Build the next x64 archive against glibc 2.39 or earlier. Run the same archive on Ubuntu 24.04 and Debian 13 through clean launch, editing, recovery and a corrected spoken turn with #11, #6 and #10. Preview 15 retains its [published requirements](docs/release-notes.md#linux-compatibility).
 
 The [goal](VISION.md) is a local translator that can follow a passage from its source to a usable result. For unfamiliar material it should show what an interpretation rests on, where it fails and which example would help next.
 
@@ -16,12 +21,13 @@ The [goal](VISION.md) is a local translator that can follow a passage from its s
 - **More useful evidence can beat more guesses.** On a separate set of 512 Finnish nouns, the learner matched 162 plurals from dictionary forms. A supplied genitive gave 512 matches. Predicting that extra form gave no improvement. Rotating the links between nouns and forms produced 512 errors. [Reproduce the controls](docs/field-experiments.md#finnish-noun-forms). The next problem is finding a trustworthy link without being given the answer.
 - **Correction is part of the job.** [Field linguists and translators](docs/field-and-translation-methods.md) preserve context, test alternatives and revise at different levels. A spelling edit, an audience preference, a proposed reading and a partner agreement should each affect only the right work.
 
-## Delivery sequence
+## Supporting delivery work
 
 | Wave | Outcome to demonstrate | Issues |
 | --- | --- | --- |
 | 1. Start and recover | From a clean profile, inspect an input without a model, handle ambiguous language, choose an installed route and recover the same draft after interruption. Exercise the keyboard, screen reader and large text. | [#11](https://github.com/pueo-labs/universal-translator/issues/11), [#8](https://github.com/pueo-labs/universal-translator/issues/8), [#6](https://github.com/pueo-labs/universal-translator/issues/6) |
 | 2. Correct the original passage | Change one sentence, slide shape or sign in context. Check the exported file in an editor or at the right video time. Report partial work, preserve unrelated content and retry a blocked save. | [#1](https://github.com/pueo-labs/universal-translator/issues/1), [#9](https://github.com/pueo-labs/universal-translator/issues/9) |
+| 2a. Undo a caption suggestion | Remove one earlier wording change while preserving later timing and unrelated corrections. | [#12](https://github.com/pueo-labs/universal-translator/issues/12) |
 | 3. Choose the route | Compare local models against the same hidden passages. Score meaning, effort to fix, time to useful output, memory, cancellation and project isolation on CPU and each available accelerator. | [#2](https://github.com/pueo-labs/universal-translator/issues/2), [#7](https://github.com/pueo-labs/universal-translator/issues/7) |
 | 4. Handle a real correction in speech | Start with continuous recordings. Check changing dates, interruption, speaker turns and silence before live playback. Measure both what the listener heard and how long it took. | [#10](https://github.com/pueo-labs/universal-translator/issues/10), [#7](https://github.com/pueo-labs/universal-translator/issues/7) |
 | 5. Translate a selection deliberately | Reuse the working composer from an explicit shortcut. Verify denial, sensitive controls, cancellation and focus changes on each supported OS. | [#4](https://github.com/pueo-labs/universal-translator/issues/4) |
