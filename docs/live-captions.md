@@ -55,11 +55,23 @@ The numbers below come from one scripted example with six words and a pass every
 
 With `n` = 1 the wrong word is committed in the first pass and stays. With `n` = 2 it is never committed and "bank" is kept as an alternative for "bag". In this example the delay grows by about one pass interval for each step of `n`. The example has only four passes, so at `n` = 3 the last four words are committed by the end of the utterance and not by agreement.
 
-## Replay a file of passes
+## Replay and sweep a file of passes
 
 ```
-translator live-captions <passes.json> [--n 1..4] [--json]
+translator live-captions <passes.json> [--n 1..4 | --sweep] [--json]
 ```
+
+`--sweep` evaluates `agreement_n = 1..=4` on one pass stream via `sweep_passes` / `sweep_file` (`AgreementSweepRow`), computing `p95_commit_delay_ms`, `late_disagreements`, deterministic `Playback` counts, Macháček / Arivazhagan Normalized Erasure (`pending_erased / committed_words.max(1)`), and 3-objective Pareto optimality over `(p95_commit_delay_ms, late_disagreements, normalized_erasure)`. On the four-pass example above:
+
+```text
+ n p50_ms p95_ms max_ms erased norm_erase late cues   rev pareto
+ 1    600    950    950      0     0.0000    3    1     1 yes
+ 2   1150   1450   1450      1     0.1667    0    1     1 yes
+ 3   1475   1650   1650      1     0.1667    0    1     1 no
+ 4   1550   2150   2150      1     0.1667    0    1     1 no
+```
+
+A synthetic unit test (`multi_speaker_turn_segmented_repair_across_agreement_sweep`) also exercises two turns separated by a 900 ms silence gap with multi-pass date (`Thursday` → `Tuesday.`), name (`Kai` → `Kaya`), and amount (`400` → `500`) repairs across `n = 1..=4`.
 
 The file looks like this.
 

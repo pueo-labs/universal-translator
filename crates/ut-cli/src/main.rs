@@ -2311,7 +2311,23 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
             } else {
                 example()
             };
-            if let Some(k) = flag_value(args, "--tolerate") {
+            let bayesian = has_flag(args, "--bayesian");
+            let tolerate = flag_value(args, "--tolerate");
+            if bayesian && tolerate.is_some() {
+                return Err(UtError::Usage(
+                    "Use either --tolerate or --bayesian, not both.".into(),
+                ));
+            }
+            if bayesian {
+                let analysis = ut_first_contact::contrast::analyze_bayesian(&study)?;
+                if json_mode {
+                    println!("{}", serde_json::to_string_pretty(&analysis)?);
+                } else {
+                    println!("{}", analysis.summary());
+                }
+                return Ok(());
+            }
+            if let Some(k) = tolerate {
                 // Keep a rule until more than k replies contradict it.
                 let k = k.parse::<usize>().ok().filter(|k| *k <= 8).ok_or_else(|| {
                     UtError::Usage("--tolerate takes a whole number from 0 to 8.".into())
@@ -3017,7 +3033,7 @@ USAGE:
   translator --version | -V
   translator replay <track.json> --file <media> --from <lang> --to <lang> --backend <spec> [--glossary <file>] [--block <id> --text <correction> | --occurrence <id> --text <correction>] [--at-ms <ms>] [--out <track.vtt>] [--json]
   translator replay link --frames <frames.json> --file <media> --out <track.json> [--json]
-  translator live-captions <passes.json> [--n 1..4] [--json]
+  translator live-captions <passes.json> [--n 1..4 | --sweep] [--json]
   translator explore new|add <packet.json> --file <transcription.txt> [--no-export]
   translator explore patterns (--example 0|1|2 | --study FILE | --examples FILE --queries FILE [--answers FILE]) [--adaptive|--strict] [--save FILE] [--json]
   translator explore lab [--seed N] [--seeds N] [--out-dir <folder>] [--json]
@@ -3028,7 +3044,7 @@ USAGE:
   translator explore worksheet <packet.json> --document N --out <worksheet.json>
   translator explore import <packet.json> --file <cited-anchors.json>\n  translator explore undo <packet.json> [--anchor-id N]\n  translator explore report <packet.json> [--out <findings.json>] [--json]
   translator first-contact init|propose|observe|confirm|retract|summary|interpret|compose|export <session.json> [--json]
-  translator first-contact contrast [study.json] [--json]
+  translator first-contact contrast [study.json] [--tolerate 0..8 | --bayesian] [--json]
   translator first-contact benchmark|contamination [--seeds N] [--budget N] [--json]
   translator fixtures generate <out_dir>"
     );

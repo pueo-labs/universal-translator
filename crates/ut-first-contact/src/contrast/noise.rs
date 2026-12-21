@@ -4,7 +4,10 @@ use std::ops::Range;
 
 use serde::Serialize;
 
-use super::{Observation, Outcome, RULES, Reply, Rule, Scene, Study, analyze_tolerant, scene};
+use super::{
+    Observation, Outcome, RULES, Reply, Rule, Scene, Study, analyze_bayesian, analyze_tolerant,
+    scene,
+};
 
 /// Seeds for the reported table. No other test or fixture in this crate uses them.
 pub const MEASUREMENT_SEEDS: Range<u64> = 9001..9601;
@@ -137,6 +140,88 @@ fn session(seed: u64, condition: Condition, k: usize, row: &mut NoiseRow) {
     }
 }
 
+fn bayesian_session(seed: u64, condition: Condition, row: &mut NoiseRow) {
+    let mut rng = seed;
+    let (pick, dim) = (splitmix(&mut rng), splitmix(&mut rng) % 3);
+    let truth = match (condition, pick % 3) {
+        (Condition::OutsideList, 0) => Truth::Three(dim),
+        (Condition::OutsideList, 1) => Truth::Even(dim),
+        (Condition::OutsideList, _) => Truth::Alone(dim),
+        _ => Truth::Listed(RULES[pick % RULES.len()]),
+    };
+    let mut count = || 1 + (splitmix(&mut rng) % 4) as u8;
+    let questions = [(); 3].map(|()| scene(count(), count(), count()));
+    let first = splitmix(&mut rng) % 3;
+    let second = (first + 1 + splitmix(&mut rng) % 2) % 3;
+    let (flips, decline) = match condition {
+        Condition::OneMistake => (vec![first], None),
+        Condition::TwoMistakes => (vec![first, second], None),
+        Condition::OneDecline => (vec![], Some(first)),
+        Condition::NoNoise | Condition::OutsideList => (vec![], None),
+    };
+
+    let mut study = Study {
+        partner: "A".into(),
+        marker: "-ta".into(),
+        observations: Vec::new(),
+        predict: None,
+    };
+    for step in 0..20 {
+        let Some(next) = analyze_bayesian(&study).expect("valid").next else {
+            break;
+        };
+        let reply = if decline == Some(step) {
+            Reply::Declined
+        } else if truth.marked(next.scene) != flips.contains(&step) {
+            Reply::Marked
+        } else {
+            Reply::Plain
+        };
+        study.observations.push(Observation {
+            partner: "A".into(),
+            scene: next.scene,
+            reply,
+        });
+    }
+    row.sessions += 1;
+    row.probes += study.observations.len();
+    for (i, question) in questions.into_iter().enumerate() {
+        study.predict = Some(question);
+        match analyze_bayesian(&study).expect("valid").outcome {
+            Outcome::Answer(answer) if answer == truth.marked(question) => row.correct += 1,
+            Outcome::Answer(_) => row.wrong += 1,
+            Outcome::Withheld => row.withheld += 1,
+            Outcome::OutsideKnownRules => {
+                row.withheld += 1;
+                row.outside_known_rules += usize::from(i == 0);
+            }
+        }
+    }
+}
+
+/// Run the open-world Bayesian experimental design across every condition without supplying `k`.
+pub fn run_bayesian_benchmark(seeds: Range<u64>) -> Vec<NoiseRow> {
+    CONDITIONS
+        .into_iter()
+        .map(|condition| {
+            let mut row = NoiseRow {
+                condition,
+                k: usize::MAX,
+                sessions: 0,
+                correct: 0,
+                wrong: 0,
+                withheld: 0,
+                outside_known_rules: 0,
+                probes: 0,
+            };
+            for seed in seeds.clone() {
+                bayesian_session(seed, condition, &mut row);
+            }
+            row
+        })
+        .collect()
+}
+
 /// Run every condition at k = 0, 1 and 2 over the same seeds.
 pub fn run_noise_benchmark(seeds: Range<u64>) -> Vec<NoiseRow> {
     let mut rows = Vec::new();
@@ -177,6 +262,25 @@ pub fn noise_table(rows: &[NoiseRow]) -> String {
         table.push_str(&format!(
             "| {label} | {} | {} | {} | {} | {} | {} | {} |\n",
             r.k, r.correct, r.wrong, r.withheld, r.outside_known_rules, r.sessions, r.probes
+        ));
+    }
+    table
+}
+
+/// Markdown table comparing tolerant `k = 0..=2` and open-world Bayesian rows.
+pub fn noise_table_with_bayesian(rows: &[NoiseRow], bayes: &[NoiseRow]) -> String {
+    let mut table = noise_table(rows);
+    for r in bayes {
+        let label = match r.condition {
+            Condition::NoNoise => "(a) no noise",
+            Condition::OneMistake => "(b) one mistaken reply",
+            Condition::TwoMistakes => "(c) two mistaken replies",
+            Condition::OneDecline => "(d) one declined probe",
+            Condition::OutsideList => "(e) rule outside the list",
+        };
+        table.push_str(&format!(
+            "| {label} | bayesian | {} | {} | {} | {} | {} | {} |\n",
+            r.correct, r.wrong, r.withheld, r.outside_known_rules, r.sessions, r.probes
         ));
     }
     table
@@ -460,7 +564,23 @@ mod tests {
     #[test]
     fn measurement_table() {
         let rows = run_noise_benchmark(MEASUREMENT_SEEDS);
-        println!("{}", noise_table(&rows));
+        let bayes = run_bayesian_benchmark(MEASUREMENT_SEEDS);
+        println!("{}", noise_table_with_bayesian(&rows, &bayes));
         check_properties(&rows, MEASUREMENT_SEEDS.count());
+        let dev_bayes = run_bayesian_benchmark(DEVELOPMENT_SEEDS);
+        let out_row = dev_bayes
+            .iter()
+            .find(|r| r.condition == Condition::OutsideList)
+            .expect("outside");
+        let dev_old_out = run_noise_benchmark(DEVELOPMENT_SEEDS)
+            .into_iter()
+            .find(|r| r.condition == Condition::OutsideList && r.k == 0)
+            .expect("old outside");
+        assert!(
+            out_row.outside_known_rules > dev_old_out.outside_known_rules,
+            "expected Bayesian open-world design to exceed static {} detections, got {}",
+            dev_old_out.outside_known_rules,
+            out_row.outside_known_rules
+        );
     }
 }

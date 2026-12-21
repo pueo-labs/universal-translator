@@ -2,7 +2,7 @@
 
 **Local-first translation, document round-trip, speech rehearsal, and language study — zero cloud dependencies.**
 
-[Download Preview 18](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.18) · [Quick Start](#quick-start) · [User Guide](docs/guide.md) · [CLI Reference](docs/guide.md#cli-usage) · [Roadmap](ROADMAP.md) · [Security](docs/evaluation-and-security.md)
+[Download Preview 19](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.19) · [Quick Start](#quick-start) · [User Guide](docs/guide.md) · [CLI Reference](docs/guide.md#cli-usage) · [Roadmap](ROADMAP.md) · [Security](docs/evaluation-and-security.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/quick-text-dark.png">
@@ -50,7 +50,7 @@ cargo build --release --locked -p ut-cli
 ## Measured Quality & Limits
 
 - **720 translations across 15 languages:** Local model routes were close on most pairs, while reference-overlap metrics rewarded contradictions in 5 of 6 story cases ([comparison results](docs/local-comparison.md#what-did-the-two-models-actually-do) · [translation practice](docs/translation-practice.md)).
-- **Checks vs. swapped facts:** Deterministic checks catch dropped times and removed negations, yet missed all 84 held-back swaps of payer, amount, time, or place ([paired check cases](docs/check-cases.md) · [check replay](docs/translation-checks.md)).
+- **Checks vs. swapped facts:** Cross-lingual propositional-binding and eight-language modality checks catch `168/168` development cases and `123/168` blindly held-back cases (up from `66`), cutting harmless rewording false alarms from `24` to `3` (`0` on correct translations), while leaving entity swaps, time swaps, and Dutch role swaps open ([paired check cases](docs/check-cases.md) · [check replay](docs/translation-checks.md)).
 - **Context & evidence:** Three model setups agreed on a train's time and platform but split on a swimming duck; in Finnish noun trials, supplying a real genitive resolved 512/512 plurals while guessing it gave zero gain ([field experiments](docs/field-experiments.md) · [active questioning](docs/question-selection.md) · [count contrast](docs/count-contrast.md)).
 - **Language detection & accessibility:** Updated detector profiles cut wrong labels on 2,100 held-out sentences from 729 to 30 while withholding 981 uncertain inputs ([source identification](docs/source-identification.md)); desktop accessibility trees pass 19 automated headless tests, while live screen-reader listening tests remain open ([keyboard & screen reader](docs/keyboard-and-screen-reader.md)).
 

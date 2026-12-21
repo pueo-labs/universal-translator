@@ -1,10 +1,44 @@
 use super::*;
-use ut_engine::live_captions::{DEFAULT_AGREEMENT, replay_file};
+use ut_engine::live_captions::{DEFAULT_AGREEMENT, replay_file, sweep_file};
 
-/// Replay recorded recognition passes through the commit policy. No audio is read.
+/// Replay recorded recognition passes through the commit policy, or sweep `n = 1..=4`.
 pub(super) fn run(args: &[String], json: bool) -> UtResult<()> {
     let path = positional(args, 0).ok_or_else(|| UtError::Usage("Choose a passes file.".into()))?;
-    let n = match flag_value(args, "--n") {
+    let sweep = has_flag(args, "--sweep");
+    let n_flag = flag_value(args, "--n");
+    if sweep && n_flag.is_some() {
+        return Err(UtError::Usage(
+            "Use either --n or --sweep, not both.".into(),
+        ));
+    }
+    if sweep {
+        let rows = sweep_file(Path::new(&path))?;
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({"schema_version": 1, "sweep": rows})
+            );
+        } else {
+            println!(" n p50_ms p95_ms max_ms erased norm_erase late cues   rev pareto");
+            for r in &rows {
+                println!(
+                    "{:>2} {:>6} {:>6} {:>6} {:>6} {:>10.4} {:>4} {:>4} {:>5} {}",
+                    r.agreement_n,
+                    r.median_commit_delay_ms,
+                    r.p95_commit_delay_ms,
+                    r.max_commit_delay_ms,
+                    r.pending_erased,
+                    r.normalized_erasure,
+                    r.late_disagreements,
+                    r.cues,
+                    r.revisions,
+                    if r.pareto_optimal { "yes" } else { "no" }
+                );
+            }
+        }
+        return Ok(());
+    }
+    let n = match n_flag {
         Some(value) => value
             .parse()
             .map_err(|_| UtError::Usage("Use --n 1 to 4.".into()))?,

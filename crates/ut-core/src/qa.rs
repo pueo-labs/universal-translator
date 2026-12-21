@@ -64,6 +64,7 @@ pub enum ModalityBucket {
     Obligation,
     Prohibition,
     Permission,
+    EpistemicPossibility,
 }
 
 pub fn extract_invariants(ir: &SegmentIr, locale: &str) -> InvariantManifest {
@@ -312,18 +313,19 @@ pub fn check_segment_qa(
         }
     }
 
-    // 9. Tier-A deterministic polarity & deontic modality tripwire (advisory)
-    if (src_inv.negation_events == 0) != (tgt_inv.negation_events == 0)
-        || (src_inv.modality_bucket == ModalityBucket::Prohibition
-            && matches!(
-                tgt_inv.modality_bucket,
-                ModalityBucket::Permission | ModalityBucket::Obligation
-            ))
-        || (tgt_inv.modality_bucket == ModalityBucket::Prohibition
-            && matches!(
-                src_inv.modality_bucket,
-                ModalityBucket::Permission | ModalityBucket::Obligation
-            ))
+    // 9. Tier-A deterministic polarity, deontic prohibition, & epistemic-softening tripwire
+    let modality_profiles =
+        has_modality_profile(&cfg.source_locale) && has_modality_profile(&cfg.target_locale);
+    let both_prohibition = modality_profiles
+        && src_inv.modality_bucket == ModalityBucket::Prohibition
+        && tgt_inv.modality_bucket == ModalityBucket::Prohibition;
+    let prohibition_broken = modality_profiles
+        && ((src_inv.modality_bucket == ModalityBucket::Prohibition
+            && tgt_inv.modality_bucket != ModalityBucket::Prohibition)
+            || (tgt_inv.modality_bucket == ModalityBucket::Prohibition
+                && src_inv.modality_bucket != ModalityBucket::Prohibition));
+    if !both_prohibition
+        && ((src_inv.negation_events == 0) != (tgt_inv.negation_events == 0) || prohibition_broken)
     {
         warnings.push(Warning {
             code: WarningCode::PolarityShift,
@@ -338,6 +340,17 @@ pub fn check_segment_qa(
                 tgt_inv.modality_bucket
             )),
         });
+    }
+
+    // 9b. Propositional role, amount, contrastive-negation, and temporal-phase bindings
+    if let Some(binding_warn) = crate::bindings::check_propositional_bindings(
+        &src_plain,
+        &tgt_plain,
+        &cfg.source_locale,
+        &cfg.target_locale,
+        locator,
+    ) {
+        warnings.push(binding_warn);
     }
 
     // 10. Script-calibrated length outlier check (for prose >= 30 visual cols)
@@ -544,7 +557,7 @@ fn extract_numbers_and_structured(
     numbers_in_prose(&extract_contacts(text).1, locale)
 }
 
-fn numbers_in_prose(
+pub(crate) fn numbers_in_prose(
     text: &str,
     locale: &str,
 ) -> (BTreeMap<String, usize>, BTreeMap<String, usize>) {
@@ -1376,18 +1389,31 @@ fn count_negation_events(text: &str, locale: &str) -> usize {
             })
             .count(),
         "es" => {
-            // "no … más que" restricts ("only"). It does not negate.
-            let restricts = |at: usize| {
+            // "no … más que" restricts ("only"). "no <verb> sino <NP>" also restricts,
+            // whereas "no <prep> ..., sino <prep> ..." is a real negation/contrast.
+            let restricts_mas_que = |at: usize| {
                 words[at + 1..]
                     .iter()
                     .take(4)
                     .zip(words[at + 2..].iter())
                     .any(|(a, b)| *a == "más" && *b == "que")
             };
+            let restricts_sino = |at: usize| {
+                let next_w = words.get(at + 1).copied().unwrap_or("");
+                if matches!(next_w, "en" | "a" | "de" | "con" | "por" | "para") {
+                    return false;
+                }
+                words[at + 1..].iter().enumerate().take(3).any(|(d, &w)| {
+                    w == "sino"
+                        && words.get(at + 1 + d + 1).is_none_or(|n| {
+                            !matches!(*n, "en" | "a" | "de" | "con" | "por" | "para" | "que")
+                        })
+                })
+            };
             let has_no = words
                 .iter()
                 .enumerate()
-                .any(|(at, w)| *w == "no" && !restricts(at));
+                .any(|(at, w)| *w == "no" && !restricts_mas_que(at) && !restricts_sino(at));
             let concord = words
                 .iter()
                 .filter(|&&w| matches!(w, "nunca" | "nada" | "nadie" | "ningún" | "ninguna"))
@@ -1437,7 +1463,7 @@ fn count_negation_events(text: &str, locale: &str) -> usize {
         "hi" => count(&["नहीं", "मत", "न"]),
         "hu" => count(&["nem", "ne", "nincs", "soha"]),
         "id" | "ms" => count(&["tidak", "jangan", "bukan", "belum"]),
-        "it" => count(&["non", "mai", "nessuno", "nessuna"]),
+        "it" => italian_negation_events(&lower),
         "ko" => count(&["아닙니다", "마십시오", "않습니다", "마세요", "아니라"]),
         "lt" => count(&["ne", "nėra", "niekada"]),
         "lv" => count(&["ne", "nevis", "nav", "nekad"]),
@@ -1493,25 +1519,268 @@ fn german_prohibition(text: &str) -> bool {
     false
 }
 
+fn has_modality_profile(locale: &str) -> bool {
+    matches!(
+        primary_lang(locale),
+        "en" | "de" | "fr" | "es" | "it" | "pt" | "nl" | "ja"
+    )
+}
+
+fn italian_negation_events(lower: &str) -> usize {
+    let items: Vec<(usize, &str)> = lower.unicode_word_indices().collect();
+    let complement_verbs = [
+        "è",
+        "era",
+        "sarà",
+        "sia",
+        "penso",
+        "pensa",
+        "credo",
+        "crede",
+        "dico",
+        "dice",
+        "so",
+        "sa",
+        "sembra",
+        "pare",
+        "significa",
+        "vuol",
+        "significhi",
+        "spero",
+        "temo",
+        "dubito",
+    ];
+    let mut events = 0usize;
+    for (i, &(non_off, w)) in items.iter().enumerate() {
+        if matches!(w, "mai" | "nessuno" | "nessuna") {
+            events += 1;
+            continue;
+        }
+        if w != "non" {
+            continue;
+        }
+        let mut restrictive = false;
+        if let Some((v1_off, v1)) = items.get(i + 1).copied()
+            && !lower[non_off + w.len()..v1_off].contains([',', '.', ';', ':', '!', '?', '\n'])
+            && !complement_verbs.contains(&v1)
+        {
+            for step in 2..=3usize {
+                if let Some(&(k_off, kw)) = items.get(i + step) {
+                    if lower[non_off..k_off].contains([',', '.', ';', ':', '!', '?', '\n']) {
+                        break;
+                    }
+                    if step == 3
+                        && items
+                            .get(i + 2)
+                            .is_some_and(|(_, v2)| complement_verbs.contains(v2))
+                    {
+                        break;
+                    }
+                    if kw == "che" && items.get(i + step + 1).is_some() {
+                        restrictive = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !restrictive {
+            events += 1;
+        }
+    }
+    events
+}
+
+fn clause_contains_pair(text: &str, negs: &[&str], modals: &[&str], neg_first: bool) -> bool {
+    let mut saw_first = false;
+    let mut last = 0usize;
+    for (offset, word) in text.unicode_word_indices() {
+        if text[last..offset].contains(['.', ',', '!', '?', ';', ':', '\n']) {
+            saw_first = false;
+        }
+        last = offset + word.len();
+        if neg_first {
+            if negs.contains(&word) {
+                saw_first = true;
+            } else if saw_first && modals.contains(&word) {
+                return true;
+            }
+        } else if modals.contains(&word) {
+            saw_first = true;
+        } else if saw_first && negs.contains(&word) {
+            return true;
+        }
+    }
+    false
+}
+
 fn detect_modality(text: &str, locale: &str) -> ModalityBucket {
     let lower = text.to_lowercase();
     let words: Vec<&str> = lower.unicode_words().collect();
     let has_word = |w: &str| words.contains(&w);
+    let has_any = |list: &[&str]| words.iter().any(|w| list.contains(w));
     let has_pair = |a: &str, b: &str| words.windows(2).any(|win| win[0] == a && win[1] == b);
+    let has_phrase = |p: &str| lower.contains(p);
     let lang = primary_lang(locale);
     match lang {
         "de" => {
-            // A limit can separate the modal from "nicht". Respect clause breaks
-            // without splitting numeric separators in a localized amount.
-            if german_prohibition(&lower) || has_word("verboten") || has_word("untersagt") {
-                ModalityBucket::Prohibition
-            } else if has_word("muss") || has_word("müssen") || has_word("erforderlich") {
-                ModalityBucket::Obligation
-            } else if has_word("darf")
-                || has_word("dürfen")
-                || has_word("kann")
-                || has_word("optional")
+            if german_prohibition(&lower)
+                || has_any(&["verboten", "untersagt", "nicht erlaubt", "nicht gestattet"])
+                || has_phrase("nicht erlaubt")
+                || has_phrase("nicht gestattet")
+                || has_phrase("nicht zulässig")
+                || has_phrase("kein recht")
+                || has_phrase("keine erlaubnis")
             {
+                ModalityBucket::Prohibition
+            } else if has_any(&["vielleicht", "möglicherweise", "eventuell", "womöglich"]) {
+                ModalityBucket::EpistemicPossibility
+            } else if has_any(&["muss", "müssen", "erforderlich", "verpflichtet"]) {
+                ModalityBucket::Obligation
+            } else if has_any(&["darf", "dürfen", "kann", "optional", "erlaubt", "gestattet"]) {
+                ModalityBucket::Permission
+            } else {
+                ModalityBucket::None
+            }
+        }
+        "fr" => {
+            let ne_tokens = ["ne", "n", "n'a", "n'est", "n'ont", "personne"];
+            if has_any(&[
+                "interdit",
+                "interdite",
+                "interdits",
+                "interdites",
+                "prohibé",
+                "prohibée",
+                "défendu",
+                "défendue",
+            ]) || has_phrase("pas le droit")
+                || has_phrase("pas autorisé")
+                || has_phrase("pas autorisée")
+                || has_phrase("pas permis")
+                || has_phrase("pas permise")
+                || clause_contains_pair(
+                    &lower,
+                    &ne_tokens,
+                    &["doit", "doivent", "dois", "devez", "faut"],
+                    true,
+                )
+                || (!has_phrase("peut-être")
+                    && clause_contains_pair(&lower, &ne_tokens, &["peut", "peuvent"], true))
+            {
+                ModalityBucket::Prohibition
+            } else if has_phrase("peut-être") || has_any(&["probablement", "éventuellement"]) {
+                ModalityBucket::EpistemicPossibility
+            } else if has_any(&["doit", "doivent", "obligatoire"]) {
+                ModalityBucket::Obligation
+            } else if has_any(&["peut", "autorisé", "permis", "droit", "optionnel"]) {
+                ModalityBucket::Permission
+            } else {
+                ModalityBucket::None
+            }
+        }
+        "es" => {
+            if has_any(&[
+                "prohibido",
+                "prohibida",
+                "prohibidos",
+                "prohibidas",
+                "prohíbe",
+            ]) || has_phrase("no tiene permiso")
+                || has_phrase("no tienen permiso")
+                || has_phrase("no está permitido")
+                || has_phrase("no está permitida")
+                || has_phrase("no está autorizado")
+                || has_phrase("no se permite")
+                || has_phrase("sin permiso")
+                || clause_contains_pair(
+                    &lower,
+                    &["no"],
+                    &["debe", "deben", "debes", "debemos", "puede", "pueden"],
+                    true,
+                )
+            {
+                ModalityBucket::Prohibition
+            } else if has_any(&["quizá", "quizás", "acaso", "posiblemente", "probablemente"])
+                || has_phrase("tal vez")
+            {
+                ModalityBucket::EpistemicPossibility
+            } else if has_any(&["debe", "deben", "obligatorio"]) {
+                ModalityBucket::Obligation
+            } else if has_any(&["puede", "pueden", "permitido", "permiso", "opcional"]) {
+                ModalityBucket::Permission
+            } else {
+                ModalityBucket::None
+            }
+        }
+        "it" => {
+            if has_any(&[
+                "vietato", "vietata", "vietati", "vietate", "proibito", "proibita",
+            ]) || has_phrase("non ha il permesso")
+                || has_phrase("non hanno il permesso")
+                || has_phrase("non è permesso")
+                || has_phrase("non è permessa")
+                || has_phrase("non è consentito")
+                || has_phrase("non è consentita")
+                || has_phrase("non è autorizzato")
+                || has_phrase("senza permesso")
+                || clause_contains_pair(
+                    &lower,
+                    &["non"],
+                    &["deve", "devono", "devi", "può", "possono"],
+                    true,
+                )
+            {
+                ModalityBucket::Prohibition
+            } else if has_any(&["forse", "magari", "probabilmente", "eventualmente"]) {
+                ModalityBucket::EpistemicPossibility
+            } else if has_any(&["deve", "devono", "obbligatorio"]) {
+                ModalityBucket::Obligation
+            } else if has_any(&["può", "possono", "permesso", "consentito", "facoltativo"]) {
+                ModalityBucket::Permission
+            } else {
+                ModalityBucket::None
+            }
+        }
+        "pt" => {
+            if has_any(&["proibido", "proibida", "proibidos", "proibidas"])
+                || has_phrase("não tem autorização")
+                || has_phrase("não têm autorização")
+                || has_phrase("não tem permissão")
+                || has_phrase("não é permitido")
+                || has_phrase("não está autorizado")
+                || has_phrase("não se permite")
+                || clause_contains_pair(
+                    &lower,
+                    &["não"],
+                    &["deve", "devem", "deves", "pode", "podem"],
+                    true,
+                )
+            {
+                ModalityBucket::Prohibition
+            } else if has_any(&["talvez", "acaso", "possivelmente", "provavelmente"]) {
+                ModalityBucket::EpistemicPossibility
+            } else if has_any(&["deve", "devem", "obrigatório"]) {
+                ModalityBucket::Obligation
+            } else if has_any(&["pode", "podem", "permitido", "autorização", "opcional"]) {
+                ModalityBucket::Permission
+            } else {
+                ModalityBucket::None
+            }
+        }
+        "nl" => {
+            if has_any(&["verboden"])
+                || has_phrase("niet toegestaan")
+                || has_phrase("niet toegelaten")
+                || has_phrase("niet geoorloofd")
+                || has_phrase("geen toestemming")
+                || clause_contains_pair(&lower, &["niet"], &["mag", "mogen"], false)
+            {
+                ModalityBucket::Prohibition
+            } else if has_any(&["misschien", "wellicht", "mogelijk", "waarschijnlijk"]) {
+                ModalityBucket::EpistemicPossibility
+            } else if has_any(&["moet", "moeten", "verplicht"]) {
+                ModalityBucket::Obligation
+            } else if has_any(&["mag", "mogen", "toegestaan", "optioneel"]) {
                 ModalityBucket::Permission
             } else {
                 ModalityBucket::None
@@ -1523,8 +1792,20 @@ fn detect_modality(text: &str, locale: &str) -> ModalityBucket {
                 || text.contains("てはいけない")
                 || text.contains("てはならない")
                 || text.contains("べからず")
+                || text.contains("許可されていません")
+                || text.contains("認められていません")
+                || text.contains("禁じられています")
             {
                 ModalityBucket::Prohibition
+            } else if text.contains("かもしれません")
+                || text.contains("かもしれない")
+                || text.contains("かも知れません")
+                || text.contains("かも知れない")
+                || text.contains("おそらく")
+                || text.contains("たぶん")
+                || text.contains("多分")
+            {
+                ModalityBucket::EpistemicPossibility
             } else if text.contains("必須") || text.contains("なければなりません") {
                 ModalityBucket::Obligation
             } else if text.contains("任意") || text.contains("できます") {
@@ -1537,10 +1818,20 @@ fn detect_modality(text: &str, locale: &str) -> ModalityBucket {
             if has_pair("must", "not")
                 || has_pair("shall", "not")
                 || has_pair("may", "not")
+                || has_phrase("not allowed")
+                || has_phrase("not permitted")
+                || has_phrase("not authorized")
+                || has_word("mustn't")
                 || has_word("prohibited")
+                || has_word("prohibits")
                 || has_word("forbidden")
+                || has_word("forbids")
+                || has_word("banned")
+                || has_word("disallowed")
             {
                 ModalityBucket::Prohibition
+            } else if has_any(&["maybe", "perhaps", "might", "possibly"]) {
+                ModalityBucket::EpistemicPossibility
             } else if has_word("must") || has_word("shall") || has_word("required") {
                 ModalityBucket::Obligation
             } else if has_word("may") || has_word("optional") {
@@ -2291,5 +2582,44 @@ mod tests {
         // Regression: German "Bedarf" / "bekannt" must not falsely trigger Modality::Permission!
         let de_mod = detect_modality("Der Bedarf ist allgemein bekannt.", "de");
         assert_eq!(de_mod, ModalityBucket::None);
+
+        // Italian real negation ("Non penso che...") stays 1, restrictive ("non ha che ...") is 0.
+        assert_eq!(
+            count_negation_events("Non penso che abbia 4 biglietti.", "it"),
+            1
+        );
+        assert_eq!(
+            count_negation_events("Soren non ha che 4 biglietti.", "it"),
+            0
+        );
+        assert_eq!(
+            count_negation_events("Soren no tiene sino 4 billetes.", "es"),
+            0
+        );
+        assert_eq!(count_negation_events("No en Bern, sino en Lyon.", "es"), 1);
+
+        // Deontic prohibition equivalence vs. epistemic softening.
+        let src_proh = SegmentIr::plain("Users may not open the door.");
+        let eq_de = SegmentIr::plain("Benutzer dürfen die Tür nicht öffnen; es ist verboten.");
+        assert!(
+            !check_segment_qa(&src_proh, &eq_de, None, None, &QaConfig::new("en", "de"))
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::PolarityShift)
+        );
+        let soft_de = SegmentIr::plain("Benutzer öffnen die Tür vielleicht nicht.");
+        assert!(
+            check_segment_qa(&src_proh, &soft_de, None, None, &QaConfig::new("en", "de"))
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::PolarityShift)
+        );
+        let soft_ja = SegmentIr::plain("ユーザーはドアを開けないかもしれません。");
+        assert!(
+            check_segment_qa(&src_proh, &soft_ja, None, None, &QaConfig::new("en", "ja"))
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::PolarityShift)
+        );
     }
 }

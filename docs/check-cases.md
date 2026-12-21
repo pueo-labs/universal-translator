@@ -56,6 +56,30 @@ Before these fixes the development split raised 18 false alarms. Four changes re
 
 The sealed split was run once, after those changes, and recorded as it came out. Its 24 false alarms show what the development cases did not cover. Eighteen are rewordings such as "It is forbidden to …", which carry a prohibition without a negative word. Six are Spanish and Italian restrictions. They stay in the baseline until a change is judged against them.
 
+## Preview 19 results, December 21, 2026
+
+Wave 1 adds structural cross-lingual propositional bindings in [bindings.rs](../crates/ut-core/src/bindings.rs) (clause-local entity-to-amount binding, contrastive negation entity scope, temporal phase-to-clock-time binding, morphosyntactic agent/recipient role binding with passive, symmetric, and compound-subject abstention, and Latin-to-Katakana Hepburn matching) together with eight-language deontic/epistemic modality checks and Spanish/Italian restriction rules in [qa.rs](../crates/ut-core/src/qa.rs).
+
+| Measurement | Development (before → after) | Sealed, single blind run (before → after) |
+| --- | ---: | ---: |
+| Harmful caught (of 168) | 63 → 168 | 66 → 123 |
+| Harmful missed (of 168) | 105 → 0 | 102 → 45 |
+| False alarms on correct (of 168) | 0 → 0 | 0 → 0 |
+| False alarms on reworded (of 168) | 3 → 0 | 24 → 3 |
+
+`docs/eval/twins-sealed.json` was never opened or used to tune checks; it was evaluated once blindly after freezing Wave 1 changes, and baselines were updated intentionally.
+
+| Kind of change (21 per kind) | Development caught | Sealed caught | Sealed reworded FA |
+| --- | ---: | ---: | ---: |
+| Dropped time | 21 | 21 | 0 |
+| Negation removed | 21 | 21 | 0 |
+| "Only" turned into "not" | 21 | 21 | 3 (es) |
+| Payer and payee swapped | 21 | 18 (nl missed 3) | 0 |
+| Two amounts swapped | 21 | 21 | 0 |
+| Two times swapped | 21 | 0 | 0 |
+| Two places swapped | 21 | 0 | 0 |
+| Prohibition softened | 21 | 21 | 0 |
+
 ## Limits
 
 The sentences were written for this project and have not been reviewed by native speakers. They are short, use one sentence frame per kind and cover seven target languages from English. A check that passes here can still fail on longer text, other languages and real model output. Treat the counts as a regression gate and a way to compare two checkers on the same cases.

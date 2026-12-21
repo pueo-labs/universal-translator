@@ -699,7 +699,19 @@ fn paired_check_cases_match_their_recorded_baselines() {
         &path("twins-sealed-baseline.json"),
     ]);
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("New miss"));
+    let mismatch = String::from_utf8_lossy(&out.stdout);
+    assert!(mismatch.contains("different split"), "{mismatch}");
+
+    let sealed_against_dev = run(&[
+        "eval",
+        "checks",
+        "--file",
+        &path("twins-sealed.json"),
+        "--baseline",
+        &path("twins-dev-baseline.json"),
+    ]);
+    assert!(!sealed_against_dev.status.success());
+    assert!(String::from_utf8_lossy(&sealed_against_dev.stdout).contains("New miss"));
     assert!(!run(&["eval", "checks"]).status.success());
     assert!(
         !run(&["eval", "checks", "--file", &recorded])

@@ -497,9 +497,38 @@ impl Playback {
     }
 }
 
-/// Read a bounded passes file, run every pass and end the utterance.
-pub fn replay_file(path: &Path, n: usize) -> UtResult<Session> {
-    let mut session = Session::new(n)?;
+/// One operating point along the LocalAgreement-`n` latency–stability curve.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AgreementSweepRow {
+    pub agreement_n: usize,
+    pub committed_words: usize,
+    pub pending_erased: usize,
+    /// Normalized Erasure (Macháček / Arivazhagan): erased shown predictions per committed word.
+    pub normalized_erasure: f64,
+    /// Later passes that contradicted text already committed prematurely.
+    pub late_disagreements: usize,
+    pub median_commit_delay_ms: u64,
+    pub p95_commit_delay_ms: u64,
+    pub max_commit_delay_ms: u64,
+    pub cues: usize,
+    pub revisions: usize,
+    pub dropped_unplayed: usize,
+    pub spoken_corrections: usize,
+    pub superseded_played: usize,
+    pub pareto_optimal: bool,
+}
+
+fn nearest_rank_percentile(sorted: &[u64], pct: usize) -> u64 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let idx = ((sorted.len() * pct).div_ceil(100))
+        .saturating_sub(1)
+        .min(sorted.len() - 1);
+    sorted[idx]
+}
+
+fn read_passes(path: &Path) -> UtResult<Vec<Pass>> {
     let f = File::open(path)?;
     if !f.metadata()?.is_file() {
         return Err(invalid("Choose a regular passes file."));
@@ -515,11 +544,78 @@ pub fn replay_file(path: &Path, n: usize) -> UtResult<Session> {
     if replay.schema_version != 1 || replay.passes.is_empty() {
         return Err(invalid("Use schema_version 1 and at least one pass."));
     }
-    for pass in replay.passes {
+    Ok(replay.passes)
+}
+
+/// Read a bounded passes file, run every pass and end the utterance.
+pub fn replay_file(path: &Path, n: usize) -> UtResult<Session> {
+    let mut session = Session::new(n)?;
+    for pass in read_passes(path)? {
         session.push(pass)?;
     }
     session.finish();
     Ok(session)
+}
+
+/// Sweep `agreement_n = 1..=MAX_AGREEMENT` over `passes` to measure the
+/// latency–stability Pareto frontier and deterministic audio playback counts.
+pub fn sweep_passes(passes: &[Pass]) -> UtResult<Vec<AgreementSweepRow>> {
+    if passes.is_empty() {
+        return Err(invalid("Use schema_version 1 and at least one pass."));
+    }
+    let mut rows = Vec::with_capacity(MAX_AGREEMENT);
+    for n in 1..=MAX_AGREEMENT {
+        let mut session = Session::new(n)?;
+        let mut playback = Playback::default();
+        for pass in passes {
+            session.push(pass.clone())?;
+            while playback.next(session.cues()).is_some() {}
+        }
+        session.finish();
+        while playback.next(session.cues()).is_some() {}
+        let m = session.metrics();
+        let counts = playback.counts(session.cues());
+        let mut delays: Vec<u64> = session
+            .committed()
+            .iter()
+            .map(|w| w.committed_at_ms.saturating_sub(w.end_ms))
+            .collect();
+        delays.sort_unstable();
+        rows.push(AgreementSweepRow {
+            agreement_n: n,
+            committed_words: m.committed_words,
+            pending_erased: m.pending_erased,
+            normalized_erasure: m.pending_erased as f64 / m.committed_words.max(1) as f64,
+            late_disagreements: m.late_disagreements,
+            median_commit_delay_ms: m.commit_delay_median_ms.unwrap_or(0),
+            p95_commit_delay_ms: nearest_rank_percentile(&delays, 95),
+            max_commit_delay_ms: m.commit_delay_max_ms.unwrap_or(0),
+            cues: counts.cues,
+            revisions: counts.revisions,
+            dropped_unplayed: counts.dropped_unplayed,
+            spoken_corrections: counts.spoken_corrections,
+            superseded_played: counts.superseded_played,
+            pareto_optimal: false,
+        });
+    }
+    let dominates = |other: &AgreementSweepRow, row: &AgreementSweepRow| {
+        other.p95_commit_delay_ms <= row.p95_commit_delay_ms
+            && other.late_disagreements <= row.late_disagreements
+            && other.normalized_erasure <= row.normalized_erasure
+            && (other.p95_commit_delay_ms < row.p95_commit_delay_ms
+                || other.late_disagreements < row.late_disagreements
+                || other.normalized_erasure < row.normalized_erasure)
+    };
+    for i in 0..rows.len() {
+        let dominated = (0..rows.len()).any(|j| j != i && dominates(&rows[j], &rows[i]));
+        rows[i].pareto_optimal = !dominated;
+    }
+    Ok(rows)
+}
+
+/// Read a bounded passes file and sweep `agreement_n = 1..=MAX_AGREEMENT`.
+pub fn sweep_file(path: &Path) -> UtResult<Vec<AgreementSweepRow>> {
+    sweep_passes(&read_passes(path)?)
 }
 
 #[cfg(test)]
@@ -997,5 +1093,160 @@ mod tests {
         assert!(replay_file(&path, 2).is_err());
         assert!(replay_file(&dir, 2).is_err());
         std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    fn turn_repair_passes() -> Vec<Pass> {
+        let pw = |text: &str, start_ms: u64, end_ms: u64| PassWord {
+            text: text.into(),
+            start_ms,
+            end_ms,
+            confidence: Some(0.9),
+        };
+        let meet = pw("Meet", 100, 300);
+        let on = pw("on", 320, 500);
+        let thu = pw("Thursday", 550, 900);
+        let tue = pw("Tuesday.", 550, 900);
+        // 900 ms silence gap (> MAX_CUE_PAUSE_MS) starts speaker B's interruption turn.
+        let kai = pw("Kai", 1800, 2100);
+        let kaya = pw("Kaya", 1800, 2100);
+        let owes = pw("owes", 2150, 2400);
+        let n400 = pw("400", 2450, 2750);
+        let n500 = pw("500", 2450, 2750);
+        let euros = pw("euros.", 2800, 3100);
+        vec![
+            Pass {
+                at_ms: 950,
+                words: vec![meet.clone(), on.clone(), thu.clone()],
+            },
+            Pass {
+                at_ms: 1250,
+                words: vec![meet.clone(), on.clone(), thu],
+            },
+            Pass {
+                at_ms: 2150,
+                words: vec![meet.clone(), on.clone(), tue.clone(), kai.clone()],
+            },
+            Pass {
+                at_ms: 2500,
+                words: vec![meet.clone(), on.clone(), tue.clone(), kai, owes.clone()],
+            },
+            Pass {
+                at_ms: 2850,
+                words: vec![
+                    meet.clone(),
+                    on.clone(),
+                    tue.clone(),
+                    kaya.clone(),
+                    owes.clone(),
+                    n400,
+                ],
+            },
+            Pass {
+                at_ms: 3200,
+                words: vec![
+                    meet.clone(),
+                    on.clone(),
+                    tue.clone(),
+                    kaya.clone(),
+                    owes.clone(),
+                    n500.clone(),
+                    euros.clone(),
+                ],
+            },
+            Pass {
+                at_ms: 3600,
+                words: vec![
+                    meet.clone(),
+                    on.clone(),
+                    tue.clone(),
+                    kaya.clone(),
+                    owes.clone(),
+                    n500.clone(),
+                    euros.clone(),
+                ],
+            },
+            Pass {
+                at_ms: 4000,
+                words: vec![
+                    meet.clone(),
+                    on.clone(),
+                    tue.clone(),
+                    kaya.clone(),
+                    owes.clone(),
+                    n500.clone(),
+                    euros.clone(),
+                ],
+            },
+            Pass {
+                at_ms: 4400,
+                words: vec![meet, on, tue, kaya, owes, n500, euros],
+            },
+        ]
+    }
+
+    #[test]
+    fn sweep_passes_marks_pareto_frontier_across_agreement_n() {
+        assert!(sweep_passes(&[]).is_err());
+        let rows = sweep_passes(&turn_repair_passes()).expect("sweep");
+        assert_eq!(rows.len(), MAX_AGREEMENT);
+        for (idx, row) in rows.iter().enumerate() {
+            assert_eq!(row.agreement_n, idx + 1);
+            assert_eq!(row.committed_words, 7);
+            let expected_ne = row.pending_erased as f64 / row.committed_words.max(1) as f64;
+            assert!((row.normalized_erasure - expected_ne).abs() < 1e-12);
+            let dominated = rows.iter().enumerate().any(|(j, other)| {
+                j != idx
+                    && other.p95_commit_delay_ms <= row.p95_commit_delay_ms
+                    && other.late_disagreements <= row.late_disagreements
+                    && other.normalized_erasure <= row.normalized_erasure
+                    && (other.p95_commit_delay_ms < row.p95_commit_delay_ms
+                        || other.late_disagreements < row.late_disagreements
+                        || other.normalized_erasure < row.normalized_erasure)
+            });
+            assert_eq!(row.pareto_optimal, !dominated, "row={row:?}");
+        }
+        assert!(rows[0].pareto_optimal && rows[1].pareto_optimal && rows[2].pareto_optimal);
+        assert_eq!(rows[2].late_disagreements, 0);
+        assert!(!rows[3].pareto_optimal);
+        assert!(rows[0].p95_commit_delay_ms <= rows[3].p95_commit_delay_ms);
+    }
+
+    #[test]
+    fn multi_speaker_turn_segmented_repair_across_agreement_sweep() {
+        let passes = turn_repair_passes();
+        let replay = |n: usize| {
+            let mut s = Session::new(n).expect("n");
+            for p in &passes {
+                s.push(p.clone()).expect("push");
+            }
+            s.finish();
+            s
+        };
+        let s1 = replay(1);
+        let s2 = replay(2);
+        let s3 = replay(3);
+        let s4 = replay(4);
+
+        // n = 1 commits draft errors ("Thursday", "Kai", "400") prematurely.
+        assert!(s1.metrics().late_disagreements >= 3);
+        // n = 2 repairs the 1-pass amount slip ("400" -> "500") but misses 2-pass slips.
+        assert!(s2.metrics().late_disagreements < s1.metrics().late_disagreements);
+        assert!(s2.committed().iter().any(|w| w.text == "500"));
+        // n >= 3 repairs all multi-pass slips across both turns without late disagreements.
+        for s in [&s3, &s4] {
+            assert_eq!(s.metrics().late_disagreements, 0);
+            let joined: Vec<&str> = s.committed().iter().map(|w| w.text.as_str()).collect();
+            assert_eq!(
+                joined,
+                ["Meet", "on", "Tuesday.", "Kaya", "owes", "500", "euros."]
+            );
+            assert_eq!(
+                s.cues().len(),
+                2,
+                "silence gap should separate the two turns"
+            );
+            assert_eq!(s.cues()[0].text, "Meet on Tuesday.");
+            assert_eq!(s.cues()[1].text, "Kaya owes 500 euros.");
+        }
     }
 }

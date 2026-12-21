@@ -2342,7 +2342,7 @@ fn live_captions_replay_commits_only_agreed_words() {
     assert!(text.contains("Commit delay median 1075 ms, max 1200 ms."));
     assert!(
         p.ok(&["--help"])
-            .contains("translator live-captions <passes.json> [--n 1..4]")
+            .contains("translator live-captions <passes.json> [--n 1..4 | --sweep]")
     );
 
     p.run(&["live-captions"], 2);

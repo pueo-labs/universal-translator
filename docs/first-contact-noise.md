@@ -10,8 +10,9 @@ The count-marker analysis starts with six rules. Before this change, one contrad
 - **Answer only on agreement.** The new `analyze_tolerant(study, k)` answers a question only when every alive rule gives the same answer and both a marked and a plain reply have been seen. Otherwise it proposes another separating scene or withholds.
 - **Declined probes.** A declined reply adds to no count. The declined scene is not proposed again. If the six one-change scenes cannot separate the alive rules any more, `analyze_tolerant` proposes a compound scene with counts from 1 to 4 that still separates them. After three declines it stops proposing scenes. The outcome is then an answer only if the alive rules already agree. Otherwise it is `withheld`.
 - **Outside the known rules.** When every listed rule has more than `k` contradictions, the outcome is `outside_known_rules` and no answer is given.
+- **Open-world Bayesian experimental design (`analyze_bayesian`, `--bayesian`).** Maintains posterior probabilities across the six listed rules plus an explicit open-world hypothesis `H_other` (`prior = 0.15`, scene-consistent symmetric slip likelihood `epsilon = 0.08`) without requiring the caller to set `k`. It chooses next probes by Expected Information Gain over 19 scenes plus active boundary and compound falsification probes, answering only when predictive probability crosses `0.85` / `0.15` and returning `outside_known_rules` once `outside_rules_prob >= 0.50`.
 
-The code is in [contrast.rs](../crates/ut-first-contact/src/contrast.rs). The measurement is in [noise.rs](../crates/ut-first-contact/src/contrast/noise.rs). `translator first-contact contrast <study.json> --tolerate <k>` runs it.
+The code is in [contrast.rs](../crates/ut-first-contact/src/contrast.rs). The measurement is in [noise.rs](../crates/ut-first-contact/src/contrast/noise.rs). `translator first-contact contrast [study.json] --tolerate <k>` or `--bayesian` runs it.
 
 ## Measurement
 
@@ -44,8 +45,15 @@ Measurement seeds were 9001 to 9600. Development used seeds 5001 to 5200 and one
 | (e) rule outside the list | 0 | 715 | 659 | 426 | 142 | 600 | 2466 |
 | (e) rule outside the list | 1 | 715 | 659 | 426 | 142 | 600 | 4271 |
 | (e) rule outside the list | 2 | 715 | 659 | 426 | 142 | 600 | 6076 |
+| (a) no noise | bayesian | 1800 | 0 | 0 | 0 | 600 | 5087 |
+| (b) one mistaken reply | bayesian | 1800 | 0 | 0 | 0 | 600 | 6481 |
+| (c) two mistaken replies | bayesian | 1272 | 0 | 528 | 176 | 600 | 5440 |
+| (d) one declined probe | bayesian | 1701 | 0 | 99 | 0 | 600 | 5256 |
+| (e) rule outside the list | bayesian | 0 | 0 | 1800 | 600 | 600 | 4119 |
 
 ## What the numbers show
+
+- **Without specifying `k`, the open-world Bayesian policy produced zero wrong answers across all 9,000 test questions (3,000 sessions) and detected 600 / 600 outside-the-list sessions.** Under one mistaken reply it solved all 1,800 questions (`0` false alarms); under two mistaken replies it abstained on `528 / 1,800` questions (`176` outside-rules triggers) rather than guessing wrong.
 
 - When `k` is at least the number of mistakes, there were no wrong answers and no false alarms. This follows from the design: the true rule never exceeds `k` contradictions, so it stays alive and every answer agrees with it.
 - Tolerance costs probes. With clean replies, `k = 1` used 3,888 probes where `k = 0` used 2,296, and `k = 2` used 5,480.

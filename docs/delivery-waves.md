@@ -1,6 +1,6 @@
 # Delivery waves and qualification
 
-Updated December 21, 2026 for [Preview 18](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The linked issues retain the full acceptance criteria.
+Updated December 21, 2026 for [Preview 19](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The linked issues retain the full acceptance criteria.
 
 ## Sequence after Preview 15
 
@@ -105,6 +105,8 @@ The [45-route check](translation-checks.md) caught a lost time but missed a plat
 
 Blind the route names and compare fresh passages with early, late, missing and misleading clues. Change only the actor, date, negation or register in paired examples. Score the intended referent, consistency across segments, warning precision, revision time and peak memory separately. Include CPU, then each available accelerator. Retain the existing route unless the tradeoff improves a real job.
 
+Preview 19 adds cross-lingual propositional bindings ([bindings.rs](../crates/ut-core/src/bindings.rs)) and eight-language deontic/epistemic modality checks ([qa.rs](../crates/ut-core/src/qa.rs)). On the synthetic [paired cases](check-cases.md), deterministic detection rose from `63` to `168 / 168` (`0` false alarms) on development and from `66` to `123 / 168` blindly on the held-back split (never opened or tuned on), while reducing harmless rewording false alarms from `24` to `3` (`entity` swaps, `time_swap`, and Dutch `role` swaps remain unblocked).
+
 [Expert error annotation](https://aclanthology.org/2021.tacl-1.87/) and [a document coherence experiment](https://aclanthology.org/2026.emnlp-main.540/) suggest asking raters about the specific relationship that might fail. A whole-document score can miss it.
 
 ### Warm local translation
@@ -123,6 +125,8 @@ After Preview 14, a [commit policy for live captions](live-captions.md) shows a 
 
 Replay continuous speech with two speakers, an interruption, a changed day, a name, an amount and silence. Compare end-of-turn and provisional output. Record time to readable text and final commit, revisions per word, wrong facts, false speech and audible corrections. Verify stop on cancel, device loss and close. Exercise both directions, playback interruption and echo before live use.
 
+Preview 19 adds `translator live-captions <passes.json> --sweep` (`sweep_passes` / `sweep_file` in [live_captions.rs](../crates/ut-engine/src/live_captions.rs)) computing `n = 1..=4` median/p95/max commit delay, `late_disagreements`, Normalized Erasure, deterministic `Playback` counts, and three-objective Pareto optimality, covered by a synthetic two-speaker turn-segmented repair test (`multi_speaker_turn_segmented_repair_across_agreement_sweep`). Live microphones, speakers, and continuous audio remain separate unverified tests.
+
 [Unsegmented speech research](https://aclanthology.org/2025.tacl-1.14/) and [latency evaluation](https://aclanthology.org/2025.findings-naacl.393/) explain the limits of supplied boundaries. [Interpreting and repair](field-and-translation-methods.md#interpreting-a-correction) adds a listener check for the final intended date.
 
 ### Unknown text and word forms
@@ -138,6 +142,8 @@ Replicate the masked-link pilot outside the original noun pool. Withhold entire 
 [Issue #3](https://github.com/pueo-labs/universal-translator/issues/3) · [First Contact](first-contact.md) stores observations, proposals, agreement, correction and retraction by partner. In the [labeled cup experiment](count-contrast.md), adaptive questions resolved 18 of 18 predictions against 14 for the best fixed set. Each hidden rule belonged to the inventory. No independent human exchange has been established. A separate clean glyph and tone pilot hid a rule for two or three. The unrestricted plural prediction failed on four. One extra example at four exposed the conflict in both media.
 
 Run the [cup experiment](field-and-translation-methods.md#how-a-field-linguist-learns-what-a-form-means) with controlled glyphs and tones. Hide marker boundaries, vary noise and include an unknown seventh rule. Compare the next informative demonstration with a fixed order at equal cost. Test an unseen scene, a refusal, a contradictory reply, a restart and a change of partner. Score wrong confident actions as well as success and abstention.
+
+Preview 19 adds open-world Bayesian experimental design (`analyze_bayesian`, `translator first-contact contrast --bayesian`) modeling an explicit `H_other` hypothesis (`prior = 0.15`, symmetric slip `0.08`) with Expected Information Gain probe selection and boundary/compound falsification. Across 3,000 generated sessions (`9,000` test questions, seeds `9001..9601`), it made `0` wrong predictions and detected `600 / 600` outside-list sessions without specifying `k`; human exchanges, glyphs, and tones remain open.
 
 [Storyboards](https://www.totemfieldstoryboards.org/) elicit descriptions without providing a sentence to copy. A skipped demonstration supplies no negative label. Keep partner confirmation separate from model guesses and archival readings.
 

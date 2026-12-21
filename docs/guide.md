@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [Real translation and timings](local-validation.md) · [Validation](preview-validation.md) · [Roadmap](../ROADMAP.md)
 
-This guide follows Preview 18. Preview 14 has an earlier layout with a **Menu** button; read [its guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/guide.md) for that build.
+This guide follows Preview 19. Preview 14 has an earlier layout with a **Menu** button; read [its guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/guide.md) for that build.
 
 ## Make it yours
 
@@ -100,6 +100,8 @@ translator review impact rev:<job_id> --glossary "./demo/glossary.csv" --formali
 translator review export-doc rev:<job_id> --out "./demo/quarterly-plan.reviewed.de.docx"
 translator eval run --backend fake:glossary --compare fake
 translator eval checks --file docs/eval/twins-dev.json
+translator live-captions ./demo/passes.json --sweep --json
+translator first-contact contrast --bayesian --json
 translator first-contact benchmark --seeds 50 --budget 10
 translator completions bash   # or zsh | fish | powershell
 ```

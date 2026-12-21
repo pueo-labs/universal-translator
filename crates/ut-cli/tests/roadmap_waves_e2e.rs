@@ -601,3 +601,103 @@ fn cli_tm_and_xliff_imports_reject_non_regular_paths() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn live_captions_sweep_reports_pareto_frontier_and_rejects_n() {
+    let dir = std::env::temp_dir().join(format!("ut-cli-sweep-{}", ut_core::JobId::new()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let passes_path = dir.join("passes.json");
+    let replay = serde_json::json!({
+        "schema_version": 1,
+        "passes": [
+            {
+                "at_ms": 950,
+                "words": [
+                    {"text": "Meet", "start_ms": 100, "end_ms": 300},
+                    {"text": "on", "start_ms": 320, "end_ms": 500},
+                    {"text": "Thursday", "start_ms": 550, "end_ms": 900}
+                ]
+            },
+            {
+                "at_ms": 1350,
+                "words": [
+                    {"text": "Meet", "start_ms": 100, "end_ms": 300},
+                    {"text": "on", "start_ms": 320, "end_ms": 500},
+                    {"text": "Tuesday.", "start_ms": 550, "end_ms": 900}
+                ]
+            },
+            {
+                "at_ms": 2200,
+                "words": [
+                    {"text": "Meet", "start_ms": 100, "end_ms": 300},
+                    {"text": "on", "start_ms": 320, "end_ms": 500},
+                    {"text": "Tuesday.", "start_ms": 550, "end_ms": 900},
+                    {"text": "Kaya", "start_ms": 1800, "end_ms": 2100}
+                ]
+            },
+            {
+                "at_ms": 2600,
+                "words": [
+                    {"text": "Meet", "start_ms": 100, "end_ms": 300},
+                    {"text": "on", "start_ms": 320, "end_ms": 500},
+                    {"text": "Tuesday.", "start_ms": 550, "end_ms": 900},
+                    {"text": "Kaya", "start_ms": 1800, "end_ms": 2100}
+                ]
+            },
+            {
+                "at_ms": 3000,
+                "words": [
+                    {"text": "Meet", "start_ms": 100, "end_ms": 300},
+                    {"text": "on", "start_ms": 320, "end_ms": 500},
+                    {"text": "Tuesday.", "start_ms": 550, "end_ms": 900},
+                    {"text": "Kaya", "start_ms": 1800, "end_ms": 2100}
+                ]
+            }
+        ]
+    });
+    fs::write(&passes_path, serde_json::to_vec(&replay).expect("json")).expect("write");
+
+    let out = Command::new(translator_bin())
+        .args([
+            "live-captions",
+            passes_path.to_str().expect("path"),
+            "--sweep",
+            "--json",
+        ])
+        .output()
+        .expect("run live-captions sweep");
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("parse json");
+    assert_eq!(v["schema_version"], 1);
+    let rows = v["sweep"].as_array().expect("sweep rows");
+    assert_eq!(rows.len(), 4);
+    for (idx, row) in rows.iter().enumerate() {
+        assert_eq!(row["agreement_n"], idx + 1);
+        assert!(row["pareto_optimal"].is_boolean());
+        let ne = row["normalized_erasure"].as_f64().expect("norm erasure");
+        assert!(ne >= 0.0);
+    }
+    assert!(
+        rows.iter()
+            .any(|row| row["pareto_optimal"].as_bool() == Some(true))
+    );
+
+    let conflict = Command::new(translator_bin())
+        .args([
+            "live-captions",
+            passes_path.to_str().expect("path"),
+            "--sweep",
+            "--n",
+            "2",
+        ])
+        .output()
+        .expect("run conflict");
+    assert!(!conflict.status.success());
+
+    let _ = fs::remove_dir_all(&dir);
+}

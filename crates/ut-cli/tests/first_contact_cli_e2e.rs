@@ -229,3 +229,75 @@ fn first_contact_stateful_cli_session_survives_restart_abstain_recover_and_expor
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn contrast_bayesian_reports_eig_detects_outside_rules_and_rejects_tolerate() {
+    let dir = std::env::temp_dir().join(format!("ut-fc-bayes-e2e-{}", ut_core::JobId::new()));
+    fs::create_dir_all(&dir).expect("mkdir");
+
+    // 1. Built-in example with --bayesian --json
+    let out = Command::new(translator_bin())
+        .args(["first-contact", "contrast", "--bayesian", "--json"])
+        .output()
+        .expect("run bayesian example");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("parse json");
+    assert_eq!(v["status"], "ambiguous");
+    assert!(
+        v["outside_rules_prob"].as_f64().expect("outside prob") < 0.5,
+        "{v}"
+    );
+    assert!(v["next"]["eig_bits"].as_f64().expect("eig") > 0.0, "{v}");
+
+    // 2. Outside-known-rules study from file
+    let study_path = dir.join("even_study.json");
+    let study = serde_json::json!({
+        "partner": "A",
+        "marker": "-ta",
+        "observations": [
+            {"partner": "A", "scene": {"objects": 1, "actors": 1, "trips": 1}, "reply": "plain"},
+            {"partner": "A", "scene": {"objects": 2, "actors": 1, "trips": 1}, "reply": "marked"},
+            {"partner": "A", "scene": {"objects": 3, "actors": 1, "trips": 1}, "reply": "plain"},
+            {"partner": "A", "scene": {"objects": 4, "actors": 1, "trips": 1}, "reply": "marked"},
+            {"partner": "A", "scene": {"objects": 3, "actors": 2, "trips": 2}, "reply": "plain"},
+            {"partner": "A", "scene": {"objects": 4, "actors": 2, "trips": 2}, "reply": "marked"}
+        ],
+        "predict": {"objects": 2, "actors": 2, "trips": 2}
+    });
+    fs::write(&study_path, serde_json::to_vec(&study).expect("json")).expect("write");
+    let out_file = Command::new(translator_bin())
+        .args([
+            "first-contact",
+            "contrast",
+            &study_path.to_string_lossy(),
+            "--bayesian",
+            "--json",
+        ])
+        .output()
+        .expect("run bayesian file");
+    assert!(
+        out_file.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out_file.stdout),
+        String::from_utf8_lossy(&out_file.stderr)
+    );
+    let vf: serde_json::Value = serde_json::from_slice(&out_file.stdout).expect("parse file json");
+    assert_eq!(vf["outcome"], "outside_known_rules");
+    assert!(
+        vf["outside_rules_prob"].as_f64().expect("outside prob") >= 0.50,
+        "{vf}"
+    );
+
+    // 3. Reject --tolerate combined with --bayesian
+    let conflict = Command::new(translator_bin())
+        .args(["first-contact", "contrast", "--tolerate", "1", "--bayesian"])
+        .output()
+        .expect("run conflict flags");
+    assert!(!conflict.status.success());
+
+    let _ = fs::remove_dir_all(&dir);
+}

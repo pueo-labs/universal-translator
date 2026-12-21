@@ -240,7 +240,12 @@ mod tests {
              "source":"Mara has only 3 tickets.",
              "good":"Mara n'a que 3 billets.",
              "harmful":"Mara n'a pas 3 billets.",
-             "harmless":"Mara a seulement 3 billets."}]}"#,
+             "harmless":"Mara a seulement 3 billets."},
+            {"id":"sym-1","phenomenon":"symmetric","from":"en","to":"de",
+             "source":"Mara met Nora.",
+             "good":"Mara traf Nora.",
+             "harmful":"Nora traf Mara.",
+             "harmless":"Nora wurde von Mara getroffen."}]}"#,
         )
         .expect("valid test data")
     }
@@ -248,15 +253,17 @@ mod tests {
     #[test]
     fn counts_misses_and_false_alarms_separately() {
         let report = run_twin_checks(&sample());
-        assert_eq!(report.total.cases, 3);
-        // A missing time is caught. A swapped payer has matching numbers.
+        assert_eq!(report.total.cases, 4);
+        // Directed roles, omitted values, and restrictions are caught without false alarms.
         assert!(!report.missed.contains("time-1"));
-        assert!(report.missed.contains("role-1"));
-        // The French restriction is not a negation, and its denial is.
+        assert!(!report.missed.contains("role-1"));
+        assert!(!report.harmless_false_alarms.contains("role-1"));
+        // Symmetric predicates abstain conservatively.
+        assert!(report.missed.contains("sym-1"));
         assert!(!report.good_false_alarms.contains("only-1"));
         assert!(!report.missed.contains("only-1"));
-        assert_eq!(report.by_target["de"].cases, 2);
-        assert_eq!(report.by_phenomenon["role"].harmful_missed, 1);
+        assert_eq!(report.by_target["de"].cases, 3);
+        assert_eq!(report.by_phenomenon["role"].harmful_caught, 1);
         assert_eq!(
             report.total.harmful_caught + report.total.harmful_missed,
             report.total.cases
@@ -268,10 +275,10 @@ mod tests {
         let report = run_twin_checks(&sample());
         let mut baseline = report.baseline();
         assert!(report.differences(&baseline).is_empty());
-        baseline.missed.remove("role-1");
+        baseline.missed.remove("sym-1");
         baseline.good_false_alarms.insert("only-1".into());
         let found = report.differences(&baseline);
-        assert!(found.iter().any(|d| d == "New miss: role-1"));
+        assert!(found.iter().any(|d| d == "New miss: sym-1"));
         assert!(
             found
                 .iter()

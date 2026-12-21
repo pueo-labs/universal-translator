@@ -1,6 +1,6 @@
 # Roadmap
 
-**Updated December 21, 2026.** [Preview 18](docs/release-notes.md) wires selective caption undo and occurrence-wide media updates into the desktop UI, adds offline comedy script/bundle diffing, and finishes bounded file-read hardening across FFI, CAS manifests, engine inspection, and TMX/XLIFF imports. The [delivery tests](docs/delivery-waves.md) track what works and what remains open. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
+**Updated December 21, 2026.** [Preview 19](docs/release-notes.md) adds cross-lingual propositional bindings and eight-language modality checks, open-world Bayesian experimental design for First Contact contrast, and a three-objective Pareto frontier sweep for live captions (building on Preview 18's desktop selective caption undo, occurrence-wide media updates, and bounded-IO hardening). The [delivery tests](docs/delivery-waves.md) track what works and what remains open. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
 
 ## What comes first
 
@@ -11,7 +11,7 @@ The [goal](VISION.md) is a local translator that can follow a passage from its s
 
 ## What changed our priorities
 
-- **Measure a check before trusting it.** [Paired cases](docs/check-cases.md) give each passage a correct translation, a harmful change and a harmless rewording. On 168 held-back cases the automatic checks caught every dropped time and removed negation and none of the swapped payers, amounts, times or places. They raised 24 alarms on harmless rewordings. Judge the next check on those same cases and do not tune it on them.
+- **Measure a check before trusting it.** [Paired cases](docs/check-cases.md) give each passage a correct translation, a harmful change and a harmless rewording. In Preview 19, cross-lingual propositional bindings and eight-language modality rules raised blind detection on the held-back 168-case split from `66` to `123` (development `168 / 168`) while cutting harmless rewording false alarms from `24` to `3` (`0` on correct translations). Entity swaps, time swaps, and Dutch role swaps still pass (`45` missed). Judge the next check on those same sealed cases and never tune on them.
 
 - **Spend extra compute where it changes a decision.** In [720 translations](docs/local-comparison.md) only Finnish had a paired interval excluding zero. The next comparison should measure which consequential mistakes a second route fixes and which it introduces. The [paired-media test](docs/paired-media.md) caught a shared mistake on a single passage. Next locate the relevant page region and audio interval, then test whether a correction improves the delivered file. Keep the source attached to every change.
 

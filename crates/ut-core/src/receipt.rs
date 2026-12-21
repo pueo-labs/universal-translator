@@ -65,6 +65,7 @@ pub enum WarningCode {
     GlossaryMissing,
     GlossaryForbidden,
     PolarityShift,
+    BindingMismatch,
     LengthOutlier,
     UntranslatedLeakage,
     PromptInjectionSuspected,

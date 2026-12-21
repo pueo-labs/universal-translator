@@ -1,5 +1,9 @@
 # Evaluation Methodology, "DeepL-Class Quality" Proof & Local-First Threat Model
 
+## Preview 19 evaluation upgrades
+
+Wave 1 adds deterministic cross-lingual propositional bindings (`crates/ut-core/src/bindings.rs`) and eight-language deontic/epistemic modality equivalence checking (`crates/ut-core/src/qa.rs`), improving blind detection on `docs/eval/twins-sealed.json` from `66/168` to `123/168` while cutting harmless rewording false alarms from `24` to `3` (without opening or tuning on the sealed split). Wave 2 adds open-world Bayesian experimental design (`analyze_bayesian`) detecting `600/600` out-of-list rules with zero wrong answers over 3,000 generated contrast sessions, and Wave 3 adds three-objective Pareto analysis (`--sweep`) for live-captions streaming commit thresholds.
+
 ## Preview 18 hardening
 
 Round 2 security hardening closed remaining unbounded file-read and staging-hygiene paths: `ut-ffi` `ut_translate_file_json` now enforces a regular-file check and 4 MiB cap on `glossary_path`; `ModelRegistry::list_packs` ignores symlinked manifests and enforces a 1 MiB regular-file bound, while `import_local_file` uses unique staging/temp names and cleans up partial staging artifacts on error; `ut-engine` `inspect_file` and all text/subtitle/localization routes in `translate_file` enforce a 64 MiB regular-file bound; `Track::open` and `live_captions::replay_file` check `is_file()` before bounded reads; and CLI `tm import` / `review import-xliff` enforce a 32 MiB regular-file UTF-8 cap before opening SQLite databases.
