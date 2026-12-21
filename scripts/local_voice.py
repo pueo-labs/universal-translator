@@ -118,7 +118,6 @@ def parse_script(text, gap):
 
 def previous_take(folder, lang):
     """Only use explicitly selected, bounded local audio with matching cues."""
-    import numpy as np
     if folder.is_symlink() or not folder.is_dir():
         raise ValueError("Choose a real local rehearsal folder.")
     for name in ("cues.json", "script.txt", "rehearsal.wav"):
@@ -167,6 +166,7 @@ def previous_take(folder, lang):
             pcm = wav.readframes(stop - start)
             if len(pcm) != (stop - start) * 2 or hashlib.sha256(pcm).hexdigest() != cue.get("pcm_sha256"):
                 raise ValueError("Rehearsal audio changed.")
+            import numpy as np
             key = (cue["role"], cue["reading"])
             bank.setdefault(key, []).append(np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32767)
             end = stop
