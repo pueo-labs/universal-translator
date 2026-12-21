@@ -90,6 +90,9 @@ fn show(ui: &MainWindow, s: &Session) {
                     "[unreadable]"
                 });
             let mut tag = label;
+            if let Some(occ) = &b.occurrence {
+                tag.push_str(&format!("   /   {occ}"));
+            }
             if let Some(r) = r {
                 tag.push_str(&format!(
                     "   /   {} to {}    {}",
@@ -129,6 +132,13 @@ fn show(ui: &MainWindow, s: &Session) {
         .collect::<Vec<_>>();
     ui.set_track_done(s.results.iter().any(Option::is_some));
     ui.set_track_index(s.selected.map(|v| v as i32).unwrap_or(-1));
+    let (occ_count, occ_label) = s
+        .selected
+        .and_then(|i| s.track.blocks[i].occurrence.as_deref())
+        .map(|occ| (s.track.occurrence_blocks(occ).len() as i32, occ))
+        .unwrap_or((0, ""));
+    ui.set_track_occurrence_count(occ_count);
+    ui.set_track_occurrence_label(occ_label.into());
     ui.set_track_input(
         s.selected
             .map(|i| {
@@ -221,6 +231,8 @@ fn handle(
         ui.set_track_done(false);
         ui.set_track_rows(ModelRc::default());
         ui.set_track_index(-1);
+        ui.set_track_occurrence_count(0);
+        ui.set_track_occurrence_label("".into());
         ui.set_track_picture(slint::Image::default());
         ui.set_track_title("".into());
         ui.set_track_input("".into());
@@ -312,31 +324,48 @@ fn handle(
                 );
             }
         }
-        "all" | "one" => {
+        "all" | "one" | "occurrence" => {
             let key = route(ui);
             ut_core::validate_lang_code(&key[0], false)?;
             ut_core::validate_lang_code(&key[1], false)?;
-            if action == "one" && s.route.as_ref().is_some_and(|k| k != &key) {
+            if matches!(action, "one" | "occurrence") && s.route.as_ref().is_some_and(|k| k != &key)
+            {
                 return Err(UtError::Usage(
                     "Settings changed. Translate all to apply the new settings.".into(),
                 ));
             }
             let selected = s.selected;
             let input = ui.get_track_input().to_string();
-            if action == "one" && selected.is_none() {
+            if matches!(action, "one" | "occurrence") && selected.is_none() {
                 return Err(UtError::Usage("Select a line.".into()));
             }
+            let occ_label = if action == "occurrence" {
+                let occ = selected
+                    .and_then(|i| s.track.blocks[i].occurrence.clone())
+                    .ok_or_else(|| {
+                        UtError::Usage(
+                            "Select a block with an occurrence to update all of them.".into(),
+                        )
+                    })?;
+                if s.track.occurrence_blocks(&occ).is_empty() {
+                    return Err(UtError::Usage("Select a block with an occurrence.".into()));
+                }
+                Some(occ)
+            } else {
+                None
+            };
             let mut next = s.clone();
             let token = register_cancel_token(slot);
             let done = slot.clone();
             let shared = state.clone();
             let weak = ui.as_weak();
-            let all = action == "all";
+            let mode_action = action.to_string();
             ui.set_is_busy(true);
             ui.set_track_status("Translating locally. Press Esc to cancel.".into());
             let start = std::time::Instant::now();
             thread::spawn(move || {
                 let mut worker = QuickSession::default();
+                let mut updated_targets = 0usize;
                 let result = (|| -> UtResult<()> {
                     let glossary = if key[3].is_empty() {
                         None
@@ -352,34 +381,32 @@ fn handle(
                                 })?,
                         )
                     };
-                    if !all && next.route.is_some() && next.glossary != glossary {
+                    if mode_action != "all" && next.route.is_some() && next.glossary != glossary {
                         return Err(UtError::Usage(
                             "Glossary changed. Translate all to refresh the results.".into(),
                         ));
                     }
                     next.glossary = glossary;
-                    for i in 0..next.results.len() {
-                        if !all && Some(i) != selected {
-                            continue;
-                        }
-                        let original = next.track.blocks[i].text.as_deref().unwrap_or("");
-                        let edit = if Some(i) == selected {
-                            (input != original).then_some(input.clone())
-                        } else {
-                            next.results[i].as_ref().and_then(|r| r.correction.clone())
-                        };
-                        let r = next.track.read_block(
-                            i,
-                            edit,
-                            &key[0],
-                            &key[1],
-                            &key[2],
-                            next.glossary.as_ref(),
-                            &mut worker,
-                            &token,
-                        )?;
-                        next.results[i] = Some(r);
-                    }
+                    let targets = apply_track_update(
+                        &mut next,
+                        &mode_action,
+                        selected,
+                        occ_label.as_deref(),
+                        &input,
+                        |track, i, edit, glossary| {
+                            track.read_block(
+                                i,
+                                edit,
+                                &key[0],
+                                &key[1],
+                                &key[2],
+                                glossary,
+                                &mut worker,
+                                &token,
+                            )
+                        },
+                    )?;
+                    updated_targets = targets.len();
                     Ok(())
                 })();
                 let _ = slint::invoke_from_event_loop(move || {
@@ -402,13 +429,18 @@ fn handle(
                             ""
                         };
                         *shared.lock().unwrap_or_else(|e| e.into_inner()) = Some(next);
-                        ui.set_track_status(
+                        let msg = if let Some(occ) = occ_label {
+                            format!(
+                                "Updated occurrence '{occ}' ({updated_targets} blocks) in {} ms. Other blocks unchanged.",
+                                start.elapsed().as_millis()
+                            )
+                        } else {
                             format!(
                                 "{gap}Reviewed {count} blocks. Updated in {} ms. Export is optional.",
                                 start.elapsed().as_millis()
                             )
-                            .into(),
-                        );
+                        };
+                        ui.set_track_status(msg.into());
                     }
                 });
             });
@@ -416,4 +448,122 @@ fn handle(
         _ => return Err(UtError::Usage("Unknown track action.".into())),
     }
     Ok(())
+}
+
+fn apply_track_update(
+    next: &mut Session,
+    mode_action: &str,
+    selected: Option<usize>,
+    occ_label: Option<&str>,
+    input: &str,
+    mut read_block: impl FnMut(&Track, usize, Option<String>, Option<&Glossary>) -> UtResult<Reading>,
+) -> UtResult<Vec<usize>> {
+    let targets: Vec<usize> = match mode_action {
+        "all" => (0..next.results.len()).collect(),
+        "one" => selected.into_iter().collect(),
+        "occurrence" => occ_label
+            .map(|occ| next.track.occurrence_blocks(occ))
+            .unwrap_or_default(),
+        _ => vec![],
+    };
+    let glossary = next.glossary.as_ref();
+    for &i in &targets {
+        let original = next.track.blocks[i].text.as_deref().unwrap_or("");
+        let edit = if mode_action == "occurrence" || Some(i) == selected {
+            (input != original).then(|| input.to_string())
+        } else {
+            next.results[i].as_ref().and_then(|r| r.correction.clone())
+        };
+        let r = read_block(&next.track, i, edit, glossary)?;
+        next.results[i] = Some(r);
+    }
+    Ok(targets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ut_engine::track::Block;
+
+    #[test]
+    fn occurrence_update_touches_every_block_of_one_sign_and_no_other() {
+        let blocks = vec![
+            Block {
+                id: "b1".into(),
+                occurrence: Some("occ-sign-a".into()),
+                rect: None,
+                start_ms: Some(0),
+                end_ms: Some(500),
+                speaker: None,
+                text: Some("Banhof".into()),
+            },
+            Block {
+                id: "b2".into(),
+                occurrence: Some("occ-sign-b".into()),
+                rect: None,
+                start_ms: Some(600),
+                end_ms: Some(1100),
+                speaker: None,
+                text: Some("Banhof".into()),
+            },
+            Block {
+                id: "b3".into(),
+                occurrence: Some("occ-sign-a".into()),
+                rect: None,
+                start_ms: Some(1200),
+                end_ms: Some(1700),
+                speaker: None,
+                text: Some("Banhof".into()),
+            },
+        ];
+        let mut session = Session {
+            track: Track {
+                schema_version: 1,
+                mode: Mode::Clip,
+                source_sha256: ut_core::sha256_bytes(b"fixture"),
+                recognizer: "fixture".into(),
+                width: None,
+                height: None,
+                blocks,
+            },
+            results: vec![None; 3],
+            selected: Some(0),
+            route: None,
+            glossary: None,
+        };
+        let updated = apply_track_update(
+            &mut session,
+            "occurrence",
+            Some(0),
+            Some("occ-sign-a"),
+            "Bahnhof",
+            |track, i, edit, _| {
+                Ok(Reading {
+                    original: track.blocks[i].clone(),
+                    correction: edit.clone(),
+                    from: "de".into(),
+                    to: "en".into(),
+                    status: "committed",
+                    translation: Some(format!("station ({})", edit.unwrap_or_default())),
+                    timing: None,
+                    warnings: vec![],
+                })
+            },
+        )
+        .expect("occurrence update");
+        assert_eq!(updated, vec![0, 2]);
+        assert_eq!(
+            session.results[0]
+                .as_ref()
+                .and_then(|r| r.correction.as_deref()),
+            Some("Bahnhof")
+        );
+        assert!(session.results[1].is_none(), "other sign left untouched");
+        assert_eq!(
+            session.results[2]
+                .as_ref()
+                .and_then(|r| r.correction.as_deref()),
+            Some("Bahnhof")
+        );
+    }
 }

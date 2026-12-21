@@ -29,12 +29,14 @@ A: {10分|じゅっぷん}ごとに手を振る係を雇ったんだ。
 
 ### Use the CLI
 
-Validate a script or `.utset` file offline without a model or Python environment:
+Validate a script or `.utset` file offline, compare revisions beat-by-beat, or diff two saved rehearsal folders without a model or Python audio packages:
 
 ```sh
 translator comedy check docs/examples/office-lights.utset --json
 translator comedy check script.txt --keep "10分間動かないと電気が消える" --setup "手を振る" --target-seconds 60
+translator comedy diff before.txt after.txt --setup "手を振る" --dialogue --json
 python -I -B scripts/local_voice.py --check-script < script.txt
+python -I -B scripts/local_voice.py --diff first second
 ```
 
 Run this PowerShell example in a clean folder with UTF-8 output and a configured helper. Choose a fresh filename or directory for each export. To try another ending, edit the last line in `script.txt` between the two renders. The second command with `--reuse` uses the earlier local audio for unchanged role and reading pairs. Only use a trusted take with the desired voice. Leave out `--reuse` when changing voices or dictionaries.

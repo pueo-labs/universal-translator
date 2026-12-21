@@ -178,17 +178,31 @@ impl ModelRegistry {
         let blob_dest = self.blob_path(&digest);
 
         if !blob_dest.exists() {
-            let staging = self
-                .root
-                .join("staging")
-                .join(format!("{}.part", digest.as_str()));
-            fs::copy(source_file, &staging)?;
-            let verify_stage = sha256_file(&staging)?;
-            if verify_stage != digest {
+            let staging = self.root.join("staging").join(format!(
+                ".{}.{}.part",
+                digest.as_str(),
+                ut_core::csprng_hex(8)
+            ));
+            let copy_res = (|| -> UtResult<()> {
+                let mut src = fs::File::open(source_file)?;
+                let mut dst = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&staging)?;
+                std::io::copy(&mut src, &mut dst)?;
+                dst.sync_all()?;
+                drop(dst);
+                let verify_stage = sha256_file(&staging)?;
+                if verify_stage != digest {
+                    return Err(UtError::Internal("staged blob digest mismatch".into()));
+                }
+                fs::rename(&staging, &blob_dest)?;
+                Ok(())
+            })();
+            if let Err(err) = copy_res {
                 let _ = fs::remove_file(&staging);
-                return Err(UtError::Internal("staged blob digest mismatch".into()));
+                return Err(err);
             }
-            fs::rename(&staging, &blob_dest)?;
         }
 
         let filename = source_file
@@ -221,14 +235,34 @@ impl ModelRegistry {
         let pack_dir = self.root.join("manifests").join(pack_id);
         fs::create_dir_all(&pack_dir)?;
         let manifest_path = pack_dir.join(format!("{version}.manifest.json"));
-        let tmp_manifest = pack_dir.join(format!(".{version}.manifest.json.tmp"));
-        fs::write(&tmp_manifest, serde_json::to_string_pretty(&manifest)?)?;
-        fs::rename(&tmp_manifest, &manifest_path)?;
+        let tmp_manifest = pack_dir.join(format!(
+            ".{version}.{}.manifest.json.tmp",
+            ut_core::csprng_hex(8)
+        ));
+        let manifest_bytes = serde_json::to_string_pretty(&manifest)?;
+        let write_res = (|| -> UtResult<()> {
+            use std::io::Write;
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_manifest)?;
+            f.write_all(manifest_bytes.as_bytes())?;
+            f.sync_all()?;
+            drop(f);
+            fs::rename(&tmp_manifest, &manifest_path)?;
+            Ok(())
+        })();
+        if let Err(err) = write_res {
+            let _ = fs::remove_file(&tmp_manifest);
+            return Err(err);
+        }
 
         Ok(manifest)
     }
 
     pub fn list_packs(&self) -> UtResult<Vec<ModelPackManifest>> {
+        use std::io::Read;
+        const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
         let mut packs = Vec::new();
         let manifests_dir = self.root.join("manifests");
         if !manifests_dir.exists() {
@@ -236,7 +270,8 @@ impl ModelRegistry {
         }
         for pack_entry in fs::read_dir(&manifests_dir)? {
             let pack_entry = pack_entry?;
-            if !pack_entry.file_type()?.is_dir() {
+            let pack_ft = fs::symlink_metadata(pack_entry.path())?.file_type();
+            if pack_ft.is_symlink() || !pack_ft.is_dir() {
                 continue;
             }
             for file_entry in fs::read_dir(pack_entry.path())? {
@@ -247,8 +282,24 @@ impl ModelRegistry {
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| n.ends_with(".manifest.json"))
                 {
-                    let data = fs::read_to_string(&path)?;
-                    if let Ok(m) = serde_json::from_str::<ModelPackManifest>(&data) {
+                    let Ok(meta) = fs::symlink_metadata(&path) else {
+                        continue;
+                    };
+                    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                        continue;
+                    }
+                    let Ok(f) = fs::File::open(&path) else {
+                        continue;
+                    };
+                    let mut raw = Vec::new();
+                    if f.take(MAX_MANIFEST_BYTES + 1)
+                        .read_to_end(&mut raw)
+                        .is_err()
+                        || raw.len() as u64 > MAX_MANIFEST_BYTES
+                    {
+                        continue;
+                    }
+                    if let Ok(m) = serde_json::from_slice::<ModelPackManifest>(&raw) {
                         packs.push(m);
                     }
                 }
@@ -475,6 +526,28 @@ mod tests {
         assert!(
             reg.blob_path_checked(&ContentHash("../../etc/passwd".into()))
                 .is_err()
+        );
+
+        // Oversized manifest files (> 1 MiB) and non-file manifest entries are skipped cleanly,
+        // and clean imports leave zero temporary staging artifacts.
+        assert_eq!(
+            fs::read_dir(root.join("staging"))
+                .expect("staging dir")
+                .count(),
+            0
+        );
+        let odd_dir = root.join("manifests").join("oversized-pack");
+        fs::create_dir_all(&odd_dir).expect("mkdir");
+        fs::write(
+            odd_dir.join("1.0.0.manifest.json"),
+            vec![b' '; 1024 * 1024 + 8],
+        )
+        .expect("write large manifest");
+        fs::create_dir_all(odd_dir.join("dir.manifest.json")).expect("mkdir manifest");
+        assert!(
+            reg.list_packs()
+                .expect("list ignores odd entries")
+                .is_empty()
         );
 
         let _ = fs::remove_dir_all(&root);

@@ -73,6 +73,52 @@ pub struct ComedyScriptReport {
     pub beats: Vec<ComedyBeat>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BeatDiffKind {
+    Unchanged,
+    Retimed,
+    Reworded,
+    Added,
+    Removed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComedyBeatDiff {
+    pub beat_index: usize,
+    pub kind: BeatDiffKind,
+    pub audio_reused: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_display: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_display: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_pause_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_pause_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComedyDiffReport {
+    pub schema_version: u32,
+    pub before_beats: usize,
+    pub after_beats: usize,
+    pub unchanged_count: usize,
+    pub retimed_count: usize,
+    pub reworded_count: usize,
+    pub added_count: usize,
+    pub removed_count: usize,
+    pub reusable_audio_beats: usize,
+    pub rerender_audio_beats: usize,
+    pub before_estimated_ms: u64,
+    pub after_estimated_ms: u64,
+    pub estimated_delta_ms: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub callback_warning: Option<ComedyWarning>,
+    pub after_warnings: Vec<ComedyWarning>,
+    pub changes: Vec<ComedyBeatDiff>,
+}
+
 /// Convert `{display|reading}` annotations into display or spoken text.
 /// Returns `None` if an override is malformed or stray brackets remain.
 fn parse_overrides(line: &str) -> Option<(String, String)> {
@@ -540,11 +586,10 @@ pub fn check_script(script: &str, opts: &ComedyCheckOptions) -> UtResult<ComedyS
     })
 }
 
-/// Inspect a `.utset` JSON snapshot or plain script file offline with bounded 128 KiB reads.
-pub fn check_file(
+fn load_script_source(
     path: &Path,
     opts: &ComedyCheckOptions,
-) -> UtResult<(ComedyScriptReport, Option<String>)> {
+) -> UtResult<(String, ComedyCheckOptions, &'static str)> {
     let file = File::open(path)?;
     if !file.metadata()?.is_file() {
         return Err(UtError::Usage("Choose a script or .utset file.".into()));
@@ -585,12 +630,159 @@ pub fn check_file(
         if obj["format"].as_u64() == Some(2) {
             merged.expect_dialogue = true;
         }
-        let report = check_script(script, &merged)?;
-        return Ok((report, Some("utset".into())));
+        return Ok((script.to_string(), merged, "utset"));
     }
 
-    let report = check_script(trimmed, opts)?;
-    Ok((report, Some("script".into())))
+    Ok((trimmed.to_string(), opts.clone(), "script"))
+}
+
+/// Inspect a `.utset` JSON snapshot or plain script file offline with bounded 128 KiB reads.
+pub fn check_file(
+    path: &Path,
+    opts: &ComedyCheckOptions,
+) -> UtResult<(ComedyScriptReport, Option<String>)> {
+    let (script, merged, kind) = load_script_source(path, opts)?;
+    let report = check_script(&script, &merged)?;
+    Ok((report, Some(kind.into())))
+}
+
+/// Compare two script drafts beat-by-beat, estimating duration delta, cached `(role, reading)`
+/// audio reuse in `scripts/local_voice.py`, and callback preservation.
+pub fn diff_scripts(
+    before: &str,
+    after: &str,
+    opts: &ComedyCheckOptions,
+) -> UtResult<ComedyDiffReport> {
+    let before_beats = parse_script_beats(before, opts.gap_ms)?;
+    let after_report = check_script(after, opts)?;
+    let after_beats = &after_report.beats;
+
+    let mut before_audio_pool: HashMap<(String, String), usize> = HashMap::new();
+    let mut before_estimated_ms = 0u64;
+    for beat in &before_beats {
+        before_estimated_ms = before_estimated_ms
+            .saturating_add(beat.estimated_speech_ms)
+            .saturating_add(u64::from(beat.pause_ms));
+        *before_audio_pool
+            .entry((beat.role.clone(), beat.reading.clone()))
+            .or_insert(0) += 1;
+    }
+
+    let mut after_reused = Vec::with_capacity(after_beats.len());
+    let mut reusable_audio_beats = 0usize;
+    for beat in after_beats {
+        let reused = if let Some(remaining) =
+            before_audio_pool.get_mut(&(beat.role.clone(), beat.reading.clone()))
+            && *remaining > 0
+        {
+            *remaining -= 1;
+            reusable_audio_beats += 1;
+            true
+        } else {
+            false
+        };
+        after_reused.push(reused);
+    }
+
+    let max_len = before_beats.len().max(after_beats.len());
+    let mut changes = Vec::with_capacity(max_len);
+    let mut unchanged_count = 0usize;
+    let mut retimed_count = 0usize;
+    let mut reworded_count = 0usize;
+    let mut added_count = 0usize;
+    let mut removed_count = 0usize;
+
+    for idx in 0..max_len {
+        let entry = match (before_beats.get(idx), after_beats.get(idx)) {
+            (Some(b), Some(a)) => {
+                let same_line =
+                    b.role == a.role && b.display == a.display && b.reading == a.reading;
+                let kind = if same_line && b.pause_ms == a.pause_ms {
+                    unchanged_count += 1;
+                    BeatDiffKind::Unchanged
+                } else if same_line {
+                    retimed_count += 1;
+                    BeatDiffKind::Retimed
+                } else {
+                    reworded_count += 1;
+                    BeatDiffKind::Reworded
+                };
+                ComedyBeatDiff {
+                    beat_index: idx + 1,
+                    kind,
+                    audio_reused: after_reused.get(idx).copied().unwrap_or(false),
+                    before_display: Some(b.display.clone()),
+                    after_display: Some(a.display.clone()),
+                    before_pause_ms: Some(b.pause_ms),
+                    after_pause_ms: Some(a.pause_ms),
+                }
+            }
+            (None, Some(a)) => {
+                added_count += 1;
+                ComedyBeatDiff {
+                    beat_index: idx + 1,
+                    kind: BeatDiffKind::Added,
+                    audio_reused: after_reused.get(idx).copied().unwrap_or(false),
+                    before_display: None,
+                    after_display: Some(a.display.clone()),
+                    before_pause_ms: None,
+                    after_pause_ms: Some(a.pause_ms),
+                }
+            }
+            (Some(b), None) => {
+                removed_count += 1;
+                ComedyBeatDiff {
+                    beat_index: idx + 1,
+                    kind: BeatDiffKind::Removed,
+                    audio_reused: false,
+                    before_display: Some(b.display.clone()),
+                    after_display: None,
+                    before_pause_ms: Some(b.pause_ms),
+                    after_pause_ms: None,
+                }
+            }
+            (None, None) => unreachable!(),
+        };
+        changes.push(entry);
+    }
+
+    let callback_warning = opts
+        .setup
+        .as_deref()
+        .and_then(|s| check_callback_break(before, after, s));
+    let estimated_delta_ms = i64::try_from(after_report.estimated_total_ms)
+        .unwrap_or(i64::MAX)
+        .saturating_sub(i64::try_from(before_estimated_ms).unwrap_or(i64::MAX));
+
+    Ok(ComedyDiffReport {
+        schema_version: SCHEMA_VERSION,
+        before_beats: before_beats.len(),
+        after_beats: after_beats.len(),
+        unchanged_count,
+        retimed_count,
+        reworded_count,
+        added_count,
+        removed_count,
+        reusable_audio_beats,
+        rerender_audio_beats: after_beats.len().saturating_sub(reusable_audio_beats),
+        before_estimated_ms,
+        after_estimated_ms: after_report.estimated_total_ms,
+        estimated_delta_ms,
+        callback_warning,
+        after_warnings: after_report.warnings,
+        changes,
+    })
+}
+
+/// Compare two script or `.utset` files offline with bounded 128 KiB reads.
+pub fn diff_files(
+    before_path: &Path,
+    after_path: &Path,
+    opts: &ComedyCheckOptions,
+) -> UtResult<ComedyDiffReport> {
+    let (before_script, _, _) = load_script_source(before_path, opts)?;
+    let (after_script, merged_after, _) = load_script_source(after_path, opts)?;
+    diff_scripts(&before_script, &after_script, &merged_after)
 }
 
 #[cfg(test)]
@@ -726,5 +918,44 @@ mod tests {
         assert_eq!((report.role_a_count, report.role_b_count), (2, 2));
         assert_eq!(report.required_phrase_present, Some(true));
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    }
+
+    #[test]
+    fn diff_scripts_tracks_audio_reuse_retiming_add_remove_and_callback_break() {
+        let before = "A: 手を振る係を雇った。\n[180] B: なんで？\n[400] A: スイッチ。\nB: じゃあ手を振る係でいいじゃん。";
+        let after = "A: 手を振る係を雇った。\n[500] B: なんで？\n[400] A: 電気が消える。\nB: 帰ろう。\n[300] A: またね。";
+        let diff = diff_scripts(
+            before,
+            after,
+            &ComedyCheckOptions {
+                setup: Some("手を振る".into()),
+                expect_dialogue: true,
+                ..Default::default()
+            },
+        )
+        .expect("diff");
+        assert_eq!(diff.before_beats, 4);
+        assert_eq!(diff.after_beats, 5);
+        assert_eq!(diff.unchanged_count, 1);
+        assert_eq!(diff.retimed_count, 1);
+        assert_eq!(diff.reworded_count, 2);
+        assert_eq!(diff.added_count, 1);
+        assert_eq!(diff.removed_count, 0);
+        // Beats 1 and 2 keep identical (role, reading), even though beat 2 changed pause_ms.
+        assert_eq!(diff.reusable_audio_beats, 2);
+        assert_eq!(diff.rerender_audio_beats, 3);
+        assert_eq!(
+            diff.callback_warning.as_ref().map(|w| w.code.as_str()),
+            Some("CALLBACK_BROKEN")
+        );
+
+        let shorter = diff_scripts(
+            before,
+            "A: 手を振る係を雇った。",
+            &ComedyCheckOptions::default(),
+        )
+        .expect("removed diff");
+        assert_eq!(shorter.removed_count, 3);
+        assert!(shorter.estimated_delta_ms < 0);
     }
 }

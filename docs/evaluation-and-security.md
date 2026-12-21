@@ -1,5 +1,9 @@
 # Evaluation Methodology, "DeepL-Class Quality" Proof & Local-First Threat Model
 
+## Preview 18 hardening
+
+Round 2 security hardening closed remaining unbounded file-read and staging-hygiene paths: `ut-ffi` `ut_translate_file_json` now enforces a regular-file check and 4 MiB cap on `glossary_path`; `ModelRegistry::list_packs` ignores symlinked manifests and enforces a 1 MiB regular-file bound, while `import_local_file` uses unique staging/temp names and cleans up partial staging artifacts on error; `ut-engine` `inspect_file` and all text/subtitle/localization routes in `translate_file` enforce a 64 MiB regular-file bound; `Track::open` and `live_captions::replay_file` check `is_file()` before bounded reads; and CLI `tm import` / `review import-xliff` enforce a 32 MiB regular-file UTF-8 cap before opening SQLite databases.
+
 ## Preview 17 hardening
 
 Glossary and preset reads in the CLI (`load_preset_file`, `load_glossary_file`), desktop (`load_glossary_auto`), and MCP server (`ut_translate_file`) now enforce regular-file checks and a 4 MiB byte cap before parsing; MCP `ut_translate_text` enforces a 64 KiB text cap and `confine_existing_path` rejects directory targets such as `.`. Explicitly initiated desktop `Load page` requests poll `cancel` and terminate/reap the `curl` child immediately on stop, CLI output writes clean up orphan `.ut-tmp.*` files on collision failure, OOXML XML decoding supports UTF-16BE BOMs, and `scripts/local_voice.py` rejects symlinked rehearsal folders and removes incomplete bundle directories on write errors.

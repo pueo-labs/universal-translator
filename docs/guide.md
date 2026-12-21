@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [Real translation and timings](local-validation.md) · [Validation](preview-validation.md) · [Roadmap](../ROADMAP.md)
 
-This guide follows Preview 17. Preview 14 has an earlier layout with a **Menu** button; read [its guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/guide.md) for that build.
+This guide follows Preview 18. Preview 14 has an earlier layout with a **Menu** button; read [its guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/guide.md) for that build.
 
 ## Make it yours
 
@@ -39,7 +39,7 @@ The pictures of the other views on this page were taken in Preview 14 and show i
 | Work on a document | **Documents** can inspect a document before loading weights. Choose the output language and translate a separate copy. | **Review** opens the saved revision. Check each warning at its location. **Approve here** affects this document. **Approve and save to project** also adds to approved memory. |
 | Resume a job | Open **History** for the saved job and output path. | Retry a locked save to deliver the staged bytes. Restore the matching original before resuming interrupted work. |
 | Translate captions | Open a recording in **Captions and media**, choose a local recognizer and edit the timestamped text. | Parakeet is chosen when its files are installed. Otherwise choose Whisper.cpp and give the path to its model. Export original, translated or bilingual captions separately. |
-| Review a still or clip | Open **Captions and media**. Choose **Open track**, then the annotation JSON and matching original. | Select a line by region or list. Use **Show original** to compare, **Update line** to correct the source and **Export results** for a new text or caption file. |
+| Review a still or clip | Open **Captions and media**. Choose **Open track**, then the annotation JSON and matching original. | Select a line by region or list. Use **Show original** to compare, **Update line** to correct one block (or **Update occurrence** to update every block of that physical sign together), and **Export results** for a new text or caption file. |
 | Explore unfamiliar text | From Translate, use **Explore**, or add local transcriptions in **Unknown language**. | Check each token against the cited document and line. A reading stays provisional. Save a session or export findings explicitly. |
 | Record an agreement | Choose **Unknown language** then **First Contact**. Enter two tokens with a demonstrated action and object. | A demonstration and a confirmed interpretation are separate. Skip adds no evidence. Correct a numbered observation or retract a particular agreement. Changes stay in this encounter. |
 
@@ -73,7 +73,7 @@ The command line, native Slint desktop, C API and agent tools share the Rust eng
 
 For recorded speech, open **Captions and media**, choose **Audio and subtitles** and a recording, then **Parakeet** and **Transcribe**. Select **Play original** on a line to check it. Edit the words and choose **Translate captions** or **Update captions**. Choose **Original**, **Translation** or **Both languages** and export a new VTT or SRT. Save a transcript to keep your edits. Drop it into Translate to resume and link the same recording to listen. See the [worked example](preview-5.md).
 
-When one line contains two phrases, choose **Split**. Check both phrases and the estimated time from the start of the recording. **Back to captions** cancels. **Split caption** applies the break. Listen to each part. **Undo split** restores the previous timing and translation until you edit, save or change settings. Update captions and save a new transcript. Select **Practice** on a translated line to try your own wording, reveal the model’s answer or ask a configured local tutor. Returning clears the attempt and keeps your draft. [See the result](preview-6.md).
+When a cue lists an alternate reading, choose **Use suggestion** to apply it and **Undo suggestion** to preview removing just that suggestion later (**Cancel** leaves the edit untouched; if a later manual text edit or cue split overlaps the field, undo refuses safely with a conflict notice). Choose **Timing** to adjust cue start/end timestamps independently of wording suggestions. When one line contains two phrases, choose **Split**. Check both phrases and the estimated time from the start of the recording. **Back to captions** cancels. **Split caption** applies the break. Listen to each part. **Undo split** restores the previous timing and translation until you edit, save or change settings. Update captions and save a new transcript. Select **Practice** on a translated line to try your own wording, reveal the model’s answer or ask a configured local tutor. Returning clears the attempt and keeps your draft. [See the result](preview-6.md).
 
 [Speech setup](local-models.md) lists the two model files and shows how to choose an inference device. For unfamiliar writing, [compare competing splits](preview-4.md) before citing a possible meaning.
 
@@ -85,6 +85,7 @@ Build with `cargo build --release --locked -p ut-cli`. Run `translator` from the
 translator doctor --json
 translator fixtures generate ./demo
 translator comedy check docs/examples/office-lights.utset --json
+translator comedy diff before.txt after.txt --setup "手を振る" --json
 translator inspect "./demo/quarterly-plan.docx" --json
 translator detect "./demo/quarterly-plan.docx" --to de --json
 translator translate "./demo/quarterly-plan.docx" --from en --to de --formality formal --out "./demo/quarterly-plan.demo.docx" --backend fake --receipt

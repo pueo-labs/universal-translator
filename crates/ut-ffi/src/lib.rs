@@ -272,6 +272,52 @@ fn default_project() -> String {
     "ffi".into()
 }
 
+const MAX_GLOSSARY_BYTES: u64 = 4 * 1024 * 1024;
+
+fn read_bounded_glossary(path: &str) -> Result<String, (String, String)> {
+    use std::io::Read;
+    let map_io = |e: std::io::Error| {
+        (
+            "USAGE".into(),
+            format!("failed to read glossary_path '{path}': {e}"),
+        )
+    };
+    if !std::fs::metadata(path).map_err(map_io)?.is_file() {
+        return Err((
+            "USAGE".into(),
+            format!("glossary_path '{path}' must be a regular file"),
+        ));
+    }
+    let file = std::fs::File::open(path).map_err(map_io)?;
+    if !file.metadata().map_err(map_io)?.is_file() {
+        return Err((
+            "USAGE".into(),
+            format!("glossary_path '{path}' must be a regular file"),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_GLOSSARY_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| {
+            (
+                "USAGE".into(),
+                format!("failed to read glossary_path '{path}': {e}"),
+            )
+        })?;
+    if bytes.len() as u64 > MAX_GLOSSARY_BYTES {
+        return Err((
+            "INPUT_FILE_TOO_LARGE".into(),
+            "glossary_path exceeded 4 MiB limit".into(),
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| {
+        (
+            "USAGE".into(),
+            format!("glossary_path '{path}' must be valid UTF-8"),
+        )
+    })
+}
+
 /// Translate a local file using a UTF-8 JSON request payload and optional cancellation handle.
 ///
 /// # Safety
@@ -312,14 +358,9 @@ pub unsafe extern "C" fn ut_translate_file_json(
         };
         let glossary = match req.glossary_path.as_deref() {
             Some(gp) if !gp.trim().is_empty() => {
-                let raw = match std::fs::read_to_string(gp) {
+                let raw = match read_bounded_glossary(gp) {
                     Ok(s) => s,
-                    Err(e) => {
-                        return error_json(
-                            "USAGE",
-                            &format!("failed to read glossary_path '{gp}': {e}"),
-                        );
-                    }
+                    Err((code, msg)) => return error_json(&code, &msg),
                 };
                 if raw.contains("<tbx") {
                     Some(Glossary::from_tbx(gp, &raw))
@@ -684,6 +725,36 @@ mod tests {
             let bad_json = CStr::from_ptr(bad_ptr).to_str().expect("utf8").to_string();
             ut_free_string(bad_ptr);
             assert!(bad_json.contains("\"code\":\"USAGE\""), "got: {bad_json}");
+
+            // Directory and oversized glossary paths must be refused safely without OOM.
+            let dir_gloss = serde_json::json!({
+                "input_path": path.to_string_lossy(),
+                "target_lang": "de",
+                "backend_spec": "fake",
+                "glossary_path": dir.to_string_lossy(),
+            })
+            .to_string();
+            let dir_req = CString::new(dir_gloss).expect("dir req");
+            let dir_ptr = ut_translate_file_json(dir_req.as_ptr(), std::ptr::null());
+            let dir_json = CStr::from_ptr(dir_ptr).to_str().expect("utf8").to_string();
+            ut_free_string(dir_ptr);
+            assert!(dir_json.contains("regular file"), "got: {dir_json}");
+
+            let big_gloss = dir.join("oversized.csv");
+            std::fs::write(&big_gloss, vec![b'a'; (MAX_GLOSSARY_BYTES + 1) as usize])
+                .expect("write oversized glossary");
+            let big_req_str = serde_json::json!({
+                "input_path": path.to_string_lossy(),
+                "target_lang": "de",
+                "backend_spec": "fake",
+                "glossary_path": big_gloss.to_string_lossy(),
+            })
+            .to_string();
+            let big_req = CString::new(big_req_str).expect("big req");
+            let big_ptr = ut_translate_file_json(big_req.as_ptr(), std::ptr::null());
+            let big_json = CStr::from_ptr(big_ptr).to_str().expect("utf8").to_string();
+            ut_free_string(big_ptr);
+            assert!(big_json.contains("INPUT_FILE_TOO_LARGE"), "got: {big_json}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

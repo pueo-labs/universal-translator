@@ -794,10 +794,7 @@ fn print_receipt(receipt: &ut_core::TranslationReceipt, json_mode: bool) -> UtRe
     Ok(())
 }
 
-fn cmd_comedy_check(args: &[String], json_mode: bool) -> UtResult<()> {
-    let file = positional(args, 0).ok_or_else(|| {
-        UtError::Usage("comedy check requires a script or .utset file path.".into())
-    })?;
+fn parse_comedy_check_options(args: &[String]) -> UtResult<ut_engine::comedy::ComedyCheckOptions> {
     let gap_ms = match flag_value(args, "--gap-ms") {
         Some(raw) => raw
             .parse::<u32>()
@@ -810,13 +807,20 @@ fn cmd_comedy_check(args: &[String], json_mode: bool) -> UtResult<()> {
         })?),
         None => None,
     };
-    let opts = ut_engine::comedy::ComedyCheckOptions {
+    Ok(ut_engine::comedy::ComedyCheckOptions {
         gap_ms,
         keep: flag_value(args, "--keep"),
         setup: flag_value(args, "--setup"),
         target_seconds,
         expect_dialogue: has_flag(args, "--dialogue"),
-    };
+    })
+}
+
+fn cmd_comedy_check(args: &[String], json_mode: bool) -> UtResult<()> {
+    let file = positional(args, 0).ok_or_else(|| {
+        UtError::Usage("comedy check requires a script or .utset file path.".into())
+    })?;
+    let opts = parse_comedy_check_options(args)?;
     let (report, kind) = ut_engine::comedy::check_file(Path::new(&file), &opts)?;
     if json_mode {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -853,9 +857,62 @@ fn cmd_comedy_check(args: &[String], json_mode: bool) -> UtResult<()> {
     Ok(())
 }
 
+fn cmd_comedy_diff(args: &[String], json_mode: bool) -> UtResult<()> {
+    let before = positional(args, 0).ok_or_else(|| {
+        UtError::Usage("comedy diff requires <before.txt|.utset> <after.txt|.utset>.".into())
+    })?;
+    let after = positional(args, 1).ok_or_else(|| {
+        UtError::Usage("comedy diff requires <before.txt|.utset> <after.txt|.utset>.".into())
+    })?;
+    let opts = parse_comedy_check_options(args)?;
+    let report = ut_engine::comedy::diff_files(Path::new(&before), Path::new(&after), &opts)?;
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "Comedy diff: {} -> {} beats ({} unchanged, {} retimed, {} reworded, +{} added, -{} removed) | audio cache: {} reused, {} rerender | est delta {:+} ms",
+            report.before_beats,
+            report.after_beats,
+            report.unchanged_count,
+            report.retimed_count,
+            report.reworded_count,
+            report.added_count,
+            report.removed_count,
+            report.reusable_audio_beats,
+            report.rerender_audio_beats,
+            report.estimated_delta_ms,
+        );
+        if let Some(cb) = &report.callback_warning {
+            println!(
+                "  callback warning ({}): {}",
+                cb.code,
+                ut_core::sanitize_terminal_text(&cb.message)
+            );
+        }
+        for c in report
+            .changes
+            .iter()
+            .filter(|c| c.kind != ut_engine::comedy::BeatDiffKind::Unchanged)
+        {
+            println!(
+                "  beat {} [{:?}, audio_reused={}]: {} -> {}",
+                c.beat_index,
+                c.kind,
+                c.audio_reused,
+                ut_core::sanitize_terminal_text(c.before_display.as_deref().unwrap_or("-")),
+                ut_core::sanitize_terminal_text(c.after_display.as_deref().unwrap_or("-")),
+            );
+        }
+    }
+    Ok(())
+}
+
 fn cmd_assist(cmd: &str, args: &[String], json_mode: bool) -> UtResult<()> {
     if cmd == "comedy" && args.first().map(String::as_str) == Some("check") {
         return cmd_comedy_check(&args[1..], json_mode);
+    }
+    if cmd == "comedy" && args.first().map(String::as_str) == Some("diff") {
+        return cmd_comedy_diff(&args[1..], json_mode);
     }
     use ut_engine::assistant::{self, AssistantRequest, ComedyFormat, Purpose, TutorTools};
     let backend = flag_value(args, "--backend")
@@ -1269,7 +1326,7 @@ fn cmd_tm(args: &[String], json_mode: bool) -> UtResult<()> {
             let src = flag_value(args, "--from").unwrap_or_else(|| "en".into());
             let tgt = flag_value(args, "--to").unwrap_or_else(|| "de".into());
             let style = StyleProfile::default_for(&tgt);
-            let xml = fs::read_to_string(&file)?;
+            let xml = read_bounded_utf8_file(Path::new(&file), 32 * 1024 * 1024, "TMX file")?;
             let mut store = UtStore::open(&db_path)?;
             store.ensure_project(&project_id, &project_id, &src, &tgt, &style)?;
             let n = store.import_tmx_14b(&project_id, &xml, &src, &tgt, &style.hash().0)?;
@@ -1749,7 +1806,7 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
             let file = positional(&args[1..], 1).ok_or_else(|| {
                 UtError::Usage("review import-xliff requires <doc_rev_id> <file.xlf>".into())
             })?;
-            let xml = fs::read_to_string(&file)?;
+            let xml = read_bounded_utf8_file(Path::new(&file), 32 * 1024 * 1024, "XLIFF file")?;
             let n = import_review_xliff(
                 &db_path,
                 &doc_rev_id,
@@ -2934,6 +2991,7 @@ USAGE:
                        [--subtitle-mode preserve-cues|resegment-turns] [--bilingual] [--receipt] [--project <id>] [--db <path>] [--json]
   translator batch <input_dir> --to <lang> --out-dir <dir> [--from auto|<lang>] [--preset <file>] [--formality <f>] [--recursive] [--resume] [--limit N] [--strict] [--ext docx,pptx,md] [--backend <spec>] [--json]
   translator comedy check <file.txt|.utset> [--keep <phrase>] [--setup <phrase>] [--target-seconds <sec>] [--gap-ms <ms>] [--dialogue] [--json]
+  translator comedy diff <before.txt|.utset> <after.txt|.utset> [--keep <phrase>] [--setup <phrase>] [--target-seconds <sec>] [--gap-ms <ms>] [--dialogue] [--json]
   translator comedy [text | --file <path>] --to <lang> --audience <room-and-style> --backend ollama:<model> [--format angles|adapt|dialogue|minute|set] [--keep exact-phrase] [--out script.txt] [--json]
   translator joke|tutor [text | --file <document|image.png>] --to <lang> --audience <place-and-style> --backend ollama:<model> [--feedback <request>] [--previous <reply>] [--json]
   Tutor options include --tool-budget <0..6> and --tool-model <index:q4|index:q6|hy-mt3:7b|ollama:model>

@@ -564,3 +564,40 @@ fn selective_caption_undo_round_trips_through_cli_transcript_and_vtt_export() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_tm_and_xliff_imports_reject_non_regular_paths() {
+    let dir = std::env::temp_dir().join(format!("ut-cli-bounded-{}", ut_core::JobId::new()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let subdir = dir.join("subdir.tmx");
+    fs::create_dir_all(&subdir).expect("mkdir subdir");
+    let db = dir.join("bounded.utdb");
+
+    let tm_err = Command::new(translator_bin())
+        .args([
+            "tm",
+            "import",
+            subdir.to_str().expect("subdir"),
+            "--db",
+            db.to_str().expect("db"),
+        ])
+        .output()
+        .expect("run tm import on directory");
+    assert!(!tm_err.status.success());
+    assert!(!db.exists(), "must fail before opening/creating database");
+
+    let xlf_err = Command::new(translator_bin())
+        .args([
+            "review",
+            "import-xliff",
+            "rev-1",
+            subdir.to_str().expect("subdir"),
+            "--db",
+            db.to_str().expect("db"),
+        ])
+        .output()
+        .expect("run review import-xliff on directory");
+    assert!(!xlf_err.status.success());
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -1,6 +1,6 @@
 # Delivery waves and qualification
 
-Updated December 21, 2026 for [Preview 17](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The linked issues retain the full acceptance criteria.
+Updated December 21, 2026 for [Preview 18](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The linked issues retain the full acceptance criteria.
 
 ## Sequence after Preview 15
 
@@ -33,7 +33,7 @@ Start with a new profile and synthetic inputs. Run the shared Rust tests on ever
 
 Take an ordinary incident and an existing joke through a one-liner, a timed solo set and a two-person exchange. Compare different rooms, check a revised callback after restart and export only approved speech. Test pronunciation and timing independently. Require judgments from intended listeners before expanding to another language.
 
-Preview 17 adds offline `translator comedy check` and desktop **Check script** validation (parsing `[pause]`, `A:`/`B:` roles, and `{display|reading}` annotations, flagging reading traps, stage notes, duplicate lines, missing required phrases even across reading annotations, broken setup/callback links, and target budget overruns), cross-part duplicate rejection in five-part sets, single-attempt retry for short Comedy formats, unsaved Comedy edit prompts on close/`New set`, and `--check-script` plus symlink/partial-bundle hardening in `scripts/local_voice.py`.
+Preview 17 adds offline `translator comedy check` and desktop **Check script** validation (parsing `[pause]`, `A:`/`B:` roles, and `{display|reading}` annotations, flagging reading traps, stage notes, duplicate lines, missing required phrases even across reading annotations, broken setup/callback links, and target budget overruns), cross-part duplicate rejection in five-part sets, single-attempt retry for short Comedy formats, unsaved Comedy edit prompts on close/`New set`, and `--check-script` plus symlink/partial-bundle hardening in `scripts/local_voice.py`. Preview 18 adds `translator comedy diff` (beat-by-beat diff, estimated duration delta, `(role, reading)` audio-cache reuse vs. rerender counts, and callback-break checks across `.txt`/`.utset` drafts) plus pure-stdlib `scripts/local_voice.py --diff <before_dir> <after_dir>` comparison of exported `cues.json` bundles (including exact `pcm_sha256` reuse counts, without requiring `numpy`).
 
 ### Linux preview and first run
 
@@ -47,7 +47,7 @@ Build x64 in a pinned [Ubuntu 24.04](https://packages.ubuntu.com/noble/amd64/lib
 
 Apply a suggested phrase, retime the same cue and edit a different cue. Preview and cancel, then remove only the suggestion. Compare exported WebVTT against independently specified text, IDs, order and times. Reject a planted timing rollback even when the file parses.
 
-Preview 17 adds `CaptionEditLedger` (`crates/ut-engine/src/captions.rs`) with per-cue text vs. timing revision tracking, non-mutating `preview_selective_undo`, and compact local `SelectiveUndoReceipt` outcomes (`Applied`, `AlreadyApplied`, `Conflict`, `Unsupported`). Automated unit and CLI WebVTT round-trip tests verify safe undo across retimed cues, planted timing-rollback failure detection, conflict refusal after same-field human edits (including edit-away-and-back) or cue splits, repeated-request idempotency, and post-restart `Unsupported` refusal without guessing.
+Preview 17 adds `CaptionEditLedger` (`crates/ut-engine/src/captions.rs`) with per-cue text vs. timing revision tracking, non-mutating `preview_selective_undo`, and compact local `SelectiveUndoReceipt` outcomes (`Applied`, `AlreadyApplied`, `Conflict`, `Unsupported`). Preview 18 wires `CaptionEditLedger` into the desktop Captions view ([captions.rs](../apps/desktop/src/captions.rs)): editors can apply an alternate reading (`Use suggestion`), adjust `start_ms`/`end_ms` independently (`Timing`), preview selective undo (`Undo suggestion`) with explicit **Cancel** vs. **Confirm undo**, and see compact `SelectiveUndoReceipt` outcomes with conflict refusal on manual text overwrites or cue splits, covered by headless Slint accessibility and interaction tests.
 
 ### First launch and recovery
 
@@ -93,7 +93,7 @@ Use two instances of the same word in different places. Pan, obscure one, cut to
 
 After Preview 14, `translator replay link --frames <frames.json> --file <clip> --out <track.json>` turns per-frame text boxes from any reader into a track. It does not decode video or read text itself. Within a shot it links a box to the previous frame when the text matches and the boxes overlap by at least 0.35, and it refuses to choose when two signs with the same word are equally plausible. A covered sign that returns in place keeps its identity and shows no overlay while hidden. Position never carries across a cut. After a cut a sign is recognized again only when exactly one sign had that text before and exactly one has it after. `--occurrence <id> --text <correction>` corrects every block of one sign and leaves another sign with the same word alone.
 
-Generated scenes test two panning signs with the same word, a 20-frame occlusion, a cut, shuffled box order and a backward seek through every frame. Each query returns exactly the visible signs. These scenes are synthetic. No camera footage, compression or real reader output has been through the linker, and the desktop Media view still corrects one block at a time.
+Generated scenes test two panning signs with the same word, a 20-frame occlusion, a cut, shuffled box order and a backward seek through every frame. Each query returns exactly the visible signs. Preview 18 brings occurrence-wide correction parity to the desktop Media view ([media.rs](../apps/desktop/src/media.rs)) with **Update occurrence (N)**, applying an edited wording across every block sharing the selected sign's `occurrence` ID while leaving distinct signs with identical text untouched. These scenes are synthetic; no camera footage, compression or real reader output has been through the linker.
 
 [Video text detection](https://openaccess.thecvf.com/content/WACV2024/papers/Zhang_Sequential_Transformer_for_End-to-End_Video_Text_Detection_WACV_2024_paper.pdf) highlights motion blur and occlusion. [WebVTT](https://www.w3.org/TR/webvtt1/) supplies timing. Correct words alone cannot establish the right location.
 

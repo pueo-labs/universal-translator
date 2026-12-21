@@ -127,9 +127,14 @@ pub struct Reading {
 
 impl Track {
     pub fn open(packet: &Path, source: &Path) -> UtResult<Self> {
+        let f = File::open(packet)?;
+        if !f.metadata()?.is_file() {
+            return Err(UtError::Usage(
+                "Choose a regular replay packet file.".into(),
+            ));
+        }
         let mut bytes = Vec::new();
-        File::open(packet)?
-            .take(MAX_PACKET_BYTES as u64 + 1)
+        f.take(MAX_PACKET_BYTES as u64 + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() > MAX_PACKET_BYTES {
             return Err(UtError::Usage("Replay packets must be under 1 MiB.".into()));
@@ -275,4 +280,19 @@ pub fn render_export(mode: Mode, results: &[Reading]) -> String {
         }
     }
     ut_audio::subtitles::emit_webvtt_with_ids(&cues, true, &ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_refuses_directory_packets() {
+        let dir = std::env::temp_dir().join(format!("ut-track-dir-{}", ut_core::JobId::new()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let media = dir.join("frame.png");
+        std::fs::write(&media, b"png").expect("media");
+        assert!(Track::open(&dir, &media).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

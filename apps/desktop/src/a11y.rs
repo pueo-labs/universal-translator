@@ -686,3 +686,170 @@ fn comedy_controls_are_named_and_brief_edits_keep_the_set() {
     check_buttons[0].invoke_accessible_default_action();
     assert!(app.get_quick_details().contains("2 beats"));
 }
+
+fn selective_undo_fixture_transcript() -> ut_audio::Transcript {
+    use ut_audio::asr::{TranscriptUnit, TranscriptUnitKind::Speech, UnitAlternative};
+    ut_audio::Transcript {
+        recording_sha256: None,
+        demo: false,
+        source_lang: "en".into(),
+        duration_ms: 4000,
+        warnings: vec![],
+        units: vec![
+            TranscriptUnit {
+                id: "cue-1".into(),
+                start_ms: 0,
+                end_ms: 900,
+                kind: Speech,
+                text: "Take the bank.".into(),
+                speaker: None,
+                has_overlap: false,
+                confidence: 0.9,
+                words: vec![],
+                alternatives: vec![UnitAlternative {
+                    text: "Take the bag.".into(),
+                    source: "earlier pass".into(),
+                    confidence: Some(0.92),
+                }],
+            },
+            TranscriptUnit {
+                id: "cue-2".into(),
+                start_ms: 1200,
+                end_ms: 2500,
+                kind: Speech,
+                text: "Wait here. Look around.".into(),
+                speaker: None,
+                has_overlap: false,
+                confidence: 0.9,
+                words: vec![],
+                alternatives: vec![],
+            },
+        ],
+    }
+}
+
+#[test]
+fn desktop_captions_selective_undo_controls_preserve_retiming_and_reject_conflicts() {
+    let app = window();
+    app.set_active_tab(2);
+    app.set_track_mode(false);
+    crate::captions::install_with_transcript(&app, selective_undo_fixture_transcript());
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+
+    let row0 = app.get_caption_rows().row_data(0).expect("cue 1");
+    assert!(row0.can_suggest);
+    assert_eq!(row0.suggestion_label, "Take the bag.");
+    assert!(!row0.can_undo_suggestion);
+
+    // Apply suggested reading, then independently retime the same cue and edit cue 2.
+    app.invoke_cue_action("suggest".into(), 0);
+    let after_suggest = app
+        .get_caption_rows()
+        .row_data(0)
+        .expect("cue 1 after suggest");
+    assert_eq!(after_suggest.source, "Take the bag.");
+    assert!(after_suggest.can_undo_suggestion);
+    assert!(app.get_audio_status().contains("Applied"));
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+
+    app.invoke_cue_action("retime".into(), 0);
+    assert_eq!(app.get_cue_panel(), "retime");
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+    app.set_cue_start_ms("120".into());
+    app.set_cue_end_ms("1050".into());
+    app.invoke_cue_action("apply-retime".into(), 0);
+    assert_eq!(app.get_cue_panel(), "");
+    assert_eq!(
+        app.get_caption_rows().row_data(0).expect("retimed").stamp,
+        "[00:00.120 - 00:01.050] "
+    );
+
+    // Edit cue 2 manually to verify selective undo on cue 1 leaves cue 2 intact.
+    app.invoke_edit_caption(1, "Wait right here. Look around.".into());
+
+    // Preview selective undo, then cancel -> wording and timing stay as-is.
+    app.invoke_cue_action("undo-preview".into(), 0);
+    assert_eq!(app.get_cue_panel(), "undo-suggestion");
+    assert!(app.get_cue_undo_can_apply());
+    assert_eq!(app.get_cue_undo_before(), "Take the bag.");
+    assert_eq!(app.get_cue_undo_after(), "Take the bank.");
+    assert!(app.get_cue_undo_timing().contains("120 to 1050 ms"));
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+    app.invoke_cue_action("close".into(), 0);
+    assert_eq!(
+        app.get_caption_rows()
+            .row_data(0)
+            .expect("cancel kept suggestion")
+            .source,
+        "Take the bag."
+    );
+
+    // Confirm selective undo -> restores cue 1 original wording while keeping retime and cue 2 edit.
+    app.invoke_cue_action("undo-preview".into(), 0);
+    app.invoke_cue_action("apply-undo-suggestion".into(), 0);
+    assert_eq!(app.get_cue_panel(), "");
+    let restored = app.get_caption_rows().row_data(0).expect("restored cue 1");
+    assert_eq!(restored.source, "Take the bank.");
+    assert_eq!(restored.stamp, "[00:00.120 - 00:01.050] ");
+    assert!(!restored.can_undo_suggestion);
+    assert_eq!(
+        app.get_caption_rows().row_data(1).expect("cue 2").source,
+        "Wait right here. Look around."
+    );
+
+    // Re-apply suggestion then edit away and back -> selective undo reports Conflict.
+    app.invoke_cue_action("suggest".into(), 0);
+    app.invoke_edit_caption(0, "Take the bench.".into());
+    app.invoke_edit_caption(0, "Take the bag.".into());
+    app.invoke_cue_action("undo-preview".into(), 0);
+    assert_eq!(app.get_cue_panel(), "undo-suggestion");
+    assert!(!app.get_cue_undo_can_apply());
+    assert!(app.get_cue_undo_status().contains("Conflict"));
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+    app.invoke_cue_action("close".into(), 0);
+
+    // Splitting a cue retires any pending selective undo suggestion on the replaced unit.
+    app.invoke_cue_action("split".into(), 0);
+    assert_eq!(app.get_cue_panel(), "split");
+    app.set_cue_time("500".into());
+    app.invoke_cue_action("apply".into(), 0);
+    assert_eq!(app.get_caption_rows().row_count(), 3);
+    assert!(
+        !app.get_caption_rows()
+            .row_data(0)
+            .expect("first half")
+            .can_undo_suggestion
+    );
+    assert!(
+        !app.get_caption_rows()
+            .row_data(1)
+            .expect("second half")
+            .can_undo_suggestion
+    );
+}
+
+#[test]
+fn desktop_media_occurrence_button_is_named_and_shown_for_shared_signs() {
+    let app = window();
+    app.set_active_tab(2);
+    app.set_track_mode(true);
+    app.set_track_title("Visual captions / fixture".into());
+    app.set_track_index(0);
+    app.set_track_occurrence_count(3);
+    app.set_track_occurrence_label("occ-sign-a".into());
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+    let buttons: Vec<_> =
+        ElementHandle::find_by_accessible_label(&app, "Update occurrence occ-sign-a")
+            .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .collect();
+    assert_eq!(buttons.len(), 1);
+    let fired = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = fired.clone();
+    app.on_track_action(move |action, _| {
+        if action == "occurrence" {
+            count.set(count.get() + 1);
+        }
+    });
+    buttons[0].invoke_accessible_default_action();
+    assert_eq!(fired.get(), 1);
+}

@@ -503,5 +503,44 @@ fn comedy_check_runs_offline_on_utset_and_plain_scripts() {
         .output()
         .expect("fail check");
     assert_eq!(fail.status.code(), Some(2));
+
+    let v1 = dir.join("v1.txt");
+    let v2 = dir.join("v2.txt");
+    std::fs::write(
+        &v1,
+        "A: 手を振る係を雇った。\n[180] B: なんで？\nA: じゃあ手を振る係でいいじゃん。\n",
+    )
+    .expect("write v1");
+    std::fs::write(
+        &v2,
+        "A: 手を振る係を雇った。\n[450] B: なんで？\nA: お疲れ様。\n",
+    )
+    .expect("write v2");
+    let diff = Command::new(env!("CARGO_BIN_EXE_translator"))
+        .args([
+            "comedy",
+            "diff",
+            v1.to_str().expect("v1"),
+            v2.to_str().expect("v2"),
+            "--setup",
+            "手を振る",
+            "--dialogue",
+            "--json",
+        ])
+        .output()
+        .expect("run comedy diff");
+    assert!(
+        diff.status.success(),
+        "{}",
+        String::from_utf8_lossy(&diff.stderr)
+    );
+    let diff_json: Value = serde_json::from_slice(&diff.stdout).expect("diff json");
+    assert_eq!(diff_json["unchanged_count"], 1);
+    assert_eq!(diff_json["retimed_count"], 1);
+    assert_eq!(diff_json["reworded_count"], 1);
+    assert_eq!(diff_json["reusable_audio_beats"], 2);
+    assert_eq!(diff_json["rerender_audio_beats"], 1);
+    assert_eq!(diff_json["callback_warning"]["code"], "CALLBACK_BROKEN");
+
     let _ = std::fs::remove_dir_all(&dir);
 }

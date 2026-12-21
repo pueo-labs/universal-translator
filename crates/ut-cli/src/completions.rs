@@ -23,7 +23,7 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
         return 0
     fi
     case "${COMP_WORDS[1]}" in
-        comedy) COMPREPLY=( $(compgen -W "check" -- "${cur}") ) ;;
+        comedy) COMPREPLY=( $(compgen -W "check diff" -- "${cur}") ) ;;
         jobs) COMPREPLY=( $(compgen -W "list resume retry-save purge" -- "${cur}") ) ;;
         tm) COMPREPLY=( $(compgen -W "import export stats" -- "${cur}") ) ;;
         models) COMPREPLY=( $(compgen -W "list import verify remove" -- "${cur}") ) ;;

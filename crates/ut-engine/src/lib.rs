@@ -377,12 +377,48 @@ pub fn default_db_path() -> PathBuf {
     PathBuf::from(".ut-jobs.utdb")
 }
 
+/// Maximum bounded read size for text, localization, and subtitle files (64 MiB).
+const MAX_TEXT_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+
+fn read_bounded_file(path: &Path, max_bytes: u64, label: &str) -> UtResult<Vec<u8>> {
+    let f = File::open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(UtError::UnsupportedInput {
+            code: "FILE_NOT_REGULAR".into(),
+            message: format!("{label} must be a regular file: {}", path.display()),
+        });
+    }
+    let mut bytes = Vec::new();
+    f.take(max_bytes + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(UtError::SecurityRefusal {
+            code: "INPUT_FILE_TOO_LARGE".into(),
+            message: format!("{label} exceeded {max_bytes}-byte safety cap"),
+        });
+    }
+    Ok(bytes)
+}
+
+fn read_bounded_utf8(path: &Path, max_bytes: u64, label: &str) -> UtResult<String> {
+    let bytes = read_bounded_file(path, max_bytes, label)?;
+    String::from_utf8(bytes).map_err(|_| UtError::UnsupportedInput {
+        code: "INVALID_UTF8".into(),
+        message: format!("{label} must be valid UTF-8: {}", path.display()),
+    })
+}
+
 /// Inspect any supported file without starting a model worker or touching the network.
 pub fn inspect_file(path: &Path, policy: &OoxmlPolicy) -> UtResult<InspectReport> {
     if !path.exists() {
         return Err(UtError::UnsupportedInput {
             code: "FILE_NOT_FOUND".into(),
             message: format!("Input file does not exist: {}", path.display()),
+        });
+    }
+    if !path.is_file() {
+        return Err(UtError::UnsupportedInput {
+            code: "FILE_NOT_REGULAR".into(),
+            message: format!("Input path must be a regular file: {}", path.display()),
         });
     }
     let ext = ext_lower(path);
@@ -394,7 +430,7 @@ pub fn inspect_file(path: &Path, policy: &OoxmlPolicy) -> UtResult<InspectReport
         }
         "md" | "markdown" | "html" | "htm" | "txt" | "srt" | "vtt" | "po" | "xcstrings" | "xml"
         | "ftl" | "mf2" | "arb" => {
-            let bytes = fs::read(path)?;
+            let bytes = read_bounded_file(path, MAX_TEXT_INPUT_BYTES, "Input file")?;
             let sha = sha256_bytes(&bytes);
             let text = String::from_utf8_lossy(&bytes);
             let segments = if ext == "txt" {
@@ -1612,7 +1648,7 @@ fn translate_file_internal(
                 ))
             }
             "md" | "markdown" => {
-                let src = fs::read_to_string(&opts.input_path)?;
+                let src = read_bounded_utf8(&opts.input_path, MAX_TEXT_INPUT_BYTES, "Input file")?;
                 let mut bridge = make_plain_bridge(
                     &mut supervisor,
                     project_tm,
@@ -1640,7 +1676,7 @@ fn translate_file_internal(
                 Ok((out.into_bytes(), cov, vec![], "markdown".into()))
             }
             "html" | "htm" => {
-                let src = fs::read_to_string(&opts.input_path)?;
+                let src = read_bounded_utf8(&opts.input_path, MAX_TEXT_INPUT_BYTES, "Input file")?;
                 let mut bridge = make_plain_bridge(
                     &mut supervisor,
                     project_tm,
@@ -1668,7 +1704,7 @@ fn translate_file_internal(
                 Ok((out.into_bytes(), cov, vec![], "html".into()))
             }
             "po" => {
-                let src = fs::read_to_string(&opts.input_path)?;
+                let src = read_bounded_utf8(&opts.input_path, MAX_TEXT_INPUT_BYTES, "Input file")?;
                 let mut bridge = make_plain_bridge(
                     &mut supervisor,
                     project_tm,
@@ -1696,7 +1732,7 @@ fn translate_file_internal(
                 Ok((out.into_bytes(), cov, vec![], "po".into()))
             }
             "xcstrings" => {
-                let src = fs::read_to_string(&opts.input_path)?;
+                let src = read_bounded_utf8(&opts.input_path, MAX_TEXT_INPUT_BYTES, "Input file")?;
                 let mut bridge = make_plain_bridge(
                     &mut supervisor,
                     project_tm,
@@ -1724,7 +1760,7 @@ fn translate_file_internal(
                 Ok((out.into_bytes(), cov, vec![], "xcstrings".into()))
             }
             "xml" => {
-                let src = fs::read_to_string(&opts.input_path)?;
+                let src = read_bounded_utf8(&opts.input_path, MAX_TEXT_INPUT_BYTES, "Input file")?;
                 let mut bridge = make_plain_bridge(
                     &mut supervisor,
                     project_tm,
@@ -1752,7 +1788,7 @@ fn translate_file_internal(
                 Ok((out.into_bytes(), cov, vec![], "android_xml".into()))
             }
             "ftl" => {
-                let src = fs::read_to_string(&opts.input_path)?;
+                let src = read_bounded_utf8(&opts.input_path, MAX_TEXT_INPUT_BYTES, "Input file")?;
                 let mut bridge = make_plain_bridge(
                     &mut supervisor,
                     project_tm,
@@ -1780,7 +1816,7 @@ fn translate_file_internal(
                 Ok((out.into_bytes(), cov, vec![], "fluent_ftl".into()))
             }
             "mf2" => {
-                let src = fs::read_to_string(&opts.input_path)?;
+                let src = read_bounded_utf8(&opts.input_path, MAX_TEXT_INPUT_BYTES, "Input file")?;
                 let mut bridge = make_plain_bridge(
                     &mut supervisor,
                     project_tm,
@@ -1808,7 +1844,7 @@ fn translate_file_internal(
                 Ok((out.into_bytes(), cov, vec![], "icu_mf2".into()))
             }
             "arb" => {
-                let src = fs::read_to_string(&opts.input_path)?;
+                let src = read_bounded_utf8(&opts.input_path, MAX_TEXT_INPUT_BYTES, "Input file")?;
                 let mut bridge = make_plain_bridge(
                     &mut supervisor,
                     project_tm,
@@ -1836,7 +1872,7 @@ fn translate_file_internal(
                 Ok((out.into_bytes(), cov, vec![], "flutter_arb".into()))
             }
             "srt" | "vtt" => {
-                let src = fs::read_to_string(&opts.input_path)?;
+                let src = read_bounded_utf8(&opts.input_path, MAX_TEXT_INPUT_BYTES, "Input file")?;
                 let is_vtt = ext == "vtt";
                 let cues = if is_vtt {
                     parse_webvtt(&src)
@@ -1923,7 +1959,7 @@ fn translate_file_internal(
                 Ok((rendered.into_bytes(), cov, warns, ext.clone()))
             }
             "txt" => {
-                let src = fs::read_to_string(&opts.input_path)?;
+                let src = read_bounded_utf8(&opts.input_path, MAX_TEXT_INPUT_BYTES, "Input file")?;
                 let mut bridge = make_plain_bridge(
                     &mut supervisor,
                     project_tm,
@@ -3110,4 +3146,32 @@ fn ext_lower(path: &Path) -> String {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod bounded_io_tests {
+    use super::*;
+
+    #[test]
+    fn bounded_reader_and_inspect_refuse_directories_and_oversized_text() {
+        let dir = std::env::temp_dir().join(format!("ut-bounded-{}", JobId::new()));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let dir_txt = dir.join("subdir.txt");
+        fs::create_dir_all(&dir_txt).expect("mkdir txt");
+
+        let err_dir = inspect_file(&dir_txt, &OoxmlPolicy::default());
+        assert!(matches!(
+            err_dir,
+            Err(UtError::UnsupportedInput { ref code, .. }) if code == "FILE_NOT_REGULAR"
+        ));
+
+        let big_file = dir.join("huge.txt");
+        fs::write(&big_file, vec![b'a'; 128]).expect("write sample");
+        assert!(matches!(
+            read_bounded_utf8(&big_file, 64, "Test text"),
+            Err(UtError::SecurityRefusal { ref code, .. }) if code == "INPUT_FILE_TOO_LARGE"
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

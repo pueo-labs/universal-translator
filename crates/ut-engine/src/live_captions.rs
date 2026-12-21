@@ -500,9 +500,12 @@ impl Playback {
 /// Read a bounded passes file, run every pass and end the utterance.
 pub fn replay_file(path: &Path, n: usize) -> UtResult<Session> {
     let mut session = Session::new(n)?;
+    let f = File::open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(invalid("Choose a regular passes file."));
+    }
     let mut bytes = Vec::new();
-    File::open(path)?
-        .take(MAX_REPLAY_BYTES as u64 + 1)
+    f.take(MAX_REPLAY_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() > MAX_REPLAY_BYTES {
         return Err(invalid("A passes file must be under 4 MiB."));
@@ -992,6 +995,7 @@ mod tests {
         }
         std::fs::write(&path, vec![b' '; MAX_REPLAY_BYTES + 1]).expect("large");
         assert!(replay_file(&path, 2).is_err());
+        assert!(replay_file(&dir, 2).is_err());
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

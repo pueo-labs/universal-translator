@@ -116,6 +116,120 @@ def parse_script(text, gap):
     return beats
 
 
+def _read_bundle_cues(folder):
+    """Read and validate a saved rehearsal folder's cues.json without numpy."""
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError("Choose a real local rehearsal folder.")
+    cues_path = folder / "cues.json"
+    if cues_path.is_symlink() or not cues_path.is_file():
+        raise ValueError("A rehearsal folder must contain a regular cues.json file.")
+    with cues_path.open("rb") as stream:
+        raw = stream.read(4 * 1024 * 1024 + 1)
+    if len(raw) > 4 * 1024 * 1024:
+        raise ValueError("Oversized cue sheet.")
+    data = json.loads(raw)
+    if (not isinstance(data, dict) or data.get("version") != 1 or data.get("sample_rate") != RATE
+            or type(data.get("frames")) is not int or not isinstance(data.get("cues"), list)):
+        raise ValueError("Invalid rehearsal cues.json.")
+    for cue in data["cues"]:
+        if (not isinstance(cue, dict) or type(cue.get("start_frame")) is not int
+                or type(cue.get("end_frame")) is not int or type(cue.get("pause_ms")) is not int
+                or cue["start_frame"] > cue["end_frame"]):
+            raise ValueError("Invalid cue timing in cues.json.")
+    return data
+
+
+def diff_bundles(before_dir, after_dir):
+    """Compare two saved rehearsal folders pure-stdlib without loading numpy or audio models."""
+    before = _read_bundle_cues(Path(before_dir))
+    after = _read_bundle_cues(Path(after_dir))
+    before_cues = before["cues"]
+    after_cues = after["cues"]
+
+    pcm_pool = {}
+    for cue in before_cues:
+        key = (cue.get("role", ""), cue.get("reading", ""), cue.get("pcm_sha256", ""))
+        pcm_pool[key] = pcm_pool.get(key, 0) + 1
+
+    exact_pcm_reused = 0
+    for cue in after_cues:
+        key = (cue.get("role", ""), cue.get("reading", ""), cue.get("pcm_sha256", ""))
+        if pcm_pool.get(key, 0) > 0:
+            pcm_pool[key] -= 1
+            exact_pcm_reused += 1
+
+    unchanged = retimed = reworded = added = removed = 0
+    changes = []
+    for idx in range(max(len(before_cues), len(after_cues))):
+        b = before_cues[idx] if idx < len(before_cues) else None
+        a = after_cues[idx] if idx < len(after_cues) else None
+        if b is not None and a is not None:
+            same_words = (b.get("role"), b.get("text"), b.get("reading")) == (
+                a.get("role"), a.get("text"), a.get("reading")
+            )
+            b_dur = (b["end_frame"] - b["start_frame"]) * 1000 // RATE
+            a_dur = (a["end_frame"] - a["start_frame"]) * 1000 // RATE
+            if same_words and b["pause_ms"] == a["pause_ms"] and b.get("pcm_sha256") == a.get("pcm_sha256"):
+                unchanged += 1
+                kind = "unchanged"
+            elif same_words and b.get("pcm_sha256") == a.get("pcm_sha256"):
+                retimed += 1
+                kind = "retimed"
+            else:
+                reworded += 1
+                kind = "reworded"
+            if kind != "unchanged":
+                changes.append({
+                    "beat": idx + 1,
+                    "kind": kind,
+                    "before_text": b.get("text", ""),
+                    "after_text": a.get("text", ""),
+                    "pause_delta_ms": a["pause_ms"] - b["pause_ms"],
+                    "audio_delta_ms": a_dur - b_dur,
+                })
+        elif a is not None:
+            added += 1
+            a_dur = (a["end_frame"] - a["start_frame"]) * 1000 // RATE
+            changes.append({
+                "beat": idx + 1,
+                "kind": "added",
+                "before_text": None,
+                "after_text": a.get("text", ""),
+                "pause_delta_ms": a["pause_ms"],
+                "audio_delta_ms": a_dur,
+            })
+        else:
+            removed += 1
+            b_dur = (b["end_frame"] - b["start_frame"]) * 1000 // RATE
+            changes.append({
+                "beat": idx + 1,
+                "kind": "removed",
+                "before_text": b.get("text", ""),
+                "after_text": None,
+                "pause_delta_ms": -b["pause_ms"],
+                "audio_delta_ms": -b_dur,
+            })
+
+    before_ms = before["frames"] * 1000 // RATE
+    after_ms = after["frames"] * 1000 // RATE
+    return {
+        "schema_version": 1,
+        "before_beats": len(before_cues),
+        "after_beats": len(after_cues),
+        "before_duration_ms": before_ms,
+        "after_duration_ms": after_ms,
+        "delta_ms": after_ms - before_ms,
+        "exact_pcm_reused": exact_pcm_reused,
+        "changed_or_new_pcm": len(after_cues) - exact_pcm_reused,
+        "unchanged_beats": unchanged,
+        "retimed_beats": retimed,
+        "reworded_beats": reworded,
+        "added_beats": added,
+        "removed_beats": removed,
+        "changes": changes,
+    }
+
+
 def previous_take(folder, lang):
     """Only use explicitly selected, bounded local audio with matching cues."""
     if folder.is_symlink() or not folder.is_dir():
@@ -340,6 +454,8 @@ if __name__ == "__main__":
     p.add_argument("--gap-ms", type=int, default=180)
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check-script", action="store_true", help="Validate script syntax on stdin offline without models.")
+    mode.add_argument("--diff", nargs=2, type=Path, metavar=("BEFORE_DIR", "AFTER_DIR"),
+                      help="Compare two saved rehearsal folders offline without numpy or models.")
     mode.add_argument("--play-cue", action="store_true", help="Play at most 30 seconds of mono float32 LE audio.")
     mode.add_argument("--segments", action="store_true", help="Read mono float32 LE at 16 kHz from stdin.")
     mode.add_argument("--hear", type=Path)
@@ -362,6 +478,13 @@ if __name__ == "__main__":
             "unassigned": sum(1 for _, role, _, _ in beats if not role),
         }
         print(json.dumps({"beats": len(beats), "roles": roles, "pause_ms": sum(b[0] for b in beats)}))
+        raise SystemExit(0)
+    if args.diff:
+        try:
+            report = diff_bundles(args.diff[0], args.diff[1])
+        except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError) as error:
+            p.error(str(error))
+        print(json.dumps(report, ensure_ascii=False))
         raise SystemExit(0)
     if not args.models:
         p.error("--models is required.")

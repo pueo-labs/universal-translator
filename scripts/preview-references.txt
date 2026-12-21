@@ -12,3 +12,5 @@ crates/ut-model-ipc/src/protocol.rs
 crates/ut-engine/src/comedy.rs
 crates/ut-engine/src/captions.rs
 crates/ut-cli/src/mcp.rs
+apps/desktop/src/captions.rs
+apps/desktop/src/media.rs

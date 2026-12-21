@@ -4,7 +4,7 @@ import { Ink } from "ink.slint";
 import { TranslationStrip } from "strip.slint";
 export { TranslationStrip }
 
-export struct CaptionRow { idx:int, stamp:string, source:string, target:string, editable:bool, changed:bool, warning:string, }
+export struct CaptionRow { idx:int, stamp:string, source:string, target:string, editable:bool, changed:bool, warning:string, can_suggest:bool, suggestion_label:string, can_undo_suggestion:bool, }
 export struct TrackRow { idx:int, label:string, original:string, input:string, result:string, left:float, top:float,bw:float,bh:float, }
 export struct SpanRow { script: string, content: string, }
 export struct SourceChoice { code: string, name: string, }
@@ -409,6 +409,13 @@ export component MainWindow inherits Window {
     in-out property <string> cue-chat;
     in-out property <string> cue-attempt;
     in-out property <string> cue-reply;
+    in-out property <string> cue-start-ms;
+    in-out property <string> cue-end-ms;
+    in-out property <string> cue-undo-before;
+    in-out property <string> cue-undo-after;
+    in-out property <string> cue-undo-timing;
+    in-out property <string> cue-undo-status;
+    in-out property <bool> cue-undo-can-apply;
     function reset-translations() {
         root.can-undo-split = false;
         if root.cue-panel != "" { root.cue-panel = ""; root.cue-reveal = false; root.cue-attempt = ""; root.cue-reply = ""; }
@@ -467,6 +474,8 @@ export component MainWindow inherits Window {
     in-out property <string> track-title;
     in-out property <string> track-time: "0";
     in-out property <string> track-input;
+    in-out property <int> track-occurrence-count: 0;
+    in-out property <string> track-occurrence-label: "";
     in-out property <string> track-status: "Choose Open track, then select the annotations file and the original image, video or audio.";
     in-out property <[TrackRow]> track-rows;
     in-out property <[SpanRow]> span-rows;
@@ -1019,6 +1028,7 @@ export component MainWindow inherits Window {
                         if !root.track-still: Button { text: "Seek (ms)"; enabled: !root.is-busy; clicked => { root.track-action("seek",0); } }
                         LineEdit { accessible-label: "Correction for the selected source"; text <=> root.track-input; enabled: !root.is-busy && root.track-index >= 0; placeholder-text: "Correct the selected source"; }
                         Button { text: "Update line"; enabled: !root.is-busy && root.track-index >= 0; clicked => { root.track-action("one",0); } }
+                        if root.track-occurrence-count > 1: Button { text: "Update occurrence (" + root.track-occurrence-count + ")"; accessible-label: "Update occurrence " + root.track-occurrence-label; enabled: !root.is-busy && root.track-index >= 0; clicked => { root.track-action("occurrence",0); } }
                         Button { text: root.demo ? "Demo all" : "Translate all"; primary: true; enabled: !root.is-busy; clicked => { root.track-action("all",0); } }
                     }
                 }
@@ -1033,7 +1043,7 @@ export component MainWindow inherits Window {
                         if root.audio-file != "": Action { label: "Play original"; enabled: !root.is-busy; clicked => { root.play-caption(root.cue-index); } }
                         if root.is-busy: Button { text: "Stop"; clicked => { root.cancel-clicked(); } }
                     }
-                    Text { text: root.cue-panel == "split" ? "Split caption" : "Practice in " + root.cue-language; font-size: 24px; font-weight: 600; color: Ink.text; }
+                    Text { text: root.cue-panel == "split" ? "Split caption" : root.cue-panel == "retime" ? "Adjust caption timing" : root.cue-panel == "undo-suggestion" ? "Undo wording suggestion" : "Practice in " + root.cue-language; font-size: 24px; font-weight: 600; color: Ink.text; }
                     TextEdit { read-only: true; text: root.caption-rows[root.cue-index].source; font-size: 18px; accessible-label: "Original caption"; max-height: 105px; }
                     if root.cue-panel == "split": VerticalLayout {
                         spacing: 10px;
@@ -1046,6 +1056,32 @@ export component MainWindow inherits Window {
                             LineEdit { text <=> root.cue-time; accessible-label: "Split time in milliseconds"; width: 112px; }
                             Text { text: "ms   ·   Estimate within " + root.cue-range; color: Ink.muted; vertical-alignment: center; horizontal-stretch: 1; }
                             Action { label: "Split caption"; primary: true; enabled: !root.is-busy; clicked => { root.cue-action("apply",0); } }
+                        }
+                    }
+                    if root.cue-panel == "retime": VerticalLayout {
+                        spacing: 10px;
+                        Text { text: "Adjust cue start and end timestamps independently of wording edits."; color: Ink.muted; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: "Start (ms)"; vertical-alignment: center; color: Ink.text; }
+                            LineEdit { text <=> root.cue-start-ms; accessible-label: "Start time in milliseconds"; width: 120px; }
+                            Text { text: "End (ms)"; vertical-alignment: center; color: Ink.text; }
+                            LineEdit { text <=> root.cue-end-ms; accessible-label: "End time in milliseconds"; width: 120px; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Action { label: "Apply timing"; primary: true; enabled: !root.is-busy; clicked => { root.cue-action("apply-retime",0); } }
+                        }
+                    }
+                    if root.cue-panel == "undo-suggestion": VerticalLayout {
+                        spacing: 10px;
+                        Text { text: root.cue-undo-status; color: root.cue-undo-can-apply ? Ink.text : Ink.warning; wrap: word-wrap; }
+                        Text { text: root.cue-undo-timing; color: Ink.muted; wrap: word-wrap; }
+                        TextEdit { read-only: true; text: root.cue-undo-before; font-size: 16px; accessible-label: "Current cue wording"; max-height: 80px; }
+                        if root.cue-undo-can-apply: TextEdit { read-only: true; text: root.cue-undo-after; font-size: 16px; accessible-label: "Wording after undo"; max-height: 80px; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Rectangle { horizontal-stretch: 1; }
+                            Action { label: "Cancel"; framed: true; enabled: !root.is-busy; clicked => { root.cue-action("close",0); } }
+                            Action { label: "Confirm undo"; primary: true; enabled: !root.is-busy && root.cue-undo-can-apply; clicked => { root.cue-action("apply-undo-suggestion",0); } }
                         }
                     }
                     if root.cue-panel == "practice": VerticalLayout {
@@ -1125,7 +1161,10 @@ export component MainWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 14px;
                                     Text { text: row.stamp; color: Ink.muted; font-size: 13px; vertical-alignment: center; }
-                                    Text { text: row.changed ? "Edited" : root.scope-valid ? row.warning : ""; color: Ink.warning; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                    Text { text: row.changed ? "Edited" : (root.scope-valid && row.warning != "") ? row.warning : row.can_suggest ? "Suggestion: " + row.suggestion_label : ""; color: Ink.warning; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                    if row.editable && row.can_suggest: Action { label: "Use suggestion"; size: 28px; enabled: !root.is-busy; accessible-label: "Use suggested reading " + row.stamp + " " + row.suggestion_label; clicked => { root.cue-action("suggest",i); } }
+                                    if row.editable && row.can_undo_suggestion: Action { label: "Undo suggestion"; size: 28px; enabled: !root.is-busy; accessible-label: "Preview undo suggestion " + row.stamp; clicked => { root.cue-action("undo-preview",i); } }
+                                    if row.editable: Action { label: "Timing"; size: 28px; enabled: !root.is-busy; accessible-label: "Adjust timing " + row.stamp; clicked => { root.cue-action("retime",i); } }
                                     if row.editable: Action { label: "Split"; size: 28px; enabled: !root.is-busy; accessible-label: "Split " + row.stamp; clicked => { root.cue-action("split",i); } }
                                     if row.editable && root.scope-valid && row.target != "": Action { label: "Practice"; size: 28px; enabled: !root.is-busy; accessible-label: "Practice " + row.stamp; clicked => { root.cue-action("practice",i); } }
                                     if root.audio-file != "": Action { label: "Play original"; icon: "M7 4 L20 12 L7 20 Z"; size: 28px; enabled: !root.is-busy; accessible-label: "Play " + row.stamp; clicked => { root.play-caption(i); } }

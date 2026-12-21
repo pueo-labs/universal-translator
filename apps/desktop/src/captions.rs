@@ -4,10 +4,15 @@ use ut_audio::asr::TranscriptUnitKind as Kind;
 use ut_core::{UtError, UtResult};
 use ut_engine::captions::{self, Review, Settings};
 
+use std::collections::HashMap;
+
 #[derive(Default)]
 struct State {
     original: Option<Transcript>,
     review: Review,
+    ledger: captions::CaptionEditLedger,
+    unit_suggestions: HashMap<String, String>,
+    next_suggestion_seq: u64,
     undo: Option<Checkpoint>,
 }
 
@@ -15,6 +20,9 @@ struct Checkpoint {
     transcript: Transcript,
     rows: Vec<CaptionRow>,
     review: Review,
+    ledger: captions::CaptionEditLedger,
+    unit_suggestions: HashMap<String, String>,
+    next_suggestion_seq: u64,
     ready: bool,
     dirty: bool,
     valid: bool,
@@ -22,6 +30,46 @@ struct Checkpoint {
 }
 type Shared = Arc<Mutex<State>>;
 type Slot = Arc<Mutex<Option<CancelToken>>>;
+
+fn alt_suggestion_label(unit: &ut_audio::TranscriptUnit) -> Option<&str> {
+    unit.alternatives
+        .iter()
+        .map(|a| a.text.trim())
+        .find(|alt| !alt.is_empty() && *alt != unit.text.trim())
+}
+
+fn build_caption_row(
+    idx: usize,
+    unit: &ut_audio::TranscriptUnit,
+    active_suggestion: Option<&String>,
+) -> CaptionRow {
+    let stamp = prefix(unit) + unit.speaker.as_deref().unwrap_or_default();
+    let suggestion = if unit.kind == Kind::Speech {
+        alt_suggestion_label(unit)
+    } else {
+        None
+    };
+    CaptionRow {
+        idx: idx as i32,
+        stamp: stamp.into(),
+        source: visible_text(unit).into(),
+        editable: unit.kind == Kind::Speech,
+        can_suggest: suggestion.is_some(),
+        suggestion_label: suggestion.unwrap_or_default().into(),
+        can_undo_suggestion: unit.kind == Kind::Speech && active_suggestion.is_some(),
+        ..Default::default()
+    }
+}
+
+fn format_receipt_status(r: &captions::SelectiveUndoReceipt) -> String {
+    let label = match r.status {
+        captions::SelectiveUndoStatus::Applied => "Applied",
+        captions::SelectiveUndoStatus::AlreadyApplied => "Already applied",
+        captions::SelectiveUndoStatus::Conflict => "Conflict",
+        captions::SelectiveUndoStatus::Unsupported => "Unsupported",
+    };
+    format!("{label} · {}", r.detail)
+}
 
 fn discard(ui: &MainWindow) -> bool {
     !ui.get_audio_dirty() || confirm_removal("Discard unsaved caption corrections?".into())
@@ -45,14 +93,7 @@ fn replace(
             .enumerate()
             .filter(|(_, u)| u.kind != Kind::Silence)
         {
-            let stamp = prefix(u) + u.speaker.as_deref().unwrap_or_default();
-            rows.push(CaptionRow {
-                idx: i as i32,
-                stamp: stamp.into(),
-                source: visible_text(u).into(),
-                editable: u.kind == Kind::Speech,
-                ..Default::default()
-            });
+            rows.push(build_caption_row(i, u, None));
         }
     }
     let title = if original.as_ref().is_some_and(|tr| tr.demo) {
@@ -74,8 +115,13 @@ fn replace(
     ui.set_caption_ready(false);
     ui.set_caption_rows(ModelRc::new(VecModel::from(rows)));
     if let Ok(mut s) = shared.lock() {
+        let ledger = original
+            .as_ref()
+            .map(captions::CaptionEditLedger::new)
+            .unwrap_or_default();
         *s = State {
             original,
+            ledger,
             ..Default::default()
         };
     }
@@ -329,6 +375,13 @@ fn close_panel(ui: &MainWindow) {
     ui.set_cue_reply("".into());
     ui.set_cue_reveal(false);
     ui.set_cue_error("".into());
+    ui.set_cue_start_ms("".into());
+    ui.set_cue_end_ms("".into());
+    ui.set_cue_undo_before("".into());
+    ui.set_cue_undo_after("".into());
+    ui.set_cue_undo_timing("".into());
+    ui.set_cue_undo_status("".into());
+    ui.set_cue_undo_can_apply(false);
 }
 
 fn open_panel(ui: &MainWindow, shared: &Shared, index: i32, panel: SharedString) -> UtResult<()> {
@@ -347,6 +400,42 @@ fn open_panel(ui: &MainWindow, shared: &Shared, index: i32, panel: SharedString)
         ui.set_cue_right(b.into());
         ui.set_cue_time(t.to_string().into());
         ui.set_cue_range(format!("{} to {} ms", unit.start_ms, unit.end_ms).into());
+    } else if panel == "retime" {
+        let tr = snapshot(ui, shared)?;
+        let unit = &tr.units[row.idx as usize];
+        ui.set_cue_start_ms(unit.start_ms.to_string().into());
+        ui.set_cue_end_ms(unit.end_ms.to_string().into());
+    } else if panel == "undo-preview" {
+        let tr = snapshot(ui, shared)?;
+        let unit = &tr.units[row.idx as usize];
+        let s = shared
+            .lock()
+            .map_err(|_| UtError::Internal("Review unavailable.".into()))?;
+        let Some(sug_id) = s.unit_suggestions.get(&unit.id) else {
+            return Err(UtError::Usage(
+                "No active wording suggestion to undo on this caption.".into(),
+            ));
+        };
+        let preview = s.ledger.preview_selective_undo(&tr, sug_id);
+        ui.set_cue_undo_status(format_receipt_status(&preview.receipt).into());
+        ui.set_cue_undo_before(if preview.before_text.is_empty() {
+            row.source.clone()
+        } else {
+            preview.before_text.into()
+        });
+        ui.set_cue_undo_after(preview.after_text.into());
+        ui.set_cue_undo_timing(
+            format!(
+                "Preserves cue timing: {} to {} ms",
+                unit.start_ms, unit.end_ms
+            )
+            .into(),
+        );
+        ui.set_cue_undo_can_apply(preview.can_apply);
+        ui.set_cue_anchor(index);
+        ui.set_cue_index(index);
+        ui.set_cue_panel("undo-suggestion".into());
+        return Ok(());
     } else {
         let chat = std::env::var("UT_CHAT_BACKEND")
             .ok()
@@ -366,6 +455,181 @@ fn open_panel(ui: &MainWindow, shared: &Shared, index: i32, panel: SharedString)
     Ok(())
 }
 
+fn apply_row_suggestion(ui: &MainWindow, shared: &Shared, index: i32) -> UtResult<()> {
+    let rows = ui.get_caption_rows();
+    let row = rows
+        .row_data(index as usize)
+        .filter(|r| r.editable)
+        .ok_or_else(|| UtError::Usage("Choose a spoken caption.".into()))?;
+    let idx = row.idx as usize;
+    let (receipt, next_row) = {
+        let mut s = shared
+            .lock()
+            .map_err(|_| UtError::Internal("Review unavailable.".into()))?;
+        let State {
+            original: Some(tr),
+            ledger,
+            unit_suggestions,
+            next_suggestion_seq,
+            undo,
+            ..
+        } = &mut *s
+        else {
+            return Err(UtError::Usage("Open a transcript first.".into()));
+        };
+        let unit = tr
+            .units
+            .get(idx)
+            .filter(|u| u.kind == Kind::Speech)
+            .ok_or_else(|| UtError::Usage("Choose a spoken caption.".into()))?;
+        let alt = alt_suggestion_label(unit)
+            .ok_or_else(|| {
+                UtError::Usage("No alternate reading is available for this caption.".into())
+            })?
+            .to_string();
+        let unit_id = unit.id.clone();
+        *next_suggestion_seq += 1;
+        let sug_id = format!("sug-{}", *next_suggestion_seq);
+        let receipt = ledger.apply_suggestion(tr, &unit_id, &sug_id, &alt)?;
+        unit_suggestions.insert(unit_id.clone(), sug_id);
+        *undo = None;
+        let active_sug = unit_suggestions.get(&unit_id);
+        let mut built = build_caption_row(idx, &tr.units[idx], active_sug);
+        built.changed = true;
+        (receipt, built)
+    };
+    rows.set_row_data(index as usize, next_row);
+    ui.set_can_undo_split(false);
+    ui.set_audio_dirty(true);
+    ui.set_caption_ready(false);
+    ui.set_audio_status(format_receipt_status(&receipt).into());
+    Ok(())
+}
+
+fn commit_retime(ui: &MainWindow, shared: &Shared) -> UtResult<()> {
+    let index = ui.get_cue_index() as usize;
+    let rows = ui.get_caption_rows();
+    let row = rows
+        .row_data(index)
+        .filter(|r| r.editable)
+        .ok_or_else(|| UtError::Usage("Choose a caption.".into()))?;
+    let idx = row.idx as usize;
+    let start_ms = ui
+        .get_cue_start_ms()
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| UtError::Usage("Enter start time in milliseconds.".into()))?;
+    let end_ms = ui
+        .get_cue_end_ms()
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| UtError::Usage("Enter end time in milliseconds.".into()))?;
+    let mut updated_row = row.clone();
+    {
+        let mut s = shared
+            .lock()
+            .map_err(|_| UtError::Internal("Review unavailable.".into()))?;
+        let State {
+            original: Some(tr),
+            ledger,
+            unit_suggestions,
+            undo,
+            ..
+        } = &mut *s
+        else {
+            return Err(UtError::Usage("Open a transcript first.".into()));
+        };
+        let unit_id = tr
+            .units
+            .get(idx)
+            .map(|u| u.id.clone())
+            .ok_or_else(|| UtError::Usage("Choose a caption.".into()))?;
+        ledger.retime_cue(tr, &unit_id, start_ms, end_ms)?;
+        *undo = None;
+        let active_sug = unit_suggestions.get(&unit_id);
+        let mut built = build_caption_row(idx, &tr.units[idx], active_sug);
+        built.changed = true;
+        updated_row.stamp = built.stamp;
+        updated_row.changed = true;
+        updated_row.target = SharedString::default();
+        updated_row.can_suggest = built.can_suggest;
+        updated_row.suggestion_label = built.suggestion_label;
+        updated_row.can_undo_suggestion = built.can_undo_suggestion;
+    }
+    rows.set_row_data(index, updated_row);
+    close_panel(ui);
+    ui.set_can_undo_split(false);
+    ui.set_audio_dirty(true);
+    ui.set_caption_ready(false);
+    ui.set_audio_status(
+        format!(
+            "Updated timing ({start_ms} to {end_ms} ms); wording edits remain independently reversible."
+        )
+        .into(),
+    );
+    Ok(())
+}
+
+fn commit_undo_suggestion(ui: &MainWindow, shared: &Shared) -> UtResult<()> {
+    let index = ui.get_cue_index() as usize;
+    let rows = ui.get_caption_rows();
+    let row = rows
+        .row_data(index)
+        .filter(|r| r.editable)
+        .ok_or_else(|| UtError::Usage("Choose a caption.".into()))?;
+    let idx = row.idx as usize;
+    let (receipt, next_row) = {
+        let mut s = shared
+            .lock()
+            .map_err(|_| UtError::Internal("Review unavailable.".into()))?;
+        let State {
+            original: Some(tr),
+            ledger,
+            unit_suggestions,
+            undo,
+            ..
+        } = &mut *s
+        else {
+            return Err(UtError::Usage("Open a transcript first.".into()));
+        };
+        let unit_id = tr
+            .units
+            .get(idx)
+            .map(|u| u.id.clone())
+            .ok_or_else(|| UtError::Usage("Choose a caption.".into()))?;
+        let Some(sug_id) = unit_suggestions.get(&unit_id).cloned() else {
+            return Err(UtError::Usage(
+                "No active wording suggestion to undo on this caption.".into(),
+            ));
+        };
+        let receipt = ledger.apply_selective_undo(tr, &sug_id);
+        let next_row = if receipt.status == captions::SelectiveUndoStatus::Applied {
+            unit_suggestions.remove(&unit_id);
+            *undo = None;
+            let mut built = build_caption_row(idx, &tr.units[idx], None);
+            built.changed = true;
+            Some(built)
+        } else {
+            None
+        };
+        (receipt, next_row)
+    };
+    let status_text = format_receipt_status(&receipt);
+    if let Some(updated_row) = next_row {
+        rows.set_row_data(index, updated_row);
+        close_panel(ui);
+        ui.set_can_undo_split(false);
+        ui.set_audio_dirty(true);
+        ui.set_caption_ready(false);
+        ui.set_audio_status(status_text.into());
+    } else {
+        ui.set_cue_undo_status(status_text.clone().into());
+        ui.set_cue_undo_can_apply(false);
+        ui.set_audio_status(status_text.into());
+    }
+    Ok(())
+}
+
 fn commit_split(ui: &MainWindow, shared: &Shared) -> UtResult<()> {
     let index = ui.get_cue_index() as usize;
     let mut rows = ui.get_caption_rows().iter().collect::<Vec<_>>();
@@ -379,42 +643,46 @@ fn commit_split(ui: &MainWindow, shared: &Shared) -> UtResult<()> {
         .parse::<u64>()
         .map_err(|_| UtError::Usage("Enter the split time in milliseconds.".into()))?;
     let mut before = snapshot(ui, shared)?;
+    let split_unit_id = before.units[idx].id.clone();
     before.units[idx].text = row.source.to_string();
     let after = captions::split(&before, idx, &ui.get_cue_left(), &ui.get_cue_right(), time)?;
+    {
+        let mut s = shared
+            .lock()
+            .map_err(|_| UtError::Internal("Review unavailable.".into()))?;
+        let mut next_ledger = s.ledger.clone();
+        next_ledger.record_split(&after, &split_unit_id);
+        let prev_suggestions = s.unit_suggestions.clone();
+        let prev_seq = s.next_suggestion_seq;
+        s.unit_suggestions.remove(&split_unit_id);
+        s.undo = Some(Checkpoint {
+            transcript: before,
+            rows: ui.get_caption_rows().iter().collect(),
+            review: s.review.clone(),
+            ledger: s.ledger.clone(),
+            unit_suggestions: prev_suggestions,
+            next_suggestion_seq: prev_seq,
+            ready: ui.get_caption_ready(),
+            dirty: ui.get_audio_dirty(),
+            valid: ui.get_scope_valid(),
+            preview: ui.get_had_preview(),
+        });
+        s.ledger = next_ledger;
+        s.original = Some(after.clone());
+        ui.set_can_undo_split(true);
+        ui.set_cue_anchor(index as i32 + 1);
+    }
     for row in &mut rows[index + 1..] {
         row.idx += 1;
     }
     rows.splice(
         index..=index,
         (idx..=idx + 1).map(|i| {
-            let u = &after.units[i];
-            CaptionRow {
-                idx: i as i32,
-                stamp: (prefix(u) + u.speaker.as_deref().unwrap_or_default()).into(),
-                source: u.text.as_str().into(),
-                editable: true,
-                changed: true,
-                ..Default::default()
-            }
+            let mut built = build_caption_row(i, &after.units[i], None);
+            built.changed = true;
+            built
         }),
     );
-    {
-        let mut s = shared
-            .lock()
-            .map_err(|_| UtError::Internal("Review unavailable.".into()))?;
-        s.undo = Some(Checkpoint {
-            transcript: before,
-            rows: ui.get_caption_rows().iter().collect(),
-            review: s.review.clone(),
-            ready: ui.get_caption_ready(),
-            dirty: ui.get_audio_dirty(),
-            valid: ui.get_scope_valid(),
-            preview: ui.get_had_preview(),
-        });
-        s.original = Some(after);
-        ui.set_can_undo_split(true);
-        ui.set_cue_anchor(index as i32 + 1);
-    }
     close_panel(ui);
     ui.set_caption_rows(ModelRc::new(VecModel::from(rows)));
     ui.set_audio_dirty(true);
@@ -434,6 +702,9 @@ fn undo_split(ui: &MainWindow, shared: &Shared) {
     };
     s.original = Some(saved.transcript);
     s.review = saved.review;
+    s.ledger = saved.ledger;
+    s.unit_suggestions = saved.unit_suggestions;
+    s.next_suggestion_seq = saved.next_suggestion_seq;
     drop(s);
     ui.set_caption_rows(ModelRc::new(VecModel::from(saved.rows)));
     ui.set_caption_ready(saved.ready);
@@ -499,7 +770,37 @@ pub fn install(
     session: Arc<Mutex<QuickSession>>,
     voice: Rc<voice::Session>,
 ) {
+    install_inner(ui, slot, session, voice, None);
+}
+
+#[cfg(test)]
+pub(crate) fn install_with_transcript(ui: &MainWindow, tr: Transcript) {
+    install_inner(
+        ui,
+        Slot::default(),
+        Arc::new(Mutex::new(QuickSession::default())),
+        Rc::new(voice::Session::default()),
+        Some(tr),
+    );
+}
+
+fn install_inner(
+    ui: &MainWindow,
+    slot: Slot,
+    session: Arc<Mutex<QuickSession>>,
+    voice: Rc<voice::Session>,
+    initial_transcript: Option<Transcript>,
+) {
     let state = Shared::default();
+    if let Some(tr) = initial_transcript {
+        replace(
+            ui,
+            &state,
+            Some(tr),
+            "test.ut-transcript.json".into(),
+            "".into(),
+        );
+    }
     let weak = ui.as_weak();
     let shared = state.clone();
     let active = slot.clone();
@@ -510,13 +811,28 @@ pub fn install(
             return;
         };
         match action.as_str() {
-            "split" | "practice" => {
+            "split" | "practice" | "retime" | "undo-preview" => {
                 if let Err(e) = open_panel(&ui, &shared, index, action) {
+                    ui.set_audio_status(e.to_string().into());
+                }
+            }
+            "suggest" => {
+                if let Err(e) = apply_row_suggestion(&ui, &shared, index) {
                     ui.set_audio_status(e.to_string().into());
                 }
             }
             "apply" if ui.get_cue_panel() == "split" => {
                 if let Err(e) = commit_split(&ui, &shared) {
+                    ui.set_cue_error(e.to_string().into());
+                }
+            }
+            "apply-retime" if ui.get_cue_panel() == "retime" => {
+                if let Err(e) = commit_retime(&ui, &shared) {
+                    ui.set_cue_error(e.to_string().into());
+                }
+            }
+            "apply-undo-suggestion" if ui.get_cue_panel() == "undo-suggestion" => {
+                if let Err(e) = commit_undo_suggestion(&ui, &shared) {
                     ui.set_cue_error(e.to_string().into());
                 }
             }
@@ -604,6 +920,7 @@ pub fn install(
         }
     });
     let weak = ui.as_weak();
+    let shared = state.clone();
     ui.on_edit_caption(move |index, value| {
         let Some(ui) = weak.upgrade().filter(|u| !u.get_is_busy()) else {
             return;
@@ -619,6 +936,29 @@ pub fn install(
             .row_data(index as usize)
             .filter(|r| r.editable && r.source != normalized)
         {
+            if let Ok(mut s) = shared.lock() {
+                let row_idx = row.idx as usize;
+                let State {
+                    original: Some(tr),
+                    ledger,
+                    ..
+                } = &mut *s
+                else {
+                    return;
+                };
+                if let Some(uid) = tr.units.get(row_idx).map(|u| u.id.clone())
+                    && !normalized.trim().is_empty()
+                {
+                    let _ = ledger.edit_cue_text(tr, &uid, normalized.as_str());
+                    if let Some(alt) = tr.units.get(row_idx).and_then(alt_suggestion_label) {
+                        row.can_suggest = true;
+                        row.suggestion_label = alt.into();
+                    } else {
+                        row.can_suggest = false;
+                        row.suggestion_label = SharedString::default();
+                    }
+                }
+            }
             ui.set_can_undo_split(false);
             row.source = normalized;
             row.changed = true;

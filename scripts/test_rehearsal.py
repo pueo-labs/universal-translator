@@ -47,6 +47,54 @@ class Rehearsal(unittest.TestCase):
             with self.assertRaises(ValueError):
                 voice.previous_take(Path(root) / "missing", "ja")
 
+    def test_pure_stdlib_diff_bundles_without_numpy(self):
+        with tempfile.TemporaryDirectory() as root:
+            dir_a = Path(root) / "take_a"
+            dir_b = Path(root) / "take_b"
+            dir_a.mkdir()
+            dir_b.mkdir()
+            cues_a = {
+                "version": 1,
+                "gap_ms": 180,
+                "language": "ja",
+                "sample_rate": voice.RATE,
+                "frames": 12800,
+                "cues": [
+                    {"role": "A", "text": "甲", "reading": "こう", "pause_ms": 0,
+                     "pcm_sha256": "aaa", "start_frame": 0, "end_frame": 1600},
+                    {"role": "B", "text": "乙", "reading": "おつ", "pause_ms": 600,
+                     "pcm_sha256": "bbb", "start_frame": 11200, "end_frame": 12800},
+                ],
+            }
+            cues_b = {
+                "version": 1,
+                "gap_ms": 180,
+                "language": "ja",
+                "sample_rate": voice.RATE,
+                "frames": 11200,
+                "cues": [
+                    {"role": "A", "text": "甲", "reading": "こう", "pause_ms": 200,
+                     "pcm_sha256": "aaa", "start_frame": 3200, "end_frame": 4800},
+                    {"role": "B", "text": "丙", "reading": "へい", "pause_ms": 180,
+                     "pcm_sha256": "ccc", "start_frame": 7680, "end_frame": 11200},
+                ],
+            }
+            (dir_a / "cues.json").write_text(json.dumps(cues_a), encoding="utf8")
+            (dir_b / "cues.json").write_text(json.dumps(cues_b), encoding="utf8")
+            proc = subprocess.run(
+                [sys.executable, "-I", "-B", str(SCRIPT), "--diff", str(dir_a), str(dir_b)],
+                capture_output=True,
+                check=True,
+            )
+            diff = json.loads(proc.stdout.decode("utf8"))
+            self.assertEqual(diff["exact_pcm_reused"], 1)
+            self.assertEqual(diff["changed_or_new_pcm"], 1)
+            self.assertEqual(diff["retimed_beats"], 1)
+            self.assertEqual(diff["reworded_beats"], 1)
+            self.assertEqual(diff["delta_ms"], -100)
+            with self.assertRaises(ValueError):
+                voice.diff_bundles(dir_a, Path(root) / "missing")
+
     @unittest.skipUnless(importlib.util.find_spec("numpy"), "Optional audio environment")
     def test_frames_and_bundle(self):
         import numpy as np
