@@ -41,6 +41,12 @@ class Rehearsal(unittest.TestCase):
         self.assertEqual(engine.calls, [("こう", "ja"), ("<乙>", "ja")])
         self.assertEqual(len(audio), 12800)
         self.assertFalse(audio[1600:11200].any())
+        partner = voice.practice_part(audio, cues, "A")
+        self.assertFalse(partner[:11200].any())
+        np.testing.assert_array_equal(partner[11200:], audio[11200:])
+        self.assertTrue(audio[:1600].any())
+        with self.assertRaises(ValueError):
+            voice.practice_part(audio, cues[:1], "B")
         with tempfile.TemporaryDirectory() as root:
             folder = Path(root) / "show"
             voice.bundle(folder, script, "ja", audio, cues)
@@ -62,6 +68,12 @@ class Rehearsal(unittest.TestCase):
             self.assertEqual(len(new), 7200)
             with self.assertRaises(ValueError):
                 voice.previous_take(folder, "en")
+            for field, bad in [("reading", "wrong"), ("pause_ms", -1), ("end_frame", 100.5),
+                               ("role", "B"), ("text", "other")]:
+                changed = dict(data, cues=[dict(data["cues"][0], **{field: bad}), data["cues"][1]])
+                (folder / "cues.json").write_text(json.dumps(changed), encoding="utf8")
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    voice.previous_take(folder, "ja")
             data["cues"][0]["pcm_sha256"] = "stale"
             (folder / "cues.json").write_text(json.dumps(data), encoding="utf8")
             with self.assertRaises(ValueError):

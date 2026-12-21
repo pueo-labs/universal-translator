@@ -1,0 +1,11 @@
+{
+  "feedback": "",
+  "version": 1,
+  "audience": "Tokyo office peers. Narrator is the new hire. Target the system.",
+  "format": 2,
+  "keep": "10分",
+  "script": "A: {10分|じゅっぷん}ごとに手を振る係を雇ったんだ。\n[600] B: スイッチ買えよ。\nA: じゃあ、この人は？\n[320] B: スイッチ押す係。",
+  "source": "en",
+  "target": "ja",
+  "brief": "Our office lights switch off after ten minutes unless someone waves. New staff mistake the wave for a friendly welcome."
+}

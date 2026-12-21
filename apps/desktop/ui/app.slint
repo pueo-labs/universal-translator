@@ -289,7 +289,19 @@ export component MainWindow inherits Window {
     in-out property <string> audience;
     in-out property <string> feedback;
     in-out property <bool> voice-ready;
+    in-out property <string> previous-script;
+    in-out property <int> rehearsal-part: 0;
     in-out property <string> comedy-keep;
+    public function choose-task(task: string) {
+        root.active-tab = 3;
+        if root.is-busy || task == root.task-mode { return; }
+        if root.quick-target != "" && root.task-mode == "Comedy" {
+            root.quick-status = "Save your set and choose New set before switching tasks.";
+            return;
+        }
+        root.task-mode = task;
+        root.compose-action("mode");
+    }
     in-out property <int> comedy-format: 3;
     property <bool> creative: task-mode != "Translate";
     in-out property <string> attachment;
@@ -628,9 +640,10 @@ export component MainWindow inherits Window {
                     Rectangle { width: 32px; height: 32px; border-radius: 10px; background: Ink.accent; Path { x: 6px; y: 6px; width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24; stroke: Ink.page; stroke-width: 2px; commands: "M3 8 H20 L15 3 M21 16 H4 L9 21"; } }
                     Text { text: "Universal Translator"; font-size: 15px; font-weight: 650; color: Ink.text; vertical-alignment: center; overflow: elide; }
                 }
-                SideItem { label: "New translation"; icon: "M4 12 H20 M12 4 V20"; enabled: !root.is-busy; activate => { root.active-tab = 3; root.compose-action("new"); } }
+                SideItem { label: root.task-mode == "Comedy" ? "New set" : "New translation"; icon: "M4 12 H20 M12 4 V20"; enabled: !root.is-busy; activate => { root.active-tab = 3; root.compose-action("new"); } }
                 HorizontalLayout { height: 30px; padding-left: 10px; Text { text: "Modes"; color: Ink.muted; font-size: 12px; font-weight: 600; vertical-alignment: bottom; } }
-                SideItem { label: "Translate"; icon: "M3 8 H20 L15 3 M21 16 H4 L9 21"; current: root.active-tab == 3; activate => { root.active-tab = 3; } }
+                SideItem { label: "Translate"; icon: "M3 8 H20 L15 3 M21 16 H4 L9 21"; current: root.active-tab == 3 && root.task-mode != "Comedy"; activate => { root.choose-task("Translate"); } }
+                SideItem { label: "Comedy"; icon: "M3 4 L21 4 V10 A9 9 0 0 1 3 10 Z M7 9 H9 M15 9 H17 M8 13 Q12 18 16 13"; current: root.active-tab == 3 && root.task-mode == "Comedy"; activate => { root.choose-task("Comedy"); } }
                 SideItem { label: "Interpret"; icon: "M9 3 H15 V12 H9 Z M5 11 A7 7 0 0 0 19 11 M12 18 V22"; current: root.active-tab == 8; activate => { root.active-tab = 8; } }
                 SideItem { label: "Documents"; icon: "M6 2 H14 L19 7 V22 H6 Z M14 2 V7 H19"; current: root.active-tab == 0; activate => { root.active-tab = 0; } }
                 SideItem { label: "Captions and media"; icon: "M3 5 H21 V19 H3 Z M7 14 H12 M15 14 H17"; current: root.active-tab == 2; activate => { root.active-tab = 2; } }
@@ -657,7 +670,7 @@ export component MainWindow inherits Window {
                     font-size: 17px; font-weight: 650; color: Ink.text; vertical-alignment: center;
                 }
                 Rectangle { horizontal-stretch: 1; }
-                if !root.sidebar-open && root.active-tab == 3 && root.has-content: Action { label: "New translation"; icon: "M4 12 H20 M12 4 V20"; enabled: !root.is-busy; clicked => { root.compose-action("new"); } }
+                if !root.sidebar-open && root.active-tab == 3 && root.has-content: Action { label: root.task-mode == "Comedy" ? "New set" : "New translation"; icon: "M4 12 H20 M12 4 V20"; enabled: !root.is-busy; clicked => { root.compose-action("new"); } }
             }
         }
         if root.active-tab != 3 && root.active-tab != 8: Rectangle { height: 1px; background: Ink.rule; }
@@ -1274,7 +1287,12 @@ export component MainWindow inherits Window {
                 }
                 if root.task-mode == "Comedy" && root.quick-target != "": HorizontalLayout {
                     spacing: 8px;
-                    Text { text: root.voice-ready ? "Use [600] before a line for a pause in ms, or {10分|じゅっぷん} for a reading." : "Set up the local voice helper for rehearsal and audio export."; horizontal-stretch: 1; wrap: word-wrap; color: Ink.muted; vertical-alignment: center; }
+                    Text { text: root.voice-ready && root.comedy-format == 2 ? "Choose a role to leave your lines silent. Export includes both parts." : root.voice-ready ? "Use [600] before a line for a pause in ms, or {10分|じゅっぷん} for a reading." : "Set up the local voice helper for rehearsal and audio export."; horizontal-stretch: 1; wrap: word-wrap; color: Ink.muted; vertical-alignment: center; }
+                    if root.previous-script != "": Action { label: "Compare drafts"; enabled: !root.is-busy; framed: true; clicked => { root.compose-action("compare-script"); } }
+                    if root.voice-ready && root.comedy-format == 2: ComboBox {
+                        accessible-label: "Dialogue rehearsal"; width: 148px; enabled: !root.is-busy;
+                        model: ["Both parts", "I speak A", "I speak B"]; current-index <=> root.rehearsal-part;
+                    }
                     if root.voice-ready: Action { label: "Export rehearsal"; enabled: !root.is-busy; framed: true; clicked => { root.compose-action("bundle"); } }
                 }
                 if root.creative && root.quick-target != "": HorizontalLayout {
@@ -1289,12 +1307,12 @@ export component MainWindow inherits Window {
                         model: root.model-labels; current-index <=> root.model-index; width: 224px;
                         selected(_) => { root.compose-model(self.current-index); }
                     }
-                    ComboBox { accessible-label: "Task"; enabled: !root.is-busy; width: 150px;
+                    ComboBox { accessible-label: "Task"; enabled: !root.is-busy && (root.task-mode != "Comedy" || root.quick-target == ""); width: 150px;
                         model: ["Translate","Make a joke","Comedy","Tutor"]; current-value <=> root.task-mode;
                         selected(_) => { root.compose-action("mode"); }
                     }
                     Action { label: "Settings"; icon: "M2 7 H7 M11 7 H22 M7 5 H11 V9 H7 Z M2 17 H14 M18 17 H22 M14 15 H18 V19 H14 Z"; clicked => { root.show-options = !root.show-options; } }
-                    if !root.has-content: Action { label: "Try sample"; enabled: !root.is-busy; clicked => { root.quick-source = root.sample-text; } }
+                    if !root.has-content: Action { label: "Try sample"; enabled: !root.is-busy; clicked => { root.quick-source = root.task-mode == "Comedy" ? "Our office lights go out every ten minutes unless someone waves. New hires think we are welcoming them." : root.sample-text; } }
                     if root.selection-available && !root.has-content: Action { label: "Use selection"; name: "Use selection from last window"; enabled: !root.is-busy && !root.selection-busy; clicked => { root.read-selection(); } }
                     Rectangle { horizontal-stretch: 1; }
                     if root.width > 1180px: Text { text: root.demo && !root.creative ? "Sample output" : "Ctrl+Enter"; color: Ink.muted; font-size: 13px; vertical-alignment: center; }

@@ -83,6 +83,12 @@ try {
     & $bin text 'Review the files.' --to de --backend pack:missing --json | Out-Null
     if ($LASTEXITCODE -ne 3) {throw 'Missing pack did not return exit 3'}
     $first = Invoke-PreviewDesktop first-run
+    $setPath = Join-Path $root 'docs\examples\office-lights.utset'
+    $saved = Get-Content -LiteralPath $setPath -Raw -Encoding utf8 | ConvertFrom-Json
+    $opened = Invoke-PreviewDesktop saved-comedy --open-set $setPath
+    $scriptBytes = [Text.Encoding]::UTF8.GetBytes($saved.script)
+    $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($scriptBytes)).ToLowerInvariant()
+    if ($opened.target -ne 'ja' -or $opened.result_sha256 -ne $digest) {throw 'Saved Japanese dialogue changed on open'}
     if ($first.theme -ne 'System') {throw 'Fresh profile did not follow the system theme'}
     $desktopResult = Invoke-PreviewDesktop sample --theme light --sample --run --from en --to de --backend fake
     if ($desktopResult.tab -ne 3 -or $desktopResult.details -notmatch 'ms' -or $desktopResult.result_sha256 -notmatch '^[a-f0-9]{64}$' -or
@@ -190,5 +196,5 @@ if ($Office) {
 $report = [ordered]@{schema_version=1; version=$version.version; archive=$name; sha256=$actual;
     os=[Environment]::OSVersion.VersionString; arch=$env:PROCESSOR_ARCHITECTURE; backend=$route; quick=$quick.samples;
     documents=$results; windows_locked_save='passed'; office_reopen=$Office.IsPresent;
-    desktop=@('first-run','sample','dark','passages','short','choices','chosen','missing','discovery','overflow','draft','attachment','shortcut','gap','captions','install','split','practice'); network='not measured'; folder=$dir}
+    desktop=@('first-run','saved-comedy','sample','dark','passages','short','choices','chosen','missing','discovery','overflow','draft','attachment','shortcut','gap','captions','install','split','practice'); network='not measured'; folder=$dir}
 $report | ConvertTo-Json -Depth 10 | Tee-Object -FilePath (Join-Path $dir 'qualification.json')

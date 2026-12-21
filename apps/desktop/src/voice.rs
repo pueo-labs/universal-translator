@@ -71,7 +71,7 @@ pub(crate) fn invoke(
     value: &str,
     cancel: &CancelToken,
 ) -> Result<String, &'static str> {
-    invoke_with_export(action, lang, value, cancel, None)
+    invoke_with_export(action, lang, value, cancel, None, None)
 }
 
 fn invoke_with_export(
@@ -80,6 +80,7 @@ fn invoke_with_export(
     value: &str,
     cancel: &CancelToken,
     export: Option<&Path>,
+    practice: Option<&str>,
 ) -> Result<String, &'static str> {
     let (exe, dir, script) = runtime().ok_or("Set up the voice helper first.")?;
     let mut cmd = Command::new(exe);
@@ -102,6 +103,9 @@ fn invoke_with_export(
         "play" | "rehearse" => {
             if action == "rehearse" {
                 cmd.arg("--rehearse");
+                if let Some(part) = practice {
+                    cmd.args(["--practice", part]);
+                }
             }
             let code = lang.split(['-', '_']).next().unwrap_or_default();
             if !matches!(code, "en" | "de" | "fr" | "ja") {
@@ -219,6 +223,15 @@ pub fn start(ui: &MainWindow, op: &str, slot: Arc<Mutex<Option<CancelToken>>>, s
     } else {
         lang.to_string()
     };
+    let practice = if action == "rehearse" && export.is_none() && ui.get_comedy_format() == 2 {
+        match ui.get_rehearsal_part() {
+            1 => Some("A"),
+            2 => Some("B"),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let value = input.to_string();
     let token = register_cancel_token(&slot);
     ui.set_is_busy(true);
@@ -237,7 +250,8 @@ pub fn start(ui: &MainWindow, op: &str, slot: Arc<Mutex<Option<CancelToken>>>, s
     }
     let weak = ui.as_weak();
     session.launch(token.clone(), move || {
-        let result = invoke_with_export(&action, &lang, &value, &token, export.as_deref());
+        let result =
+            invoke_with_export(&action, &lang, &value, &token, export.as_deref(), practice);
         clear_cancel_token(&slot);
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = weak.upgrade() else {

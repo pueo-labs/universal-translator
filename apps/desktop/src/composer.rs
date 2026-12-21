@@ -92,6 +92,9 @@ fn sync(ui: &MainWindow, models: &[String]) {
 
 fn reset_result(ui: &MainWindow) {
     ui.set_quick_target("".into());
+    ui.set_previous_script("".into());
+    ui.set_rehearsal_part(0);
+    ui.set_quick_result_label("".into());
     ui.set_quick_status("".into());
     ui.set_quick_warnings_summary("".into());
     ui.set_quick_details("".into());
@@ -378,6 +381,14 @@ pub fn install(
             return;
         };
         match action.as_str() {
+            "compare-script"
+                if ui.get_task_mode() == "Comedy" && !ui.get_previous_script().is_empty() =>
+            {
+                let other = ui.get_previous_script();
+                ui.set_previous_script(ui.get_quick_target());
+                ui.set_quick_target(other);
+                ui.set_quick_status("Swapped drafts. Compare again to switch back.".into());
+            }
             "comedy-project" if ui.get_task_mode() == "Comedy" => {
                 if let Err(e) = super::assistant::project(&ui) {
                     ui.set_quick_status(e.into());

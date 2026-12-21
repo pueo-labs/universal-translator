@@ -58,6 +58,16 @@ pub fn wire(ui: &MainWindow) {
             return;
         };
         ui.set_active_tab(3);
+        if ui.get_task_mode() != "Translate" {
+            if !ui.get_quick_target().is_empty() {
+                ui.set_quick_status(
+                    "Save your draft and start a new one before opening Recent.".into(),
+                );
+                return;
+            }
+            ui.set_task_mode("Translate".into());
+            ui.invoke_compose_action("mode".into());
+        }
         ui.invoke_compose_action("new".into());
         if ui.get_source_lang() != row.from {
             ui.set_source_lang(row.from.clone());

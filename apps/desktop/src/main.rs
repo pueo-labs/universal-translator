@@ -2341,6 +2341,25 @@ fn main() {
     if let Some(path) = arg_val("--attach") {
         ui.invoke_compose_attach(path.into());
     }
+    if let Some(path) = arg_val("--open-set") {
+        if !ui.get_quick_source().is_empty()
+            || !ui.get_attachment().is_empty()
+            || args.iter().any(|s| {
+                matches!(
+                    s.as_str(),
+                    "--run" | "--open" | "--rev" | "--recording" | "--track"
+                )
+            })
+        {
+            render_error("Open a saved set separately from other inputs, without --run.");
+        }
+        if let Err(e) = assistant::open_project(&ui, Path::new(&path)) {
+            if render_shot_path.is_some() {
+                render_error(&e);
+            }
+            ui.set_quick_status(e.into());
+        }
+    }
     ui.invoke_sync_model();
     if let (Some(sw), Some(out_png)) = (headless_window, render_shot_path) {
         ui.show().expect("show headless window");

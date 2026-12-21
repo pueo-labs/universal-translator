@@ -1,31 +1,24 @@
-Preview 15 rebuilds the desktop around a sidebar and a two-pane Translate view, starts on a model it finds on the computer, adds a two-way Interpret view and, on Windows, translates a selection in another application with Ctrl+Alt+T. The unsigned archives include the CLI, desktop and libraries for Windows x64, Apple silicon, Linux x64 and Linux ARM64.
+Preview 16 adds a Comedy workspace, Japanese speech rehearsal and Linux x64 builds for Ubuntu 24.04 and Debian 13. The unsigned archives include the CLI, desktop and libraries for Windows x64, Apple silicon, Linux x64 and Linux ARM64.
 
 ### Try it
 
 1. Download your archive and `SHA256SUMS.txt`. Compare its SHA-256 against the matching row with `Get-FileHash`, `shasum -a 256` or `sha256sum`.
-2. Extract the whole archive and open `bin/ut-desktop` or `bin/ut-desktop.exe`. Windows users can also [install for one account](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/windows.md).
-3. The app looks for models already on the computer, including those of a local Ollama, and starts on the best fit. With none it says so. Follow [model and voice setup](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/local-models.md) to add one. Weights, inference runtimes and the optional Python speech environment are not included.
+2. Extract the whole archive and open `bin/ut-desktop` or `bin/ut-desktop.exe`. Windows users can also [install for one account](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.16/docs/windows.md).
+3. The app looks for models already on the computer, including those of a local Ollama, and starts on the best fit. With none it says so. Follow [model and voice setup](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.16/docs/local-models.md) to add one. Weights, inference runtimes and the optional Python speech environment are not included.
 
-### New in Preview 15
+### Try the Japanese dialogue
 
-- **A real model from the first launch.** The app no longer opens on a demo. It picks an installed model, remembers the one you choose and says plainly when none is installed. On one Windows PC, Qwen2.5 14B through Ollama on the processor translated two sentences in about a minute.
-- **Sidebar and two panes.** The modes and this session's recent translations sit in a sidebar. Translate shows the original on the left and the result on the right. See the [guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/guide.md).
-- **[Interpret](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/interpret.md)** translates a two-way conversation one turn at a time, typed or from five seconds of speech with the voice helper.
-- **[Ctrl+Alt+T on Windows](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/shortcut-strip.md)** reads the selected text in another application, translates it and shows it in a small window on top with Copy, Open in app and Close. Password fields are refused. Start with `--no-shortcut` to turn it off. **Use selection** in the app reads the [last window's selection](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/selection.md) on request.
-- **Keyboard and screen-reader names.** Every control has a name, shortcuts work before the first click and nineteen tests read the accessibility tree on each commit. No screen reader has been listened to yet. See [the checks](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/keyboard-and-screen-reader.md).
-- **Source identification** gained ten language profiles and no longer mislabels close languages as often. See [the measurements](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/source-identification.md).
-- **[Paired cases](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/check-cases.md)** measure what the translation checks catch and what they flag wrongly.
-- **Decks and tracks.** Untranslated text on slide masters is named line by line, and per-frame text boxes can be linked into a corrected track.
-- **[Live caption policy](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/live-captions.md).** A word is shown only after two recognition passes agree on it. This is a policy with tests, not a live captions feature.
-- The record of what was run for each open issue is in the [delivery tests](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/delivery-waves.md).
+Open **Comedy** in the sidebar and choose **Open set**. Select `docs/examples/office-lights.utset` in the extracted archive. Edit the exchange without a model or use a local Ollama chat model to draft a joke, dialogue or longer set for a specific audience. **Compare drafts** switches between two versions. Save a set before starting another one.
+
+With the optional [Japanese voice helper](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.16/docs/comedy.md#listen-and-revise), change a reading or pause, then rehearse either part while the app plays the other lines. Export both parts to WAV with captions, script and cue sheet. The helper checks script, timing and audio before reusing a previous take. Only reuse recordings you trust.
 
 ### Known limits
 
-The Ctrl+Alt+T strip was checked with test text boxes only, not with Word, browsers or terminals, and exists on Windows only. Interpret works one typed or five-second spoken turn at a time; it does not listen continuously. Captions for system audio are not built. Voice, the Save dialog and screen readers were not checked in this build. Language detection can be wrong on short text: in one check the Swedish sentence "Vi kommer hem i morgon kväll." was named as Slovak. Check the detected language before translating. Both models can agree on the same mistake. Paired media can flag disagreements. It cannot yet reconcile individual regions, Office edits or audio turns. Speech tests use synthetic samples. Names, amounts and spontaneous corrections need particular care. PDF support covers structural inspection. Protected Office content may remain untranslated. Discovery experiments with known words and generated languages cannot establish a reading of an unknown script. See the [roadmap](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/ROADMAP.md).
+Japanese dialogue uses one synthetic voice. Review facts, names, readings and the fit for your audience before performing. Native listener and live performance trials are pending. Linux checks run without a display. Real microphones, speakers, desktop dialogs and screen readers still need hands-on checks. See the [roadmap](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.16/ROADMAP.md).
 
 ### Linux compatibility
 
-Check `getconf GNU_LIBC_VERSION` before downloading. The x64 archive uses glibc 2.43 symbols and the ARM64 archive uses glibc 2.39 symbols. These requirements apply to the CLI, desktop app and shared library.
+Check `getconf GNU_LIBC_VERSION` before downloading. Use glibc 2.39 or newer on x64 and ARM64. Preview 15 required 2.43 on x64. The release checks the CLI, desktop and shared library and runs the same x64 archive offline in Ubuntu 24.04 and Debian 13 containers.
 
 For an older Linux installation, download the **Source code** archive for this tag and extract it. With Rust, Cargo and a C toolchain installed, run the following from the project root. Cargo may need network access to obtain missing build dependencies.
 

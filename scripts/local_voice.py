@@ -118,31 +118,57 @@ def parse_script(text, gap):
 def previous_take(folder, lang):
     """Only use explicitly selected, bounded local audio with matching cues."""
     import numpy as np
+    for name in ("cues.json", "script.txt", "rehearsal.wav"):
+        entry = folder / name
+        if entry.is_symlink() or not entry.is_file():
+            raise ValueError("A rehearsal requires three regular local files.")
+    with (folder / "script.txt").open("rb") as stream:
+        script = stream.read(64001)
+    if len(script) > 64000:
+        raise ValueError("Oversized script.")
     with (folder / "cues.json").open("rb") as stream:
         raw = stream.read(512001)
     if len(raw) > 512000:
         raise ValueError("Oversized cue sheet.")
     data = json.loads(raw)
-    if (data["version"] != 1 or data["language"] != lang or data["sample_rate"] != RATE
-            or not 1 <= len(data["cues"]) <= 120):
+    if (not isinstance(data, dict) or data.get("version") != 1 or data.get("language") != lang
+            or data.get("sample_rate") != RATE or not isinstance(data.get("cues"), list)
+            or not 1 <= len(data["cues"]) <= 120 or type(data.get("frames")) is not int):
         raise ValueError("Incompatible take.")
+    gap = data.get("gap_ms", 180)
+    if type(gap) is not int:
+        raise ValueError("Invalid rehearsal gap.")
+    beats = parse_script(script.decode("utf-8-sig"), gap)
+    if len(beats) != len(data["cues"]):
+        raise ValueError("Cue count does not match the saved script.")
     bank = {}
     with wave.open(str(folder / "rehearsal.wav")) as wav:
         if (wav.getframerate() != RATE or wav.getnchannels() != 1 or wav.getsampwidth() != 2
                 or not 0 < wav.getnframes() <= 600 * RATE or wav.getnframes() != data["frames"]):
             raise ValueError("Invalid rehearsal audio.")
         end = 0
-        for cue in data["cues"]:
-            start, stop = cue["start_frame"], cue["end_frame"]
-            if not end <= start < stop <= wav.getnframes():
+        for cue, beat in zip(data["cues"], beats, strict=True):
+            if not isinstance(cue, dict):
+                raise ValueError("Invalid cue.")
+            start, stop = cue.get("start_frame"), cue.get("end_frame")
+            pause = cue.get("pause_ms")
+            if (type(pause) is not int or not 0 <= pause <= 5000
+                    or (cue.get("role"), cue.get("text"), cue.get("reading")) != beat[1:]
+                    or ("gap_ms" in data and pause != beat[0])):
+                raise ValueError("Cue does not match the saved script.")
+            if (type(start) is not int or type(stop) is not int
+                    or start != end + pause * (RATE // 1000) or not start < stop <= wav.getnframes()):
                 raise ValueError("Invalid cue boundaries.")
-            wav.setpos(start)
+            if any(wav.readframes(start - end)):
+                raise ValueError("Rehearsal pause is not silent.")
             pcm = wav.readframes(stop - start)
-            if len(pcm) != (stop - start) * 2 or hashlib.sha256(pcm).hexdigest() != cue["pcm_sha256"]:
+            if len(pcm) != (stop - start) * 2 or hashlib.sha256(pcm).hexdigest() != cue.get("pcm_sha256"):
                 raise ValueError("Rehearsal audio changed.")
             key = (cue["role"], cue["reading"])
             bank.setdefault(key, []).append(np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32767)
             end = stop
+        if end != data["frames"]:
+            raise ValueError("Unaccounted audio after the last cue.")
     return bank
 
 
@@ -166,7 +192,18 @@ def rehearse(engine, text, lang, gap, previous=None):
     return np.concatenate(chunks), cues
 
 
-def bundle(folder, text, lang, audio, cues):
+def practice_part(audio, cues, role):
+    """Leave space for the performer, preserving the timing of the partner."""
+    if role not in ("A", "B") or not {"A", "B"} <= {cue["role"] for cue in cues}:
+        raise ValueError("Practice needs lines marked A: and B: in the script.")
+    take = audio.copy()
+    for cue in cues:
+        if cue["role"] == role:
+            take[cue["start_frame"]:cue["end_frame"]] = 0
+    return take
+
+
+def bundle(folder, text, lang, audio, cues, gap=180):
     import html
 
     def stamp(frame):
@@ -178,7 +215,7 @@ def bundle(folder, text, lang, audio, cues):
         label = cue["role"] + ": " if cue["role"] else ""
         captions.extend([f'{stamp(cue["start_frame"])} --> {stamp(cue["end_frame"])}',
                          label + html.escape(cue["text"]), ""])
-    manifest = dict(version=1, language=lang, sample_rate=RATE, frames=len(audio), cues=cues)
+    manifest = dict(version=1, gap_ms=gap, language=lang, sample_rate=RATE, frames=len(audio), cues=cues)
     if lang == "ja":
         manifest["voice"] = ("HTS Voice Mei, MMDAgent Project Team, copyright 2009-2013 Nagoya "
                              "Institute of Technology, Department of Computer Science. "
@@ -289,6 +326,7 @@ if __name__ == "__main__":
     p.add_argument("--models", type=Path, required=True)
     p.add_argument("--lang", choices=[*VOICES, "ja"])
     p.add_argument("--rehearse", action="store_true", help="Use speaker, pause and reading cues.")
+    p.add_argument("--practice", choices=("A", "B"), help="Leave this role silent for live practice.")
     p.add_argument("--reuse", type=Path, help="Reuse unchanged lines from a trusted rehearsal folder.")
     p.add_argument("--gap-ms", type=int, default=180)
     mode = p.add_mutually_exclusive_group(required=True)
@@ -300,6 +338,8 @@ if __name__ == "__main__":
     mode.add_argument("--speak", type=Path, help="New WAV to write. Read UTF-8 text from stdin.")
     mode.add_argument("--bundle", type=Path, help="New folder for script, WAV, cues and WebVTT.")
     args = p.parse_args()
+    if args.practice and not (args.rehearse and (args.play or args.speak)):
+        p.error("--practice requires --rehearse and either --play or --speak.")
     if args.reuse and not args.bundle:
         p.error("--reuse requires a new --bundle destination.")
     engine = Speech(args.models)
@@ -336,11 +376,13 @@ if __name__ == "__main__":
         if args.rehearse or args.bundle:
             previous = previous_take(args.reuse, args.lang) if args.reuse else None
             audio, cues = rehearse(engine, text, args.lang, args.gap_ms, previous)
+            if args.practice:
+                audio = practice_part(audio, cues, args.practice)
             if args.play:
                 import sounddevice as sd
                 sd.play(audio, RATE, blocking=True)
             elif args.bundle:
-                bundle(args.bundle, text, args.lang, audio, cues)
+                bundle(args.bundle, text, args.lang, audio, cues, args.gap_ms)
             else:
                 save(args.speak, audio)
         elif args.play:

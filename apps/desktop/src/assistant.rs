@@ -78,6 +78,9 @@ pub fn submit(
         .into(),
     );
     let previous = previous.to_string();
+    let source = ui.get_quick_source().to_string();
+    let target = req.target.clone();
+    let from = req.source.clone();
     let weak = ui.as_weak();
     thread::spawn(move || {
         if let Ok(mut s) = session.lock() {
@@ -106,6 +109,9 @@ pub fn submit(
                 || ui.get_backend_spec().as_str() != backend
                 || ui.get_task_mode().as_str() != mode
                 || ui.get_quick_target().as_str() != previous
+                || ui.get_quick_source().as_str() != source
+                || ui.get_target_lang().as_str() != target
+                || ui.get_source_lang().as_str() != from
                 || (comedy && ui.get_comedy_format() != format)
             {
                 ui.set_quick_status("Stopped.".into());
@@ -113,6 +119,10 @@ pub fn submit(
             }
             match result {
                 Ok(reply) => {
+                    if comedy {
+                        ui.set_previous_script(previous.into());
+                        ui.set_rehearsal_part(0);
+                    }
                     ui.set_quick_target(reply.text.into());
                     ui.set_feedback("".into());
                     ui.set_quick_result_label(
@@ -141,7 +151,6 @@ pub fn submit(
 
 /// A portable snapshot has no model credentials, paths or automatic actions.
 pub fn project(ui: &MainWindow) -> Result<(), String> {
-    use std::io::Read;
     let dialog = rfd::FileDialog::new().add_filter("Comedy set", &["utset"]);
     if !ui.get_quick_target().is_empty() {
         let Some(path) = dialog.set_file_name("show.utset").save_file() else {
@@ -169,12 +178,28 @@ pub fn project(ui: &MainWindow) -> Result<(), String> {
     let Some(path) = dialog.pick_file() else {
         return Ok(());
     };
+    open_project(ui, &path)
+}
+
+pub fn open_project(ui: &MainWindow, path: &Path) -> Result<(), String> {
+    use std::io::Read;
+    if !path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("utset"))
+        || !path.is_file()
+    {
+        return Err("Choose a saved .utset file.".into());
+    }
     let mut bytes = Vec::new();
     File::open(path)
         .and_then(|f| f.take(128001).read_to_end(&mut bytes))
         .map_err(|e| e.to_string())?;
     let obj = validate_project(&bytes)?;
     let field = |key: &str| SharedString::from(obj[key].as_str().unwrap_or_default());
+    ui.set_active_tab(3);
+    ui.set_task_mode("Comedy".into());
+    ui.set_rehearsal_part(0);
+    ui.set_previous_script("".into());
     ui.set_comedy_format(obj["format"].as_i64().unwrap_or_default() as i32);
     ui.set_source_lang(field("source"));
     ui.set_target_lang(field("target"));

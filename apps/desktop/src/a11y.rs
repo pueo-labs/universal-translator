@@ -344,7 +344,13 @@ fn a_recent_translation_is_a_named_button_that_puts_its_text_back() {
     assert_eq!(found.len(), 1);
     assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
     app.set_target_lang("fr".into());
+    app.set_task_mode("Comedy".into());
+    app.set_quick_target("Still editing".into());
     found[0].invoke_accessible_default_action();
+    assert_eq!(app.get_quick_target(), "Still editing");
+    app.set_quick_target("".into());
+    found[0].invoke_accessible_default_action();
+    assert_eq!(app.get_task_mode(), "Translate");
     assert_eq!(app.get_active_tab(), 3);
     assert_eq!(app.get_quick_source(), "Where is the\nstation?");
     assert_eq!(app.get_quick_target(), "Wo ist der Bahnhof?");
@@ -650,12 +656,15 @@ fn every_interpret_control_has_a_name_when_there_are_turns() {
 fn comedy_controls_are_named_and_brief_edits_keep_the_set() {
     let app = window();
     app.set_active_tab(3);
-    app.set_task_mode("Comedy".into());
+    app.invoke_choose_task("Comedy".into());
+    assert_eq!(app.get_task_mode(), "Comedy");
     app.set_voice_ready(true);
     assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
     app.set_quick_target("A: はい。\n[600] B: え？".into());
     app.set_quick_source("A new brief".into());
     app.set_comedy_format(2);
     assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+    app.invoke_choose_task("Translate".into());
+    assert_eq!(app.get_task_mode(), "Comedy");
     assert!(app.get_quick_target().contains("[600]"));
 }
