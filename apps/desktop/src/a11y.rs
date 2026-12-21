@@ -667,4 +667,22 @@ fn comedy_controls_are_named_and_brief_edits_keep_the_set() {
     app.invoke_choose_task("Translate".into());
     assert_eq!(app.get_task_mode(), "Comedy");
     assert!(app.get_quick_target().contains("[600]"));
+
+    let check_buttons: Vec<_> = ElementHandle::find_by_accessible_label(&app, "Check script")
+        .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .collect();
+    assert_eq!(check_buttons.len(), 1);
+    app.on_compose_action({
+        let app_weak = app.as_weak();
+        move |action| {
+            if action == "check-script"
+                && let Some(ui) = app_weak.upgrade()
+            {
+                let summary = crate::assistant::check_script(&ui);
+                ui.set_quick_status(summary.into());
+            }
+        }
+    });
+    check_buttons[0].invoke_accessible_default_action();
+    assert!(app.get_quick_details().contains("2 beats"));
 }

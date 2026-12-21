@@ -1,5 +1,6 @@
 pub mod assistant;
 pub mod captions;
+pub mod comedy;
 pub mod discovery;
 pub mod doctor;
 mod hardware;

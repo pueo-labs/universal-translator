@@ -1,6 +1,6 @@
 # Delivery waves and qualification
 
-Updated December 20, 2026 for [Preview 16](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The linked issues retain the full acceptance criteria.
+Updated December 21, 2026 for [Preview 17](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The linked issues retain the full acceptance criteria.
 
 ## Sequence after Preview 15
 
@@ -33,6 +33,8 @@ Start with a new profile and synthetic inputs. Run the shared Rust tests on ever
 
 Take an ordinary incident and an existing joke through a one-liner, a timed solo set and a two-person exchange. Compare different rooms, check a revised callback after restart and export only approved speech. Test pronunciation and timing independently. Require judgments from intended listeners before expanding to another language.
 
+Preview 17 adds offline `translator comedy check` and desktop **Check script** validation (parsing `[pause]`, `A:`/`B:` roles, and `{display|reading}` annotations, flagging reading traps, stage notes, duplicate lines, missing required phrases even across reading annotations, broken setup/callback links, and target budget overruns), cross-part duplicate rejection in five-part sets, single-attempt retry for short Comedy formats, unsaved Comedy edit prompts on close/`New set`, and `--check-script` plus symlink/partial-bundle hardening in `scripts/local_voice.py`.
+
 ### Linux preview and first run
 
 [Issue #14](https://github.com/pueo-labs/universal-translator/issues/14) · Next after #13. [Preview 15 compatibility](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.15/docs/release-notes.md#linux-compatibility).
@@ -44,6 +46,8 @@ Build x64 in a pinned [Ubuntu 24.04](https://packages.ubuntu.com/noble/amd64/lib
 [Issue #12](https://github.com/pueo-labs/universal-translator/issues/12) · Ordinary undo already exists.
 
 Apply a suggested phrase, retime the same cue and edit a different cue. Preview and cancel, then remove only the suggestion. Compare exported WebVTT against independently specified text, IDs, order and times. Reject a planted timing rollback even when the file parses.
+
+Preview 17 adds `CaptionEditLedger` (`crates/ut-engine/src/captions.rs`) with per-cue text vs. timing revision tracking, non-mutating `preview_selective_undo`, and compact local `SelectiveUndoReceipt` outcomes (`Applied`, `AlreadyApplied`, `Conflict`, `Unsupported`). Automated unit and CLI WebVTT round-trip tests verify safe undo across retimed cues, planted timing-rollback failure detection, conflict refusal after same-field human edits (including edit-away-and-back) or cue splits, repeated-request idempotency, and post-restart `Unsupported` refusal without guessing.
 
 ### First launch and recovery
 

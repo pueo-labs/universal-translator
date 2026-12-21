@@ -9,3 +9,6 @@ apps/desktop/ui/app.slint
 crates/ut-worker/src/assistant.rs
 apps/desktop/src/assistant.rs
 crates/ut-model-ipc/src/protocol.rs
+crates/ut-engine/src/comedy.rs
+crates/ut-engine/src/captions.rs
+crates/ut-cli/src/mcp.rs

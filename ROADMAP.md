@@ -1,6 +1,6 @@
 # Roadmap
 
-**Updated December 20, 2026.** [Preview 16](docs/release-notes.md) adds Comedy and Japanese rehearsal. The [delivery tests](docs/delivery-waves.md) track what works and what remains open. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
+**Updated December 21, 2026.** [Preview 17](docs/release-notes.md) adds offline comedy script/callback checks, the selective caption undo revision ledger, and security/reliability fixes across CLI, MCP, desktop, and voice rehearsal. The [delivery tests](docs/delivery-waves.md) track what works and what remains open. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
 
 ## What comes first
 

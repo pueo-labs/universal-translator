@@ -93,6 +93,7 @@ fn sync(ui: &MainWindow, models: &[String]) {
 fn reset_result(ui: &MainWindow) {
     ui.set_quick_target("".into());
     ui.set_previous_script("".into());
+    ui.set_comedy_dirty(false);
     ui.set_rehearsal_part(0);
     ui.set_quick_result_label("".into());
     ui.set_quick_status("".into());
@@ -387,7 +388,12 @@ pub fn install(
                 let other = ui.get_previous_script();
                 ui.set_previous_script(ui.get_quick_target());
                 ui.set_quick_target(other);
+                let _ = super::assistant::check_script(&ui);
                 ui.set_quick_status("Swapped drafts. Compare again to switch back.".into());
+            }
+            "check-script" if ui.get_task_mode() == "Comedy" => {
+                let status = super::assistant::check_script(&ui);
+                ui.set_quick_status(status.into());
             }
             "comedy-project" if ui.get_task_mode() == "Comedy" => {
                 if let Err(e) = super::assistant::project(&ui) {
@@ -416,6 +422,14 @@ pub fn install(
                 super::voice::start(&ui, action.as_str(), slot.clone(), &voice)
             }
             "new" | "detach" => {
+                if action == "new"
+                    && native
+                    && ui.get_task_mode() == "Comedy"
+                    && ui.get_comedy_dirty()
+                    && !confirm_removal("Discard unsaved comedy edits?".into())
+                {
+                    return;
+                }
                 detach(&ui, &image);
                 ui.set_active_tab(3);
                 if action == "new" {

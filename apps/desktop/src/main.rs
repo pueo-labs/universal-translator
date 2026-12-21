@@ -83,10 +83,23 @@ fn provenance_badge(p: &SegmentProvenance) -> &'static str {
 }
 
 fn load_glossary_auto(path: &str, src_lang: &str, tgt_lang: &str) -> Option<Glossary> {
+    use std::io::Read;
     if path.is_empty() {
         return None;
     }
-    let raw = std::fs::read_to_string(path).ok()?;
+    const MAX_GLOSSARY_BYTES: u64 = 4 * 1024 * 1024;
+    let file = File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_GLOSSARY_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_GLOSSARY_BYTES {
+        return None;
+    }
+    let raw = String::from_utf8(bytes).ok()?;
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".json") {
         return serde_json::from_str::<ProjectPreset>(&raw)
@@ -1516,10 +1529,15 @@ fn main() {
                 .save_file()
             {
                 match std::fs::write(&save_path, content) {
-                    Ok(()) => ui.set_quick_status(SharedString::from(format!(
-                        "Saved text to {}",
-                        save_path.display()
-                    ))),
+                    Ok(()) => {
+                        if ui.get_task_mode() == "Comedy" {
+                            ui.set_comedy_dirty(false);
+                        }
+                        ui.set_quick_status(SharedString::from(format!(
+                            "Saved text to {}",
+                            save_path.display()
+                        )));
+                    }
                     Err(e) => ui.set_quick_status(SharedString::from(format!("Export error: {e}"))),
                 }
             }

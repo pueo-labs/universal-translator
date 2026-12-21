@@ -1,0 +1,730 @@
+//! Offline validation, timing estimation, reading-trap checks, and callback verification
+//! for comedy scripts and `.utset` projects. Mirrors `scripts/local_voice.py::parse_script`.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use ut_core::{SCHEMA_VERSION, UtError, UtResult};
+
+const MAX_SCRIPT_FILE_BYTES: u64 = 128 * 1024;
+const MAX_BEATS: usize = 120;
+const MAX_LINE_BYTES: usize = 500;
+const MAX_PAUSE_MS: u32 = 5_000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComedyCheckOptions {
+    pub gap_ms: u32,
+    pub keep: Option<String>,
+    pub setup: Option<String>,
+    pub target_seconds: Option<u32>,
+    pub expect_dialogue: bool,
+}
+
+impl Default for ComedyCheckOptions {
+    fn default() -> Self {
+        Self {
+            gap_ms: 180,
+            keep: None,
+            setup: None,
+            target_seconds: None,
+            expect_dialogue: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComedyBeat {
+    pub index: usize,
+    pub pause_ms: u32,
+    pub role: String,
+    pub display: String,
+    pub reading: String,
+    pub estimated_speech_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComedyWarning {
+    pub code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub beat_index: Option<usize>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComedyScriptReport {
+    pub schema_version: u32,
+    pub beats_count: usize,
+    pub role_a_count: usize,
+    pub role_b_count: usize,
+    pub unassigned_role_count: usize,
+    pub estimated_speech_ms: u64,
+    pub total_pause_ms: u64,
+    pub estimated_total_ms: u64,
+    pub estimated_seconds: f64,
+    pub estimate_note: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_phrase_present: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub callback_ok: Option<bool>,
+    pub warnings: Vec<ComedyWarning>,
+    pub beats: Vec<ComedyBeat>,
+}
+
+/// Convert `{display|reading}` annotations into display or spoken text.
+/// Returns `None` if an override is malformed or stray brackets remain.
+fn parse_overrides(line: &str) -> Option<(String, String)> {
+    let mut display = String::with_capacity(line.len());
+    let mut reading = String::with_capacity(line.len());
+    let mut rest = line;
+
+    while let Some(open) = rest.find('{') {
+        let before = &rest[..open];
+        if before.contains(['[', ']', '}']) {
+            return None;
+        }
+        display.push_str(before);
+        reading.push_str(before);
+
+        let after_open = &rest[open + 1..];
+        let close = after_open.find('}')?;
+        let inner = &after_open[..close];
+        if inner.contains('{') {
+            return None;
+        }
+        let (disp, read) = inner.split_once('|')?;
+        if disp.is_empty() || read.is_empty() || read.contains('|') {
+            return None;
+        }
+        display.push_str(disp);
+        reading.push_str(read);
+        rest = &after_open[close + 1..];
+    }
+
+    if rest.contains(['[', ']', '{', '}']) {
+        return None;
+    }
+    display.push_str(rest);
+    reading.push_str(rest);
+
+    if display.contains(['[', ']', '{', '}']) || reading.contains(['[', ']', '{', '}']) {
+        return None;
+    }
+    Some((display, reading))
+}
+
+/// Strip `{display|reading}` markup down to visible display text across multi-line strings.
+pub fn strip_reading_markup(text: &str) -> String {
+    text.lines()
+        .map(|line| parse_overrides(line).map_or_else(|| line.to_string(), |(d, _)| d))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn parse_leading_pause(line: &str) -> Option<(u32, &str)> {
+    let rest = line.strip_prefix('[')?;
+    let close = rest.find(']')?;
+    let digits = &rest[..close];
+    if !(1..=4).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let ms = digits.parse::<u32>().ok()?;
+    let after = rest[close + 1..].trim_start();
+    Some((ms, after))
+}
+
+fn parse_leading_role(line: &str) -> (String, &str) {
+    let mut chars = line.chars();
+    let Some(first) = chars.next() else {
+        return (String::new(), line);
+    };
+    if !matches!(first, 'A' | 'B') {
+        return (String::new(), line);
+    }
+    let after_role = chars.as_str();
+    let Some(after_colon) = after_role
+        .strip_prefix(':')
+        .or_else(|| after_role.strip_prefix('：'))
+    else {
+        return (String::new(), line);
+    };
+    (first.to_string(), after_colon.trim_start())
+}
+
+fn is_small_kana(ch: char) -> bool {
+    matches!(
+        ch,
+        'ぁ' | 'ぃ'
+            | 'ぅ'
+            | 'ぇ'
+            | 'ぉ'
+            | 'ゃ'
+            | 'ゅ'
+            | 'ょ'
+            | 'ゎ'
+            | 'ァ'
+            | 'ィ'
+            | 'ゥ'
+            | 'ェ'
+            | 'ォ'
+            | 'ャ'
+            | 'ュ'
+            | 'ョ'
+            | 'ヮ'
+    )
+}
+
+fn is_kana(ch: char) -> bool {
+    ('\u{3041}'..='\u{3096}').contains(&ch) || ('\u{30A1}'..='\u{30FA}').contains(&ch) || ch == 'ー'
+}
+
+fn is_kanji(ch: char) -> bool {
+    ('\u{4E00}'..='\u{9FFF}').contains(&ch) || ('\u{3400}'..='\u{4DBF}').contains(&ch)
+}
+
+/// Rough spoken-duration estimate (ms) from reading text; actual voice timing varies by engine.
+pub fn estimate_speech_ms(reading: &str) -> u64 {
+    let mut total = 0u64;
+    for ch in reading.chars() {
+        if ch.is_whitespace() {
+            total += 40;
+        } else if is_small_kana(ch) {
+            // Combines with the previous kana into a single mora.
+        } else if is_kana(ch) {
+            total += 155;
+        } else if is_kanji(ch) {
+            total += 230;
+        } else if matches!(ch, '。' | '？' | '！' | '.' | '?' | '!') {
+            total += 160;
+        } else if matches!(ch, '、' | ',') {
+            total += 90;
+        } else if ch.is_alphanumeric() {
+            total += 65;
+        } else {
+            total += 80;
+        }
+    }
+    total.max(250)
+}
+
+/// Parse a script with exact grammar parity against `scripts/local_voice.py::parse_script`.
+pub fn parse_script_beats(script: &str, gap_ms: u32) -> UtResult<Vec<ComedyBeat>> {
+    if gap_ms > MAX_PAUSE_MS {
+        return Err(UtError::Usage("Choose a pause from 0 to 5000 ms.".into()));
+    }
+    let mut beats = Vec::new();
+    for raw in script.lines() {
+        let mut line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.chars().any(char::is_control) {
+            return Err(UtError::Usage(
+                "Remove control characters from the comedy script.".into(),
+            ));
+        }
+        let mut pause_ms = if beats.is_empty() { 0 } else { gap_ms };
+        if let Some((ms, after_cue)) = parse_leading_pause(line) {
+            pause_ms = ms;
+            line = after_cue;
+        }
+        let (role, after_role) = parse_leading_role(line);
+        line = after_role;
+
+        if pause_ms > MAX_PAUSE_MS || beats.len() >= MAX_BEATS || line.len() > MAX_LINE_BYTES {
+            return Err(UtError::Usage(
+                "Check script length, line limit (500 bytes), and [pause] range (0..5000 ms)."
+                    .into(),
+            ));
+        }
+        let Some((display, reading)) = parse_overrides(line) else {
+            return Err(UtError::Usage(
+                "Check script line, [pause] and {text|reading} syntax.".into(),
+            ));
+        };
+        if display.trim().is_empty()
+            || reading.trim().is_empty()
+            || display.contains("-->")
+            || reading.contains("-->")
+        {
+            return Err(UtError::Usage(
+                "Check script line, [pause] and {text|reading} syntax.".into(),
+            ));
+        }
+        let estimated_speech_ms = estimate_speech_ms(&reading);
+        beats.push(ComedyBeat {
+            index: beats.len() + 1,
+            pause_ms,
+            role,
+            display,
+            reading,
+            estimated_speech_ms,
+        });
+    }
+    if beats.is_empty() {
+        return Err(UtError::Usage("Choose a script with spoken lines.".into()));
+    }
+    Ok(beats)
+}
+
+fn contains_stage_direction(display: &str) -> bool {
+    let trimmed = display.trim();
+    if trimmed.starts_with('#') || trimmed.contains("**") || trimmed.contains("```") {
+        return true;
+    }
+    if (trimmed.starts_with('(') && trimmed.ends_with(')'))
+        || (trimmed.starts_with('（') && trimmed.ends_with('）'))
+    {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    [
+        "(笑)",
+        "（笑）",
+        "(間)",
+        "（間）",
+        "(pause)",
+        "(laugh",
+        "(beat)",
+        "(aside)",
+    ]
+    .iter()
+    .any(|pat| lower.contains(pat))
+}
+
+const READING_TRAPS: [(&str, &str); 5] = [
+    (
+        "十分",
+        "Check '十分' reading: add {十分|じゅっぷん} for ten minutes or {十分|じゅうぶん} for enough.",
+    ),
+    (
+        "一日",
+        "Check '一日' reading: add {一日|いちにち} for one day or {一日|ついたち} for the 1st.",
+    ),
+    (
+        "何",
+        "Check '何' reading: add {何|なん} or {何|なに} for clarity in speech.",
+    ),
+    (
+        "明日",
+        "Check '明日' reading: add {明日|あした} or {明日|あす} for stage diction.",
+    ),
+    (
+        "今日",
+        "Check '今日' reading: add {今日|きょう} or {今日|こんにち} for stage diction.",
+    ),
+];
+
+fn script_contains_phrase(script: &str, beats: &[ComedyBeat], phrase: &str) -> bool {
+    let needle = phrase.trim();
+    if needle.is_empty() {
+        return true;
+    }
+    if script.contains(needle) {
+        return true;
+    }
+    let display_joined = beats
+        .iter()
+        .map(|b| b.display.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if display_joined.contains(needle) {
+        return true;
+    }
+    let reading_joined = beats
+        .iter()
+        .map(|b| b.reading.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    reading_joined.contains(needle)
+}
+
+fn has_setup_and_callback(beats: &[ComedyBeat], setup: &str) -> (bool, bool) {
+    let needle = setup.trim();
+    if needle.is_empty() || beats.len() < 2 {
+        return (false, false);
+    }
+    let opener_end = (beats.len() / 2).max(1);
+    let closer_start = beats.len().saturating_sub(2).max(opener_end);
+    let in_opener = beats[..opener_end]
+        .iter()
+        .any(|b| b.display.contains(needle) || b.reading.contains(needle));
+    let in_closer = beats[closer_start..]
+        .iter()
+        .any(|b| b.display.contains(needle) || b.reading.contains(needle));
+    (in_opener, in_closer)
+}
+
+/// Detect when a script edit breaks a previously intact setup->callback pair.
+pub fn check_callback_break(
+    previous_script: &str,
+    current_script: &str,
+    setup: &str,
+) -> Option<ComedyWarning> {
+    let needle = setup.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    let prev_beats = parse_script_beats(previous_script, 180).ok()?;
+    let curr_beats = parse_script_beats(current_script, 180).ok()?;
+    let (prev_open, prev_close) = has_setup_and_callback(&prev_beats, needle);
+    if !(prev_open && prev_close) {
+        return None;
+    }
+    let (curr_open, curr_close) = has_setup_and_callback(&curr_beats, needle);
+    if curr_open && !curr_close {
+        Some(ComedyWarning {
+            code: "CALLBACK_BROKEN".into(),
+            beat_index: Some(curr_beats.len()),
+            message: format!(
+                "Closing callback to '{needle}' was removed while the opening setup remains."
+            ),
+        })
+    } else if !curr_open && curr_close {
+        Some(ComedyWarning {
+            code: "CALLBACK_BROKEN".into(),
+            beat_index: Some(1),
+            message: format!(
+                "Opening setup for '{needle}' was removed while the closing callback still refers to it."
+            ),
+        })
+    } else {
+        None
+    }
+}
+
+/// Validate a comedy script offline and return beat breakdown, duration estimate, and warnings.
+pub fn check_script(script: &str, opts: &ComedyCheckOptions) -> UtResult<ComedyScriptReport> {
+    let beats = parse_script_beats(script, opts.gap_ms)?;
+    let mut warnings = Vec::new();
+    let mut seen_lines: HashMap<String, usize> = HashMap::new();
+    let mut role_a_count = 0usize;
+    let mut role_b_count = 0usize;
+    let mut unassigned_role_count = 0usize;
+    let mut estimated_speech_ms = 0u64;
+    let mut total_pause_ms = 0u64;
+
+    for beat in &beats {
+        match beat.role.as_str() {
+            "A" => role_a_count += 1,
+            "B" => role_b_count += 1,
+            _ => unassigned_role_count += 1,
+        }
+        estimated_speech_ms = estimated_speech_ms.saturating_add(beat.estimated_speech_ms);
+        total_pause_ms = total_pause_ms.saturating_add(u64::from(beat.pause_ms));
+
+        let normalized = beat.display.trim().to_string();
+        if let Some(first_idx) = seen_lines.insert(normalized, beat.index) {
+            warnings.push(ComedyWarning {
+                code: "DUPLICATE_LINE".into(),
+                beat_index: Some(beat.index),
+                message: format!("Beat {} repeats beat {first_idx}.", beat.index),
+            });
+        }
+        if contains_stage_direction(&beat.display) {
+            warnings.push(ComedyWarning {
+                code: "STAGE_DIRECTION".into(),
+                beat_index: Some(beat.index),
+                message: format!(
+                    "Beat {} looks like a stage note or markup; non-label text will be read aloud.",
+                    beat.index
+                ),
+            });
+        }
+        let mut warned_traps = HashSet::new();
+        for (needle, advice) in READING_TRAPS {
+            if beat.display.contains(needle)
+                && beat.reading.contains(needle)
+                && warned_traps.insert(needle)
+            {
+                warnings.push(ComedyWarning {
+                    code: "READING_TRAP".into(),
+                    beat_index: Some(beat.index),
+                    message: format!("Beat {}: {advice}", beat.index),
+                });
+            }
+        }
+    }
+
+    let dialogue_present = role_a_count > 0 || role_b_count > 0;
+    if (opts.expect_dialogue || dialogue_present)
+        && (role_a_count == 0 || role_b_count == 0 || unassigned_role_count > 0)
+    {
+        warnings.push(ComedyWarning {
+            code: "DIALOGUE_ROLE_IMBALANCE".into(),
+            beat_index: None,
+            message: format!(
+                "Dialogue rehearsal expects both A: and B: labels on every line (found A={role_a_count}, B={role_b_count}, unlabeled={unassigned_role_count})."
+            ),
+        });
+    }
+
+    let required_phrase_present = opts
+        .keep
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(|k| {
+            let ok = script_contains_phrase(script, &beats, k);
+            if !ok {
+                warnings.push(ComedyWarning {
+                    code: "REQUIRED_PHRASE_MISSING".into(),
+                    beat_index: None,
+                    message: format!("Required phrase '{k}' was not found in the script."),
+                });
+            }
+            ok
+        });
+
+    let callback_ok = opts
+        .setup
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let (in_open, in_close) = has_setup_and_callback(&beats, s);
+            let ok = in_open && in_close;
+            if !ok {
+                let message = match (in_open, in_close) {
+                    (false, false) => format!(
+                        "Setup/callback phrase '{s}' is missing from both the opener and closer."
+                    ),
+                    (true, false) => format!(
+                        "Setup '{s}' appears in the opening, but no matching callback was found in the closing lines."
+                    ),
+                    (false, true) => format!(
+                        "Closing callback mentions '{s}', but the opening setup is missing."
+                    ),
+                    (true, true) => unreachable!(),
+                };
+                warnings.push(ComedyWarning {
+                    code: "CALLBACK_MISSING".into(),
+                    beat_index: None,
+                    message,
+                });
+            }
+            ok
+        });
+
+    let estimated_total_ms = estimated_speech_ms.saturating_add(total_pause_ms);
+    let estimated_seconds = (estimated_total_ms as f64 / 1000.0 * 100.0).round() / 100.0;
+    if let Some(target_s) = opts.target_seconds
+        && estimated_total_ms > u64::from(target_s).saturating_mul(1000)
+    {
+        warnings.push(ComedyWarning {
+            code: "DURATION_OVER_BUDGET".into(),
+            beat_index: None,
+            message: format!(
+                "Estimated spoken time ({estimated_seconds:.1} s) exceeds the {target_s} s target."
+            ),
+        });
+    }
+
+    Ok(ComedyScriptReport {
+        schema_version: SCHEMA_VERSION,
+        beats_count: beats.len(),
+        role_a_count,
+        role_b_count,
+        unassigned_role_count,
+        estimated_speech_ms,
+        total_pause_ms,
+        estimated_total_ms,
+        estimated_seconds,
+        estimate_note: "Estimated timing from text length and cues only; render audio with the voice helper for actual duration.".into(),
+        required_phrase_present,
+        callback_ok,
+        warnings,
+        beats,
+    })
+}
+
+/// Inspect a `.utset` JSON snapshot or plain script file offline with bounded 128 KiB reads.
+pub fn check_file(
+    path: &Path,
+    opts: &ComedyCheckOptions,
+) -> UtResult<(ComedyScriptReport, Option<String>)> {
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(UtError::Usage("Choose a script or .utset file.".into()));
+    }
+    let mut raw = Vec::new();
+    file.take(MAX_SCRIPT_FILE_BYTES + 1).read_to_end(&mut raw)?;
+    if raw.len() as u64 > MAX_SCRIPT_FILE_BYTES {
+        return Err(UtError::SecurityRefusal {
+            code: "COMEDY_FILE_TOO_LARGE".into(),
+            message: "Script file exceeds 128 KiB safety cap.".into(),
+        });
+    }
+    let text = String::from_utf8(raw)
+        .map_err(|_| UtError::Usage("Script file must be valid UTF-8.".into()))?;
+    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(&text);
+
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("utset"))
+    {
+        let obj: serde_json::Value = serde_json::from_str(trimmed)
+            .map_err(|_| UtError::Usage("Invalid .utset JSON file.".into()))?;
+        if obj["version"] != 1 || !matches!(obj["format"].as_u64(), Some(0..=4)) {
+            return Err(UtError::Usage(
+                "Unsupported .utset version or format.".into(),
+            ));
+        }
+        let script = obj["script"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| UtError::Usage("Saved .utset contains an empty script.".into()))?;
+        let mut merged = opts.clone();
+        if merged.keep.as_deref().is_none_or(|k| k.trim().is_empty())
+            && let Some(k) = obj["keep"].as_str().filter(|s| !s.trim().is_empty())
+        {
+            merged.keep = Some(k.to_string());
+        }
+        if obj["format"].as_u64() == Some(2) {
+            merged.expect_dialogue = true;
+        }
+        let report = check_script(script, &merged)?;
+        return Ok((report, Some("utset".into())));
+    }
+
+    let report = check_script(trimmed, opts)?;
+    Ok((report, Some("script".into())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_reading_markup_preserves_display_words_for_keep_checks() {
+        let raw = "A: {10分|じゅっぷん}ごとに手を振る係を雇ったんだ。\n[600] B: スイッチ買えよ。";
+        assert_eq!(
+            strip_reading_markup(raw),
+            "A: 10分ごとに手を振る係を雇ったんだ。\n[600] B: スイッチ買えよ。"
+        );
+        let report = check_script(
+            raw,
+            &ComedyCheckOptions {
+                keep: Some("10分ごとに".into()),
+                expect_dialogue: true,
+                ..Default::default()
+            },
+        )
+        .expect("valid dialogue");
+        assert_eq!(report.beats_count, 2);
+        assert_eq!(report.role_a_count, 1);
+        assert_eq!(report.role_b_count, 1);
+        assert_eq!(report.required_phrase_present, Some(true));
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    }
+
+    #[test]
+    fn catches_reading_traps_stage_notes_duplicates_and_budget() {
+        let raw =
+            "十分間動かないと消える。\n（笑）\n十分間動かないと消える。\n[500] 今日はここまで。";
+        let report = check_script(
+            raw,
+            &ComedyCheckOptions {
+                keep: Some("スイッチ".into()),
+                target_seconds: Some(1),
+                ..Default::default()
+            },
+        )
+        .expect("parses with warnings");
+        let codes: Vec<_> = report.warnings.iter().map(|w| w.code.as_str()).collect();
+        for expected in [
+            "READING_TRAP",
+            "STAGE_DIRECTION",
+            "DUPLICATE_LINE",
+            "REQUIRED_PHRASE_MISSING",
+            "DURATION_OVER_BUDGET",
+        ] {
+            assert!(codes.contains(&expected), "missing {expected} in {codes:?}");
+        }
+        assert_eq!(report.required_phrase_present, Some(false));
+    }
+
+    #[test]
+    fn checks_dialogue_imbalance_and_callback_breakage() {
+        let prev = "A: 手を振る係を雇った。\nB: なんで？\nA: 電気が消えるから。\nB: じゃあ手を振る係でいいじゃん。";
+        let broken_closer =
+            "A: 手を振る係を雇った。\nB: なんで？\nA: 電気が消えるから。\nB: 帰ろう。";
+        let broken_opener =
+            "A: 新人が来た。\nB: なんで？\nA: 電気が消えるから。\nB: 手を振る係だね。";
+        assert_eq!(
+            check_callback_break(prev, broken_closer, "手を振る")
+                .expect("closer broken")
+                .beat_index,
+            Some(4)
+        );
+        assert_eq!(
+            check_callback_break(prev, broken_opener, "手を振る")
+                .expect("opener broken")
+                .beat_index,
+            Some(1)
+        );
+        assert!(check_callback_break(prev, prev, "手を振る").is_none());
+
+        let unbalanced = check_script(
+            "A: もしもし\n返事がない",
+            &ComedyCheckOptions {
+                expect_dialogue: true,
+                setup: Some("挨拶".into()),
+                ..Default::default()
+            },
+        )
+        .expect("report");
+        assert!(
+            unbalanced
+                .warnings
+                .iter()
+                .any(|w| w.code == "DIALOGUE_ROLE_IMBALANCE")
+        );
+        assert_eq!(unbalanced.callback_ok, Some(false));
+        assert!(
+            unbalanced
+                .warnings
+                .iter()
+                .any(|w| w.code == "CALLBACK_MISSING")
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_script_syntax_matching_voice_helper() {
+        for bad in [
+            "",
+            "   \n\n",
+            "[wait] line",
+            "[5001] too long pause",
+            "{missing|}",
+            "{|missing}",
+            "A: ",
+            "a --> b",
+            "unclosed [bracket",
+            "nested {{a|b}|c}",
+            &"あ".repeat(501),
+            &"line\n".repeat(121),
+        ] {
+            assert!(parse_script_beats(bad, 180).is_err(), "should fail: {bad}");
+        }
+        assert!(parse_script_beats("ok", 5001).is_err());
+    }
+
+    #[test]
+    fn checks_committed_office_lights_utset_fixture() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("docs")
+            .join("examples")
+            .join("office-lights.utset");
+        let (report, kind) = check_file(&path, &ComedyCheckOptions::default()).expect("utset");
+        assert_eq!(kind.as_deref(), Some("utset"));
+        assert_eq!(report.beats_count, 4);
+        assert_eq!((report.role_a_count, report.role_b_count), (2, 2));
+        assert_eq!(report.required_phrase_present, Some(true));
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    }
+}

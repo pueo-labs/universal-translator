@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import wave
 
 RATE = 16000
@@ -118,6 +119,8 @@ def parse_script(text, gap):
 def previous_take(folder, lang):
     """Only use explicitly selected, bounded local audio with matching cues."""
     import numpy as np
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError("Choose a real local rehearsal folder.")
     for name in ("cues.json", "script.txt", "rehearsal.wav"):
         entry = folder / name
         if entry.is_symlink() or not entry.is_file():
@@ -179,6 +182,8 @@ def rehearse(engine, text, lang, gap, previous=None):
     for pause, role, display, spoken in parse_script(text, gap):
         takes = previous.get((role, spoken)) if previous else None
         audio = takes.pop(0) if takes else engine.say(spoken, lang)
+        if not len(audio) or not np.isfinite(audio).all():
+            raise ValueError("Invalid audio.")
         silence = pause * (RATE // 1000)
         start = frames + silence
         frames = start + len(audio)
@@ -224,11 +229,15 @@ def bundle(folder, text, lang, audio, cues, gap=180):
     else:
         manifest["voice"] = VOICES[lang]
     folder.mkdir()
-    save(folder / "rehearsal.wav", audio)
-    for name, data in [("script.txt", text), ("captions.vtt", "\n".join(captions)),
-                       ("cues.json", json.dumps(manifest, ensure_ascii=False, indent=2))]:
-        with (folder / name).open("x", encoding="utf8") as f:
-            f.write(data)
+    try:
+        save(folder / "rehearsal.wav", audio)
+        for name, data in [("script.txt", text), ("captions.vtt", "\n".join(captions)),
+                           ("cues.json", json.dumps(manifest, ensure_ascii=False, indent=2))]:
+            with (folder / name).open("x", encoding="utf8") as f:
+                f.write(data)
+    except Exception:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
     print(json.dumps({"beats": len(cues), "seconds": len(audio) / RATE}))
 
 
@@ -323,13 +332,14 @@ class Speech:
 if __name__ == "__main__":
     import sys
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--models", type=Path, required=True)
+    p.add_argument("--models", type=Path)
     p.add_argument("--lang", choices=[*VOICES, "ja"])
     p.add_argument("--rehearse", action="store_true", help="Use speaker, pause and reading cues.")
     p.add_argument("--practice", choices=("A", "B"), help="Leave this role silent for live practice.")
     p.add_argument("--reuse", type=Path, help="Reuse unchanged lines from a trusted rehearsal folder.")
     p.add_argument("--gap-ms", type=int, default=180)
     mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--check-script", action="store_true", help="Validate script syntax on stdin offline without models.")
     mode.add_argument("--play-cue", action="store_true", help="Play at most 30 seconds of mono float32 LE audio.")
     mode.add_argument("--segments", action="store_true", help="Read mono float32 LE at 16 kHz from stdin.")
     mode.add_argument("--hear", type=Path)
@@ -338,6 +348,23 @@ if __name__ == "__main__":
     mode.add_argument("--speak", type=Path, help="New WAV to write. Read UTF-8 text from stdin.")
     mode.add_argument("--bundle", type=Path, help="New folder for script, WAV, cues and WebVTT.")
     args = p.parse_args()
+    if args.check_script:
+        raw = sys.stdin.buffer.read(32001)
+        if len(raw) > 32000:
+            p.error("Choose up to 32,000 bytes.")
+        try:
+            beats = parse_script(raw.decode("utf-8-sig").strip(), args.gap_ms)
+        except (UnicodeDecodeError, ValueError) as error:
+            p.error(str(error))
+        roles = {
+            "A": sum(1 for _, role, _, _ in beats if role == "A"),
+            "B": sum(1 for _, role, _, _ in beats if role == "B"),
+            "unassigned": sum(1 for _, role, _, _ in beats if not role),
+        }
+        print(json.dumps({"beats": len(beats), "roles": roles, "pause_ms": sum(b[0] for b in beats)}))
+        raise SystemExit(0)
+    if not args.models:
+        p.error("--models is required.")
     if args.practice and not (args.rehearse and (args.play or args.speak)):
         p.error("--practice requires --rehearse and either --play or --speak.")
     if args.reuse and not args.bundle:

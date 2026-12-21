@@ -537,6 +537,8 @@ pub fn install(
             !discard(&ui)
                 || (ui.get_has_unsaved_edits()
                     && !super::confirm_removal("Discard unsaved review edits and close?".into()))
+                || (ui.get_comedy_dirty()
+                    && !super::confirm_removal("Discard unsaved comedy edits and close?".into()))
         }) {
             slint::CloseRequestResponse::KeepWindowShown
         } else {
@@ -607,12 +609,18 @@ pub fn install(
             return;
         };
         let rows = ui.get_caption_rows();
+        let normalized = SharedString::from(
+            value
+                .as_str()
+                .replace("\r\n", " ")
+                .replace(['\r', '\n'], " "),
+        );
         if let Some(mut row) = rows
             .row_data(index as usize)
-            .filter(|r| r.editable && r.source != value)
+            .filter(|r| r.editable && r.source != normalized)
         {
             ui.set_can_undo_split(false);
-            row.source = value;
+            row.source = normalized;
             row.changed = true;
             row.target = SharedString::default();
             rows.set_row_data(index as usize, row);

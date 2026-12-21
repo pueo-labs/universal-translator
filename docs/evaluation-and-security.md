@@ -1,5 +1,9 @@
 # Evaluation Methodology, "DeepL-Class Quality" Proof & Local-First Threat Model
 
+## Preview 17 hardening
+
+Glossary and preset reads in the CLI (`load_preset_file`, `load_glossary_file`), desktop (`load_glossary_auto`), and MCP server (`ut_translate_file`) now enforce regular-file checks and a 4 MiB byte cap before parsing; MCP `ut_translate_text` enforces a 64 KiB text cap and `confine_existing_path` rejects directory targets such as `.`. Explicitly initiated desktop `Load page` requests poll `cancel` and terminate/reap the `curl` child immediately on stop, CLI output writes clean up orphan `.ut-tmp.*` files on collision failure, OOXML XML decoding supports UTF-16BE BOMs, and `scripts/local_voice.py` rejects symlinked rehearsal folders and removes incomplete bundle directories on write errors.
+
 ## Preview 3 boundaries
 
 The web importer makes an explicit HTTPS request only after **Load page**. See [the limits](guide.md). The tutor has a fixed set of in-memory language tools with bounded rounds. Neither a model nor imported text can request arbitrary tools. The user can choose to record one five-second microphone turn. The optional voice helper, system curl, local model server and pinned specialist chat templates are separate trust boundaries. Verify external binaries and speech packages before use.

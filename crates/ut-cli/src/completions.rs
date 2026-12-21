@@ -17,12 +17,13 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
     local cur prev words cword
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    local cmds="doctor inspect detect translate batch text transcribe jobs tm models glossary preset review eval mcp-serve first-contact explore replay fixtures completions version help"
+    local cmds="doctor inspect detect translate batch text comedy joke tutor transcribe jobs tm models glossary preset review eval mcp-serve first-contact explore replay live-captions fixtures completions version help"
     if [[ ${COMP_CWORD} -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "${cmds}" -- "${cur}") )
         return 0
     fi
     case "${COMP_WORDS[1]}" in
+        comedy) COMPREPLY=( $(compgen -W "check" -- "${cur}") ) ;;
         jobs) COMPREPLY=( $(compgen -W "list resume retry-save purge" -- "${cur}") ) ;;
         tm) COMPREPLY=( $(compgen -W "import export stats" -- "${cur}") ) ;;
         models) COMPREPLY=( $(compgen -W "list import verify remove" -- "${cur}") ) ;;
@@ -79,7 +80,7 @@ _translator "$@"
 "#;
 
 const FISH_COMPLETION: &str = r#"complete -c translator -f
-for cmd in doctor inspect detect translate batch text transcribe jobs tm models glossary preset review eval mcp-serve first-contact explore replay fixtures completions version help
+for cmd in doctor inspect detect translate batch text comedy joke tutor transcribe jobs tm models glossary preset review eval mcp-serve first-contact explore replay live-captions fixtures completions version help
     complete -c translator -n "__fish_use_subcommand" -a "$cmd"
 end
 complete -c translator -n "__fish_seen_subcommand_from jobs" -a "list resume retry-save purge"
@@ -100,7 +101,7 @@ complete -c translator -l json -d "Machine-readable JSON output"
 
 const PWSH_COMPLETION: &str = r#"Register-ArgumentCompleter -Native -CommandName translator -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
-    $cmds = @('doctor','inspect','detect','translate','batch','text','transcribe','jobs','tm','models','glossary','preset','review','eval','mcp-serve','first-contact','explore','replay','fixtures','completions','version','help')
+    $cmds = @('doctor','inspect','detect','translate','batch','text','comedy','joke','tutor','transcribe','jobs','tm','models','glossary','preset','review','eval','mcp-serve','first-contact','explore','replay','live-captions','fixtures','completions','version','help')
     $tokens = $commandAst.CommandElements | ForEach-Object { $_.Extent.Text }
     if ($tokens.Count -le 2) {
         $cmds | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {

@@ -115,8 +115,9 @@ fn decode(data: &[u8]) -> Result<String, &'static str> {
         .split(';')
         .next()
         .unwrap_or("")
-        .trim();
-    let text = match mime {
+        .trim()
+        .to_ascii_lowercase();
+    let text = match mime.as_str() {
         "text/plain" => body.trim().to_owned(),
         "text/html" => extract(body),
         _ => return Err("Only text or HTML pages are supported."),
@@ -183,17 +184,37 @@ fn fetch(input: &str, cancel: &CancelToken) -> Result<String, &'static str> {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .map_err(|_| FAILED)?;
-    let mut data = vec![];
-    let read = child
-        .stdout
-        .take()
-        .ok_or(FAILED)?
-        .take((LIMIT + 512) as u64)
-        .read_to_end(&mut data);
-    if read.is_err() || data.len() >= LIMIT + 512 {
-        let _ = child.kill();
-    }
-    if !child.wait().map_err(|_| FAILED)?.success() || read.is_err() || data.len() >= LIMIT + 512 {
+    let stdout = child.stdout.take().ok_or(FAILED)?;
+    let reader = thread::spawn(move || -> std::io::Result<Vec<u8>> {
+        let mut data = vec![];
+        stdout.take((LIMIT + 512) as u64).read_to_end(&mut data)?;
+        Ok(data)
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let status = loop {
+        if cancel.is_cancelled() || std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            return Err(if cancel.is_cancelled() {
+                "Stopped."
+            } else {
+                FAILED
+            });
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => thread::sleep(std::time::Duration::from_millis(25)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(FAILED);
+            }
+        }
+    };
+    let data = reader.join().map_err(|_| FAILED)?.map_err(|_| FAILED)?;
+    if !status.success() || data.len() >= LIMIT + 512 {
         return Err(FAILED);
     }
     decode(&data)
@@ -272,6 +293,11 @@ mod tests {
     #[test]
     fn page_is_inert_and_bounded() {
         assert_eq!(decode(b"<head><title>Skip</title></head><p>A &amp; <b>B</b>.</p><script>test()</script><p>Two</p>\n200 text/html; charset=utf-8").unwrap(),"A & B.\nTwo");
+        assert_eq!(
+            decode(b"<p>Hi</p>\n200 TEXT/HTML; charset=UTF-8").unwrap(),
+            "Hi"
+        );
+        assert_eq!(decode(b"Hello\n200 Text/Plain").unwrap(), "Hello");
         assert!(decode(b"image\n200 image/jpeg").is_err());
         assert!(decode(b"redirect\n301 text/html").is_err());
         assert!(decode(format!("{}\n200 text/plain", "a".repeat(41000)).as_bytes()).is_err());

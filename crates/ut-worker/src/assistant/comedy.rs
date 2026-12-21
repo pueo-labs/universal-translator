@@ -2,6 +2,42 @@
 use super::*;
 use ut_model_ipc::ComedyFormat;
 
+/// Strip `{display|reading}` overrides down to display text when checking required phrases.
+fn strip_reading_markup(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            out.push('{');
+            rest = after;
+            continue;
+        };
+        let inner = &after[..close];
+        if let Some((display, reading)) = inner.split_once('|')
+            && !display.is_empty()
+            && !reading.is_empty()
+            && !inner.contains('{')
+            && !reading.contains('|')
+        {
+            out.push_str(display);
+        } else {
+            out.push('{');
+            out.push_str(inner);
+            out.push('}');
+        }
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn contains_required(text: &str, keep: &str) -> bool {
+    let keep = keep.trim();
+    keep.is_empty() || text.contains(keep) || strip_reading_markup(text).contains(keep)
+}
+
 fn lines(raw: &str, min: usize, max: usize) -> UtResult<Vec<String>> {
     let invalid =
         || UtError::Worker("Incomplete comedy draft. Try a different angle or model.".into());
@@ -15,6 +51,8 @@ fn lines(raw: &str, min: usize, max: usize) -> UtResult<Vec<String>> {
         if line.is_empty()
             || line.len() > 600
             || line.chars().any(char::is_control)
+            || line.starts_with('#')
+            || line.contains("```")
             || out.iter().any(|s| s == line)
         {
             return Err(invalid());
@@ -76,20 +114,46 @@ impl LocalOllamaLoopbackBackend {
                 5,
             ),
         };
-        let plan = ask(instruction, &user, min, max)?;
+        let format_short_script = |draft: &[String]| -> String {
+            match kind {
+                Dialogue => draft
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| format!("{}: {}", if i % 2 == 0 { "A" } else { "B" }, s))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                Angles => draft.join("\n\n"),
+                Adapt => draft.join("\n"),
+                Minute | Set => unreachable!(),
+            }
+        };
         let mut steps = vec!["Draft".into()];
         let script = match kind {
-            Dialogue => plan
-                .iter()
-                .enumerate()
-                .map(|(i, s)| format!("{}: {}", if i % 2 == 0 { "A" } else { "B" }, s))
-                .collect::<Vec<_>>()
-                .join("\n"),
-            Angles => plan.join("\n\n"),
-            Adapt => plan.join("\n"),
+            Dialogue | Angles | Adapt => {
+                let first = ask(instruction, &user, min, max);
+                let draft = match first {
+                    Ok(lines) if contains_required(&format_short_script(&lines), &r.keep) => lines,
+                    Ok(_) | Err(UtError::Worker(_)) => {
+                        steps.push("Retry draft".into());
+                        let retry_prompt = if r.keep.trim().is_empty() {
+                            format!(
+                                "{instruction} Return only valid distinct spoken strings in JSON."
+                            )
+                        } else {
+                            format!(
+                                "{instruction} Include brief.required_phrase verbatim in the spoken text."
+                            )
+                        };
+                        ask(&retry_prompt, &user, min, max)?
+                    }
+                    Err(e) => return Err(e),
+                };
+                format_short_script(&draft)
+            }
             Minute | Set => {
+                let plan = ask(instruction, &user, min, max)?;
                 let count = if kind == Set { 5 } else { 1 };
-                let mut parts = Vec::new();
+                let mut parts: Vec<String> = Vec::new();
                 for (i, beat) in plan.iter().take(count).enumerate() {
                     let task = if count == 1 {
                         "Perform the entire outline in a single minute.".to_owned()
@@ -114,7 +178,15 @@ impl LocalOllamaLoopbackBackend {
                                 "Repeated ending. Revise the premise or try another model.".into(),
                             ));
                         }
-                        if i == 0 && !draft.iter().any(|line| line.contains(&r.keep)) {
+                        if draft
+                            .iter()
+                            .all(|line| parts.iter().any(|p| p.lines().any(|prior| prior == line)))
+                        {
+                            return Err(UtError::Worker(
+                                "Repeated part across set. Revise the premise or try another model.".into(),
+                            ));
+                        }
+                        if i == 0 && !draft.iter().any(|line| contains_required(line, &r.keep)) {
                             return Err(UtError::Worker(
                                 "Missing required phrase in opening.".into(),
                             ));
@@ -124,12 +196,18 @@ impl LocalOllamaLoopbackBackend {
                     let draft = match ask(&prompt, &user, 8, 8).and_then(check) {
                         Ok(draft) => draft,
                         Err(UtError::Worker(reason))
-                            if reason.starts_with("Repeated ending")
+                            if reason.starts_with("Repeated")
                                 || reason.starts_with("Missing required")
                                 || reason.starts_with("Incomplete") =>
                         {
                             steps.push(format!("Retry part {}", i + 1));
-                            ask(&format!("{prompt} Rewrite with a different ending. Use brief.required_phrase exactly. Keep every line distinct and under 30 Japanese characters or 15 words."),&user,8,8).and_then(check)?
+                            ask(
+                                &format!("{prompt} Rewrite with a different ending. Use brief.required_phrase exactly. Keep every line distinct and under 30 Japanese characters or 15 words."),
+                                &user,
+                                8,
+                                8,
+                            )
+                            .and_then(check)?
                         }
                         Err(e) => return Err(e),
                     };
@@ -139,8 +217,10 @@ impl LocalOllamaLoopbackBackend {
                 parts.join("\n\n")
             }
         };
-        if !script.contains(&r.keep) {
-            return Err(UtError::Worker("Draft omitted the required phrase. Try a shorter phrase or revise the audience brief.".into()));
+        if !contains_required(&script, &r.keep) {
+            return Err(UtError::Worker(
+                "Draft omitted the required phrase. Try a shorter phrase or revise the audience brief.".into(),
+            ));
         }
         if script.len() > 16000 {
             return Err(UtError::Worker("Set too long. Try shorter lines.".into()));
@@ -163,12 +243,24 @@ mod tests {
             r#"["A","A "]"#,
             r#"["a\nb","c"]"#,
             r#"[" ","b"]"#,
+            r##"["# Heading","b"]"##,
+            r#"["```json","b"]"#,
         ] {
-            assert!(lines(text, 2, 3).is_err());
+            assert!(lines(text, 2, 3).is_err(), "accepted malformed: {text}");
         }
         assert_eq!(
             lines(r#"[" あ ","い"]"#, 2, 2).expect("valid comedy fixture"),
             ["あ", "い"]
         );
+    }
+
+    #[test]
+    fn strip_reading_markup_matches_required_phrase_across_annotations() {
+        let scripted = "A: {10分|じゅっぷん}ごとに手を振る。";
+        assert_eq!(strip_reading_markup(scripted), "A: 10分ごとに手を振る。");
+        assert!(contains_required(scripted, "10分ごとに"));
+        assert!(contains_required(scripted, ""));
+        assert!(!contains_required(scripted, "スイッチ"));
+        assert_eq!(strip_reading_markup("{broken}"), "{broken}");
     }
 }

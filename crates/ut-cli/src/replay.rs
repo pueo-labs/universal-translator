@@ -151,7 +151,10 @@ pub(super) fn run(args: &[String], json: bool) -> UtResult<()> {
         let vtt = track::render_export(track.mode, &results);
         let path = Path::new(file);
         let stage = StagedOutput::write_bytes(path, &ut_core::JobId::new(), vtt.as_bytes())?;
-        commit_staged_file(&stage.staged_path, path, CollisionPolicy::Fail)?;
+        if let Err(err) = commit_staged_file(&stage.staged_path, path, CollisionPolicy::Fail) {
+            let _ = std::fs::remove_file(&stage.staged_path);
+            return Err(err);
+        }
     }
     if json {
         println!(

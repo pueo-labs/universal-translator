@@ -122,6 +122,7 @@ pub fn submit(
                     if comedy {
                         ui.set_previous_script(previous.into());
                         ui.set_rehearsal_part(0);
+                        ui.set_comedy_dirty(true);
                     }
                     ui.set_quick_target(reply.text.into());
                     ui.set_feedback("".into());
@@ -137,6 +138,9 @@ pub fn submit(
                     );
                     ui.set_quick_details("".into());
                     ui.set_quick_warnings_summary("".into());
+                    if comedy {
+                        let _ = check_script(&ui);
+                    }
                     ui.set_quick_status(if reply.steps.is_empty() {
                         "".into()
                     } else {
@@ -165,6 +169,7 @@ pub fn project(ui: &MainWindow) -> Result<(), String> {
         .to_string();
         validate_project(data.as_bytes())?;
         save_new_file(&path, data.as_bytes()).map_err(|e| e.to_string())?;
+        ui.set_comedy_dirty(false);
         ui.set_quick_status("Saved the text and brief. Attachments stay separate.".into());
         return Ok(());
     }
@@ -208,9 +213,66 @@ pub fn open_project(ui: &MainWindow, path: &Path) -> Result<(), String> {
     ui.set_comedy_keep(field("keep"));
     ui.set_feedback(field("feedback"));
     ui.set_quick_target(field("script"));
+    ui.set_comedy_dirty(false);
     ui.set_quick_result_label("Comedy draft".into());
+    let _ = check_script(ui);
     ui.set_quick_status("Set opened. Review readings and pauses before playback.".into());
     Ok(())
+}
+
+/// Offline validation and duration estimation for the current Comedy draft.
+pub fn check_script(ui: &MainWindow) -> String {
+    use ut_engine::comedy::{self, ComedyCheckOptions};
+    let script = ui.get_quick_target().to_string();
+    let keep = ui.get_comedy_keep().trim().to_string();
+    let opts = ComedyCheckOptions {
+        keep: (!keep.is_empty()).then_some(keep.clone()),
+        expect_dialogue: ui.get_comedy_format() == 2,
+        target_seconds: (ui.get_comedy_format() == 3).then_some(60),
+        ..Default::default()
+    };
+    match comedy::check_script(&script, &opts) {
+        Ok(report) => {
+            let mut warnings = report.warnings;
+            let prev = ui.get_previous_script().to_string();
+            if !prev.is_empty()
+                && !keep.is_empty()
+                && let Some(cb) = comedy::check_callback_break(&prev, &script, &keep)
+            {
+                warnings.push(cb);
+            }
+            let roles = if report.role_a_count > 0 || report.role_b_count > 0 {
+                format!(" (A={}, B={})", report.role_a_count, report.role_b_count)
+            } else {
+                String::new()
+            };
+            let summary = format!(
+                "{} beats{} · est. ~{:.1} s (text estimate) · {} warnings",
+                report.beats_count,
+                roles,
+                report.estimated_seconds,
+                warnings.len()
+            );
+            ui.set_quick_details(summary.as_str().into());
+            if let Some(first) = warnings.first() {
+                let extra = if warnings.len() > 1 {
+                    format!(" (+{} more)", warnings.len() - 1)
+                } else {
+                    String::new()
+                };
+                ui.set_quick_warnings_summary(format!("{}{}", first.message, extra).into());
+            } else {
+                ui.set_quick_warnings_summary("".into());
+            }
+            summary
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            ui.set_quick_details("".into());
+            ui.set_quick_warnings_summary(msg.as_str().into());
+            msg
+        }
+    }
 }
 
 fn validate_project(bytes: &[u8]) -> Result<serde_json::Value, String> {

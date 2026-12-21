@@ -386,7 +386,7 @@ fn comedy_formats_preserve_the_brief_and_separate_spoken_lines() {
         "A: 10\nB: B\nA: C\nB: D\nA: E\nB: F"
     );
     assert!(
-        run("adapt", vec![r#"["A","B"]"#], 1)["error"]
+        run("adapt", vec![r#"["A","B"]"#, r#"["A","B"]"#], 1)["error"]
             .as_str()
             .expect("valid comedy fixture")
             .contains("omitted")
@@ -430,4 +430,78 @@ fn comedy_formats_preserve_the_brief_and_separate_spoken_lines() {
             .expect("valid comedy fixture")
             .contains("Repeated ending")
     );
+    // Keep phrase inside {display|reading} should succeed, and short formats retry once on omission.
+    let annotated = run("adapt", vec![r#"["A","B"]"#, r#"["{10|じゅっ}分","B"]"#], 0);
+    assert_eq!(
+        annotated["steps"],
+        serde_json::json!(["Draft", "Retry draft"])
+    );
+    assert_eq!(annotated["answer"], "{10|じゅっ}分\nB");
+}
+
+#[test]
+fn comedy_check_runs_offline_on_utset_and_plain_scripts() {
+    let utset = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("docs")
+        .join("examples")
+        .join("office-lights.utset");
+    let ok = Command::new(env!("CARGO_BIN_EXE_translator"))
+        .args(["comedy", "check", utset.to_str().expect("path"), "--json"])
+        .output()
+        .expect("run comedy check");
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let report: Value = serde_json::from_slice(&ok.stdout).expect("json");
+    assert_eq!(report["beats_count"], 4);
+    assert_eq!(report["required_phrase_present"], true);
+    assert_eq!(report["warnings"], serde_json::json!([]));
+
+    let dir = std::env::temp_dir().join(format!("ut-comedy-check-{}", ut_core::JobId::new()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let bad_script = dir.join("script.txt");
+    std::fs::write(&bad_script, "十分間動かないと消える。\n（笑）\n").expect("write");
+    let warn = Command::new(env!("CARGO_BIN_EXE_translator"))
+        .args([
+            "comedy",
+            "check",
+            bad_script.to_str().expect("path"),
+            "--keep",
+            "スイッチ",
+            "--setup",
+            "電気",
+            "--json",
+        ])
+        .output()
+        .expect("run check");
+    assert!(warn.status.success());
+    let warn_json: Value = serde_json::from_slice(&warn.stdout).expect("json");
+    let codes: Vec<_> = warn_json["warnings"]
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .filter_map(|w| w["code"].as_str())
+        .collect();
+    assert!(codes.contains(&"READING_TRAP"));
+    assert!(codes.contains(&"STAGE_DIRECTION"));
+    assert!(codes.contains(&"REQUIRED_PHRASE_MISSING"));
+    assert!(codes.contains(&"CALLBACK_MISSING"));
+
+    let syntax_err = dir.join("bad.txt");
+    std::fs::write(&syntax_err, "[9999] invalid pause").expect("write");
+    let fail = Command::new(env!("CARGO_BIN_EXE_translator"))
+        .args([
+            "comedy",
+            "check",
+            syntax_err.to_str().expect("path"),
+            "--json",
+        ])
+        .output()
+        .expect("fail check");
+    assert_eq!(fail.status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(&dir);
 }

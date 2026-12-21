@@ -9,6 +9,28 @@ use ut_engine::{
 use ut_ooxml::OoxmlPolicy;
 
 const MAX_MCP_LINE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_MCP_TEXT_BYTES: usize = 64 * 1024;
+const MAX_MCP_GLOSSARY_BYTES: u64 = 4 * 1024 * 1024;
+
+fn read_bounded_utf8_file(path: &Path, max_bytes: u64, label: &str) -> UtResult<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(UtError::SecurityRefusal {
+            code: "PATH_CONFINEMENT_DENIED".into(),
+            message: format!("{label} must be a regular confined file"),
+        });
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(UtError::SecurityRefusal {
+            code: "INPUT_FILE_TOO_LARGE".into(),
+            message: format!("{label} exceeded {max_bytes}-byte safety cap"),
+        });
+    }
+    String::from_utf8(buf).map_err(|_| UtError::Usage(format!("{label} must be valid UTF-8")))
+}
 
 /// Reject Windows UNC/device paths, NTFS alternate data streams, drive-relative paths,
 /// control characters, parent traversals, and DOS reserved device names BEFORE calling
@@ -117,11 +139,11 @@ pub fn confine_existing_path(root_canon: &Path, raw: &str) -> UtResult<PathBuf> 
         code: "PATH_CONFINEMENT_DENIED".into(),
         message: format!("Cannot resolve confined path '{}': {e}", raw),
     })?;
-    if !canon.starts_with(root_canon) {
+    if !canon.starts_with(root_canon) || !canon.is_file() {
         return Err(UtError::SecurityRefusal {
             code: "PATH_CONFINEMENT_DENIED".into(),
             message: format!(
-                "Path '{}' resolves outside --allow-root '{}'",
+                "Path '{}' does not resolve to a regular file inside --allow-root '{}'",
                 raw,
                 root_canon.display()
             ),
@@ -506,6 +528,14 @@ fn dispatch_tool(
         }
         "ut_translate_text" => {
             let text = req_str(args, "text")?;
+            if text.len() > MAX_MCP_TEXT_BYTES {
+                return Err(UtError::SecurityRefusal {
+                    code: "TEXT_TOO_LARGE".into(),
+                    message: format!(
+                        "Input text exceeded {MAX_MCP_TEXT_BYTES}-byte MCP safety limit"
+                    ),
+                });
+            }
             let to = req_str(args, "to")?;
             let from = args.get("from").and_then(Value::as_str).unwrap_or("auto");
             let formality = args
@@ -580,7 +610,7 @@ fn dispatch_tool(
             let glossary = match args.get("glossary_path").and_then(Value::as_str) {
                 Some(raw_g) => {
                     let gp = confine_existing_path(root_canon, raw_g)?;
-                    let raw = std::fs::read_to_string(&gp)?;
+                    let raw = read_bounded_utf8_file(&gp, MAX_MCP_GLOSSARY_BYTES, "Glossary")?;
                     let g = if raw.contains("<tbx") {
                         Glossary::from_tbx(raw_g, &raw)
                     } else {

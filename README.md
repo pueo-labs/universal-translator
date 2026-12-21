@@ -1,44 +1,67 @@
 # Universal Translator
 
-Translate text, read a sign, or make an editable copy of a document. Practice a language with a local tutor, rework a joke for a new audience, or investigate writing you don’t recognize.
+**Local-first translation, document round-trip, speech rehearsal, and language study — zero cloud dependencies.**
 
-[Download Preview 16](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.16) · [User guide and CLI examples](docs/guide.md) · [Roadmap](ROADMAP.md)
+[Download Preview 17](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.17) · [Quick Start](#quick-start) · [User Guide](docs/guide.md) · [CLI Reference](docs/guide.md#cli-usage) · [Roadmap](ROADMAP.md) · [Security](docs/evaluation-and-security.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/quick-text-dark.png">
   <img src="docs/screenshots/quick-text.png" alt="Universal Translator on Windows. A sidebar lists the modes. A message about a train leaving at 09:30 from platform 4 is on the left and its German translation is on the right.">
 </picture>
 
-*English to German in the current source on a Windows PC. Qwen2.5 14B translated this sample through Ollama on the processor in about a minute. For faster runs on a graphics card, see [real translation and timings](docs/local-validation.md).*
+*English to German on Windows using Qwen2.5 14B via local Ollama on CPU (~1 minute). For GPU timings and repeated trials, see [real translation and timings](docs/local-validation.md).*
 
-## Try it
+---
 
-1. Download the archive for your platform and check it against `SHA256SUMS.txt`. Extract the whole archive and open `bin/ut-desktop` or `bin/ut-desktop.exe`. You can also [add the app to Windows Start](docs/windows.md).
-2. Type, drop a file or paste an HTTPS link. **Load page** contacts the site only when you select it. The app looks for models already on the computer when it opens, including the ones a local Ollama has, and starts on the best fit. It remembers the model you choose. With none installed it says so and points to **Models**. **Try sample** fills in a short message to translate.
-3. Choose an installed model below the editor or use **Settings** and **Find models**. See [model and voice setup](docs/local-models.md).
+## Features at a Glance
 
-## Beyond text
+| Workflow | What it does | Details |
+| --- | --- | --- |
+| **Text & Links** | Translate text locally or paste a public HTTPS link (`Load page` fetches explicitly with no redirects or scripts). | [User Guide](docs/guide.md) |
+| **Documents & Review** | Translate `.docx`, `.pptx`, `.xlsx`, Markdown, HTML, `.po`, `.xcstrings`, `.ftl`, `.mf2`, `.arb`, and captions while keeping untouched XML/media byte-identical. Flag layout risks and revise individual segments without re-running the job. | [Document Round-Trip](docs/document-roundtrip.md) |
+| **Comedy & Rehearsal** | Turn a situation or existing joke into angles, dialogue, a one-minute bit, or a five-part set; run offline script/callback/reading-trap checks; rehearse either dialogue role with Japanese pronunciation overrides and export timed WAV + WebVTT. | [Comedy & Japanese Rehearsal](docs/comedy.md) · [Sample Set](docs/examples/office-lights.utset) |
+| **Interpret & Shortcut** | Two-way turn-by-turn translation (`Interpret`) plus Windows **Ctrl+Alt+T** selection strip (tested on the app's own controls; password fields and elevated windows refused). | [Interpret](docs/interpret.md) · [Shortcut Strip](docs/shortcut-strip.md) |
+| **Pictures & Speech** | Translate signs with a [vision model](docs/screenshots/direct-image.png), transcribe short WAVs or recordings via the optional [Python voice helper](docs/local-models.md), split captions, and practice lines with a local tutor. | [Captions & Practice](docs/preview-6.md) · [Audio & Subtitles](docs/audio-and-subtitles.md) |
+| **Unknown Language** | Induce and revise word-form patterns from examples, run synthetic language labs, and explore grounded encounters with explicit partner retractions. | [Word Patterns](docs/word-patterns.md) · [Language Lab](docs/language-lab.md) · [First Contact](docs/first-contact.md) |
+| **Batch Comparison** | Watch an inbox folder, compare two independent local models with optional return translations, and review paired media (`png` / `wav`) side by side. | [Local Comparison](docs/local-comparison.md) · [Paired Media](docs/paired-media.md) |
 
-- **Interpret** translates a two-way conversation one turn at a time. Type on either side, or record five seconds with the voice helper. [What it does and its limits](docs/interpret.md).
-- On Windows, **Ctrl+Alt+T** translates the text selected in another application and shows it in a small window that stays on top. The app must be running. It was checked with the script's own text boxes, not yet with Word, browsers or terminals. [How it works and what was not checked](docs/shortcut-strip.md).
-- **Documents and Review** translate a Word document or PowerPoint deck, flag layout risks and let you correct a passage without starting over. A partial result may still contain untranslated text in images or protected fields.
-- **Pictures and speech** can use a [vision model](docs/screenshots/direct-image.png), a spoken turn or a short WAV. Check the result and read it aloud. Speech recognition and read-aloud use an optional [Python voice helper](docs/local-models.md) installed separately. Media can [split a caption and practice the line with a tutor](docs/preview-6.md).
-- **Make a joke** turns a situation or an existing joke into one short joke for a chosen audience. [Comedy](docs/comedy.md) writes dialogue and full sets. Open the [Japanese sample](docs/examples/office-lights.utset) to edit it without a model. With the optional voice helper you can rehearse either part and export timed captions and audio. **Tutor** explains a phrase and can use a second model for examples. Both use an installed chat model.
-- **Unknown language** can [learn a word pattern and revise it when an example contradicts it](docs/word-patterns.md). [Generate a language, test a solver and resume a folder study](docs/language-lab.md) without a model.
-- **Batch comparison** is a Python script beside the CLI. It can [watch a folder, compare two local translations and resume after interruption](docs/local-comparison.md). Open the side-by-side review page or [check a passage against a sign and a recording](docs/paired-media.md).
+---
 
-## How well does it work?
+## Quick Start
 
-One model dropped the departure time from a Korean announcement. The other preserved it. [See how the runner chose the second draft](docs/local-comparison.md#the-missing-departure-time). For unfamiliar material, [compare four ways of asking the next question](docs/question-selection.md).
+### Desktop App
 
-Two local models produced [720 translations across 15 languages](docs/local-comparison.md#what-did-the-two-models-actually-do). The results were close in most languages. In a separate story test, matching more of the reference text actually rewarded a contradiction in five of six cases. [See how translators check meaning and voice](docs/translation-practice.md).
+1. Download the archive for your OS and verify its digest against `SHA256SUMS.txt`.
+2. Extract the full archive and launch `bin/ut-desktop` (or `bin/ut-desktop.exe`; Windows users can [add a Start shortcut](docs/windows.md)).
+3. Choose an installed local model (such as local Ollama or an imported GGUF pack) below the editor, or open **Settings → Find models** ([model & voice setup](docs/local-models.md)). With no model installed, **Try sample** or **Comedy → Open set** lets you explore offline.
 
-In local tests, three model configurations handled the train's time and platform correctly. They disagreed about a swimming duck. In a separate Finnish study, looking up another form of a noun helped predict its plural. Guessing that form gave no improvement. [Compare all 33 translations and repeat both experiments](docs/field-experiments.md).
+### CLI from Source
 
-The automatic checks catch a dropped time and a removed negation. They miss a swapped payer, amount, time or place in all 84 held-back swap cases. [See what the checks catch and miss](docs/check-cases.md).
+Requires Rust, Cargo, and a C toolchain (`--locked` uses pinned crates with zero HTTP/TLS dependencies in the 14-crate core workspace):
 
-[What happens when a translation loses the departure time?](docs/translation-checks.md) · [When does the app ask which language you meant?](docs/source-identification.md) · [Keyboard and screen-reader checks](docs/keyboard-and-screen-reader.md) · [Can two cups tell you how to ask for three?](docs/count-contrast.md)
+```sh
+cargo build --release --locked -p ut-cli
+./target/release/translator doctor --json
+./target/release/translator fixtures generate ./demo && ./target/release/translator inspect ./demo/quarterly-plan.docx --json
+```
 
-[How linguists and translators work](docs/field-and-translation-methods.md) · [CPU and GPU trials](docs/model-trials.md) · [Testing an unknown script](docs/reading-unknown-scripts.md) · [Open work and acceptance tests](docs/delivery-waves.md)
+---
 
-[Architecture](docs/architecture-and-stack.md) · [Security](docs/evaluation-and-security.md) · [Apache 2.0 license](LICENSE)
+## Measured Quality & Limits
+
+- **720 translations across 15 languages:** Local model routes were close on most pairs, while reference-overlap metrics rewarded contradictions in 5 of 6 story cases ([comparison results](docs/local-comparison.md#what-did-the-two-models-actually-do) · [translation practice](docs/translation-practice.md)).
+- **Checks vs. swapped facts:** Deterministic checks catch dropped times and removed negations, yet missed all 84 held-back swaps of payer, amount, time, or place ([paired check cases](docs/check-cases.md) · [check replay](docs/translation-checks.md)).
+- **Context & evidence:** Three model setups agreed on a train's time and platform but split on a swimming duck; in Finnish noun trials, supplying a real genitive resolved 512/512 plurals while guessing it gave zero gain ([field experiments](docs/field-experiments.md) · [active questioning](docs/question-selection.md) · [count contrast](docs/count-contrast.md)).
+- **Language detection & accessibility:** Updated detector profiles cut wrong labels on 2,100 held-out sentences from 729 to 30 while withholding 981 uncertain inputs ([source identification](docs/source-identification.md)); desktop accessibility trees pass 19 automated headless tests, while live screen-reader listening tests remain open ([keyboard & screen reader](docs/keyboard-and-screen-reader.md)).
+
+---
+
+## Documentation
+
+| Area | Document |
+| --- | --- |
+| **Direction & Planning** | [Product Vision](VISION.md) · [Roadmap](ROADMAP.md) · [Open Delivery Waves & Acceptance Tests](docs/delivery-waves.md) |
+| **Guides & Workflows** | [User & CLI Guide](docs/guide.md) · [Local Models & Voice Setup](docs/local-models.md) · [Comedy & Japanese Rehearsal](docs/comedy.md) · [Windows Install](docs/windows.md) |
+| **Architecture & Hardening** | [Architecture & Rust Stack](docs/architecture-and-stack.md) · [Evaluation & Security Threat Model](docs/evaluation-and-security.md) · [Terminology, Memory & QA](docs/terminology-memory-and-qa.md) |
+| **Benchmarks & Methods** | [RTX 4090, Office 16 & FFI Benchmarks](docs/benchmarks-rtx4090.md) · [CPU & GPU Trials](docs/model-trials.md) · [Field & Translation Methods](docs/field-and-translation-methods.md) · [Unknown Scripts](docs/reading-unknown-scripts.md) |
+| **Integrations & License** | [Native OS C-ABI Bindings](bindings/README.md) · [Portable Agent Skill](skills/universal-translator/SKILL.md) · [Release Notes](docs/release-notes.md) · [Apache 2.0 License](LICENSE) |

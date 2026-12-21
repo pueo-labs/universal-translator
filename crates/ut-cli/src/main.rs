@@ -134,7 +134,7 @@ fn run_cli(args: &[String], json_mode: bool) -> UtResult<()> {
 }
 
 fn load_preset_file(path: &str) -> UtResult<(ProjectPreset, Option<Glossary>)> {
-    let raw = fs::read_to_string(path)?;
+    let raw = read_bounded_utf8_file(Path::new(path), 4 * 1024 * 1024, "Preset file")?;
     let preset: ProjectPreset = serde_json::from_str(&raw)?;
     preset.validate()?;
     let gloss = if let Some(inline) = preset.inline_glossary.clone() {
@@ -233,9 +233,39 @@ fn cmd_doctor(args: &[String], json_mode: bool) -> UtResult<()> {
     Ok(())
 }
 
+fn read_bounded_utf8_file(path: &Path, max_bytes: u64, label: &str) -> UtResult<String> {
+    let file = fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(UtError::Usage(format!("{label} must be a regular file")));
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(UtError::SecurityRefusal {
+            code: "INPUT_FILE_TOO_LARGE".into(),
+            message: format!("{label} exceeded {max_bytes}-byte safety limit"),
+        });
+    }
+    String::from_utf8(bytes).map_err(|_| UtError::Usage(format!("{label} must be valid UTF-8")))
+}
+
+fn commit_staged_or_cleanup(
+    staged: &StagedOutput,
+    target: &Path,
+    collision: CollisionPolicy,
+) -> UtResult<PathBuf> {
+    match commit_staged_file(&staged.staged_path, target, collision) {
+        Ok(path) => Ok(path),
+        Err(err) => {
+            let _ = fs::remove_file(&staged.staged_path);
+            Err(err)
+        }
+    }
+}
+
 fn write_copy(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> UtResult<()> {
     let staged = StagedOutput::write_bytes(path.as_ref(), &ut_core::JobId::new(), bytes.as_ref())?;
-    commit_staged_file(&staged.staged_path, path.as_ref(), CollisionPolicy::Fail)?;
+    commit_staged_or_cleanup(&staged, path.as_ref(), CollisionPolicy::Fail)?;
     Ok(())
 }
 
@@ -331,7 +361,7 @@ fn cmd_completions(args: &[String]) -> UtResult<()> {
 }
 
 fn load_glossary_file(path: &str, src_lang: &str, tgt_lang: &str) -> UtResult<Glossary> {
-    let raw = fs::read_to_string(path)?;
+    let raw = read_bounded_utf8_file(Path::new(path), 4 * 1024 * 1024, "Glossary file")?;
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".tbx")
         || lower.ends_with(".xml")
@@ -764,7 +794,69 @@ fn print_receipt(receipt: &ut_core::TranslationReceipt, json_mode: bool) -> UtRe
     Ok(())
 }
 
+fn cmd_comedy_check(args: &[String], json_mode: bool) -> UtResult<()> {
+    let file = positional(args, 0).ok_or_else(|| {
+        UtError::Usage("comedy check requires a script or .utset file path.".into())
+    })?;
+    let gap_ms = match flag_value(args, "--gap-ms") {
+        Some(raw) => raw
+            .parse::<u32>()
+            .map_err(|_| UtError::Usage("Choose --gap-ms between 0 and 5000.".into()))?,
+        None => 180,
+    };
+    let target_seconds = match flag_value(args, "--target-seconds") {
+        Some(raw) => Some(raw.parse::<u32>().map_err(|_| {
+            UtError::Usage("Choose a positive integer for --target-seconds.".into())
+        })?),
+        None => None,
+    };
+    let opts = ut_engine::comedy::ComedyCheckOptions {
+        gap_ms,
+        keep: flag_value(args, "--keep"),
+        setup: flag_value(args, "--setup"),
+        target_seconds,
+        expect_dialogue: has_flag(args, "--dialogue"),
+    };
+    let (report, kind) = ut_engine::comedy::check_file(Path::new(&file), &opts)?;
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        let kind_label = kind.as_deref().unwrap_or("script");
+        println!(
+            "Comedy {kind_label}: {} beats (A={}, B={}, solo={}), ~{:.1} s ({} ms speech + {} ms pauses)",
+            report.beats_count,
+            report.role_a_count,
+            report.role_b_count,
+            report.unassigned_role_count,
+            report.estimated_seconds,
+            report.estimated_speech_ms,
+            report.total_pause_ms,
+        );
+        println!("  {}", report.estimate_note);
+        if report.warnings.is_empty() {
+            println!("  0 warnings.");
+        } else {
+            for w in &report.warnings {
+                let beat = w
+                    .beat_index
+                    .map(|i| format!(" [beat {i}]"))
+                    .unwrap_or_default();
+                println!(
+                    "  warning ({}{}): {}",
+                    w.code,
+                    beat,
+                    ut_core::sanitize_terminal_text(&w.message)
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 fn cmd_assist(cmd: &str, args: &[String], json_mode: bool) -> UtResult<()> {
+    if cmd == "comedy" && args.first().map(String::as_str) == Some("check") {
+        return cmd_comedy_check(&args[1..], json_mode);
+    }
     use ut_engine::assistant::{self, AssistantRequest, ComedyFormat, Purpose, TutorTools};
     let backend = flag_value(args, "--backend")
         .ok_or_else(|| UtError::Usage("Choose --backend ollama:<model>.".into()))?;
@@ -888,7 +980,7 @@ fn cmd_image(args: &[String], json_mode: bool) -> UtResult<()> {
             &ut_core::JobId::new(),
             translation.as_bytes(),
         )?;
-        commit_staged_file(&staged.staged_path, Path::new(&path), CollisionPolicy::Fail)?;
+        commit_staged_or_cleanup(&staged, Path::new(&path), CollisionPolicy::Fail)?;
     }
     if json_mode {
         println!(
@@ -977,7 +1069,7 @@ fn cmd_text(args: &[String], json_mode: bool) -> UtResult<()> {
         let out_path = PathBuf::from(&out_path_str);
         let staged =
             StagedOutput::write_bytes(&out_path, &ut_core::JobId::new(), translated.as_bytes())?;
-        let final_path = commit_staged_file(&staged.staged_path, &out_path, collision)?;
+        let final_path = commit_staged_or_cleanup(&staged, &out_path, collision)?;
         Some(final_path.display().to_string())
     } else {
         None
@@ -2128,7 +2220,7 @@ fn save_fc_file(
     }
     let path = Path::new(path);
     let staged = StagedOutput::write_bytes(path, &ut_core::JobId::new(), &bytes)?;
-    commit_staged_file(&staged.staged_path, path, collision)?;
+    commit_staged_or_cleanup(&staged, path, collision)?;
     Ok(())
 }
 
@@ -2729,6 +2821,9 @@ const VALUE_FLAGS: &[&str] = &[
     "--audio-range",
     "--subtitle-mode",
     "--n",
+    "--setup",
+    "--target-seconds",
+    "--gap-ms",
 ];
 
 fn validate_value_flags(args: &[String]) -> UtResult<()> {
@@ -2838,6 +2933,7 @@ USAGE:
                        [--collision fail|next-available|overwrite] [--mirror-vml-fallback] [--translate-comments] [--no-translate-notes] [--translate-master-text]
                        [--subtitle-mode preserve-cues|resegment-turns] [--bilingual] [--receipt] [--project <id>] [--db <path>] [--json]
   translator batch <input_dir> --to <lang> --out-dir <dir> [--from auto|<lang>] [--preset <file>] [--formality <f>] [--recursive] [--resume] [--limit N] [--strict] [--ext docx,pptx,md] [--backend <spec>] [--json]
+  translator comedy check <file.txt|.utset> [--keep <phrase>] [--setup <phrase>] [--target-seconds <sec>] [--gap-ms <ms>] [--dialogue] [--json]
   translator comedy [text | --file <path>] --to <lang> --audience <room-and-style> --backend ollama:<model> [--format angles|adapt|dialogue|minute|set] [--keep exact-phrase] [--out script.txt] [--json]
   translator joke|tutor [text | --file <document|image.png>] --to <lang> --audience <place-and-style> --backend ollama:<model> [--feedback <request>] [--previous <reply>] [--json]
   Tutor options include --tool-budget <0..6> and --tool-model <index:q4|index:q6|hy-mt3:7b|ollama:model>

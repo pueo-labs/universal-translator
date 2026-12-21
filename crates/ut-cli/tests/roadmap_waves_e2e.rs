@@ -398,5 +398,169 @@ fn mf2_arb_srx_txt_pdf_inspect_stdin_text_and_completions_work_end_to_end() {
         .expect("bad flag");
     assert_eq!(bad_flag.status.code(), Some(2));
 
+    // Collision failure on `translator text --out <existing>` must leave zero `.ut-tmp.*` files behind!
+    let existing = dir.join("already-here.txt");
+    fs::write(&existing, "keep me").expect("seed");
+    let collide = Command::new(translator_bin())
+        .args([
+            "text",
+            "Hello world",
+            "--from",
+            "en",
+            "--to",
+            "de",
+            "--out",
+            existing.to_str().expect("existing"),
+        ])
+        .output()
+        .expect("collide");
+    assert_eq!(collide.status.code(), Some(5));
+    assert_eq!(fs::read_to_string(&existing).expect("untouched"), "keep me");
+    let leftovers: Vec<_> = fs::read_dir(&dir)
+        .expect("dir")
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().contains(".ut-tmp."))
+        .collect();
+    assert!(leftovers.is_empty(), "orphan staged files: {leftovers:?}");
+
+    // Oversized glossary (> 4 MiB) must be rejected before parsing!
+    let huge_gloss = dir.join("huge-glossary.csv");
+    fs::write(&huge_gloss, vec![b'x'; 4 * 1024 * 1024 + 64]).expect("huge gloss");
+    let gloss_refused = Command::new(translator_bin())
+        .args([
+            "text",
+            "Hello world",
+            "--from",
+            "en",
+            "--to",
+            "de",
+            "--glossary",
+            huge_gloss.to_str().expect("huge"),
+            "--json",
+        ])
+        .output()
+        .expect("huge gloss");
+    assert_eq!(gloss_refused.status.code(), Some(4));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn selective_caption_undo_round_trips_through_cli_transcript_and_vtt_export() {
+    let dir = std::env::temp_dir().join(format!("ut-sel-undo-e2e-{}", JobId::new()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let wav = dir.join("clip.wav");
+    let sr = 16_000usize;
+    let mut pcm = Vec::with_capacity(sr * 4);
+    for freq in [340.0f32, 460.0f32, 520.0f32] {
+        pcm.extend(std::iter::repeat_n(0.0f32, sr * 7 / 10));
+        for i in 0..(sr / 2) {
+            let t = i as f32 / sr as f32;
+            pcm.push(0.45 * (2.0 * std::f32::consts::PI * freq * t).sin());
+        }
+    }
+    pcm.extend(std::iter::repeat_n(0.0f32, sr * 3 / 10));
+    ut_audio::write_wav_16k_mono(&wav, &pcm).expect("wav");
+
+    let transcript_path = dir.join("clip.ut-transcript.json");
+    let tr_out = Command::new(translator_bin())
+        .args([
+            "transcribe",
+            wav.to_str().expect("wav"),
+            "--asr",
+            "fake",
+            "--from",
+            "en",
+            "--out",
+            transcript_path.to_str().expect("tr"),
+        ])
+        .output()
+        .expect("transcribe");
+    assert!(
+        tr_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tr_out.stderr)
+    );
+
+    let (mut tr, orig_hash) = ut_engine::captions::load(&transcript_path).expect("load");
+    let speech_ids: Vec<String> = tr
+        .units
+        .iter()
+        .filter(|u| u.kind == ut_audio::asr::TranscriptUnitKind::Speech)
+        .map(|u| u.id.clone())
+        .collect();
+    assert_eq!(speech_ids.len(), 3);
+    let target_id = speech_ids[1].clone();
+    let other_id = speech_ids[2].clone();
+    let orig_text = tr
+        .units
+        .iter()
+        .find(|u| u.id == target_id)
+        .expect("target")
+        .text
+        .clone();
+    let target_unit = tr.units.iter().find(|u| u.id == target_id).expect("unit");
+    let new_start = target_unit.start_ms + 20;
+    let new_end = target_unit.end_ms - 20;
+
+    let mut ledger = ut_engine::captions::CaptionEditLedger::new(&tr);
+    ledger
+        .apply_suggestion(&mut tr, &target_id, "s-1", "Suggested wording.")
+        .expect("apply suggestion");
+    ledger
+        .retime_cue(&mut tr, &target_id, new_start, new_end)
+        .expect("retime");
+    ledger
+        .edit_cue_text(&mut tr, &other_id, "Cue three human edit.")
+        .expect("edit cue 3");
+
+    let receipt = ledger.apply_selective_undo(&mut tr, "s-1");
+    assert_eq!(
+        receipt.status,
+        ut_engine::captions::SelectiveUndoStatus::Applied
+    );
+    let restored = tr
+        .units
+        .iter()
+        .find(|u| u.id == target_id)
+        .expect("restored");
+    assert_eq!(restored.text, orig_text);
+    assert_eq!((restored.start_ms, restored.end_ms), (new_start, new_end));
+
+    let edited_path = dir.join("edited.ut-transcript.json");
+    fs::write(&edited_path, ut_engine::captions::encode(&tr).expect("enc")).expect("write");
+    let vtt_path = dir.join("final.vtt");
+    let db_path = dir.join("sel-undo.utdb");
+    let tx_vtt = Command::new(translator_bin())
+        .args([
+            "translate",
+            edited_path.to_str().expect("edited"),
+            "--from",
+            "en",
+            "--to",
+            "de",
+            "--backend",
+            "fake",
+            "--db",
+            db_path.to_str().expect("db"),
+            "--out",
+            vtt_path.to_str().expect("vtt"),
+        ])
+        .output()
+        .expect("translate transcript");
+    assert!(
+        tx_vtt.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tx_vtt.stderr)
+    );
+    let vtt = fs::read_to_string(&vtt_path).expect("read vtt");
+    assert!(vtt.contains(&orig_text), "{vtt}");
+    assert!(vtt.contains("Cue three human edit."), "{vtt}");
+    // Original saved transcript file remained completely untouched.
+    assert_eq!(
+        ut_core::sha256_file(&transcript_path).expect("hash"),
+        orig_hash
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }

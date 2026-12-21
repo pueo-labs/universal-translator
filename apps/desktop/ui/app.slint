@@ -172,6 +172,7 @@ component WritingArea inherits Rectangle {
     in property <bool> large;
     in property <bool> locked;
     in property <string> label;
+    callback edited(string);
     forward-focus: field;
     public function paste() { field.focus(); field.paste(); }
     public function copy-all() { field.select-all(); field.copy(); field.clear-selection(); }
@@ -191,6 +192,7 @@ component WritingArea inherits Rectangle {
             font-size: root.large ? 23px : 18px;
             selection-background-color: Ink.accent; selection-foreground-color: Ink.page;
             accessible-label: root.label;
+            edited => { root.edited(self.text); }
             cursor-position-changed(pos) => {
                 if pos.y + scroll.content-y < 0px { scroll.content-y = -pos.y; }
                 if pos.y + scroll.content-y > scroll.height - 30px {
@@ -290,6 +292,7 @@ export component MainWindow inherits Window {
     in-out property <string> feedback;
     in-out property <bool> voice-ready;
     in-out property <string> previous-script;
+    in-out property <bool> comedy-dirty;
     in-out property <int> rehearsal-part: 0;
     in-out property <string> comedy-keep;
     public function choose-task(task: string) {
@@ -1255,7 +1258,12 @@ export component MainWindow inherits Window {
                         }
                         if root.quick-target != "": VerticalLayout {
                             padding-top: 18px; padding-bottom: 12px; padding-left: 20px; padding-right: 12px; spacing: 10px;
-                            result := WritingArea { locked: root.is-busy; text <=> root.quick-target; label: root.task-mode == "Comedy" ? "Editable comedy script" : "Translation"; large: root.larger-type; vertical-stretch: 1; }
+                            result := WritingArea {
+                                locked: root.is-busy; text <=> root.quick-target;
+                                label: root.task-mode == "Comedy" ? "Editable comedy script" : "Translation";
+                                large: root.larger-type; vertical-stretch: 1;
+                                edited => { if root.task-mode == "Comedy" && !root.is-busy { root.comedy-dirty = true; } }
+                            }
                             HorizontalLayout {
                                 height: 40px; spacing: 6px;
                                 if root.voice-ready: Action { label: root.task-mode == "Comedy" ? "Rehearse" : "Read aloud"; enabled: !root.is-busy; clicked => { root.compose-action("listen"); } }
@@ -1289,6 +1297,7 @@ export component MainWindow inherits Window {
                     spacing: 8px;
                     Text { text: root.voice-ready && root.comedy-format == 2 ? "Choose a role to leave your lines silent. Export includes both parts." : root.voice-ready ? "Use [600] before a line for a pause in ms, or {10分|じゅっぷん} for a reading." : "Set up the local voice helper for rehearsal and audio export."; horizontal-stretch: 1; wrap: word-wrap; color: Ink.muted; vertical-alignment: center; }
                     if root.previous-script != "": Action { label: "Compare drafts"; enabled: !root.is-busy; framed: true; clicked => { root.compose-action("compare-script"); } }
+                    Action { label: "Check script"; enabled: !root.is-busy; framed: true; clicked => { root.compose-action("check-script"); } }
                     if root.voice-ready && root.comedy-format == 2: ComboBox {
                         accessible-label: "Dialogue rehearsal"; width: 148px; enabled: !root.is-busy;
                         model: ["Both parts", "I speak A", "I speak B"]; current-index <=> root.rehearsal-part;

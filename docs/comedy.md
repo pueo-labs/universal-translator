@@ -1,6 +1,6 @@
 # Would you perform this in Japanese?
 
-[Priority 1, issue #13](https://github.com/pueo-labs/universal-translator/issues/13) · [Roadmap](../ROADMAP.md) · December 20, 2026
+[Priority 1, issue #13](https://github.com/pueo-labs/universal-translator/issues/13) · [Roadmap](../ROADMAP.md) · December 21, 2026
 
 Bring a situation, an existing joke or a rough set. Leave with a version you can actually say to a particular audience, a recording to rehearse against and a way to change one line after a show. The first test is an English-speaking performer addressing peers in Japanese. A Japanese-speaking writer starting from Japanese gets the same tools without a translation step.
 
@@ -14,7 +14,7 @@ To write an original draft, choose **New set** if a script is open. Pick Japanes
 
 Choose **Three angles** to explore ideas. Put the chosen angle into the follow-up, switch to **Adapt a joke**, **Dialogue**, **One minute** or **Five-part set**, then request a new version. The set uses a private outline and five separate requests for eight lines each. It checks repeated endings and retries an incomplete or rejected section once. Durations are targets. Keep an eye on the timer after rendering.
 
-Edit in the right pane. **Save** writes the script. **Save set** creates a new local `.utset` with the text, room, feedback, format, exact phrase and language pair. Choose **Open set** from an empty Comedy draft to resume. Reattach pictures or documents for a new model run. **Compare drafts** switches between the current and previous scripts after a rewrite. Only one previous script is held in memory. Save each version you want to keep before starting another draft. Manual edits leave other lines intact. Check callbacks yourself.
+Edit in the right pane. **Check script** runs an offline parser and validator (counting beats, estimating spoken duration from text length and cues, spotting unannotated reading traps such as `十分`, `一日`, `何`, `明日`, and `今日`, flagging stage directions or duplicate lines, checking `{display|reading}` against **Keep exact text**, and spotting broken setup/callback links across edits). Editing a Comedy draft marks it dirty so starting **New set** or closing the window asks before discarding unsaved edits; **Save** and **Save set** clear the dirty state. **Save set** creates a new local `.utset` with the text, room, feedback, format, exact phrase and language pair. Choose **Open set** from an empty Comedy draft to resume. Reattach pictures or documents for a new model run. **Compare drafts** switches between the current and previous scripts after a rewrite. Only one previous script is held in memory. Save each version you want to keep before starting another draft. Manual edits leave other lines intact. Check callbacks yourself.
 
 ### Listen and revise
 
@@ -28,6 +28,14 @@ A: {10分|じゅっぷん}ごとに手を振る係を雇ったんだ。
 ```
 
 ### Use the CLI
+
+Validate a script or `.utset` file offline without a model or Python environment:
+
+```sh
+translator comedy check docs/examples/office-lights.utset --json
+translator comedy check script.txt --keep "10分間動かないと電気が消える" --setup "手を振る" --target-seconds 60
+python -I -B scripts/local_voice.py --check-script < script.txt
+```
 
 Run this PowerShell example in a clean folder with UTF-8 output and a configured helper. Choose a fresh filename or directory for each export. To try another ending, edit the last line in `script.txt` between the two renders. The second command with `--reuse` uses the earlier local audio for unchanged role and reading pairs. Only use a trusted take with the desired voice. Leave out `--reuse` when changing voices or dictionaries.
 

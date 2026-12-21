@@ -139,23 +139,32 @@ fn invoke_with_export(
         .map_err(|_| error)?;
     let limit = if playing { 1800 } else { 90 };
     let mut stdin = child.stdin.take().ok_or(error)?;
-    if playing {
+    let writer = if playing {
         let text = value.to_owned();
-        thread::spawn(move || {
+        Some(thread::spawn(move || {
             let _ = stdin.write_all(text.as_bytes());
-        });
+        }))
     } else {
         drop(stdin);
-    }
+        None
+    };
     let reader = child.stdout.take().ok_or(error)?;
     let output = thread::spawn(move || {
         let mut out = String::new();
         reader.take(65537).read_to_string(&mut out).map(|_| out)
     });
-    wait_for_helper(&mut child, cancel, Duration::from_secs(limit), error)?;
+    let wait_res = wait_for_helper(&mut child, cancel, Duration::from_secs(limit), error);
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
+    wait_res?;
     let out = output.join().map_err(|_| error)?.map_err(|_| error)?;
     if playing && export.is_none() {
-        return Ok(String::new());
+        return Ok(if action == "rehearse" {
+            "Rehearsal finished.".to_string()
+        } else {
+            "Finished reading aloud.".to_string()
+        });
     }
     let reply: serde_json::Value = serde_json::from_str(&out).map_err(|_| error)?;
     if export.is_some() {

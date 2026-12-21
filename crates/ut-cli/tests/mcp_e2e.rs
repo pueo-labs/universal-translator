@@ -382,6 +382,43 @@ fn mcp_stdio_server_enforces_path_confinement_and_runs_local_tools() {
     );
     let eval = call(22, "ut_eval_run", json!({}), false);
     assert!(eval.is_object());
+
+    // 7. Directory path `.` / `subdir/.` and oversized text/glossary must be refused cleanly.
+    let dir_err = call(23, "ut_inspect_file", json!({"path":"."}), true);
+    assert!(
+        dir_err
+            .as_str()
+            .unwrap_or("")
+            .contains("PATH_CONFINEMENT_DENIED"),
+        "{dir_err}"
+    );
+    let huge_text = "word ".repeat(14_000); // > 64 KiB
+    let text_cap = call(
+        24,
+        "ut_translate_text",
+        json!({"text": huge_text, "from": "en", "to": "de"}),
+        true,
+    );
+    assert!(
+        text_cap.as_str().unwrap_or("").contains("TEXT_TOO_LARGE"),
+        "{text_cap}"
+    );
+    let huge_gloss = jail.join("huge.csv");
+    fs::write(&huge_gloss, vec![b'a'; 4 * 1024 * 1024 + 32]).expect("huge csv");
+    let gloss_cap = call(
+        25,
+        "ut_translate_file",
+        json!({"path": "plan.docx", "to": "de", "glossary_path": "huge.csv"}),
+        true,
+    );
+    assert!(
+        gloss_cap
+            .as_str()
+            .unwrap_or("")
+            .contains("INPUT_FILE_TOO_LARGE"),
+        "{gloss_cap}"
+    );
+
     drop(stdin);
     let status = child.wait().expect("wait mcp");
     assert!(status.success());

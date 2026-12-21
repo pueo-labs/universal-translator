@@ -258,6 +258,26 @@ pub fn decode_xml_utf8(bytes: &[u8], part_name: &str) -> UtResult<String> {
         })?;
         return Ok(rewrite_utf16_xml_decl(&decoded));
     }
+    if bytes.starts_with(&[0xFE, 0xFF]) && bytes.len() >= 2 {
+        let payload = &bytes[2..];
+        if !payload.len().is_multiple_of(2) {
+            return Err(UtError::UnsupportedInput {
+                code: "INVALID_XML_UTF16".into(),
+                message: format!("Part '{part_name}' has truncated UTF-16BE byte length"),
+            });
+        }
+        let units: Vec<u16> = payload
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_be_bytes(c))
+            .collect();
+        let decoded = String::from_utf16(&units).map_err(|e| UtError::UnsupportedInput {
+            code: "INVALID_XML_UTF16".into(),
+            message: format!("Part '{part_name}' is not valid UTF-16BE: {e}"),
+        })?;
+        return Ok(rewrite_utf16_xml_decl(&decoded));
+    }
     String::from_utf8(bytes.to_vec()).map_err(|e| UtError::UnsupportedInput {
         code: "INVALID_XML_UTF8".into(),
         message: format!("Part '{part_name}' is not valid UTF-8: {e}"),
@@ -706,5 +726,29 @@ pub fn simple_locator(part_path: &str) -> Locator {
         part_path: part_path.to_string(),
         display: part_path.to_string(),
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_xml_handles_utf8_utf16le_and_utf16be_boms() {
+        let xml = "<?xml version=\"1.0\" encoding=\"utf-16\"?><root>Hi</root>";
+        let mut utf16be = vec![0xFE, 0xFF];
+        for unit in xml.encode_utf16() {
+            utf16be.extend_from_slice(&unit.to_be_bytes());
+        }
+        let decoded = decode_xml_utf8(&utf16be, "test.xml").expect("utf16be");
+        assert!(decoded.contains("encoding=\"UTF-8\""));
+        assert!(decoded.contains("<root>Hi</root>"));
+
+        let mut truncated = utf16be;
+        truncated.pop();
+        assert!(matches!(
+            decode_xml_utf8(&truncated, "test.xml"),
+            Err(UtError::UnsupportedInput { code, .. }) if code == "INVALID_XML_UTF16"
+        ));
     }
 }
