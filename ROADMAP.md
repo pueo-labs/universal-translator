@@ -1,6 +1,6 @@
 # Roadmap
 
-**Updated December 21, 2026.** [Preview 20](docs/release-notes.md) introduces a Pi-inspired Rust agentic harness across the desktop main screen (`Home`, `Alt+0`), CLI/JSON-RPC (`translator agent`), and split-pane Rust TUI (`translator tui`), backed by a scoped bitemporal SQLite Temporal Knowledge Graph (`tkg.rs`), customizable companion name and six-state animated `CompanionOrb`, Privacy-First and Paranoid zero-logging (`--ephemeral`) controls, CaMeL-enforced three-tier Online Settings, and scoped comedy preparation pipelines (building on Preview 19's cross-lingual bindings, Bayesian First Contact, and Pareto caption sweep). The [delivery tests](docs/delivery-waves.md) track what works and what remains open. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
+**Updated December 21, 2026.** [Preview 21](docs/release-notes.md) starts Wave 1 of the [10× Roadmap Research](docs/10x-roadmap-research.md) (`#15`, `#16`, `#17`), adding `verifier_guided_repair` and cross-segment `DiscourseTracker` (`/discourse` with scoped TKG memory), directional range / Latin named-entity preservation / Dutch V2 bindings, expanded Japanese homograph & breath-mora comedy lints, and compiled executable grammar rules (building on Preview 20's Pi-inspired Rust agentic harness, `CompanionOrb`, bitemporal TKG, Paranoid `--ephemeral` mode, and `translator tui`). The [delivery tests](docs/delivery-waves.md) track what works and what remains open. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
 
 ## What comes first
 
@@ -31,6 +31,9 @@ The [goal](VISION.md) is a local translator that can follow a passage from its s
 | 3. Choose the route | Compare local models against the same hidden passages. Score meaning, effort to fix, time to useful output, memory, cancellation and project isolation on CPU and each available accelerator. | [#2](https://github.com/pueo-labs/universal-translator/issues/2), [#7](https://github.com/pueo-labs/universal-translator/issues/7) |
 | 4. Handle a real correction in speech | Start with continuous recordings. Check changing dates, interruption, speaker turns and silence before live playback. Measure both what the listener heard and how long it took. | [#10](https://github.com/pueo-labs/universal-translator/issues/10), [#7](https://github.com/pueo-labs/universal-translator/issues/7) |
 | 5. Translate a selection deliberately | Reuse the working composer from an explicit shortcut. Verify denial, sensitive controls, cancellation and focus changes on each supported OS. | [#4](https://github.com/pueo-labs/universal-translator/issues/4) |
+| 6. Verifier-guided repair & discourse memory | Catch directional time/entity/role swaps deterministically, run bounded self-repair on QA counter-evidence, and detect cross-segment term drift via scoped TKG. | [#15](https://github.com/pueo-labs/universal-translator/issues/15) |
+| 7. Layout-preserving local PDF IR | Extract coordinate-anchored selectable PDF text spans, protect equations, flag scanned pages explicitly, and export bilingual overlay bundles locally. | [#16](https://github.com/pueo-labs/universal-translator/issues/16) |
+| 8. Companion harness & kernel sandboxing | Qualify Home (`Alt+0`), bitemporal TKG, `translator tui`/`--rpc`, Paranoid `--ephemeral` guarantees, and Linux/macOS/Windows worker sandboxes. | [#17](https://github.com/pueo-labs/universal-translator/issues/17) |
 
 ## Discovery runs alongside delivery
 
@@ -46,4 +49,4 @@ The [question-selection comparison](docs/question-selection.md) used a fixed inv
 
 Run generated tests offline, then compare local weights where available. Keep untested devices, permissions and languages explicit and continue independent work. External research integrations currently exchange files. Any future metered call requires explicit approval. Never rely on a hidden paid fallback. A successful build does not establish translation quality.
 
-[Model comparisons](docs/model-trials.md) · [Security and evaluation](docs/evaluation-and-security.md) · [Longer-term plans](docs/delivery-waves.md#longer-roadmap) · [Research background](docs/research-to-roadmap-2026-12-16.md)
+[Model comparisons](docs/model-trials.md) · [10× Roadmap Research](docs/10x-roadmap-research.md) · [Security and evaluation](docs/evaluation-and-security.md) · [Longer-term plans](docs/delivery-waves.md#longer-roadmap) · [Research background](docs/research-to-roadmap-2026-12-16.md)

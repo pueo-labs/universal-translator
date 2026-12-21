@@ -798,7 +798,7 @@ checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "ut-audio"
-version = "0.1.0-preview.20"
+version = "0.1.0-preview.21"
 dependencies = [
  "hound",
  "serde",
@@ -810,7 +810,7 @@ dependencies = [
 
 [[package]]
 name = "ut-cli"
-version = "0.1.0-preview.20"
+version = "0.1.0-preview.21"
 dependencies = [
  "serde",
  "serde_json",
@@ -830,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "ut-core"
-version = "0.1.0-preview.20"
+version = "0.1.0-preview.21"
 dependencies = [
  "base64",
  "serde",
@@ -844,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "ut-engine"
-version = "0.1.0-preview.20"
+version = "0.1.0-preview.21"
 dependencies = [
  "base64",
  "png",
@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "ut-eval"
-version = "0.1.0-preview.20"
+version = "0.1.0-preview.21"
 dependencies = [
  "serde",
  "serde_json",
@@ -877,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "ut-ffi"
-version = "0.1.0-preview.20"
+version = "0.1.0-preview.21"
 dependencies = [
  "serde",
  "serde_json",
@@ -890,7 +890,7 @@ dependencies = [
 
 [[package]]
 name = "ut-first-contact"
-version = "0.1.0-preview.20"
+version = "0.1.0-preview.21"
 dependencies = [
  "hound",
  "serde",
@@ -900,7 +900,7 @@ dependencies = [
 
 [[package]]
 name = "ut-formats"
-version = "0.1.0-preview.20"
+version = "0.1.0-preview.21"
 dependencies = [
  "pulldown-cmark",
  "serde",
@@ -911,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "ut-model-ipc"
-version = "0.1.0-preview.20"
+version = "0.1.0-preview.21"
 dependencies = [
  "libc",
  "serde",
@@ -922,7 +922,7 @@ dependencies = [
 
 [[package]]
 name = "ut-ooxml"
-version = "0.1.0-preview.20"
+version = "0.1.0-preview.21"
 dependencies = [
  "quick-xml",
  "roxmltree",
@@ -934,7 +934,7 @@ dependencies = [
 
 [[package]]
 name = "ut-registry"
-version = "0.1.0-preview.20"
+version = "0.1.0-preview.21"
 dependencies = [
  "serde",
  "serde_json",
@@ -943,7 +943,7 @@ dependencies = [
 
 [[package]]
 name = "ut-review"
-version = "0.1.0-preview.20"
+version = "0.1.0-preview.21"
 dependencies = [
  "serde",
  "unicode-segmentation",
@@ -953,7 +953,7 @@ dependencies = [
 
 [[package]]
 name = "ut-store"
-version = "0.1.0-preview.20"
+version = "0.1.0-preview.21"
 dependencies = [
  "rusqlite",
  "serde",
@@ -964,7 +964,7 @@ dependencies = [
 
 [[package]]
 name = "ut-worker"
-version = "0.1.0-preview.20"
+version = "0.1.0-preview.21"
 dependencies = [
  "serde",
  "serde_json",

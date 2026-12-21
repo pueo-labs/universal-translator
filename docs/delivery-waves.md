@@ -1,6 +1,6 @@
 # Delivery waves and qualification
 
-Updated December 21, 2026 for [Preview 20](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The linked issues retain the full acceptance criteria.
+Updated December 21, 2026 for [Preview 21](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The linked issues retain the full acceptance criteria.
 
 ## Sequence after Preview 15
 
@@ -33,7 +33,7 @@ Start with a new profile and synthetic inputs. Run the shared Rust tests on ever
 
 Take an ordinary incident and an existing joke through a one-liner, a timed solo set and a two-person exchange. Compare different rooms, check a revised callback after restart and export only approved speech. Test pronunciation and timing independently. Require judgments from intended listeners before expanding to another language.
 
-Preview 17 adds offline `translator comedy check` and desktop **Check script** validation (parsing `[pause]`, `A:`/`B:` roles, and `{display|reading}` annotations, flagging reading traps, stage notes, duplicate lines, missing required phrases even across reading annotations, broken setup/callback links, and target budget overruns), cross-part duplicate rejection in five-part sets, single-attempt retry for short Comedy formats, unsaved Comedy edit prompts on close/`New set`, and `--check-script` plus symlink/partial-bundle hardening in `scripts/local_voice.py`. Preview 18 adds `translator comedy diff` (beat-by-beat diff, estimated duration delta, `(role, reading)` audio-cache reuse vs. rerender counts, and callback-break checks across `.txt`/`.utset` drafts) plus pure-stdlib `scripts/local_voice.py --diff <before_dir> <after_dir>` comparison of exported `cues.json` bundles (including exact `pcm_sha256` reuse counts, without requiring `numpy`). Preview 20 adds `/comedy brief <audience> :: <premise>` (`prepare_comedy_pipeline` in [harness.rs](../crates/ut-engine/src/harness.rs)) combining isolated `comedy:<audience>` TKG recall with gated opt-in cultural/slang style notes (pacing and cultural context only, never copying routines).
+Preview 17 adds offline `translator comedy check` and desktop **Check script** validation (parsing `[pause]`, `A:`/`B:` roles, and `{display|reading}` annotations, flagging reading traps, stage notes, duplicate lines, missing required phrases even across reading annotations, broken setup/callback links, and target budget overruns), cross-part duplicate rejection in five-part sets, single-attempt retry for short Comedy formats, unsaved Comedy edit prompts on close/`New set`, and `--check-script` plus symlink/partial-bundle hardening in `scripts/local_voice.py`. Preview 18 adds `translator comedy diff` (beat-by-beat diff, estimated duration delta, `(role, reading)` audio-cache reuse vs. rerender counts, and callback-break checks across `.txt`/`.utset` drafts) plus pure-stdlib `scripts/local_voice.py --diff <before_dir> <after_dir>` comparison of exported `cues.json` bundles (including exact `pcm_sha256` reuse counts, without requiring `numpy`). Preview 20 adds `/comedy brief <audience> :: <premise>` (`prepare_comedy_pipeline` in [harness.rs](../crates/ut-engine/src/harness.rs)) combining isolated `comedy:<audience>` TKG recall with gated opt-in cultural/slang style notes (pacing and cultural context only, never copying routines). Preview 21 expands the offline homograph reading-trap table to 16 common Japanese traps and adds `mora_count` / `moras_per_second_x10` plus `BREATHLESS_BEAT` checks in [comedy.rs](../crates/ut-engine/src/comedy.rs).
 
 ### Linux preview and first run
 
@@ -139,6 +139,8 @@ Replicate the masked-link pilot outside the original noun pool. Withhold entire 
 
 [Principal parts](https://morphologicaltypology.as.uky.edu/glossary) motivate choosing the most informative observed form. [Linear B and Maya](field-and-translation-methods.md#two-lessons-from-scripts-that-people-can-read) illustrate why a proposed sign value needs independent evidence. A labeled inflection table cannot test decipherment.
 
+Preview 21 adds executable code-augmented grammar rules (`ExecutableRule`, `compile_executable_rules`, `verify_rules`, and `propose_falsification_stems` in [patterns.rs](../crates/ut-engine/src/patterns.rs)) so induced affix patterns execute deterministically, detect counterexamples cleanly, and surface novel falsification stems.
+
 ### Grounded exchange
 
 [Issue #3](https://github.com/pueo-labs/universal-translator/issues/3) · [First Contact](first-contact.md) stores observations, proposals, agreement, correction and retraction by partner. In the [labeled cup experiment](count-contrast.md), adaptive questions resolved 18 of 18 predictions against 14 for the best fixed set. Each hidden rule belonged to the inventory. No independent human exchange has been established. A separate clean glyph and tone pilot hid a rule for two or three. The unrestricted plural prediction failed on four. One extra example at four exposed the conflict in both media.
@@ -158,6 +160,26 @@ After Preview 14, the Windows desktop has a read-only first step. With an empty 
 Prototype one explicit invocation with a disposable editor. Reject secure controls before reading content. Handle empty or multiple ranges, access denial and unsupported hosts. Cancel after a selection change, window switch or process exit. Demonstrate preview and explicit insertion separately, with no passive clipboard collection and no stale writes.
 
 Windows [selection ranges](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationtextpattern-getselection) can contain just a caret. [Edit control properties](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-supporteditcontroltype) include a password flag. These platform signals need negative tests and a manual paste fallback.
+
+### Verifier-guided repair and discourse coherence
+
+[Issue #15](https://github.com/pueo-labs/universal-translator/issues/15) · [10× Roadmap Research](10x-roadmap-research.md).
+
+Extend general cross-lingual propositional bindings ([bindings.rs](../crates/ut-core/src/bindings.rs)) to cover directional clock/weekday reschedules, proper-noun substitution/omission with multilingual exonym abstention, and Dutch active/passive directed transfer roles without inspecting or tuning on `docs/eval/twins-sealed.json`. Pair deterministic QA/binding counter-evidence with bounded (`<= 2` attempts) `verifier_guided_repair` that strictly rejects any regression, plus cross-segment `DiscourseTracker` checks wired into `project:<id>` SQLite TKG memory and `/discourse`.
+
+Preview 21 ships directional clock/weekday range checks, Latin↔Latin mid-sentence entity preservation with multilingual exonym abstention, Dutch V2 fronting in [bindings.rs](../crates/ut-core/src/bindings.rs), `verifier_guided_repair` + `DiscourseTracker` in [repair.rs](../crates/ut-engine/src/repair.rs), and `/discourse` in [harness.rs](../crates/ut-engine/src/harness.rs).
+
+### Layout-preserving local PDF
+
+[Issue #16](https://github.com/pueo-labs/universal-translator/issues/16) · [10× Roadmap Research](10x-roadmap-research.md).
+
+Advance PDF handling beyond structural inspection inside `crates/ut-formats` to extract selectable text spans with page, reading-order, and bounding-box coordinates under strict byte/object limits. Protect math and structured identifiers, explicitly mark scanned/image-only pages for visual/OCR review rather than faking editable PDF round-trips, and export bilingual side-by-side HTML/overlay bundles preserving untouched original PDF bytes.
+
+### Agentic harness and OS worker sandboxing
+
+[Issue #17](https://github.com/pueo-labs/universal-translator/issues/17) · [10× Roadmap Research](10x-roadmap-research.md).
+
+Qualify the desktop **Home** (`Alt+0`) companion workspace, `CompanionOrb` animations/`reduced-motion`, bitemporal TKG isolation, `translator tui`/`--rpc`, Paranoid `--ephemeral` disk-zeroing guarantees, CaMeL `document_tainted` approval cards, and per-OS kernel worker sandboxing tests (`seccomp-bpf` + Landlock on Linux, App Sandbox entitlements on macOS, AppContainer on Windows) with negative network canary assertions in `ut-worker`.
 
 ## Desktop map and settings
 

@@ -43,6 +43,10 @@ pub struct ComedyBeat {
     pub display: String,
     pub reading: String,
     pub estimated_speech_ms: u64,
+    #[serde(default)]
+    pub mora_count: usize,
+    #[serde(default)]
+    pub moras_per_second_x10: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +234,27 @@ fn is_kanji(ch: char) -> bool {
     ('\u{4E00}'..='\u{9FFF}').contains(&ch) || ('\u{3400}'..='\u{4DBF}').contains(&ch)
 }
 
+/// Count Japanese moras and approximate spoken units for rhythm/breath lints.
+pub fn mora_count(reading: &str) -> usize {
+    let mut moras = 0usize;
+    for ch in reading.chars() {
+        if is_small_kana(ch)
+            || ch.is_whitespace()
+            || matches!(ch, '。' | '、' | '！' | '？' | '.' | ',' | '!' | '?')
+        {
+            continue;
+        }
+        if is_kana(ch) {
+            moras += 1;
+        } else if is_kanji(ch) {
+            moras += 2;
+        } else if ch.is_alphanumeric() {
+            moras += 1;
+        }
+    }
+    moras
+}
+
 /// Rough spoken-duration estimate (ms) from reading text; actual voice timing varies by engine.
 pub fn estimate_speech_ms(reading: &str) -> u64 {
     let mut total = 0u64;
@@ -300,6 +325,10 @@ pub fn parse_script_beats(script: &str, gap_ms: u32) -> UtResult<Vec<ComedyBeat>
             ));
         }
         let estimated_speech_ms = estimate_speech_ms(&reading);
+        let moras = mora_count(&reading);
+        let mps_x10 = (moras as u64 * 10_000)
+            .checked_div(estimated_speech_ms)
+            .unwrap_or(0) as u32;
         beats.push(ComedyBeat {
             index: beats.len() + 1,
             pause_ms,
@@ -307,6 +336,8 @@ pub fn parse_script_beats(script: &str, gap_ms: u32) -> UtResult<Vec<ComedyBeat>
             display,
             reading,
             estimated_speech_ms,
+            mora_count: moras,
+            moras_per_second_x10: mps_x10,
         });
     }
     if beats.is_empty() {
@@ -340,7 +371,7 @@ fn contains_stage_direction(display: &str) -> bool {
     .any(|pat| lower.contains(pat))
 }
 
-const READING_TRAPS: [(&str, &str); 5] = [
+const READING_TRAPS: [(&str, &str); 16] = [
     (
         "十分",
         "Check '十分' reading: add {十分|じゅっぷん} for ten minutes or {十分|じゅうぶん} for enough.",
@@ -348,6 +379,10 @@ const READING_TRAPS: [(&str, &str); 5] = [
     (
         "一日",
         "Check '一日' reading: add {一日|いちにち} for one day or {一日|ついたち} for the 1st.",
+    ),
+    (
+        "二十日",
+        "Check '二十日' reading: add {二十日|はつか} or explicit reading.",
     ),
     (
         "何",
@@ -361,6 +396,43 @@ const READING_TRAPS: [(&str, &str); 5] = [
         "今日",
         "Check '今日' reading: add {今日|きょう} or {今日|こんにち} for stage diction.",
     ),
+    (
+        "日本",
+        "Check '日本' reading: add {日本|にほん} or {日本|にっぽん}.",
+    ),
+    (
+        "一人",
+        "Check '一人' reading: add {一人|ひとり} unless part of a compound.",
+    ),
+    (
+        "人気",
+        "Check '人気' reading: add {人気|にんき} (popularity) or {人気|ひとけ} (presence).",
+    ),
+    (
+        "上手",
+        "Check '上手' reading: add {上手|じょうず} (skilled) or {上手|うわて} (upper).",
+    ),
+    (
+        "下手",
+        "Check '下手' reading: add {下手|へた} (unskilled) or {下手|したて} (humble).",
+    ),
+    (
+        "大家",
+        "Check '大家' reading: add {大家|おおや} (landlord) or {大家|たいか} (master).",
+    ),
+    (
+        "辛い",
+        "Check '辛い' reading: add {辛い|つらい} (painful) or {辛い|からい} (spicy).",
+    ),
+    (
+        "生物",
+        "Check '生物' reading: add {生物|せいぶつ} (organism) or {生物|なまもの} (raw food).",
+    ),
+    (
+        "開く",
+        "Check '開く' reading: add {開く|あく} or {開く|ひらく}.",
+    ),
+    ("行う", "Check '行う' reading: add {行う|おこなう}."),
 ];
 
 fn script_contains_phrase(script: &str, beats: &[ComedyBeat], phrase: &str) -> bool {
@@ -491,6 +563,20 @@ pub fn check_script(script: &str, opts: &ComedyCheckOptions) -> UtResult<ComedyS
                     message: format!("Beat {}: {advice}", beat.index),
                 });
             }
+        }
+        if beat.mora_count > 48
+            && !beat
+                .reading
+                .contains(['、', '。', '！', '？', ',', '.', '!', '?'])
+        {
+            warnings.push(ComedyWarning {
+                code: "BREATHLESS_BEAT".into(),
+                beat_index: Some(beat.index),
+                message: format!(
+                    "Beat {} is {} moras with no pause mark (、 / [pause]); add a breath pause for delivery.",
+                    beat.index, beat.mora_count
+                ),
+            });
         }
     }
 
@@ -957,5 +1043,22 @@ mod tests {
         .expect("removed diff");
         assert_eq!(shorter.removed_count, 3);
         assert!(shorter.estimated_delta_ms < 0);
+    }
+
+    #[test]
+    fn suppresses_annotated_homographs_and_flags_breathless_beats() {
+        let annotated = "{十分|じゅっぷん}と{上手|じょうず}と{辛い|からい}で笑った。";
+        let ok = check_script(annotated, &ComedyCheckOptions::default()).expect("ok");
+        assert!(
+            !ok.warnings.iter().any(|w| w.code == "READING_TRAP"),
+            "{:?}",
+            ok.warnings
+        );
+
+        let bare_and_long = format!("日本は上手に{}", "あかさたな".repeat(10));
+        let warn = check_script(&bare_and_long, &ComedyCheckOptions::default()).expect("warn");
+        let codes: Vec<_> = warn.warnings.iter().map(|w| w.code.as_str()).collect();
+        assert!(codes.contains(&"READING_TRAP"), "{codes:?}");
+        assert!(codes.contains(&"BREATHLESS_BEAT"), "{codes:?}");
     }
 }

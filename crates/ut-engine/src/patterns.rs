@@ -62,6 +62,124 @@ pub struct Prediction {
     pub check: &'static str,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExecutableRule {
+    pub edge: Edge,
+    pub condition_affix: Option<String>,
+    pub remove: String,
+    pub insert: String,
+    pub support_lines: Vec<usize>,
+}
+
+impl ExecutableRule {
+    pub fn apply(&self, stem: &str) -> Option<String> {
+        if let Some(cond) = &self.condition_affix
+            && !self.edge.applies(stem, cond)
+        {
+            return None;
+        }
+        let rule = Rule {
+            edge: self.edge,
+            remove: self.remove.clone(),
+            insert: self.insert.clone(),
+        };
+        rule.apply(stem)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuleVerification {
+    pub matched: usize,
+    pub counterexamples: Vec<(String, String, Option<String>)>,
+    pub abstained: usize,
+}
+
+/// Compile discovered paradigm general rules or conditioned splits into deterministic executable transforms.
+pub fn compile_executable_rules(report: &Report) -> Vec<ExecutableRule> {
+    let mut out = Vec::new();
+    if let Some(g) = &report.general {
+        for r in &g.rules {
+            out.push(ExecutableRule {
+                edge: r.edge,
+                condition_affix: None,
+                remove: r.remove.clone(),
+                insert: r.insert.clone(),
+                support_lines: g.lines.clone(),
+            });
+        }
+    }
+    for split in &report.splits {
+        for r in &split.matches.rules {
+            out.push(ExecutableRule {
+                edge: r.edge,
+                condition_affix: Some(split.condition.clone()),
+                remove: r.remove.clone(),
+                insert: r.insert.clone(),
+                support_lines: split.matches.lines.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// Verify compiled executable grammar rules against observed `(source, target)` pairs.
+pub fn verify_rules(rules: &[ExecutableRule], pairs: &[(&str, &str)]) -> RuleVerification {
+    let mut matched = 0usize;
+    let mut abstained = 0usize;
+    let mut counterexamples = Vec::new();
+    for &(src, expected) in pairs {
+        let mut preds: BTreeSet<String> = BTreeSet::new();
+        for rule in rules {
+            if let Some(pred) = rule.apply(src) {
+                preds.insert(pred);
+            }
+        }
+        if preds.len() != 1 {
+            abstained += 1;
+            continue;
+        }
+        let only = preds.into_iter().next().unwrap_or_default();
+        if only == expected {
+            matched += 1;
+        } else {
+            counterexamples.push((src.to_string(), expected.to_string(), Some(only)));
+        }
+    }
+    RuleVerification {
+        matched,
+        counterexamples,
+        abstained,
+    }
+}
+
+/// Propose up to 6 novel contrastive probe stems not yet in `observed` to falsify compiled rules.
+pub fn propose_falsification_stems(rules: &[ExecutableRule], observed: &[&str]) -> Vec<String> {
+    let seen: BTreeSet<&str> = observed.iter().copied().collect();
+    let mut probes = Vec::new();
+    for rule in rules {
+        if let Some(cond) = &rule.condition_affix
+            && rule.edge == Edge::Prefix
+        {
+            let probe = format!("{cond}ka");
+            if !seen.contains(probe.as_str()) && !probes.contains(&probe) {
+                probes.push(probe);
+            }
+        } else if !rule.remove.is_empty() {
+            let probe = match rule.edge {
+                Edge::Prefix => format!("{}tu", rule.remove),
+                Edge::Suffix => format!("ta{}", rule.remove),
+            };
+            if !seen.contains(probe.as_str()) && !probes.contains(&probe) {
+                probes.push(probe);
+            }
+        }
+        if probes.len() >= 6 {
+            break;
+        }
+    }
+    probes
+}
+
 #[derive(Serialize)]
 pub struct Report {
     pub schema_version: u32,
@@ -736,5 +854,23 @@ mod tests {
         assert!(rows::<1>(&"a".repeat(65), "Test").is_err());
         assert!(rows::<1>(&" ".repeat(256 * 1024 + 1), "Test").is_err());
         assert!(read_text(Path::new(".")).is_err());
+    }
+
+    #[test]
+    fn compiles_verifies_and_proposes_falsification_for_executable_rules() {
+        let rep = assess("a ax\nb bx", "k", "");
+        let rules = compile_executable_rules(&rep);
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].apply("tu").as_deref(), Some("tux"));
+        let check = verify_rules(&rules, &[("tu", "tux"), ("no", "noy")]);
+        assert_eq!(check.matched, 1);
+        assert_eq!(check.counterexamples.len(), 1);
+        assert_eq!(check.counterexamples[0].2.as_deref(), Some("nox"));
+
+        let split = Study::example(2).evaluate().expect("split study");
+        let split_rules = compile_executable_rules(&split);
+        assert!(!split_rules.is_empty());
+        let probes = propose_falsification_stems(&split_rules, &["mwalimu"]);
+        assert!(!probes.is_empty());
     }
 }

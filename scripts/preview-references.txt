@@ -21,3 +21,4 @@ crates/ut-cli/src/agent.rs
 crates/ut-cli/src/tui.rs
 apps/desktop/src/agent.rs
 apps/desktop/ui/orb.slint
+crates/ut-engine/src/repair.rs

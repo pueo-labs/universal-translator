@@ -13,14 +13,104 @@ use crate::qa::numbers_in_prose;
 use crate::receipt::{Severity, Warning, WarningCode};
 
 const ENGLISH_SENTENCE_INITIAL_STOPWORDS: &[&str] = &[
-    "the", "a", "an", "this", "that", "these", "those", "he", "she", "it", "they", "we", "you",
-    "i", "my", "our", "your", "his", "her", "their", "its", "there", "here", "when", "while",
-    "where", "if", "not", "no", "only", "just", "all", "every", "each", "some", "any", "both",
-    "neither", "either", "after", "before", "during", "until", "since", "because", "although",
-    "however", "please", "users", "review", "visit", "local", "never", "always", "on", "in", "at",
-    "by", "for", "from", "to", "with", "into", "one", "two", "three", "four", "five", "ten", "yes",
-    "may", "can", "must", "shall", "will", "would", "should", "could", "do", "does", "did", "are",
-    "is", "was", "were",
+    "the",
+    "a",
+    "an",
+    "this",
+    "that",
+    "these",
+    "those",
+    "he",
+    "she",
+    "it",
+    "they",
+    "we",
+    "you",
+    "i",
+    "my",
+    "our",
+    "your",
+    "his",
+    "her",
+    "their",
+    "its",
+    "there",
+    "here",
+    "when",
+    "while",
+    "where",
+    "if",
+    "not",
+    "no",
+    "only",
+    "just",
+    "all",
+    "every",
+    "each",
+    "some",
+    "any",
+    "both",
+    "neither",
+    "either",
+    "after",
+    "before",
+    "during",
+    "until",
+    "since",
+    "because",
+    "although",
+    "however",
+    "please",
+    "users",
+    "review",
+    "visit",
+    "local",
+    "never",
+    "always",
+    "on",
+    "in",
+    "at",
+    "by",
+    "for",
+    "from",
+    "to",
+    "with",
+    "into",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "ten",
+    "yes",
+    "may",
+    "can",
+    "must",
+    "shall",
+    "will",
+    "would",
+    "should",
+    "could",
+    "do",
+    "does",
+    "did",
+    "are",
+    "is",
+    "was",
+    "were",
+    "yesterday",
+    "today",
+    "tomorrow",
+    "later",
+    "meanwhile",
+    "soon",
+    "recently",
+    "initially",
+    "finally",
+    "already",
+    "still",
+    "first",
+    "next",
 ];
 
 #[derive(Debug, Clone)]
@@ -48,8 +138,13 @@ pub(crate) fn check_propositional_bindings(
     let src_lang = primary_lang(src_locale);
     let tgt_lang = primary_lang(tgt_locale);
 
-    // 1. Temporal phase <-> clock time check (works even with 0 named entities).
+    // 1. Temporal phase <-> clock time and directional schedule ranges.
     if let Some(msg) = check_temporal_phase_bindings(src_plain, tgt_plain, src_lang, tgt_lang) {
+        return Some(binding_warning(locator, msg));
+    }
+
+    // 1b. Named proper-entity substitution or omission across supported Latin/Japanese pairs.
+    if let Some(msg) = check_entity_preservation(src_plain, tgt_plain, src_lang, tgt_lang) {
         return Some(binding_warning(locator, msg));
     }
 
@@ -720,12 +815,361 @@ fn find_contrastive_negated_entity(text: &str, spans: &[EntitySpan], lang: &str)
     found
 }
 
+fn fold_ascii_latin(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        let lower = ch.to_ascii_lowercase();
+        match lower {
+            'ä' | 'á' | 'à' | 'â' | 'ã' | 'å' => out.push('a'),
+            'é' | 'è' | 'ê' | 'ë' => out.push('e'),
+            'í' | 'ì' | 'î' | 'ï' => out.push('i'),
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' | 'ø' => out.push('o'),
+            'ú' | 'ù' | 'û' | 'ü' => out.push('u'),
+            'ñ' => out.push('n'),
+            'ç' => out.push('c'),
+            'ß' => out.push_str("ss"),
+            'ý' | 'ÿ' => out.push('y'),
+            'ž' => out.push('z'),
+            'š' => out.push('s'),
+            'č' => out.push('c'),
+            'ł' => out.push('l'),
+            _ => {
+                for lc in ch.to_lowercase() {
+                    out.push(lc);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn exonym_cluster(word: &str) -> Option<&'static str> {
+    let f = fold_ascii_latin(word.trim());
+    match f.as_str() {
+        "germany" | "deutschland" | "allemagne" | "alemania" | "germania" | "alemanha"
+        | "duitsland" | "ドイツ" => Some("country:de"),
+        "france" | "frankreich" | "francia" | "franca" | "frankrijk" | "フランス" => {
+            Some("country:fr")
+        }
+        "spain" | "spanien" | "espagne" | "espana" | "spagna" | "espanha" | "spanje"
+        | "スペイン" => Some("country:es"),
+        "italy" | "italien" | "italie" | "italia" | "イタリア" => Some("country:it"),
+        "japan" | "giappone" | "japao" | "japon" | "日本" | "ニホン" | "ニッポン" => {
+            Some("country:jp")
+        }
+        "england" | "britain" | "grossbritannien" | "royaume-uni" | "イギリス" => {
+            Some("country:uk")
+        }
+        "switzerland" | "schweiz" | "suisse" | "suiza" | "svizzera" | "suica" | "zwitserland"
+        | "スイス" => Some("country:ch"),
+        "austria" | "osterreich" | "autriche" | "oostenrijk" | "オーストリア" => {
+            Some("country:at")
+        }
+        "netherlands" | "niederlande" | "pays-bas" | "holland" | "nederland" | "オランダ" => {
+            Some("country:nl")
+        }
+        "portugal" | "ポルトガル" => Some("country:pt"),
+        "belgium" | "belgien" | "belgique" | "belgica" | "belgio" | "belgie" | "ベルギー" => {
+            Some("country:be")
+        }
+        "london" | "londres" | "londra" | "londen" | "ロンドン" => Some("city:london"),
+        "munich" | "munchen" | "monaco" | "munique" | "ミュンヘン" => Some("city:munich"),
+        "vienna" | "wien" | "vienne" | "viena" | "wenen" | "ウィーン" => Some("city:vienna"),
+        "rome" | "rom" | "roma" | "ローマ" => Some("city:rome"),
+        "milan" | "mailand" | "milano" | "milao" | "milaan" | "ミラノ" => Some("city:milan"),
+        "venice" | "venedig" | "venise" | "venecia" | "venezia" | "veneza" | "venetie"
+        | "ベネチア" | "ヴェネツィア" => Some("city:venice"),
+        "cologne" | "koln" | "colonia" | "keulen" | "ケルン" => Some("city:cologne"),
+        "nuremberg" | "nurnberg" | "norimberga" => Some("city:nuremberg"),
+        "geneva" | "genf" | "geneve" | "ginebra" | "ginevra" | "genebra" | "ジュネーブ"
+        | "ジュネーヴ" => Some("city:geneva"),
+        "zurich" | "zurigo" | "チューリッヒ" => Some("city:zurich"),
+        "brussels" | "brussel" | "bruxelles" | "bruselas" | "bruxelas" | "ブリュッセル" => {
+            Some("city:brussels")
+        }
+        "lisbon" | "lissabon" | "lisbonne" | "lisboa" | "リスボン" => Some("city:lisbon"),
+        "athens" | "athen" | "athenes" | "atenas" | "atene" | "athene" | "アテネ" => {
+            Some("city:athens")
+        }
+        "cairo" | "kairo" | "le caire" | "el cairo" | "カイロ" => Some("city:cairo"),
+        "moscow" | "moskau" | "moscou" | "moscu" | "mosca" | "moscovo" | "moskou" | "モスクワ" => {
+            Some("city:moscow")
+        }
+        "beijing" | "peking" | "pekin" | "pequim" | "北京" | "ペキン" => Some("city:beijing"),
+        "tokyo" | "tokio" | "東京" | "トウキョウ" => Some("city:tokyo"),
+        "osaka" | "大阪" | "オオサカ" => Some("city:osaka"),
+        "kyoto" | "京都" | "キョウト" => Some("city:kyoto"),
+        "warsaw" | "warschau" | "varsovie" | "varsovia" | "varsavia" | "ワルシャワ" => {
+            Some("city:warsaw")
+        }
+        "prague" | "prag" | "praga" | "praag" | "プラハ" => Some("city:prague"),
+        "danube" | "donau" | "danubio" => Some("geo:danube"),
+        "rhine" | "rhein" | "rhin" | "reno" | "rijn" => Some("geo:rhine"),
+        "alps" | "alpen" | "alpes" | "alpi" | "アルプス" => Some("geo:alps"),
+        _ => None,
+    }
+}
+
+fn is_non_entity_capitalized_word(word: &str) -> bool {
+    if word.chars().all(|c| !c.is_lowercase()) {
+        return true;
+    }
+    let f = fold_ascii_latin(word);
+    matches!(
+        f.as_str(),
+        "january"
+            | "february"
+            | "march"
+            | "april"
+            | "may"
+            | "june"
+            | "july"
+            | "august"
+            | "september"
+            | "october"
+            | "november"
+            | "december"
+            | "januar"
+            | "februar"
+            | "marz"
+            | "mai"
+            | "juni"
+            | "juli"
+            | "oktober"
+            | "dezember"
+            | "janvier"
+            | "fevrier"
+            | "mars"
+            | "avril"
+            | "juin"
+            | "juillet"
+            | "aout"
+            | "septembre"
+            | "octobre"
+            | "novembre"
+            | "decembre"
+            | "enero"
+            | "febrero"
+            | "marzo"
+            | "abril"
+            | "mayo"
+            | "junio"
+            | "julio"
+            | "agosto"
+            | "septiembre"
+            | "octubre"
+            | "noviembre"
+            | "diciembre"
+            | "monday"
+            | "tuesday"
+            | "wednesday"
+            | "thursday"
+            | "friday"
+            | "saturday"
+            | "sunday"
+            | "montag"
+            | "dienstag"
+            | "mittwoch"
+            | "donnerstag"
+            | "freitag"
+            | "samstag"
+            | "sonnabend"
+            | "sonntag"
+            | "lundi"
+            | "mardi"
+            | "mercredi"
+            | "jeudi"
+            | "vendredi"
+            | "samedi"
+            | "dimanche"
+            | "lunes"
+            | "martes"
+            | "miercoles"
+            | "jueves"
+            | "viernes"
+            | "sabado"
+            | "domingo"
+            | "lunedi"
+            | "martedi"
+            | "mercoledi"
+            | "giovedi"
+            | "venerdi"
+            | "sabato"
+            | "domenica"
+            | "maandag"
+            | "dinsdag"
+            | "woensdag"
+            | "donderdag"
+            | "vrijdag"
+            | "zaterdag"
+            | "zondag"
+            | "mr"
+            | "mrs"
+            | "ms"
+            | "dr"
+            | "prof"
+            | "sir"
+            | "madam"
+            | "herr"
+            | "frau"
+            | "monsieur"
+            | "madame"
+            | "senor"
+            | "senora"
+            | "signor"
+            | "signora"
+            | "senhor"
+            | "senhora"
+            | "english"
+            | "german"
+            | "french"
+            | "spanish"
+            | "italian"
+            | "portuguese"
+            | "dutch"
+            | "japanese"
+            | "chinese"
+            | "korean"
+            | "deutsch"
+            | "englisch"
+            | "franzosisch"
+            | "euro"
+            | "euros"
+            | "dollar"
+            | "dollars"
+            | "franc"
+            | "francs"
+            | "yen"
+            | "pound"
+            | "pounds"
+    )
+}
+
+fn target_has_entity_or_exonym(tgt_plain: &str, tgt_lang: &str, entity: &str) -> bool {
+    let folded_entity = fold_ascii_latin(entity);
+    if !match_target_entities(tgt_plain, &[entity.to_string()], tgt_lang).is_empty() {
+        return true;
+    }
+    let cluster = exonym_cluster(entity);
+    for (_, raw_word) in tgt_plain.unicode_word_indices() {
+        let cleaned = strip_elision_prefix(raw_word)
+            .trim_end_matches("'s")
+            .trim_end_matches("’s");
+        let folded_w = fold_ascii_latin(cleaned);
+        if folded_w == folded_entity
+            || (folded_entity.len() >= 4
+                && folded_w.len() >= folded_entity.len()
+                && folded_w.starts_with(&folded_entity))
+        {
+            return true;
+        }
+        if let Some(c) = cluster
+            && exonym_cluster(cleaned) == Some(c)
+        {
+            return true;
+        }
+    }
+    if let Some(c) = cluster
+        && contains_katakana(tgt_plain)
+    {
+        for tok in
+            tgt_plain.split(|ch: char| !('\u{30A1}'..='\u{30FA}').contains(&ch) && ch != 'ー')
+        {
+            if !tok.is_empty() && exonym_cluster(tok) == Some(c) {
+                return true;
+            }
+        }
+    }
+    if let Some(c) = cluster
+        && (tgt_lang == "ja"
+            || tgt_plain
+                .chars()
+                .any(|ch| ('\u{4E00}'..='\u{9FFF}').contains(&ch)))
+    {
+        for kanji_form in [
+            "日本",
+            "東京",
+            "大阪",
+            "京都",
+            "北京",
+            "ドイツ",
+            "フランス",
+            "イギリス",
+        ] {
+            if tgt_plain.contains(kanji_form) && exonym_cluster(kanji_form) == Some(c) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn check_entity_preservation(
+    src_plain: &str,
+    tgt_plain: &str,
+    src_lang: &str,
+    tgt_lang: &str,
+) -> Option<String> {
+    const LATIN_LANGS: &[&str] = &["en", "de", "fr", "es", "it", "pt", "nl"];
+    if src_lang == "de" || !LATIN_LANGS.contains(&src_lang) || !LATIN_LANGS.contains(&tgt_lang) {
+        return None;
+    }
+    let mut all_entities = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (offset, word) in src_plain.unicode_word_indices() {
+        if word.len() < 2 || word.chars().any(|c| !c.is_alphabetic()) {
+            continue;
+        }
+        let mut chars = word.chars();
+        let Some(first) = chars.next() else {
+            continue;
+        };
+        if !first.is_uppercase()
+            || !chars.any(|c| c.is_lowercase())
+            || is_non_entity_capitalized_word(word)
+        {
+            continue;
+        }
+        let sent_start = is_sentence_start(src_plain, offset);
+        let lower = word.to_lowercase();
+        if sent_start && ENGLISH_SENTENCE_INITIAL_STOPWORDS.contains(&lower.as_str()) {
+            continue;
+        }
+        if seen.insert(lower) {
+            all_entities.push((word.to_string(), sent_start));
+        }
+    }
+    if all_entities.is_empty() {
+        return None;
+    }
+    let mut missing = Vec::new();
+    for (entity, sent_start) in &all_entities {
+        // Sentence-initial words in non-German sources can be ordinary nouns, imperatives, or
+        // adverbs, so only enforce mid-sentence proper-entity preservation here.
+        if *sent_start || target_has_entity_or_exonym(tgt_plain, tgt_lang, entity) {
+            continue;
+        }
+        missing.push(entity.clone());
+    }
+    if !missing.is_empty() {
+        return Some(format!(
+            "Check named entity fidelity: `{}` appears in source without a matching name or exonym in target.",
+            missing[0]
+        ));
+    }
+    None
+}
+
 fn check_temporal_phase_bindings(
     src_plain: &str,
     tgt_plain: &str,
     src_lang: &str,
     tgt_lang: &str,
 ) -> Option<String> {
+    if let Some(msg) = check_directional_time_or_day_range(src_plain, tgt_plain, src_lang, tgt_lang)
+    {
+        return Some(msg);
+    }
     let side_phases = |text: &str, lang: &str| -> Option<BTreeMap<String, TemporalPhase>> {
         let mut by_clock: BTreeMap<String, TemporalPhase> = BTreeMap::new();
         for clause in split_clauses(text, lang) {
@@ -756,6 +1200,221 @@ fn check_temporal_phase_bindings(
     if src_keys == tgt_keys && src_map != tgt_map {
         return Some(
             "Check time bindings: departure/start and arrival/end times swapped between clauses."
+                .into(),
+        );
+    }
+    None
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RangeToken {
+    key: String,
+    start: usize,
+    end: usize,
+}
+
+fn weekday_canonical(word: &str) -> Option<&'static str> {
+    let f = fold_ascii_latin(word);
+    match f.as_str() {
+        "monday" | "montag" | "lundi" | "lunes" | "lunedi" | "segunda" | "maandag" | "月曜"
+        | "月曜日" => Some("day:mon"),
+        "tuesday" | "dienstag" | "mardi" | "martes" | "martedi" | "terca" | "dinsdag" | "火曜"
+        | "火曜日" => Some("day:tue"),
+        "wednesday" | "mittwoch" | "mercredi" | "miercoles" | "mercoledi" | "quarta"
+        | "woensdag" | "水曜" | "水曜日" => Some("day:wed"),
+        "thursday" | "donnerstag" | "jeudi" | "jueves" | "giovedi" | "quinta" | "donderdag"
+        | "木曜" | "木曜日" => Some("day:thu"),
+        "friday" | "freitag" | "vendredi" | "viernes" | "venerdi" | "sexta" | "vrijdag"
+        | "金曜" | "金曜日" => Some("day:fri"),
+        "saturday" | "samstag" | "sonnabend" | "samedi" | "sabado" | "sabato" | "zaterdag"
+        | "土曜" | "土曜日" => Some("day:sat"),
+        "sunday" | "sonntag" | "dimanche" | "domingo" | "domenica" | "zondag" | "日曜"
+        | "日曜日" => Some("day:sun"),
+        _ => None,
+    }
+}
+
+fn extract_clock_tokens(text: &str) -> Vec<RangeToken> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i - start <= 2 && i < bytes.len() && bytes[i] == b':' {
+            let min_start = i + 1;
+            if min_start + 1 < bytes.len()
+                && bytes[min_start].is_ascii_digit()
+                && bytes[min_start + 1].is_ascii_digit()
+                && !bytes.get(min_start + 2).is_some_and(u8::is_ascii_digit)
+            {
+                let hh: u32 = text[start..i].parse().unwrap_or(99);
+                let mm: u32 = text[min_start..min_start + 2].parse().unwrap_or(99);
+                if hh <= 24 && mm <= 59 {
+                    out.push(RangeToken {
+                        key: format!("{hh:02}:{mm:02}"),
+                        start,
+                        end: min_start + 2,
+                    });
+                    i = min_start + 2;
+                    continue;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn extract_weekday_tokens(text: &str) -> Vec<RangeToken> {
+    let mut out = Vec::new();
+    for (offset, word) in text.unicode_word_indices() {
+        if let Some(canon) = weekday_canonical(word) {
+            out.push(RangeToken {
+                key: canon.to_string(),
+                start: offset,
+                end: offset + word.len(),
+            });
+            continue;
+        }
+        if let Some(base) = word.split('-').next()
+            && let Some(canon) = weekday_canonical(base)
+        {
+            out.push(RangeToken {
+                key: canon.to_string(),
+                start: offset,
+                end: offset + word.len(),
+            });
+        }
+    }
+    if out.is_empty() {
+        for ja_day in [
+            "月曜日",
+            "火曜日",
+            "水曜日",
+            "木曜日",
+            "金曜日",
+            "土曜日",
+            "日曜日",
+            "月曜",
+            "火曜",
+            "水曜",
+            "木曜",
+            "金曜",
+            "土曜",
+            "日曜",
+        ] {
+            if let Some(pos) = text.find(ja_day)
+                && !out.iter().any(|t| pos >= t.start && pos < t.end)
+                && let Some(canon) = weekday_canonical(ja_day)
+            {
+                out.push(RangeToken {
+                    key: canon.to_string(),
+                    start: pos,
+                    end: pos + ja_day.len(),
+                });
+            }
+        }
+        out.sort_by_key(|t| t.start);
+    }
+    out
+}
+
+fn match_directional_range_pair(
+    text: &str,
+    lang: &str,
+    tokens: &[RangeToken],
+) -> Option<(String, String)> {
+    if tokens.len() != 2 || tokens[0].key == tokens[1].key {
+        return None;
+    }
+    let a = &tokens[0];
+    let b = &tokens[1];
+    let between_raw = &text[a.end..b.start];
+    if between_raw.contains(['.', '!', '?', ';', '\n']) {
+        return None;
+    }
+    let between = between_raw.trim().to_lowercase();
+    let after_b = text[b.end..].trim_start();
+    let prefix_last = text[..a.start]
+        .unicode_words()
+        .next_back()
+        .map(str::to_lowercase)
+        .unwrap_or_default();
+
+    let is_bare_dash = matches!(
+        between.as_str(),
+        "-" | "–" | "—" | "->" | "〜" | "～" | "to" | "bis" | "until" | "till"
+    );
+    let directed = if is_bare_dash {
+        true
+    } else if lang == "ja" {
+        between_raw.contains("から") && (after_b.starts_with("まで") || between_raw.contains("〜"))
+    } else {
+        let valid_start = match lang {
+            "en" => matches!(prefix_last.as_str(), "from"),
+            "de" => matches!(prefix_last.as_str(), "von" | "vom"),
+            "fr" => matches!(prefix_last.as_str(), "de" | "du" | "dès"),
+            "es" => matches!(prefix_last.as_str(), "de" | "desde" | "del"),
+            "it" => matches!(prefix_last.as_str(), "da" | "dal" | "dalle" | "dall"),
+            "pt" => matches!(prefix_last.as_str(), "de" | "das" | "do" | "da"),
+            "nl" => matches!(prefix_last.as_str(), "van"),
+            _ => false,
+        };
+        let end_markers: &[&str] = match lang {
+            "en" => &["to", "until", "till", "through"],
+            "de" => &["bis", "auf", "zu", "zum", "zur"],
+            "fr" => &["à", "a", "au", "aux", "jusqu'à", "jusqu'au"],
+            "es" => &["a", "al", "hasta"],
+            "it" => &["a", "al", "alle", "all", "fino"],
+            "pt" => &["a", "ao", "às", "as", "até"],
+            "nl" => &["tot", "naar", "op"],
+            _ => &[],
+        };
+        let between_has_end = between
+            .unicode_words()
+            .any(|w| end_markers.contains(&w.to_lowercase().as_str()));
+        valid_start && between_has_end
+    };
+
+    directed.then(|| (a.key.clone(), b.key.clone()))
+}
+
+fn check_directional_time_or_day_range(
+    src_plain: &str,
+    tgt_plain: &str,
+    src_lang: &str,
+    tgt_lang: &str,
+) -> Option<String> {
+    let src_clocks = extract_clock_tokens(src_plain);
+    let tgt_clocks = extract_clock_tokens(tgt_plain);
+    if let (Some((sa, sb)), Some((ta, tb))) = (
+        match_directional_range_pair(src_plain, src_lang, &src_clocks),
+        match_directional_range_pair(tgt_plain, tgt_lang, &tgt_clocks),
+    ) && sa == tb
+        && sb == ta
+    {
+        return Some(
+            "Check time range bounds: start and end times swapped between source and translation."
+                .into(),
+        );
+    }
+
+    let src_days = extract_weekday_tokens(src_plain);
+    let tgt_days = extract_weekday_tokens(tgt_plain);
+    if let (Some((sa, sb)), Some((ta, tb))) = (
+        match_directional_range_pair(src_plain, src_lang, &src_days),
+        match_directional_range_pair(tgt_plain, tgt_lang, &tgt_days),
+    ) && sa == tb
+        && sb == ta
+    {
+        return Some(
+            "Check schedule bounds: original and target weekdays swapped between source and translation."
                 .into(),
         );
     }
@@ -947,7 +1606,7 @@ fn is_passive_or_ambiguous(text: &str, spans: &[EntitySpan], lang: &str) -> bool
         "es" => has_any(&["fue", "fueron", "sido"]) && has_any(&["por"]),
         "it" => has_any(&["stato", "stata", "fu", "furono"]) && has_any(&["da"]),
         "pt" => has_any(&["foi", "foram", "sido"]) && has_any(&["por"]),
-        "nl" => has_any(&["werd", "werden", "wordt", "is"]) && has_any(&["door"]),
+        "nl" => has_any(&["werd", "werden", "wordt", "is", "zijn"]) && has_any(&["door"]),
         _ => false,
     }
 }
@@ -1079,10 +1738,32 @@ fn find_directed_transfer_verb(text: &str, lang: &str) -> Option<usize> {
             "geeft",
             "gestuurd",
             "stuurde",
+            "stuurt",
+            "sturen",
+            "gezonden",
+            "zond",
+            "zendt",
             "geleend",
+            "leende",
+            "leent",
             "verkocht",
             "overhandigde",
+            "overhandigd",
             "overgemaakt",
+            "maakte",
+            "geschonken",
+            "schonk",
+            "schenkt",
+            "beloofde",
+            "beloofd",
+            "vertelde",
+            "verteld",
+            "gereikt",
+            "reikte",
+            "geleverd",
+            "leverde",
+            "bezorgde",
+            "bezorgd",
         ],
         _ => return None,
     };
@@ -1157,7 +1838,10 @@ fn resolve_agent_recipient(
 
     // Bare double-object word order ("Mara paid Nora 40 euros", "Mara hat Nora 40 Euro gezahlt").
     // Require `s0` before the verb (or auxiliary right after `s0`) and `s1` after `s0` cleanly.
-    if matches!(lang, "en" | "de" | "nl") && s0.start < verb_pos && s0.end < s1.start {
+    if matches!(lang, "en" | "de" | "nl")
+        && s0.end < s1.start
+        && (s0.start < verb_pos || (matches!(lang, "de" | "nl") && verb_pos < s0.start))
+    {
         return Some((s0.entity_idx, s1.entity_idx));
     }
     None
@@ -1306,5 +1990,127 @@ mod tests {
                 .iter()
                 .any(|w| w.code == WarningCode::BindingMismatch)
         );
+    }
+
+    #[test]
+    fn catches_directional_ranges_entity_substitution_and_dutch_v2_while_keeping_exonyms_clean() {
+        let cfg_de = QaConfig::new("en", "de");
+        let cfg_nl = QaConfig::new("en", "nl");
+        let cfg_fr = QaConfig::new("en", "fr");
+
+        // 1. Directional clock & weekday ranges
+        let ok_range = check_segment_qa(
+            &SegmentIr::plain("Hours run from 08:30 to 16:45 on Monday through Friday."),
+            &SegmentIr::plain("Geöffnet von 08:30 bis 16:45."),
+            None,
+            None,
+            &cfg_de,
+        );
+        assert!(ok_range.warnings.is_empty(), "{:?}", ok_range.warnings);
+
+        let bad_clock_range = check_segment_qa(
+            &SegmentIr::plain("Desk is open from 08:30 to 16:45."),
+            &SegmentIr::plain("Der Schalter ist von 16:45 bis 08:30 geöffnet."),
+            None,
+            None,
+            &cfg_de,
+        );
+        assert!(
+            bad_clock_range
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch)
+        );
+
+        let bad_day_range = check_segment_qa(
+            &SegmentIr::plain("The workshop moved from Monday to Thursday."),
+            &SegmentIr::plain("Der Workshop wurde von Donnerstag auf Montag verschoben."),
+            None,
+            None,
+            &cfg_de,
+        );
+        assert!(
+            bad_day_range
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch)
+        );
+
+        // 2. Named entity substitution caught; common exonyms & German nouns abstain cleanly
+        let ok_exonym = check_segment_qa(
+            &SegmentIr::plain("Soren traveled from Munich to Zurich in June."),
+            &SegmentIr::plain("Soren ist im Juni von München nach Zürich gereist."),
+            None,
+            None,
+            &cfg_de,
+        );
+        assert!(ok_exonym.warnings.is_empty(), "{:?}", ok_exonym.warnings);
+
+        let bad_entity = check_segment_qa(
+            &SegmentIr::plain("Please meet Clara in Basel on June 4."),
+            &SegmentIr::plain("Bitte treffen Sie Clara am 4. Juni in Bern."),
+            None,
+            None,
+            &cfg_de,
+        );
+        assert!(
+            bad_entity
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch)
+        );
+
+        let bad_pair_sub = check_segment_qa(
+            &SegmentIr::plain("Soren sent Klara the draft in Lyon."),
+            &SegmentIr::plain("Soren a envoyé le brouillon à Jonas à Lyon."),
+            None,
+            None,
+            &cfg_fr,
+        );
+        assert!(
+            bad_pair_sub
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch)
+        );
+
+        // 3. Dutch active V2 transfer swap vs passive abstention
+        let nl_v2_swap = check_segment_qa(
+            &SegmentIr::plain("Yesterday Mara sent Nora the signed contract."),
+            &SegmentIr::plain("Gisteren stuurde Nora Mara het ondertekende contract."),
+            None,
+            None,
+            &cfg_nl,
+        );
+        assert!(
+            nl_v2_swap
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch)
+        );
+
+        let nl_passive_ok = check_segment_qa(
+            &SegmentIr::plain("Nora was paid 40 euros by Mara."),
+            &SegmentIr::plain("Nora werd door Mara 40 euro betaald."),
+            None,
+            None,
+            &cfg_nl,
+        );
+        assert!(
+            !nl_passive_ok
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch)
+        );
+
+        // 4. Multi-byte UTF-8 prose around multiple clock values never panics on char boundaries.
+        let hi_utf8 = check_segment_qa(
+            &SegmentIr::plain("From 09:30 to 11:15."),
+            &SegmentIr::plain("यात्रियों की ट्रेन आज सुबह 09:30 से 11:15 तक जाएगी।"),
+            None,
+            None,
+            &QaConfig::new("en", "hi"),
+        );
+        assert!(hi_utf8.warnings.is_empty(), "{:?}", hi_utf8.warnings);
     }
 }

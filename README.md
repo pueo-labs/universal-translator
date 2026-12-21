@@ -2,7 +2,7 @@
 
 **Local-first translation, document round-trip, speech rehearsal, and language study — zero cloud dependencies.**
 
-[Download Preview 20](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.20) · [Quick Start](#quick-start) · [Agent Harness](docs/agent-harness.md) · [User Guide](docs/guide.md) · [CLI Reference](docs/guide.md#cli-usage) · [Roadmap](ROADMAP.md) · [Security](docs/evaluation-and-security.md)
+[Download Preview 21](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.21) · [Quick Start](#quick-start) · [Agent Harness](docs/agent-harness.md) · [User Guide](docs/guide.md) · [CLI Reference](docs/guide.md#cli-usage) · [Roadmap](ROADMAP.md) · [Security](docs/evaluation-and-security.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/quick-text-dark.png">
@@ -61,7 +61,7 @@ cargo build --release --locked -p ut-cli
 
 | Area | Document |
 | --- | --- |
-| **Direction & Planning** | [Product Vision](VISION.md) · [Roadmap](ROADMAP.md) · [Open Delivery Waves & Acceptance Tests](docs/delivery-waves.md) |
+| **Direction & Planning** | [Product Vision](VISION.md) · [Roadmap](ROADMAP.md) · [10× Roadmap Research](docs/10x-roadmap-research.md) · [Open Delivery Waves & Acceptance Tests](docs/delivery-waves.md) |
 | **Guides & Workflows** | [Agentic Harness, TKG & Companion Orb](docs/agent-harness.md) · [User & CLI Guide](docs/guide.md) · [Local Models & Voice Setup](docs/local-models.md) · [Comedy & Japanese Rehearsal](docs/comedy.md) · [Windows Install](docs/windows.md) |
 | **Architecture & Hardening** | [Architecture & Rust Stack](docs/architecture-and-stack.md) · [Evaluation & Security Threat Model](docs/evaluation-and-security.md) · [Terminology, Memory & QA](docs/terminology-memory-and-qa.md) |
 | **Benchmarks & Methods** | [RTX 4090, Office 16 & FFI Benchmarks](docs/benchmarks-rtx4090.md) · [CPU & GPU Trials](docs/model-trials.md) · [Field & Translation Methods](docs/field-and-translation-methods.md) · [Unknown Scripts](docs/reading-unknown-scripts.md) |

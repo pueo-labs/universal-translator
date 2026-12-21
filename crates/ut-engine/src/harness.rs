@@ -29,6 +29,7 @@ use ut_store::{
 
 use crate::comedy::{ComedyCheckOptions, check_file, diff_files};
 use crate::live_captions::sweep_file;
+use crate::repair::check_discourse_coherence;
 use crate::{QuickSession, inspect_file};
 
 const MAX_SESSION_BYTES: u64 = 4 * 1024 * 1024;
@@ -1163,7 +1164,7 @@ impl HarnessRuntime {
                     ));
                 }
                 text.push_str(
-                    "- Session & identity: /tree, /fork <id>, /compact, /clear, /profile [name], /avatar <ink|ocean|amber|jade|custom|off>, /privacy <standard|ephemeral>, /online <offline|ask|allowlist>",
+                    "- Session & identity: /discourse <s1> || <t1> ;; ..., /tree, /fork <id>, /compact, /clear, /profile [name], /avatar <ink|ocean|amber|jade|custom|off>, /privacy <standard|ephemeral>, /online <offline|ask|allowlist>",
                 );
                 self.finish_reply(text, None, Vec::new())
             }
@@ -1212,6 +1213,82 @@ impl HarnessRuntime {
                         .warnings
                         .iter()
                         .map(|w| format!("[{:?}] {}", w.code, w.message))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                self.finish_reply(reply, Some(1), vec![receipt])
+            }
+            "/discourse" => {
+                if rest.is_empty() {
+                    return Err(UtError::Usage(
+                        "Use `/discourse <src1> || <tgt1> ;; <src2> || <tgt2>`.".into(),
+                    ));
+                }
+                self.visual_state = AgentVisualState::UsingTool {
+                    ability: AbilityId::Check,
+                    detail: "Checking cross-segment discourse & TKG consistency…".into(),
+                };
+                let mut owned_pairs: Vec<(String, String)> = Vec::new();
+                for chunk in rest.split(";;") {
+                    let c = chunk.trim();
+                    if c.is_empty() {
+                        continue;
+                    }
+                    let Some((s, t)) = c.split_once("||") else {
+                        return Err(UtError::Usage(
+                            "Each segment in `/discourse` needs `<source> || <target>` separated by `;;`.".into(),
+                        ));
+                    };
+                    owned_pairs.push((s.trim().to_string(), t.trim().to_string()));
+                }
+                if owned_pairs.is_empty() {
+                    return Err(UtError::Usage(
+                        "Use `/discourse <src1> || <tgt1> ;; <src2> || <tgt2>`.".into(),
+                    ));
+                }
+                let pair_refs: Vec<(&str, &str)> = owned_pairs
+                    .iter()
+                    .map(|(s, t)| (s.as_str(), t.as_str()))
+                    .collect();
+                let effective_src = if self.source_lang.eq_ignore_ascii_case("auto")
+                    || self.source_lang.eq_ignore_ascii_case("und")
+                {
+                    let det = ut_core::identify_text(pair_refs[0].0);
+                    if det.detection.lang != "und" {
+                        det.detection.lang
+                    } else {
+                        ut_core::detect_language(pair_refs[0].0).lang
+                    }
+                } else {
+                    self.source_lang.clone()
+                };
+                let tkg_edges = self.active_tkg(None, "", 32)?;
+                let seeded_owned: Vec<(String, String)> = tkg_edges
+                    .into_iter()
+                    .filter(|e| e.predicate.starts_with("preferred"))
+                    .map(|e| (e.subject_name, e.object_text))
+                    .collect();
+                let seeded_refs: Vec<(&str, &str)> = seeded_owned
+                    .iter()
+                    .map(|(s, t)| (s.as_str(), t.as_str()))
+                    .collect();
+                let warnings = check_discourse_coherence(
+                    &pair_refs,
+                    &effective_src,
+                    &self.target_lang,
+                    &seeded_refs,
+                );
+                let receipt = serde_json::to_value(&warnings)?;
+                let reply = if warnings.is_empty() {
+                    format!(
+                        "No cross-segment discourse drift flagged across {} segments ({} TKG terms checked).",
+                        pair_refs.len(),
+                        seeded_refs.len()
+                    )
+                } else {
+                    warnings
+                        .iter()
+                        .map(|w| w.message.clone())
                         .collect::<Vec<_>>()
                         .join("\n")
                 };
@@ -1892,5 +1969,28 @@ mod tests {
             )
             .expect("check");
         assert!(chk.reply.contains("BindingMismatch"), "{}", chk.reply);
+    }
+
+    #[test]
+    fn discourse_cmd_uses_tkg_preferred_terms_across_segments() {
+        let store = UtStore::open_in_memory().expect("mem");
+        let mut rt = HarnessRuntime::new(
+            "rail",
+            "auto",
+            "de",
+            "fake",
+            PathBuf::from("translator"),
+            Some(store),
+        )
+        .expect("rt");
+        rt.submit_user_input("/remember Platform | preferred_de | Gleis")
+            .expect("remember");
+        let d = rt
+            .submit_user_input(
+                "/discourse Platform 4 closes. || Gleis 4 schließt. ;; Go to Platform 4. || Gehen Sie zu Plattform 4.",
+            )
+            .expect("discourse");
+        assert!(d.reply.contains("Segment 2"), "{}", d.reply);
+        assert!(d.reply.contains("Gleis"), "{}", d.reply);
     }
 }

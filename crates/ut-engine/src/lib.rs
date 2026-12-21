@@ -9,6 +9,7 @@ pub mod language_lab;
 pub mod live_captions;
 pub mod patterns;
 mod quick;
+pub mod repair;
 pub mod speech;
 pub mod track;
 pub mod track_link;

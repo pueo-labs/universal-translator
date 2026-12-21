@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [Real translation and timings](local-validation.md) · [Validation](preview-validation.md) · [Roadmap](../ROADMAP.md)
 
-This guide follows Preview 20. Preview 14 has an earlier layout with a **Menu** button; read [its guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/guide.md) for that build.
+This guide follows Preview 21. Preview 14 has an earlier layout with a **Menu** button; read [its guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/guide.md) for that build.
 
 ## Make it yours
 
@@ -102,6 +102,8 @@ translator review impact rev:<job_id> --glossary "./demo/glossary.csv" --formali
 translator review export-doc rev:<job_id> --out "./demo/quarterly-plan.reviewed.de.docx"
 translator eval run --backend fake:glossary --compare fake
 translator agent --ephemeral --from en --to de -p "/check Mara paid 50 euros and Nora paid 80 euros. || Mara zahlte 80 Euro und Nora zahlte 50 Euro."
+translator agent --ephemeral --from en --to de -p "/remember Platform | preferred_de | Gleis"
+translator agent --ephemeral --from en --to de -p "/discourse Platform 4 closes. || Gleis 4 schließt. ;; Go to Platform 4. || Gehen Sie zu Plattform 4."
 translator tui --name Kana --avatar ocean --allow-online ask
 translator eval checks --file docs/eval/twins-dev.json
 translator live-captions ./demo/passes.json --sweep --json

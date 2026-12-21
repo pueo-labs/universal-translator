@@ -1,5 +1,9 @@
 # Evaluation Methodology, "DeepL-Class Quality" Proof & Local-First Threat Model
 
+## Preview 21 verifier-guided repair & discourse coherence
+
+Wave 1 of the [10× Roadmap Research](10x-roadmap-research.md) pairs deterministic verification with strictly monotonic self-repair (`crates/ut-engine/src/repair.rs`), cross-segment discourse tracking (`DiscourseTracker`, `/discourse` tied to scoped TKG terms), expanded directional time/weekday range & Latin↔Latin entity-preservation rules (`crates/ut-core/src/bindings.rs`), expanded 16-entry Japanese homograph + breath-mora comedy checks (`crates/ut-engine/src/comedy.rs`), and compiled executable morphology rules (`crates/ut-engine/src/patterns.rs`). `verifier_guided_repair` accepts candidate revisions strictly only when blocking/total deterministic violations decrease without regressions.
+
 ## Preview 20 agentic isolation & privacy hardening
 
 The Pi-inspired Rust agentic harness ([agent-harness.md](agent-harness.md)) runs with zero telemetry, Privacy-First defaults, faithful non-judgmental translator instructions, and zero HTTP/TLS/async/`mio` crates in the 14-crate core workspace:
