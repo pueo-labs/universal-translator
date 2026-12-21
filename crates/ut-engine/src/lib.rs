@@ -4,6 +4,7 @@ pub mod comedy;
 pub mod discovery;
 pub mod doctor;
 mod hardware;
+pub mod harness;
 pub mod language_lab;
 pub mod live_captions;
 pub mod patterns;

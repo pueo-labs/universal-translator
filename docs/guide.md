@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [Real translation and timings](local-validation.md) · [Validation](preview-validation.md) · [Roadmap](../ROADMAP.md)
 
-This guide follows Preview 19. Preview 14 has an earlier layout with a **Menu** button; read [its guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/guide.md) for that build.
+This guide follows Preview 20. Preview 14 has an earlier layout with a **Menu** button; read [its guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/guide.md) for that build.
 
 ## Make it yours
 
@@ -15,6 +15,8 @@ Choose a language by name, or select **Detect language** for the original. For a
 **Larger text** increases both editors' type size. **Settings** includes the model, project, glossary and timing details for the last successful request.
 
 ## One place to start
+
+Launching `ut-desktop` opens the **Home** (`Alt+0`) agentic companion workspace with an animated `CompanionOrb`, chat transcript, scoped TKG memory and branching session tree drawer (`/tree`, `/fork`, `/compact`), Privacy/Paranoid controls, and direct handoffs into every focused tool below. See [Agentic Harness, TKG & Companion Presence](agent-harness.md) for slash commands, `translator tui`, and `translator agent --rpc`. Opening a focused workflow directly from CLI flags (such as `--sample` or `--attach`) preserves direct entry into Translate and the other tool tabs.
 
 ![The Translate view with the original on the left, the translation on the right and the sidebar of modes](screenshots/composer.png)
 
@@ -99,6 +101,8 @@ translator review list rev:<job_id>
 translator review impact rev:<job_id> --glossary "./demo/glossary.csv" --formality formal
 translator review export-doc rev:<job_id> --out "./demo/quarterly-plan.reviewed.de.docx"
 translator eval run --backend fake:glossary --compare fake
+translator agent --ephemeral --from en --to de -p "/check Mara paid 50 euros and Nora paid 80 euros. || Mara zahlte 80 Euro und Nora zahlte 50 Euro."
+translator tui --name Kana --avatar ocean --allow-online ask
 translator eval checks --file docs/eval/twins-dev.json
 translator live-captions ./demo/passes.json --sweep --json
 translator first-contact contrast --bayesian --json
@@ -157,6 +161,7 @@ For large jobs see [resumable batches and evidence studies](language-lab.md).
 
 | Document | What it covers |
 |---|---|
+| [Agentic Harness, TKG & Companion Presence](agent-harness.md) | Pi-inspired Rust harness, scoped bitemporal SQLite TKG, six-state `CompanionOrb`, Privacy/Paranoid zero-logging, CaMeL online gating, `translator tui`, and `translator agent`. |
 | [Product Vision](../VISION.md) | Target user experience, "DeepL-class quality locally" bar, and explicit non-goals. |
 | [Roadmap](../ROADMAP.md) | Current priorities, open issues, evidence and [previous milestones](roadmap-history.md). |
 | [Field methods and professional translation](field-and-translation-methods.md) | How to gather examples, test an interpretation, adapt a joke and review a translation in context. [Repeat the local experiments](field-experiments.md). |

@@ -1,5 +1,12 @@
 # Evaluation Methodology, "DeepL-Class Quality" Proof & Local-First Threat Model
 
+## Preview 20 agentic isolation & privacy hardening
+
+The Pi-inspired Rust agentic harness ([agent-harness.md](agent-harness.md)) runs with zero telemetry, Privacy-First defaults, faithful non-judgmental translator instructions, and zero HTTP/TLS/async/`mio` crates in the 14-crate core workspace:
+- **Paranoid Zero-Logging (`PrivacyMode::Ephemeral`, `--ephemeral`):** Keeps conversations in memory only, refuses SQLite TKG writes (`/remember`, `/retract`) and JSONL session exports, zeroes active strings on `/clear`, and locks Online access strictly to `Offline`.
+- **CaMeL Document-Taint Gate (`document_tainted`):** Inspecting or loading a local document marks the session tainted so even configured `Allowlist` web lookups downgrade to `NeedsApproval` and pause in `AgentVisualState::AwaitingApproval` until explicitly approved once.
+- **Bounded & Sanitized I/O:** Custom desktop avatar images reject symlinks, enforce a 4 MiB byte cap and 1024×1024 dimension bound; declarative ability packs reject symlinks and cap reads at 32 × 64 KiB JSON files with zero shell execution; `translator agent` / `tui` online lookups pin public IPv4 addresses on system `curl` with redirects/custom ports disabled, silence `curl` stderr, truncate extracted UTF-8 text at 16 KiB on char boundaries, fence results with `[web_untrusted]`, and strip terminal escapes via `sanitize_terminal_text`.
+
 ## Preview 19 evaluation upgrades
 
 Wave 1 adds deterministic cross-lingual propositional bindings (`crates/ut-core/src/bindings.rs`) and eight-language deontic/epistemic modality equivalence checking (`crates/ut-core/src/qa.rs`), improving blind detection on `docs/eval/twins-sealed.json` from `66/168` to `123/168` while cutting harmless rewording false alarms from `24` to `3` (without opening or tuning on the sealed split). Wave 2 adds open-world Bayesian experimental design (`analyze_bayesian`) detecting `600/600` out-of-list rules with zero wrong answers over 3,000 generated contrast sessions, and Wave 3 adds three-objective Pareto analysis (`--sweep`) for live-captions streaming commit thresholds.

@@ -1,6 +1,6 @@
 # Roadmap
 
-**Updated December 21, 2026.** [Preview 19](docs/release-notes.md) adds cross-lingual propositional bindings and eight-language modality checks, open-world Bayesian experimental design for First Contact contrast, and a three-objective Pareto frontier sweep for live captions (building on Preview 18's desktop selective caption undo, occurrence-wide media updates, and bounded-IO hardening). The [delivery tests](docs/delivery-waves.md) track what works and what remains open. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
+**Updated December 21, 2026.** [Preview 20](docs/release-notes.md) introduces a Pi-inspired Rust agentic harness across the desktop main screen (`Home`, `Alt+0`), CLI/JSON-RPC (`translator agent`), and split-pane Rust TUI (`translator tui`), backed by a scoped bitemporal SQLite Temporal Knowledge Graph (`tkg.rs`), customizable companion name and six-state animated `CompanionOrb`, Privacy-First and Paranoid zero-logging (`--ephemeral`) controls, CaMeL-enforced three-tier Online Settings, and scoped comedy preparation pipelines (building on Preview 19's cross-lingual bindings, Bayesian First Contact, and Pareto caption sweep). The [delivery tests](docs/delivery-waves.md) track what works and what remains open. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
 
 ## What comes first
 

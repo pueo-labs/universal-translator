@@ -1,0 +1,125 @@
+import { Ink } from "ink.slint";
+
+// Minimalist ChatGPT-dot-inspired state-reactive companion presence.
+// Drives subtle breathing/pulsing/orbiting motion solely from harness state,
+// respecting reduced-motion and off settings.
+export component CompanionOrb inherits Rectangle {
+    in property <string> companion-name: "Translator";
+    in property <string> state: "idle";
+    in property <string> style: "ocean";
+    in property <bool> reduced-motion: false;
+    in property <float> phase: 0;
+    in property <float> audio-level: 0;
+    in property <image> custom-avatar;
+    in property <bool> has-custom-avatar: false;
+    in property <string> detail: "Ready";
+
+    width: 48px;
+    height: 48px;
+    accessible-role: text;
+    accessible-label: companion-name + " status: " + state + " — " + detail;
+
+    property <bool> animate: !reduced-motion && style != "off";
+    property <float> wave: animate ? 0.5 + 0.5 * sin(phase * 360deg) : 0.5;
+    property <float> fast-wave: animate ? 0.5 + 0.5 * sin(phase * 720deg) : 0.5;
+
+    property <color> core-a: style == "ink"
+        ? (Ink.dark ? #f5f5f4 : #212122)
+        : style == "amber" ? #f59e0b
+        : style == "jade" ? #10b981
+        : Ink.accent;
+    property <color> core-b: style == "ink"
+        ? Ink.muted
+        : style == "amber" ? #ef4444
+        : style == "jade" ? #06b6d4
+        : #60a5fa;
+
+    property <float> halo-scale: state == "listening"
+        ? (0.88 + 0.12 * clamp(audio-level + 0.25 * wave, 0.0, 1.0))
+        : state == "speaking"
+            ? (0.90 + 0.10 * clamp(audio-level + 0.4 * fast-wave, 0.0, 1.0))
+        : state == "thinking"
+            ? (0.88 + 0.12 * wave)
+        : state == "using_tool"
+            ? (0.86 + 0.10 * fast-wave)
+        : state == "awaiting_approval"
+            ? 0.96
+            : (0.84 + 0.06 * wave);
+
+    property <float> dot-scale: state == "thinking"
+        ? (0.64 + 0.08 * wave)
+        : state == "speaking"
+            ? (0.62 + 0.12 * fast-wave)
+        : state == "listening"
+            ? (0.64 + 0.10 * wave)
+        : state == "using_tool"
+            ? 0.60
+            : 0.66;
+
+    if style == "off": Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 22px;
+        height: 22px;
+        border-radius: 11px;
+        border-width: 2px;
+        border-color: state == "awaiting_approval" ? Ink.warning : Ink.muted;
+        background: transparent;
+    }
+
+    if style != "off": Rectangle {
+        width: parent.width;
+        height: parent.height;
+
+        // Soft outer breathing halo
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: parent.width * halo-scale;
+            height: parent.height * halo-scale;
+            border-radius: self.width / 2;
+            background: state == "awaiting_approval" ? Ink.warning : core-a;
+            opacity: state == "awaiting_approval" ? 0.28 : (0.14 + 0.10 * wave);
+        }
+
+        // Core animated dot or user custom image framed in reactive border
+        if !(style == "custom" && has-custom-avatar): Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: parent.width * dot-scale;
+            height: parent.height * dot-scale;
+            border-radius: self.width / 2;
+            background: state == "awaiting_approval"
+                ? Ink.warning
+                : @linear-gradient(135deg, core-a 0%, core-b 100%);
+        }
+
+        if style == "custom" && has-custom-avatar: Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: parent.width * 0.72;
+            height: parent.height * 0.72;
+            border-radius: self.width / 2;
+            border-width: 2px;
+            border-color: state == "awaiting_approval" ? Ink.warning : core-a;
+            clip: true;
+            Image {
+                width: 100%;
+                height: 100%;
+                source: custom-avatar;
+                image-fit: cover;
+            }
+        }
+
+        // Orbiting tool indicator during using_tool
+        if state == "using_tool": Rectangle {
+            property <angle> orbit-angle: animate ? phase * 360deg : 45deg;
+            x: parent.width / 2 + cos(orbit-angle) * 18px - 4px;
+            y: parent.height / 2 + sin(orbit-angle) * 18px - 4px;
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: Ink.text;
+        }
+    }
+}

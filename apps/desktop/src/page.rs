@@ -220,6 +220,10 @@ fn fetch(input: &str, cancel: &CancelToken) -> Result<String, &'static str> {
     decode(&data)
 }
 
+pub fn fetch_public_https(input: &str, cancel: &CancelToken) -> ut_core::UtResult<String> {
+    fetch(input, cancel).map_err(|msg| ut_core::UtError::Worker(msg.into()))
+}
+
 pub fn load(ui: &MainWindow, slot: Arc<Mutex<Option<CancelToken>>>) {
     let input = ui.get_quick_source().to_string();
     let token = register_cancel_token(&slot);

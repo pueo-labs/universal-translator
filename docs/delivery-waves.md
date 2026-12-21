@@ -1,6 +1,6 @@
 # Delivery waves and qualification
 
-Updated December 21, 2026 for [Preview 19](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The linked issues retain the full acceptance criteria.
+Updated December 21, 2026 for [Preview 20](release-notes.md). The [roadmap](../ROADMAP.md) sets priorities. The linked issues retain the full acceptance criteria.
 
 ## Sequence after Preview 15
 
@@ -33,7 +33,7 @@ Start with a new profile and synthetic inputs. Run the shared Rust tests on ever
 
 Take an ordinary incident and an existing joke through a one-liner, a timed solo set and a two-person exchange. Compare different rooms, check a revised callback after restart and export only approved speech. Test pronunciation and timing independently. Require judgments from intended listeners before expanding to another language.
 
-Preview 17 adds offline `translator comedy check` and desktop **Check script** validation (parsing `[pause]`, `A:`/`B:` roles, and `{display|reading}` annotations, flagging reading traps, stage notes, duplicate lines, missing required phrases even across reading annotations, broken setup/callback links, and target budget overruns), cross-part duplicate rejection in five-part sets, single-attempt retry for short Comedy formats, unsaved Comedy edit prompts on close/`New set`, and `--check-script` plus symlink/partial-bundle hardening in `scripts/local_voice.py`. Preview 18 adds `translator comedy diff` (beat-by-beat diff, estimated duration delta, `(role, reading)` audio-cache reuse vs. rerender counts, and callback-break checks across `.txt`/`.utset` drafts) plus pure-stdlib `scripts/local_voice.py --diff <before_dir> <after_dir>` comparison of exported `cues.json` bundles (including exact `pcm_sha256` reuse counts, without requiring `numpy`).
+Preview 17 adds offline `translator comedy check` and desktop **Check script** validation (parsing `[pause]`, `A:`/`B:` roles, and `{display|reading}` annotations, flagging reading traps, stage notes, duplicate lines, missing required phrases even across reading annotations, broken setup/callback links, and target budget overruns), cross-part duplicate rejection in five-part sets, single-attempt retry for short Comedy formats, unsaved Comedy edit prompts on close/`New set`, and `--check-script` plus symlink/partial-bundle hardening in `scripts/local_voice.py`. Preview 18 adds `translator comedy diff` (beat-by-beat diff, estimated duration delta, `(role, reading)` audio-cache reuse vs. rerender counts, and callback-break checks across `.txt`/`.utset` drafts) plus pure-stdlib `scripts/local_voice.py --diff <before_dir> <after_dir>` comparison of exported `cues.json` bundles (including exact `pcm_sha256` reuse counts, without requiring `numpy`). Preview 20 adds `/comedy brief <audience> :: <premise>` (`prepare_comedy_pipeline` in [harness.rs](../crates/ut-engine/src/harness.rs)) combining isolated `comedy:<audience>` TKG recall with gated opt-in cultural/slang style notes (pacing and cultural context only, never copying routines).
 
 ### Linux preview and first run
 
@@ -74,6 +74,8 @@ Test Spanish recovery and Danish versus Norwegian on new documents while retaini
 Start with an unsent question, move a selected passage into Review or Media, correct it and return. Preserve the draft and focus, distinguish a session edit from a saved project term, and let the user inspect nearby sentences. Test keyboard, screen reader, IME, long language names and 150% and 200% scaling. Include a worker failure and the last usable result.
 
 Use [WCAG focus visibility](https://www.w3.org/TR/WCAG22/#focus-not-obscured-minimum) and [text resizing](https://www.w3.org/TR/WCAG22/#resize-text) as desktop test prompts. [Game translator workflows](https://aclanthology.org/2025.ctt-1.3/) motivate comparing optional suggestions with starting from a blank draft.
+
+Preview 20 introduces the **Home** (`Alt+0`) agentic companion workspace ([agent.rs](../apps/desktop/src/agent.rs), [orb.slint](../apps/desktop/ui/orb.slint)) as the default launch screen, pairing chat, six-state `CompanionOrb`, scoped bitemporal SQLite TKG & session tree drawers ([tkg.rs](../crates/ut-store/src/tkg.rs), [harness.rs](../crates/ut-engine/src/harness.rs)), Privacy/Paranoid `--ephemeral` lock, CaMeL-gated three-tier Online Settings, and direct handoffs to all focused views, matched on CLI/JSON-RPC (`translator agent`) and zero-`mio` split-pane TUI (`translator tui`). Interactive human usability, screen-reader listening, and IME trials remain open.
 
 ### Editable Office files
 
@@ -163,6 +165,7 @@ The sidebar lists these views. The button at the top left hides it. Preview 14 r
 
 | Entry | User action and state retained | Failure and recovery |
 | --- | --- | --- |
+| Home, Alt+0 | Chat-first companion workspace with six-state `CompanionOrb`, quick tool launchers, bitemporal TKG & session-tree drawers (`/remember`, `/tree`, `/fork`, `/compact`), and Privacy/Online settings. | Paranoid toggle disables TKG/session persistence and locks Online to `Offline`; CaMeL document taint forces explicit confirmation cards before web lookups. |
 | Translate, Alt+4 | Paste or type, choose project, pair, register, preset, glossary and backend. Translate, edit, copy or export. Try sample inserts text. The backend determines demo or real output. | The last result stays visible on cancellation, changed input or failure. Choose the source if evidence is ambiguous. |
 | Documents, Alt+1 | Inspect before spending inference time. Translate a copy. Pass the same revision ID and warning location into Review. | An image or other uneditable warning points back to the original. Inspect blocked content without running a worker. |
 | Review, Alt+2 | Approve here affects one document. Save to project also writes project translation memory. Retry and polish use the recorded revision context. | Repair broken inline tags, retain the base for polish and export a separate reviewed copy. |

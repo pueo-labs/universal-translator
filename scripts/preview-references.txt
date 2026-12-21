@@ -15,3 +15,9 @@ crates/ut-engine/src/captions.rs
 crates/ut-cli/src/mcp.rs
 apps/desktop/src/captions.rs
 apps/desktop/src/media.rs
+crates/ut-store/src/tkg.rs
+crates/ut-engine/src/harness.rs
+crates/ut-cli/src/agent.rs
+crates/ut-cli/src/tui.rs
+apps/desktop/src/agent.rs
+apps/desktop/ui/orb.slint

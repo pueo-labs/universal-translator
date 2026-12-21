@@ -49,6 +49,7 @@ slint::include_modules!();
 
 #[cfg(test)]
 mod a11y;
+mod agent;
 
 fn confirm_removal(description: String) -> bool {
     rfd::MessageDialog::new()
@@ -1643,6 +1644,7 @@ fn main() {
         quick_session.clone(),
         voice_session.clone(),
     );
+    agent::install(&ui, Arc::clone(&active_cancel), headless_window.is_none());
     // The global shortcut and its small window. See docs/shortcut-strip.md.
     let _shortcut = strip::install(
         &ui,
@@ -2212,6 +2214,24 @@ fn main() {
             }
         }
     }
+    if arg_val("--tab").is_none()
+        && args.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "--sample"
+                    | "--text"
+                    | "--attach"
+                    | "--mode"
+                    | "--open-set"
+                    | "--comedy-format"
+                    | "--identify"
+                    | "--paste-selection"
+                    | "--shortcut"
+            )
+        })
+    {
+        ui.set_active_tab(3);
+    }
     if args.iter().any(|a| a == "--explore") {
         ui.invoke_archive("handoff".into());
     }
@@ -2226,7 +2246,8 @@ fn main() {
             "first-contact" | "fc" | "discover" | "patterns" => 6,
             "help" | "about" => 7,
             "interpret" | "conversation" => 8,
-            _ => 0,
+            "agent" | "home" | "chat" | "9" => 9,
+            _ => 9,
         };
         ui.set_active_tab(idx);
         if idx == 6 {

@@ -13,6 +13,7 @@ ut-audio = { path = "../ut-audio" }
 ut-formats = { path = "../ut-formats" }
 ut-store = { path = "../ut-store" }
 ut-review = { path = "../ut-review" }
+ut-first-contact = { path = "../ut-first-contact" }
 ut-model-ipc = { path = "../ut-model-ipc" }
 ut-registry = { path = "../ut-registry" }
 base64 = "0.22"

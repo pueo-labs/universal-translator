@@ -1,8 +1,10 @@
+mod agent;
 mod completions;
 mod explore;
 mod live_captions;
 mod mcp;
 mod replay;
+mod tui;
 
 use std::collections::HashSet;
 use std::fs;
@@ -120,6 +122,8 @@ fn run_cli(args: &[String], json_mode: bool) -> UtResult<()> {
         "preset" => cmd_preset(&args[1..], json_mode),
         "review" => cmd_review(&args[1..], json_mode),
         "eval" => cmd_eval(&args[1..], json_mode),
+        "agent" => agent::run(&args[1..], json_mode),
+        "tui" => tui::run(&args[1..]),
         "mcp-serve" => cmd_mcp_serve(&args[1..]),
         "replay" => replay::run(&args[1..], json_mode),
         "live-captions" => live_captions::run(&args[1..], json_mode),
@@ -2897,6 +2901,11 @@ const VALUE_FLAGS: &[&str] = &[
     "--setup",
     "--target-seconds",
     "--gap-ms",
+    "-p",
+    "--session",
+    "--allow-online",
+    "--avatar",
+    "--packs",
 ];
 
 fn validate_value_flags(args: &[String]) -> UtResult<()> {
@@ -3046,6 +3055,8 @@ USAGE:
   translator first-contact init|propose|observe|confirm|retract|summary|interpret|compose|export <session.json> [--json]
   translator first-contact contrast [study.json] [--tolerate 0..8 | --bayesian] [--json]
   translator first-contact benchmark|contamination [--seeds N] [--budget N] [--json]
+  translator agent [-p <prompt> | --rpc] [--ephemeral] [--session <file.jsonl>] [--project <id>] [--from <lang>] [--to <lang>] [--backend <spec>] [--allow-online offline|ask|allowlist] [--name <name>] [--avatar ink|ocean|amber|jade|custom|off] [--packs <dir>] [--db <path>] [--json]
+  translator tui [--ephemeral] [--session <file.jsonl>] [--project <id>] [--backend <spec>] [--allow-online offline|ask|allowlist] [--name <name>] [--db <path>]
   translator fixtures generate <out_dir>"
     );
 }

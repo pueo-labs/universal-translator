@@ -1,8 +1,12 @@
 import { Palette, Button, CheckBox, ComboBox, LineEdit, TextEdit, ListView, VerticalBox, HorizontalBox, AboutSlint } from "std-widgets.slint";
 import { Ink } from "ink.slint";
+import { CompanionOrb } from "orb.slint";
 // The small window for the selection shortcut. See docs/shortcut-strip.md.
 import { TranslationStrip } from "strip.slint";
 export { TranslationStrip }
+
+export struct AgentMsgRow { who: string, text: string, badge: string, tab-hint: int, }
+export struct TkgRow { edge-id: string, subject: string, predicate: string, object-text: string, provenance: string, }
 
 export struct CaptionRow { idx:int, stamp:string, source:string, target:string, editable:bool, changed:bool, warning:string, can_suggest:bool, suggestion_label:string, can_undo_suggestion:bool, }
 export struct TrackRow { idx:int, label:string, original:string, input:string, result:string, left:float, top:float,bw:float,bh:float, }
@@ -329,7 +333,44 @@ export component MainWindow inherits Window {
     property <bool> same-file: !root.creative && root.attachment-kind == "document" && root.selected-file == root.attached-path;
     in-out property <bool> show-options: false;
     in-out property <bool> larger-type: false;
-    in-out property <int> active-tab: 3;
+    in-out property <int> active-tab: 9;
+
+    // Chat-first Agentic Main Screen (tab 9)
+    in-out property <string> agent-name: "";
+    in-out property <string> agent-effective-name: "Translator";
+    in-out property <string> agent-avatar-style: "ocean";
+    in-out property <bool> agent-reduced-motion: false;
+    in-out property <float> agent-orb-phase: 0;
+    in-out property <float> agent-audio-level: 0;
+    in-out property <image> agent-custom-avatar;
+    in-out property <bool> agent-has-custom-avatar: false;
+    in-out property <string> agent-orb-state: "idle";
+    in-out property <string> agent-orb-detail: "Ready";
+    in-out property <bool> agent-privacy-ephemeral: false;
+    in-out property <string> agent-online-tier: "offline";
+    in-out property <string> agent-allowlist: "";
+    in-out property <[AgentMsgRow]> agent-messages: [];
+    in-out property <[TkgRow]> agent-tkg-rows: [];
+    in-out property <string> agent-tree-text: "";
+    in-out property <string> agent-pending-id: "";
+    in-out property <string> agent-pending-summary: "";
+    in-out property <string> agent-pending-reason: "";
+    in-out property <bool> agent-drawer-open: false;
+    in-out property <bool> agent-settings-open: false;
+    in-out property <string> agent-input: "";
+    in-out property <string> agent-tkg-subject: "";
+    in-out property <string> agent-tkg-predicate: "";
+    in-out property <string> agent-tkg-object: "";
+    in-out property <string> agent-fork-id: "";
+    callback agent-submit(string);
+    callback agent-approve(bool);
+    callback agent-open-ability(int, string);
+    callback agent-save-profile(string, string, bool, bool, string, string);
+    callback agent-pick-avatar();
+    callback agent-remember(string, string, string);
+    callback agent-retract(string);
+    callback agent-compact();
+    callback agent-fork(string);
     in-out property <string> selected-file: "";
     in-out property <string> glossary-file: "";
     in-out property <string> project-id: "desktop";
@@ -623,8 +664,14 @@ export component MainWindow inherits Window {
                     root.compose-action("submit");
                     return accept;
                 }
+                if (root.active-tab == 9 && !root.is-busy && root.agent-input != "") {
+                    root.agent-submit(root.agent-input);
+                    root.agent-input = "";
+                    return accept;
+                }
             }
             if (event.modifiers.alt) {
+                if (event.text == "0") { root.active-tab = 9; return accept; }
                 if (event.text == "1") { root.active-tab = 0; return accept; }
                 if (event.text == "2") { root.active-tab = 1; return accept; }
                 if (event.text == "3") { root.active-tab = 2; return accept; }
@@ -652,6 +699,7 @@ export component MainWindow inherits Window {
                     Rectangle { width: 32px; height: 32px; border-radius: 10px; background: Ink.accent; Path { x: 6px; y: 6px; width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24; stroke: Ink.page; stroke-width: 2px; commands: "M3 8 H20 L15 3 M21 16 H4 L9 21"; } }
                     Text { text: "Universal Translator"; font-size: 15px; font-weight: 650; color: Ink.text; vertical-alignment: center; overflow: elide; }
                 }
+                SideItem { label: "Home"; name: "Agent home"; icon: "M12 3 L3 10 V21 H9 V14 H15 V21 H21 V10 Z"; current: root.active-tab == 9; activate => { root.active-tab = 9; } }
                 SideItem { label: root.task-mode == "Comedy" ? "New set" : "New translation"; icon: "M4 12 H20 M12 4 V20"; enabled: !root.is-busy; activate => { root.active-tab = 3; root.compose-action("new"); } }
                 HorizontalLayout { height: 30px; padding-left: 10px; Text { text: "Modes"; color: Ink.muted; font-size: 12px; font-weight: 600; vertical-alignment: bottom; } }
                 SideItem { label: "Translate"; icon: "M3 8 H20 L15 3 M21 16 H4 L9 21"; current: root.active-tab == 3 && root.task-mode != "Comedy"; activate => { root.choose-task("Translate"); } }
@@ -678,15 +726,15 @@ export component MainWindow inherits Window {
                 Action { name: root.sidebar-open ? "Hide sidebar" : "Show sidebar"; icon: "M3 6 H21 M3 12 H21 M3 18 H21"; size: 36px; clicked => { root.sidebar-open = !root.sidebar-open; } }
                 if !root.sidebar-open: Rectangle { width: 32px; height: 32px; border-radius: 10px; background: Ink.accent; Path { x: 6px; y: 6px; width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24; stroke: Ink.page; stroke-width: 2px; commands: "M3 8 H20 L15 3 M21 16 H4 L9 21"; } }
                 Text {
-                    text: root.active-tab == 0 ? "Documents" : root.active-tab == 1 ? "Review" : root.active-tab == 2 ? "Captions and media" : root.active-tab == 3 ? root.task-mode : root.active-tab == 4 ? "History" : root.active-tab == 5 ? "Models" : root.active-tab == 6 ? "Unknown language" : root.active-tab == 8 ? "Interpret" : "Help";
+                    text: root.active-tab == 9 ? root.agent-effective-name : root.active-tab == 0 ? "Documents" : root.active-tab == 1 ? "Review" : root.active-tab == 2 ? "Captions and media" : root.active-tab == 3 ? root.task-mode : root.active-tab == 4 ? "History" : root.active-tab == 5 ? "Models" : root.active-tab == 6 ? "Unknown language" : root.active-tab == 8 ? "Interpret" : "Help";
                     font-size: 17px; font-weight: 650; color: Ink.text; vertical-alignment: center;
                 }
                 Rectangle { horizontal-stretch: 1; }
                 if !root.sidebar-open && root.active-tab == 3 && root.has-content: Action { label: root.task-mode == "Comedy" ? "New set" : "New translation"; icon: "M4 12 H20 M12 4 V20"; enabled: !root.is-busy; clicked => { root.compose-action("new"); } }
             }
         }
-        if root.active-tab != 3 && root.active-tab != 8: Rectangle { height: 1px; background: Ink.rule; }
-        if root.active-tab != 3 && root.active-tab != 8 && (root.status-line != "" || root.is-busy): HorizontalBox {
+        if root.active-tab != 3 && root.active-tab != 8 && root.active-tab != 9: Rectangle { height: 1px; background: Ink.rule; }
+        if root.active-tab != 3 && root.active-tab != 8 && root.active-tab != 9 && (root.status-line != "" || root.is-busy): HorizontalBox {
             padding-left: 28px;
             padding-right: 28px;
             Text { text: root.status-line; color: Ink.muted; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
@@ -1763,6 +1811,327 @@ export component MainWindow inherits Window {
                         preferred-height: 96px;
                     }
                 }
+
+            if root.active-tab == 9: HorizontalLayout {
+                spacing: 12px;
+                padding: 8px;
+
+                VerticalBox {
+                    horizontal-stretch: 3;
+                    spacing: 10px;
+                    padding: 4px;
+
+                    // Top companion identity + animated orb + quick switches
+                    Rectangle {
+                        background: Ink.panel;
+                        border-radius: 12px;
+                        border-width: 1px;
+                        border-color: Ink.rule;
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 12px;
+                            CompanionOrb {
+                                companion-name: root.agent-effective-name;
+                                state: root.agent-orb-state;
+                                style: root.agent-avatar-style;
+                                reduced-motion: root.agent-reduced-motion;
+                                phase: root.agent-orb-phase;
+                                audio-level: root.agent-audio-level;
+                                custom-avatar: root.agent-custom-avatar;
+                                has-custom-avatar: root.agent-has-custom-avatar;
+                                detail: root.agent-orb-detail;
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: root.agent-effective-name;
+                                        font-size: 16px;
+                                        font-weight: 650;
+                                        color: Ink.text;
+                                    }
+                                    Text {
+                                        text: root.agent-privacy-ephemeral ? "Paranoid Zero-Log" : "Privacy-First";
+                                        font-size: 12px;
+                                        color: root.agent-privacy-ephemeral ? Ink.warning : Ink.muted;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: "· Online: " + root.agent-online-tier;
+                                        font-size: 12px;
+                                        color: Ink.muted;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Text {
+                                    text: root.agent-orb-detail + " · " + root.source-lang + " → " + root.target-lang + " (" + root.friendly-model(root.backend-spec) + ")";
+                                    font-size: 13px;
+                                    color: Ink.muted;
+                                    overflow: elide;
+                                }
+                            }
+                            Action {
+                                label: root.agent-drawer-open ? "Hide memory" : "Memory & Tree";
+                                name: "Toggle TKG Memory and Session Tree drawer";
+                                framed: true;
+                                clicked => { root.agent-drawer-open = !root.agent-drawer-open; }
+                            }
+                            Action {
+                                label: root.agent-settings-open ? "Hide companion" : "Companion & Privacy";
+                                name: "Toggle companion avatar and privacy settings";
+                                framed: true;
+                                clicked => { root.agent-settings-open = !root.agent-settings-open; }
+                            }
+                        }
+                    }
+
+                    // Focused tools bar (jump cleanly to any direct tool without losing chat)
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button { text: "Translate"; accessible-label: "Open focused Translate workbench"; clicked => { root.agent-open-ability(3, "Translate"); } }
+                        Button { text: "Comedy"; accessible-label: "Open focused Comedy workbench"; clicked => { root.agent-open-ability(3, "Comedy"); } }
+                        Button { text: "Documents"; accessible-label: "Open focused Documents workbench"; clicked => { root.agent-open-ability(0, ""); } }
+                        Button { text: "Review"; accessible-label: "Open focused Review workbench"; clicked => { root.agent-open-ability(1, ""); } }
+                        Button { text: "Captions"; accessible-label: "Open focused Captions and media workbench"; clicked => { root.agent-open-ability(2, ""); } }
+                        Button { text: "First Contact"; accessible-label: "Open focused First Contact workbench"; clicked => { root.agent-open-ability(6, ""); } }
+                        Button { text: "Interpret"; accessible-label: "Open focused Interpret workbench"; clicked => { root.agent-open-ability(8, ""); } }
+                    }
+
+                    // Optional Companion, Orb Avatar & 3-Tier Privacy/Online Settings panel
+                    if root.agent-settings-open: Rectangle {
+                        background: Ink.panel;
+                        border-radius: 12px;
+                        border-width: 1px;
+                        border-color: Ink.rule;
+                        VerticalBox {
+                            padding: 12px;
+                            spacing: 8px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: "Name"; vertical-alignment: center; color: Ink.text; }
+                                LineEdit {
+                                    accessible-label: "Optional companion name";
+                                    text <=> root.agent-name;
+                                    placeholder-text: "Translator (optional)";
+                                    width: 150px;
+                                }
+                                Text { text: "Orb"; vertical-alignment: center; color: Ink.text; }
+                                ComboBox {
+                                    accessible-label: "Animated orb avatar style";
+                                    model: ["ocean", "ink", "amber", "jade", "custom", "off"];
+                                    current-value <=> root.agent-avatar-style;
+                                    width: 108px;
+                                }
+                                Button {
+                                    text: "Choose image…";
+                                    accessible-label: "Choose local PNG or WebP avatar image";
+                                    clicked => { root.agent-pick-avatar(); }
+                                }
+                                CheckBox {
+                                    text: "Reduced motion";
+                                    accessible-label: "Reduced motion for companion orb";
+                                    checked <=> root.agent-reduced-motion;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                CheckBox {
+                                    text: "Paranoid zero-logging (ephemeral)";
+                                    accessible-label: "Enable paranoid zero-logging ephemeral mode";
+                                    checked <=> root.agent-privacy-ephemeral;
+                                }
+                                Text { text: "Online"; vertical-alignment: center; color: Ink.text; }
+                                ComboBox {
+                                    accessible-label: "Online lookup tier";
+                                    model: ["offline", "ask", "allowlist"];
+                                    current-value <=> root.agent-online-tier;
+                                    width: 112px;
+                                }
+                                LineEdit {
+                                    accessible-label: "Allowlisted domains for online lookup";
+                                    text <=> root.agent-allowlist;
+                                    placeholder-text: "en.wiktionary.org, jisho.org";
+                                    horizontal-stretch: 1;
+                                }
+                                Button {
+                                    text: "Save settings";
+                                    primary: true;
+                                    accessible-label: "Save companion identity and privacy settings";
+                                    clicked => {
+                                        root.agent-save-profile(
+                                            root.agent-name,
+                                            root.agent-avatar-style,
+                                            root.agent-reduced-motion,
+                                            root.agent-privacy-ephemeral,
+                                            root.agent-online-tier,
+                                            root.agent-allowlist
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Inline CaMeL Approval Card
+                    if root.agent-pending-id != "": Rectangle {
+                        background: Ink.panel;
+                        border-radius: 10px;
+                        border-width: 2px;
+                        border-color: Ink.warning;
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 10px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text { text: root.agent-pending-summary; font-weight: 650; color: Ink.text; wrap: word-wrap; }
+                                Text { text: root.agent-pending-reason; color: Ink.muted; font-size: 12px; wrap: word-wrap; }
+                            }
+                            Button {
+                                text: "Deny";
+                                accessible-label: "Deny pending action";
+                                clicked => { root.agent-approve(false); }
+                            }
+                            Button {
+                                text: "Allow once";
+                                primary: true;
+                                accessible-label: "Allow pending action once";
+                                clicked => { root.agent-approve(true); }
+                            }
+                        }
+                    }
+
+                    // Scrollable Chat Thread
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: Ink.panel;
+                        border-radius: 12px;
+                        border-width: 1px;
+                        border-color: Ink.rule;
+                        ListView {
+                            width: 100%;
+                            height: 100%;
+                            for row in root.agent-messages: Rectangle {
+                                VerticalLayout {
+                                    padding: 10px;
+                                    spacing: 4px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text { text: row.who; font-weight: 650; color: row.who == "You" ? Ink.accent : Ink.text; }
+                                        if row.badge != "": Text { text: "[" + row.badge + "]"; font-size: 12px; color: Ink.warning; }
+                                        Rectangle { horizontal-stretch: 1; }
+                                        if row.tab-hint >= 0 && row.tab-hint < 9: Button {
+                                            text: "Open tool";
+                                            accessible-label: "Open linked focused tool";
+                                            clicked => { root.agent-open-ability(row.tab-hint, ""); }
+                                        }
+                                    }
+                                    Text {
+                                        text: row.text;
+                                        color: Ink.text;
+                                        wrap: word-wrap;
+                                        accessible-label: row.who + ": " + row.text;
+                                    }
+                                    Rectangle { height: 1px; background: Ink.rule; }
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom Chat Composer
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            accessible-label: "Message companion or type a slash command";
+                            text <=> root.agent-input;
+                            placeholder-text: "Translate, `/check src || tgt`, `/comedy brief`, `/remember s | p | o`, `/lookup`, or `/help`…";
+                            horizontal-stretch: 1;
+                            accepted(v) => {
+                                if (!root.is-busy && v != "") {
+                                    root.agent-input = "";
+                                    root.agent-submit(v);
+                                }
+                            }
+                        }
+                        Button {
+                            text: root.is-busy ? "Working…" : "Send";
+                            primary: true;
+                            enabled: !root.is-busy && root.agent-input != "";
+                            accessible-label: "Send message to companion";
+                            clicked => {
+                                let msg = root.agent-input;
+                                root.agent-input = "";
+                                root.agent-submit(msg);
+                            }
+                        }
+                    }
+                }
+
+                // Right-side Bitemporal TKG Memory & Session Tree Drawer
+                if root.agent-drawer-open: Rectangle {
+                    horizontal-stretch: 2;
+                    background: Ink.panel;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: Ink.rule;
+                    VerticalBox {
+                        padding: 12px;
+                        spacing: 8px;
+                        Text { text: "Bitemporal Memory (TKG)"; font-weight: 650; font-size: 15px; color: Ink.text; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            LineEdit { accessible-label: "Memory subject"; text <=> root.agent-tkg-subject; placeholder-text: "Subject"; horizontal-stretch: 1; }
+                            LineEdit { accessible-label: "Memory predicate"; text <=> root.agent-tkg-predicate; placeholder-text: "Predicate"; horizontal-stretch: 1; }
+                            LineEdit { accessible-label: "Memory value"; text <=> root.agent-tkg-object; placeholder-text: "Value"; horizontal-stretch: 1; }
+                            Button {
+                                text: "Remember";
+                                accessible-label: "Save fact to temporal memory";
+                                clicked => {
+                                    root.agent-remember(root.agent-tkg-subject, root.agent-tkg-predicate, root.agent-tkg-object);
+                                    root.agent-tkg-subject = "";
+                                    root.agent-tkg-predicate = "";
+                                    root.agent-tkg-object = "";
+                                }
+                            }
+                        }
+                        ListView {
+                            vertical-stretch: 1;
+                            for edge in root.agent-tkg-rows: HorizontalLayout {
+                                padding: 4px;
+                                spacing: 6px;
+                                Text {
+                                    text: edge.subject + " · " + edge.predicate + " · " + edge.object-text;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                    color: Ink.text;
+                                }
+                                Button {
+                                    text: "Retract";
+                                    accessible-label: "Retract memory edge " + edge.edge-id;
+                                    clicked => { root.agent-retract(edge.edge-id); }
+                                }
+                            }
+                        }
+                        Rectangle { height: 1px; background: Ink.rule; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "Session Tree"; font-weight: 650; color: Ink.text; vertical-alignment: center; horizontal-stretch: 1; }
+                            LineEdit { accessible-label: "Node ID to fork"; text <=> root.agent-fork-id; placeholder-text: "n-1"; width: 64px; }
+                            Button { text: "Fork"; accessible-label: "Fork session branch"; clicked => { root.agent-fork(root.agent-fork-id); } }
+                            Button { text: "Compact"; accessible-label: "Compact older session nodes"; clicked => { root.agent-compact(); } }
+                        }
+                        TextEdit {
+                            accessible-label: "Branching session tree outline";
+                            text: root.agent-tree-text;
+                            read-only: true;
+                            height: 120px;
+                        }
+                    }
+                }
+            }
         }
     }
     }

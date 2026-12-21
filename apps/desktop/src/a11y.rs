@@ -8,7 +8,7 @@ use slint::{ComponentHandle, Model, SharedString};
 
 use crate::MainWindow as AppWindow;
 
-const VIEWS: [(i32, &str); 9] = [
+const VIEWS: [(i32, &str); 10] = [
     (0, "Files"),
     (1, "Review"),
     (2, "Media"),
@@ -18,6 +18,7 @@ const VIEWS: [(i32, &str); 9] = [
     (6, "Discover"),
     (7, "Help"),
     (8, "Interpret"),
+    (9, "Agent"),
 ];
 
 fn window() -> AppWindow {
@@ -122,10 +123,14 @@ fn with_modifier(app: &AppWindow, modifier: Key, text: impl Into<SharedString>) 
 #[test]
 fn alt_and_a_digit_opens_each_view() {
     let app = window();
+    assert_eq!(app.get_active_tab(), 9, "starts on Agent Home");
     for digit in 1..=9 {
         with_modifier(&app, Key::Alt, digit.to_string());
         assert_eq!(app.get_active_tab(), digit - 1, "Alt+{digit}");
     }
+    with_modifier(&app, Key::Alt, "0");
+    assert_eq!(app.get_active_tab(), 9, "Alt+0 returns to Agent Home");
+    app.set_active_tab(8);
     // A digit alone types into the page. It does not change the view.
     press(&app, "2");
     assert_eq!(app.get_active_tab(), 8);
@@ -852,4 +857,82 @@ fn desktop_media_occurrence_button_is_named_and_shown_for_shared_signs() {
     });
     buttons[0].invoke_accessible_default_action();
     assert_eq!(fired.get(), 1);
+}
+
+#[test]
+fn agent_chat_main_screen_checks_bindings_manages_tkg_and_gates_online() {
+    use std::sync::{Arc, Mutex};
+    let app = window();
+    assert_eq!(app.get_active_tab(), 9);
+    crate::agent::install(&app, Arc::new(Mutex::new(None)), false);
+
+    // Every control stays named even with drawers, settings, and approval cards open.
+    app.set_agent_drawer_open(true);
+    app.set_agent_settings_open(true);
+    app.set_agent_pending_id("apr-preview".into());
+    app.set_agent_pending_summary("Allow lookup?".into());
+    app.set_agent_pending_reason("Confirm first.".into());
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+    app.set_agent_pending_id("".into());
+    app.set_agent_pending_summary("".into());
+    app.set_agent_pending_reason("".into());
+
+    // Wave 1 binding check works directly in chat
+    app.invoke_agent_submit(
+        "/check Mara paid 50 euros and Nora paid 80 euros. || Mara zahlte 80 Euro und Nora zahlte 50 Euro."
+            .into(),
+    );
+    let last_idx = app.get_agent_messages().row_count() - 1;
+    let last_msg = app.get_agent_messages().row_data(last_idx).expect("reply");
+    assert!(
+        last_msg.text.contains("BindingMismatch"),
+        "{}",
+        last_msg.text
+    );
+
+    // TKG remember & retract from drawer
+    app.invoke_agent_remember("Platform".into(), "preferred_de".into(), "Gleis".into());
+    assert_eq!(app.get_agent_tkg_rows().row_count(), 1);
+    let edge_id = app.get_agent_tkg_rows().row_data(0).expect("row").edge_id;
+    app.invoke_agent_retract(edge_id);
+    assert_eq!(app.get_agent_tkg_rows().row_count(), 0);
+
+    // Offline blocks /lookup; Ask mode shows approval card and Deny resets orb to idle
+    app.invoke_agent_submit("/lookup https://en.wiktionary.org/wiki/slang".into());
+    let blk_idx = app.get_agent_messages().row_count() - 1;
+    assert_eq!(
+        app.get_agent_messages()
+            .row_data(blk_idx)
+            .expect("blk")
+            .badge,
+        "Refused"
+    );
+
+    app.invoke_agent_save_profile(
+        "Kana".into(),
+        "jade".into(),
+        false,
+        false,
+        "ask".into(),
+        "en.wiktionary.org".into(),
+    );
+    assert_eq!(app.get_agent_effective_name(), "Kana");
+    app.invoke_agent_submit("/lookup https://en.wiktionary.org/wiki/slang".into());
+    assert_eq!(app.get_agent_orb_state(), "awaiting_approval");
+    assert!(!app.get_agent_pending_id().is_empty());
+    app.invoke_agent_approve(false);
+    assert_eq!(app.get_agent_orb_state(), "idle");
+    assert_eq!(app.get_agent_pending_id(), "");
+
+    // Paranoid ephemeral mode locks online back to offline
+    app.invoke_agent_save_profile(
+        "Kana".into(),
+        "ocean".into(),
+        true,
+        true,
+        "allowlist".into(),
+        "en.wiktionary.org".into(),
+    );
+    assert!(app.get_agent_privacy_ephemeral());
+    assert_eq!(app.get_agent_online_tier(), "offline");
 }

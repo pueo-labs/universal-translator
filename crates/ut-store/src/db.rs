@@ -130,7 +130,7 @@ pub struct TmEntry {
 /// Shared SQLite WAL workspace store powering CLI + Desktop parity, resumable jobs,
 /// provenance-gated Translation Memory, and O(affected) glossary invalidation.
 pub struct UtStore {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl UtStore {
@@ -297,6 +297,8 @@ impl UtStore {
             ",
         )
         .map_err(|e| UtError::Storage(e.to_string()))?;
+
+        crate::tkg::init_tkg_schema(&conn)?;
 
         Ok(Self { conn })
     }
@@ -1095,6 +1097,14 @@ impl UtStore {
         tx.execute(
             "DELETE FROM projects WHERE project_id = ?1",
             params![project_id],
+        )
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+        let tkg_scope = format!("project:{project_id}");
+        tx.execute("DELETE FROM tkg_edges WHERE scope = ?1", params![tkg_scope])
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        tx.execute(
+            "DELETE FROM tkg_entities WHERE scope = ?1",
+            params![tkg_scope],
         )
         .map_err(|e| UtError::Storage(e.to_string()))?;
         tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
