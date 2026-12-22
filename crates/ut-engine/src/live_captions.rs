@@ -618,6 +618,139 @@ pub fn sweep_file(path: &Path) -> UtResult<Vec<AgreementSweepRow>> {
     sweep_passes(&read_passes(path)?)
 }
 
+/// Side-by-side comparison of uniform `LocalAgreement-n` vs. syntax-boundary gated emission
+/// (SASST-inspired read/write triggers for SVO->SOV targets such as `ja`, `de`, `ko`, `nl`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SyntaxReplayComparison {
+    pub target_lang: String,
+    pub agreement_n: usize,
+    pub uniform_committed_words: usize,
+    pub uniform_median_delay_ms: u64,
+    pub uniform_normalized_erasure: f64,
+    pub uniform_mid_clause_commits: usize,
+    pub syntax_committed_words: usize,
+    pub syntax_median_delay_ms: u64,
+    pub syntax_normalized_erasure: f64,
+    pub syntax_mid_clause_commits: usize,
+    pub syntax_cues: usize,
+}
+
+fn ends_syntax_clause(word: &str) -> bool {
+    word.trim_end().ends_with([
+        ',', ';', ':', '.', '?', '!', '。', '、', '，', '？', '！', '؛', '؟', '।', '…', '—',
+    ])
+}
+
+/// Compare uniform `LocalAgreement-n` vs. syntax-boundary gated commits on identical recognition passes.
+pub fn compare_syntax_trigger(
+    passes: &[Pass],
+    n: usize,
+    target_lang: &str,
+) -> UtResult<SyntaxReplayComparison> {
+    if passes.is_empty() {
+        return Err(invalid("Use schema_version 1 and at least one pass."));
+    }
+    let sov_target = matches!(
+        ut_core::glossary::primary_lang(target_lang)
+            .to_ascii_lowercase()
+            .as_str(),
+        "ja" | "de" | "ko" | "nl"
+    );
+    let mut uniform = Session::new(n)?;
+    let mut uniform_mid_clause_commits = 0usize;
+    let mut prev_u_len = 0usize;
+
+    let mut syntax_helper = Session::new(n)?;
+    let mut held_start = 0usize;
+    let mut syntax_delays: Vec<u64> = Vec::new();
+    let mut syntax_committed = 0usize;
+    let mut syntax_mid_clause_commits = 0usize;
+    let mut syntax_cues = 0usize;
+
+    for pass in passes {
+        uniform.push(pass.clone())?;
+        let new_u = uniform.committed().len();
+        if new_u > prev_u_len {
+            let last_txt = uniform.committed()[new_u - 1].text.as_str();
+            if !ends_syntax_clause(last_txt) {
+                uniform_mid_clause_commits += new_u - prev_u_len;
+            }
+            prev_u_len = new_u;
+        }
+
+        syntax_helper.push(pass.clone())?;
+        let agreed = syntax_helper.committed();
+        while held_start < agreed.len() {
+            let mut flush_up_to: Option<usize> = None;
+            for idx in held_start..agreed.len() {
+                let gap_flush = idx + 1 < agreed.len()
+                    && agreed[idx + 1].start_ms.saturating_sub(agreed[idx].end_ms) >= 500;
+                if !sov_target || ends_syntax_clause(&agreed[idx].text) || gap_flush {
+                    flush_up_to = Some(idx);
+                    break;
+                }
+            }
+            let Some(end_idx) = flush_up_to else {
+                break;
+            };
+            for w in &agreed[held_start..=end_idx] {
+                syntax_delays.push(pass.at_ms.saturating_sub(w.end_ms));
+                syntax_committed += 1;
+            }
+            if !ends_syntax_clause(&agreed[end_idx].text) {
+                let next_gap = agreed
+                    .get(end_idx + 1)
+                    .is_some_and(|nx| nx.start_ms.saturating_sub(agreed[end_idx].end_ms) >= 500);
+                if !next_gap {
+                    syntax_mid_clause_commits += end_idx - held_start + 1;
+                }
+            }
+            syntax_cues += 1;
+            held_start = end_idx + 1;
+        }
+    }
+
+    uniform.finish();
+    syntax_helper.finish();
+    let final_agreed = syntax_helper.committed();
+    if held_start < final_agreed.len() {
+        let end_ms_at = passes.last().map_or(0, |p| p.at_ms);
+        for w in &final_agreed[held_start..] {
+            syntax_delays.push(end_ms_at.max(w.end_ms).saturating_sub(w.end_ms));
+            syntax_committed += 1;
+        }
+        syntax_cues += 1;
+    }
+
+    let um = uniform.metrics();
+    let sm = syntax_helper.metrics();
+    syntax_delays.sort_unstable();
+    let syntax_median = nearest_rank_percentile(&syntax_delays, 50);
+
+    Ok(SyntaxReplayComparison {
+        target_lang: target_lang.into(),
+        agreement_n: n,
+        uniform_committed_words: um.committed_words,
+        uniform_median_delay_ms: um.commit_delay_median_ms.unwrap_or(0),
+        uniform_normalized_erasure: um.pending_erased as f64 / um.committed_words.max(1) as f64,
+        uniform_mid_clause_commits,
+        syntax_committed_words: syntax_committed,
+        syntax_median_delay_ms: syntax_median,
+        syntax_normalized_erasure: sm.pending_erased as f64 / syntax_committed.max(1) as f64,
+        syntax_mid_clause_commits,
+        syntax_cues,
+    })
+}
+
+/// Read a bounded passes file and compare uniform vs. syntax-boundary gated emission.
+pub fn compare_syntax_trigger_file(
+    path: &Path,
+    n: usize,
+    target_lang: &str,
+) -> UtResult<SyntaxReplayComparison> {
+    compare_syntax_trigger(&read_passes(path)?, n, target_lang)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1248,5 +1381,18 @@ mod tests {
             assert_eq!(s.cues()[0].text, "Meet on Tuesday.");
             assert_eq!(s.cues()[1].text, "Kaya owes 500 euros.");
         }
+    }
+
+    #[test]
+    fn syntax_trigger_cuts_mid_clause_commits_for_sov_targets() {
+        let passes = turn_repair_passes();
+        let ja_cmp = compare_syntax_trigger(&passes, 2, "ja").expect("ja cmp");
+        assert!(ja_cmp.uniform_mid_clause_commits > 0);
+        assert_eq!(ja_cmp.syntax_mid_clause_commits, 0);
+        assert_eq!(
+            ja_cmp.syntax_committed_words,
+            ja_cmp.uniform_committed_words
+        );
+        assert!(ja_cmp.syntax_cues >= 2);
     }
 }

@@ -2340,10 +2340,13 @@ fn live_captions_replay_commits_only_agreed_words() {
     assert!(text.contains("c-0001 r1 [100 to 1800 ms] Take the bag to the bank."));
     assert!(text.contains("also heard: bank (earlier pass)"));
     assert!(text.contains("Commit delay median 1075 ms, max 1200 ms."));
+    let help = p.ok(&["--help"]);
     assert!(
-        p.ok(&["--help"])
-            .contains("translator live-captions <passes.json> [--n 1..4 | --sweep]")
+        help.contains(
+            "translator live-captions <passes.json> [--n 1..4 | --sweep | --syntax-compare"
+        )
     );
+    assert!(help.contains("translator pdf extract"));
 
     p.run(&["live-captions"], 2);
     p.run(&["live-captions", "passes.json", "--n", "5"], 2);

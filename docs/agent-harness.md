@@ -68,6 +68,7 @@ Use `/comedy brief <audience> :: <premise>` in chat (or CLI/TUI) to assemble a s
 | `/check <source> \|\| <target>` | Run deterministic QA, polarity, modality, and `BindingMismatch` checks (supports `--from auto`) |
 | `/discourse <s1> \|\| <t1> ;; <s2> \|\| <t2>` | Check cross-segment entity and `project:<id>` TKG preferred-term consistency |
 | `/inspect <path>` | Inspect file structure/hashes locally (marks harness `document_tainted = true`) |
+| `/pdf <path>` | Extract coordinate-anchored PDF IR spans/OCR flags locally (marks `document_tainted = true`) |
 | `/comedy check <path>` · `/comedy diff <a> <b>` · `/comedy brief <aud> :: <premise>` | Offline craft checks, beat/audio diffs, and scoped preparation briefs |
 | `/sweep [passes.json]` · `/contrast [study.json]` | Live-captions Pareto sweep and open-world Bayesian contrast summary |
 | `/remember <s> \| <p> \| <o>` · `/memory [query]` · `/history <s>` · `/retract <id>` | Manage scoped bitemporal TKG facts |

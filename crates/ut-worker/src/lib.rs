@@ -11,6 +11,52 @@ use ut_model_ipc::{AssistantReply, AssistantRequest};
 use ut_core::{PromptBuilder, PromptConfig, TranslationRequest, UtError, UtResult, sha256_file};
 use ut_model_ipc::{WorkerRequest, WorkerResponse};
 
+/// Explicit runtime isolation inventory for `ut-worker`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WorkerSandboxAudit {
+    pub os: String,
+    pub out_of_process: bool,
+    pub parent_death_bound: &'static str,
+    pub proxy_env_stripped: Vec<&'static str>,
+    pub kernel_network_sandbox: &'static str,
+}
+
+/// Inspect active out-of-process worker isolation guarantees on the current OS without overclaiming.
+pub fn worker_sandbox_audit() -> WorkerSandboxAudit {
+    let parent_death_bound = if cfg!(windows) {
+        "job_object_kill_on_close"
+    } else if cfg!(target_os = "linux") {
+        "pr_set_pdeathsig_sigkill"
+    } else {
+        "setpgid_pipe_eof"
+    };
+    let kernel_network_sandbox = if cfg!(target_os = "linux") {
+        "planned_wave_7_seccomp_landlock"
+    } else if cfg!(target_os = "macos") {
+        "planned_wave_7_app_sandbox"
+    } else if cfg!(windows) {
+        "planned_wave_7_appcontainer"
+    } else {
+        "unconfigured"
+    };
+    WorkerSandboxAudit {
+        os: std::env::consts::OS.to_string(),
+        out_of_process: true,
+        parent_death_bound,
+        proxy_env_stripped: vec![
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "no_proxy",
+        ],
+        kernel_network_sandbox,
+    }
+}
+
 /// In-worker backend trait. Zero HTTP/TLS crates exist anywhere in `ut-worker`.
 pub trait WorkerBackend {
     fn backend_id(&self) -> &str;
@@ -1424,5 +1470,14 @@ mod tests {
         let dirty = "\x1b[?25l\x1b[1G⠋\x1b[2K<think>internal reasoning</think><tgt_abc>Hallo Welt</tgt_abc>\x1b[?25h";
         let clean = strip_ansi_and_thinking(dirty);
         assert_eq!(clean, "⠋<tgt_abc>Hallo Welt</tgt_abc>");
+    }
+
+    #[test]
+    fn worker_sandbox_audit_reports_honest_isolation_and_stripped_proxies() {
+        let audit = worker_sandbox_audit();
+        assert!(audit.out_of_process);
+        assert_eq!(audit.proxy_env_stripped.len(), 8);
+        assert!(audit.proxy_env_stripped.contains(&"HTTPS_PROXY"));
+        assert!(!audit.kernel_network_sandbox.is_empty());
     }
 }

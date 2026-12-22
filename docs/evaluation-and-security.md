@@ -1,5 +1,12 @@
 # Evaluation Methodology, "DeepL-Class Quality" Proof & Local-First Threat Model
 
+## Preview 22 PDF IR, syntax-aware SimulST & worker audit
+
+Wave 2 of the [10× Roadmap Research](10x-roadmap-research.md) adds pure-Rust coordinate-anchored PDF text-span IR and bilingual review HTML overlays (`crates/ut-formats/src/pdf.rs`) plus agentic/SimulST hardening:
+- **Bounded PDF Parsing & Decompression-Bomb Controls:** Enforces a 32 MiB input cap, 25,000-object limit, 4 MiB per-stream and 32 MiB cumulative `FlateDecode` inflation caps (via pure-Rust `miniz_oxide`), 20,000-span limit, encrypted PDF refusal (`SecurityRefusal`), explicit `requires_ocr` flagging for image-only pages, HTML entity escaping (zero `<script>` tags), and non-destructive same-path refusal in `translator pdf extract|overlay` and `/pdf <path>`.
+- **Syntax-Aware SimulST Comparison:** `compare_syntax_trigger` (`crates/ut-engine/src/live_captions.rs`, `translator live-captions --syntax-compare`) quantifies mid-clause commit reductions on recorded passes without touching unverified microphone/speaker devices.
+- **Honest Worker Audit & Zero-Disk Ephemeral Proof:** `worker_sandbox_audit()` (`crates/ut-worker/src/lib.rs`) records proxy-env stripping (`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY`), Windows Job Object / Linux `PR_SET_PDEATHSIG` / Unix `setpgid` containment, and `false` kernel-sandbox flags (`seccomp-bpf`/Landlock/App Sandbox/`AppContainer` still open); `ephemeral_mode_writes_zero_files_to_disk` verifies zero disk writes in `translator agent --ephemeral`.
+
 ## Preview 21 verifier-guided repair & discourse coherence
 
 Wave 1 of the [10× Roadmap Research](10x-roadmap-research.md) pairs deterministic verification with strictly monotonic self-repair (`crates/ut-engine/src/repair.rs`), cross-segment discourse tracking (`DiscourseTracker`, `/discourse` tied to scoped TKG terms), expanded directional time/weekday range & Latin↔Latin entity-preservation rules (`crates/ut-core/src/bindings.rs`), expanded 16-entry Japanese homograph + breath-mora comedy checks (`crates/ut-engine/src/comedy.rs`), and compiled executable morphology rules (`crates/ut-engine/src/patterns.rs`). `verifier_guided_repair` accepts candidate revisions strictly only when blocking/total deterministic violations decrease without regressions.

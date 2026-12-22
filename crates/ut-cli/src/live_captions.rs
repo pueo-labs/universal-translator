@@ -1,15 +1,64 @@
 use super::*;
-use ut_engine::live_captions::{DEFAULT_AGREEMENT, replay_file, sweep_file};
+use ut_engine::live_captions::{
+    DEFAULT_AGREEMENT, compare_syntax_trigger_file, replay_file, sweep_file,
+};
 
-/// Replay recorded recognition passes through the commit policy, or sweep `n = 1..=4`.
+/// Replay recorded recognition passes through the commit policy, sweep `n = 1..=4`,
+/// or compare uniform vs. syntax-boundary gated triggers (`--syntax-compare`).
 pub(super) fn run(args: &[String], json: bool) -> UtResult<()> {
     let path = positional(args, 0).ok_or_else(|| UtError::Usage("Choose a passes file.".into()))?;
     let sweep = has_flag(args, "--sweep");
+    let syntax_compare = has_flag(args, "--syntax-compare");
     let n_flag = flag_value(args, "--n");
     if sweep && n_flag.is_some() {
         return Err(UtError::Usage(
             "Use either --n or --sweep, not both.".into(),
         ));
+    }
+    if sweep && syntax_compare {
+        return Err(UtError::Usage(
+            "Use either --sweep or --syntax-compare, not both.".into(),
+        ));
+    }
+    if syntax_compare {
+        let n = match n_flag {
+            Some(value) => value
+                .parse()
+                .map_err(|_| UtError::Usage("Use --n 1 to 4.".into()))?,
+            None => DEFAULT_AGREEMENT,
+        };
+        let target_lang = flag_value(args, "--to").unwrap_or_else(|| "ja".into());
+        let comparison = compare_syntax_trigger_file(Path::new(&path), n, &target_lang)?;
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "schema_version": ut_core::SCHEMA_VERSION,
+                    "comparison": comparison
+                })
+            );
+        } else {
+            println!(
+                "Target {} (agreement n={}):",
+                comparison.target_lang, comparison.agreement_n
+            );
+            println!(
+                "  Uniform trigger : {} committed words, median delay {} ms, norm_erasure={:.4}, mid-clause commits={}",
+                comparison.uniform_committed_words,
+                comparison.uniform_median_delay_ms,
+                comparison.uniform_normalized_erasure,
+                comparison.uniform_mid_clause_commits
+            );
+            println!(
+                "  Syntax-aware    : {} committed words, median delay {} ms, norm_erasure={:.4}, mid-clause commits={}, cues={}",
+                comparison.syntax_committed_words,
+                comparison.syntax_median_delay_ms,
+                comparison.syntax_normalized_erasure,
+                comparison.syntax_mid_clause_commits,
+                comparison.syntax_cues
+            );
+        }
+        return Ok(());
     }
     if sweep {
         let rows = sweep_file(Path::new(&path))?;

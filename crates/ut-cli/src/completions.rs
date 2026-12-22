@@ -17,12 +17,13 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
     local cur prev words cword
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    local cmds="doctor inspect detect translate batch text comedy joke tutor transcribe jobs tm models glossary preset review eval agent tui mcp-serve first-contact explore replay live-captions fixtures completions version help"
+    local cmds="doctor inspect pdf detect translate batch text comedy joke tutor transcribe jobs tm models glossary preset review eval agent tui mcp-serve first-contact explore replay live-captions fixtures completions version help"
     if [[ ${COMP_CWORD} -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "${cmds}" -- "${cur}") )
         return 0
     fi
     case "${COMP_WORDS[1]}" in
+        pdf) COMPREPLY=( $(compgen -W "extract overlay" -- "${cur}") ) ;;
         comedy) COMPREPLY=( $(compgen -W "check diff" -- "${cur}") ) ;;
         jobs) COMPREPLY=( $(compgen -W "list resume retry-save purge" -- "${cur}") ) ;;
         tm) COMPREPLY=( $(compgen -W "import export stats" -- "${cur}") ) ;;
@@ -35,7 +36,7 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
         completions) COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "${cur}") ) ;;
         *)
             if [[ "${cur}" == --* ]]; then
-                COMPREPLY=( $(compgen -W "--to --from --out --out-dir --backend --asr --glossary --preset --formality --collision --project --db --revise-from --subtitle-mode --bilingual --allow-ffmpeg --receipt --recursive --ext --allow-root --verify-models --mark-stale --json --help --version" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "--to --from --out --out-dir --backend --asr --glossary --preset --formality --collision --project --db --revise-from --subtitle-mode --bilingual --allow-ffmpeg --receipt --recursive --ext --allow-root --verify-models --mark-stale --syntax-compare --json --help --version" -- "${cur}") )
             else
                 COMPREPLY=( $(compgen -f -- "${cur}") )
             fi
@@ -51,6 +52,7 @@ _translator() {
     commands=(
         'doctor:Inspect local hardware, runtimes, codecs, and CAS model packs'
         'inspect:Inspect document, localization, PDF, or audio file locally'
+        'pdf:Extract coordinate-anchored PDF IR or render non-destructive bilingual HTML overlays'
         'detect:Detect dominant language of a file or text string'
         'translate:Translate a local document, subtitle, or audio file non-destructively'
         'batch:Batch-translate a directory of local files'
@@ -82,9 +84,10 @@ _translator "$@"
 "#;
 
 const FISH_COMPLETION: &str = r#"complete -c translator -f
-for cmd in doctor inspect detect translate batch text comedy joke tutor transcribe jobs tm models glossary preset review eval agent tui mcp-serve first-contact explore replay live-captions fixtures completions version help
+for cmd in doctor inspect pdf detect translate batch text comedy joke tutor transcribe jobs tm models glossary preset review eval agent tui mcp-serve first-contact explore replay live-captions fixtures completions version help
     complete -c translator -n "__fish_use_subcommand" -a "$cmd"
 end
+complete -c translator -n "__fish_seen_subcommand_from pdf" -a "extract overlay"
 complete -c translator -n "__fish_seen_subcommand_from jobs" -a "list resume retry-save purge"
 complete -c translator -n "__fish_seen_subcommand_from tm" -a "import export stats"
 complete -c translator -n "__fish_seen_subcommand_from models" -a "list import verify remove"
@@ -103,7 +106,7 @@ complete -c translator -l json -d "Machine-readable JSON output"
 
 const PWSH_COMPLETION: &str = r#"Register-ArgumentCompleter -Native -CommandName translator -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
-    $cmds = @('doctor','inspect','detect','translate','batch','text','comedy','joke','tutor','transcribe','jobs','tm','models','glossary','preset','review','eval','agent','tui','mcp-serve','first-contact','explore','replay','live-captions','fixtures','completions','version','help')
+    $cmds = @('doctor','inspect','pdf','detect','translate','batch','text','comedy','joke','tutor','transcribe','jobs','tm','models','glossary','preset','review','eval','agent','tui','mcp-serve','first-contact','explore','replay','live-captions','fixtures','completions','version','help')
     $tokens = $commandAst.CommandElements | ForEach-Object { $_.Extent.Text }
     if ($tokens.Count -le 2) {
         $cmds | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
@@ -111,7 +114,7 @@ const PWSH_COMPLETION: &str = r#"Register-ArgumentCompleter -Native -CommandName
         }
         return
     }
-    $flags = @('--to','--from','--out','--out-dir','--backend','--asr','--glossary','--preset','--formality','--collision','--project','--db','--revise-from','--subtitle-mode','--bilingual','--allow-ffmpeg','--receipt','--recursive','--ext','--allow-root','--verify-models','--mark-stale','--json','--help','--version')
+    $flags = @('--to','--from','--out','--out-dir','--backend','--asr','--glossary','--preset','--formality','--collision','--project','--db','--revise-from','--subtitle-mode','--bilingual','--allow-ffmpeg','--receipt','--recursive','--ext','--allow-root','--verify-models','--mark-stale','--syntax-compare','--json','--help','--version')
     $flags | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
     }
@@ -128,6 +131,7 @@ mod tests {
             let script = generate_completion_script(sh).expect("gen");
             for sub in [
                 "doctor",
+                "pdf",
                 "preset",
                 "review",
                 "mcp-serve",

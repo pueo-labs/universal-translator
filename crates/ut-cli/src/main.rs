@@ -108,6 +108,7 @@ fn run_cli(args: &[String], json_mode: bool) -> UtResult<()> {
     match cmd {
         "doctor" => cmd_doctor(&args[1..], json_mode),
         "inspect" => cmd_inspect(&args[1..], json_mode),
+        "pdf" => cmd_pdf(&args[1..], json_mode),
         "detect" => cmd_detect(&args[1..], json_mode),
         "translate" => cmd_translate(&args[1..], json_mode),
         "batch" => cmd_batch(&args[1..], json_mode),
@@ -237,11 +238,18 @@ fn cmd_doctor(args: &[String], json_mode: bool) -> UtResult<()> {
     Ok(())
 }
 
-fn read_bounded_utf8_file(path: &Path, max_bytes: u64, label: &str) -> UtResult<String> {
-    let file = fs::File::open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(UtError::Usage(format!("{label} must be a regular file")));
+fn read_bounded_regular_bytes(path: &Path, max_bytes: u64, label: &str) -> UtResult<Vec<u8>> {
+    let sym = fs::symlink_metadata(path).map_err(|_| UtError::UnsupportedInput {
+        code: "FILE_NOT_FOUND".into(),
+        message: format!("{label} does not exist: {}", path.display()),
+    })?;
+    if sym.file_type().is_symlink() || !sym.is_file() {
+        return Err(UtError::SecurityRefusal {
+            code: "SYMLINK_OR_NON_REGULAR".into(),
+            message: format!("{label} must be a regular non-symlink file"),
+        });
     }
+    let file = fs::File::open(path)?;
     let mut bytes = Vec::new();
     file.take(max_bytes + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max_bytes {
@@ -250,6 +258,11 @@ fn read_bounded_utf8_file(path: &Path, max_bytes: u64, label: &str) -> UtResult<
             message: format!("{label} exceeded {max_bytes}-byte safety limit"),
         });
     }
+    Ok(bytes)
+}
+
+fn read_bounded_utf8_file(path: &Path, max_bytes: u64, label: &str) -> UtResult<String> {
+    let bytes = read_bounded_regular_bytes(path, max_bytes, label)?;
     String::from_utf8(bytes).map_err(|_| UtError::Usage(format!("{label} must be valid UTF-8")))
 }
 
@@ -431,6 +444,153 @@ fn cmd_inspect(args: &[String], json_mode: bool) -> UtResult<()> {
         });
     }
     Ok(())
+}
+
+fn cmd_pdf(args: &[String], json_mode: bool) -> UtResult<()> {
+    const MAX_PDF_BYTES: u64 = 32 * 1024 * 1024;
+    let sub = positional(args, 0)
+        .ok_or_else(|| UtError::Usage("pdf requires `extract` or `overlay`".into()))?;
+    match sub.as_str() {
+        "extract" => {
+            let input = positional(args, 1)
+                .ok_or_else(|| UtError::Usage("pdf extract requires an input PDF path".into()))?;
+            let bytes = read_bounded_regular_bytes(Path::new(&input), MAX_PDF_BYTES, "PDF file")?;
+            let ir = ut_formats::extract_pdf_ir(&bytes)?;
+            let encoded = serde_json::to_string_pretty(&ir)?;
+            if let Some(out_str) = flag_value(args, "--out") {
+                let out_path = PathBuf::from(&out_str);
+                if out_path == Path::new(&input) {
+                    return Err(UtError::SecurityRefusal {
+                        code: "SAME_PATH".into(),
+                        message:
+                            "PDF output path must be distinct from the non-destructive source PDF."
+                                .into(),
+                    });
+                }
+                let collision = parse_collision(args)?;
+                let staged = StagedOutput::write_bytes(
+                    &out_path,
+                    &ut_core::JobId::new(),
+                    encoded.as_bytes(),
+                )?;
+                let committed = commit_staged_or_cleanup(&staged, &out_path, collision)?;
+                if json_mode {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "schema_version": ut_core::SCHEMA_VERSION,
+                            "output_path": committed,
+                            "pages": ir.pages.len(),
+                            "spans": ir.spans.len(),
+                            "source_sha256": ir.source_sha256,
+                        })
+                    );
+                } else {
+                    println!(
+                        "Extracted {} span(s) across {} page(s) -> {}",
+                        ir.spans.len(),
+                        ir.pages.len(),
+                        committed.display()
+                    );
+                }
+            } else if json_mode {
+                println!("{encoded}");
+            } else {
+                let selectable: usize = ir.pages.iter().map(|p| p.selectable_spans).sum();
+                let protected: usize = ir.pages.iter().map(|p| p.protected_spans).sum();
+                let ocr_pages: usize = ir.pages.iter().filter(|p| p.requires_ocr).count();
+                println!(
+                    "{} (PDF {}): {} page(s), {} span(s) ({} protected), {} OCR page(s)",
+                    ut_core::sanitize_terminal_text(&input),
+                    ir.pdf_version,
+                    ir.pages.len(),
+                    selectable,
+                    protected,
+                    ocr_pages
+                );
+            }
+            Ok(())
+        }
+        "overlay" => {
+            let input = positional(args, 1)
+                .ok_or_else(|| UtError::Usage("pdf overlay requires an input PDF path".into()))?;
+            let out_str = flag_value(args, "--out")
+                .ok_or_else(|| UtError::Usage("pdf overlay requires --out <path.html>".into()))?;
+            let out_path = PathBuf::from(&out_str);
+            if out_path == Path::new(&input) {
+                return Err(UtError::SecurityRefusal {
+                    code: "SAME_PATH".into(),
+                    message:
+                        "PDF output path must be distinct from the non-destructive source PDF."
+                            .into(),
+                });
+            }
+            let target_lang = flag_value(args, "--to").unwrap_or_else(|| "de".into());
+            let source_lang = flag_value(args, "--from").unwrap_or_else(|| "auto".into());
+            let backend = flag_value(args, "--backend");
+            let collision = parse_collision(args)?;
+            let style = StyleProfile::default_for(&target_lang);
+
+            let bytes = read_bounded_regular_bytes(Path::new(&input), MAX_PDF_BYTES, "PDF file")?;
+            let ir = ut_formats::extract_pdf_ir(&bytes)?;
+
+            let mut translations = std::collections::BTreeMap::new();
+            if let Some(ref backend_spec) = backend {
+                for span in &ir.spans {
+                    if span.protected {
+                        translations.insert(span.span_id.clone(), span.text.clone());
+                        continue;
+                    }
+                    let (translated, _warnings, _model) = translate_text(
+                        &span.text,
+                        &source_lang,
+                        &target_lang,
+                        backend_spec,
+                        &TranslateJobOptions::default_worker_exe(),
+                        None,
+                        &style,
+                        &CancelToken::new(),
+                    )?;
+                    translations.insert(span.span_id.clone(), translated);
+                }
+            }
+
+            let html = ut_formats::render_bilingual_overlay_html(
+                &ir,
+                &translations,
+                &source_lang,
+                &target_lang,
+            );
+            let staged =
+                StagedOutput::write_bytes(&out_path, &ut_core::JobId::new(), html.as_bytes())?;
+            let committed = commit_staged_or_cleanup(&staged, &out_path, collision)?;
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "schema_version": ut_core::SCHEMA_VERSION,
+                        "output_path": committed,
+                        "pages": ir.pages.len(),
+                        "spans": ir.spans.len(),
+                        "translated_spans": translations.len(),
+                        "source_sha256": ir.source_sha256,
+                        "warnings": ir.warnings,
+                    })
+                );
+            } else {
+                println!(
+                    "Wrote PDF bilingual overlay ({} span(s), {} translated) -> {}",
+                    ir.spans.len(),
+                    translations.len(),
+                    committed.display()
+                );
+            }
+            Ok(())
+        }
+        other => Err(UtError::Usage(format!(
+            "unknown pdf subcommand '{other}' (expected extract|overlay)"
+        ))),
+    }
 }
 
 fn cmd_translate(args: &[String], json_mode: bool) -> UtResult<()> {
@@ -3007,6 +3167,8 @@ fn print_help() {
 USAGE:
   translator doctor [--verify-models] [--json]
   translator inspect <file> [--json]
+  translator pdf extract <file.pdf> [--out <ir.json>] [--json]
+  translator pdf overlay <file.pdf> --out <overlay.html> [--from auto|<lang>] [--to <lang>] [--backend <spec>] [--collision fail|next-available|overwrite] [--json]
   translator detect <file|text> [--explore <new-packet.json>] [--from auto|<lang>] [--to <lang>] [--backend pack:<id>] [--preview-base64] [--json]
   translator translate <file> --to <lang> [--from auto|<lang>] [--out <path>] [--preset <file.ut-preset.json>]
                        [--revise-from <doc_rev_id>]
@@ -3042,7 +3204,7 @@ USAGE:
   translator --version | -V
   translator replay <track.json> --file <media> --from <lang> --to <lang> --backend <spec> [--glossary <file>] [--block <id> --text <correction> | --occurrence <id> --text <correction>] [--at-ms <ms>] [--out <track.vtt>] [--json]
   translator replay link --frames <frames.json> --file <media> --out <track.json> [--json]
-  translator live-captions <passes.json> [--n 1..4 | --sweep] [--json]
+  translator live-captions <passes.json> [--n 1..4 | --sweep | --syntax-compare [--to <lang>] [--n 1..4]] [--json]
   translator explore new|add <packet.json> --file <transcription.txt> [--no-export]
   translator explore patterns (--example 0|1|2 | --study FILE | --examples FILE --queries FILE [--answers FILE]) [--adaptive|--strict] [--save FILE] [--json]
   translator explore lab [--seed N] [--seeds N] [--out-dir <folder>] [--json]

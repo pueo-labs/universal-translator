@@ -13,6 +13,7 @@ path = "src/main.rs"
 ut-core = { path = "../ut-core" }
 ut-engine = { path = "../ut-engine" }
 ut-ooxml = { path = "../ut-ooxml" }
+ut-formats = { path = "../ut-formats" }
 ut-audio = { path = "../ut-audio" }
 ut-store = { path = "../ut-store" }
 ut-review = { path = "../ut-review" }

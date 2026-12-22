@@ -129,6 +129,8 @@ Replay continuous speech with two speakers, an interruption, a changed day, a na
 
 Preview 19 adds `translator live-captions <passes.json> --sweep` (`sweep_passes` / `sweep_file` in [live_captions.rs](../crates/ut-engine/src/live_captions.rs)) computing `n = 1..=4` median/p95/max commit delay, `late_disagreements`, Normalized Erasure, deterministic `Playback` counts, and three-objective Pareto optimality, covered by a synthetic two-speaker turn-segmented repair test (`multi_speaker_turn_segmented_repair_across_agreement_sweep`). Live microphones, speakers, and continuous audio remain separate unverified tests.
 
+Preview 22 adds `translator live-captions <passes.json> --syntax-compare [--to <lang>] [--n 1..4]` (`compare_syntax_trigger` / `compare_syntax_trigger_file` in [live_captions.rs](../crates/ut-engine/src/live_captions.rs)) measuring uniform `LocalAgreement-n` vs. syntax-boundary gated emission for SOV target languages (`ja`, `de`, `ko`, `nl`) to report mid-clause commit reductions quantitatively on recorded passes; live microphones and continuous audio remain open.
+
 [Unsegmented speech research](https://aclanthology.org/2025.tacl-1.14/) and [latency evaluation](https://aclanthology.org/2025.findings-naacl.393/) explain the limits of supplied boundaries. [Interpreting and repair](field-and-translation-methods.md#interpreting-a-correction) adds a listener check for the final intended date.
 
 ### Unknown text and word forms
@@ -175,11 +177,15 @@ Preview 21 ships directional clock/weekday range checks, Latin↔Latin mid-sente
 
 Advance PDF handling beyond structural inspection inside `crates/ut-formats` to extract selectable text spans with page, reading-order, and bounding-box coordinates under strict byte/object limits. Protect math and structured identifiers, explicitly mark scanned/image-only pages for visual/OCR review rather than faking editable PDF round-trips, and export bilingual side-by-side HTML/overlay bundles preserving untouched original PDF bytes.
 
+Preview 22 ships `extract_pdf_ir` and `render_bilingual_overlay_html` in [pdf.rs](../crates/ut-formats/src/pdf.rs), `/pdf <path>` in [harness.rs](../crates/ut-engine/src/harness.rs), and `translator pdf extract|overlay` with bounded 32 MiB/25k-object/FlateDecode limits, multi-column ordering, math/code protection, explicit `requires_ocr` page flags, HTML-escaped zero-script output, and non-destructive same-path refusal; local VLM/OCR decoding for scanned image-only PDFs remains open.
+
 ### Agentic harness and OS worker sandboxing
 
 [Issue #17](https://github.com/pueo-labs/universal-translator/issues/17) · [10× Roadmap Research](10x-roadmap-research.md).
 
 Qualify the desktop **Home** (`Alt+0`) companion workspace, `CompanionOrb` animations/`reduced-motion`, bitemporal TKG isolation, `translator tui`/`--rpc`, Paranoid `--ephemeral` disk-zeroing guarantees, CaMeL `document_tainted` approval cards, and per-OS kernel worker sandboxing tests (`seccomp-bpf` + Landlock on Linux, App Sandbox entitlements on macOS, AppContainer on Windows) with negative network canary assertions in `ut-worker`.
+
+Preview 22 adds `WorkerSandboxAudit` and `worker_sandbox_audit()` in [lib.rs](../crates/ut-worker/src/lib.rs) reporting explicit process/proxy isolation alongside honest kernel-enforcement status (`seccomp-bpf`/Landlock/`AppContainer` still false/open) plus `ephemeral_mode_writes_zero_files_to_disk` E2E proof in `agent_harness_e2e`; OS kernel sandboxing enforcement and negative network canary tests remain open.
 
 ## Desktop map and settings
 

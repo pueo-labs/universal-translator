@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [Real translation and timings](local-validation.md) · [Validation](preview-validation.md) · [Roadmap](../ROADMAP.md)
 
-This guide follows Preview 21. Preview 14 has an earlier layout with a **Menu** button; read [its guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/guide.md) for that build.
+This guide follows Preview 22. Preview 14 has an earlier layout with a **Menu** button; read [its guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/guide.md) for that build.
 
 ## Make it yours
 
@@ -89,6 +89,8 @@ translator fixtures generate ./demo
 translator comedy check docs/examples/office-lights.utset --json
 translator comedy diff before.txt after.txt --setup "手を振る" --json
 translator inspect "./demo/quarterly-plan.docx" --json
+translator pdf extract "./demo/report.pdf" --json
+translator pdf overlay "./demo/report.pdf" --from en --to de --backend fake --out "./demo/report.overlay.html"
 translator detect "./demo/quarterly-plan.docx" --to de --json
 translator translate "./demo/quarterly-plan.docx" --from en --to de --formality formal --out "./demo/quarterly-plan.demo.docx" --backend fake --receipt
 translator eval quick --text "Review the budget of 125 euros." --from en --to de --backend fake --json
@@ -107,6 +109,7 @@ translator agent --ephemeral --from en --to de -p "/discourse Platform 4 closes.
 translator tui --name Kana --avatar ocean --allow-online ask
 translator eval checks --file docs/eval/twins-dev.json
 translator live-captions ./demo/passes.json --sweep --json
+translator live-captions ./demo/passes.json --syntax-compare --to ja --n 2 --json
 translator first-contact contrast --bayesian --json
 translator first-contact benchmark --seeds 50 --budget 10
 translator completions bash   # or zsh | fish | powershell

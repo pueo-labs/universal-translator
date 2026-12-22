@@ -701,3 +701,160 @@ fn live_captions_sweep_reports_pareto_frontier_and_rejects_n() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pdf_extract_overlay_and_syntax_compare_e2e() {
+    let dir = std::env::temp_dir().join(format!("ut-pdf-syntax-e2e-{}", ut_core::JobId::new()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let pdf_path = dir.join("report.pdf");
+    let overlay_path = dir.join("report.overlay.html");
+
+    let pdf_bytes = b"%PDF-1.7\n1 0 obj << /Type /Pages /Count 1 /Kids [2 0 R] >> endobj\n\
+        2 0 obj << /Type /Page /Parent 1 0 R /MediaBox [0 0 612 792] /Contents 3 0 R >> endobj\n\
+        3 0 obj << /Length 165 >>\nstream\n\
+        BT\n/F1 18 Tf\n1 0 0 1 72 720 Tm (Budget Summary) Tj\n\
+        /F1 11 Tf\n1 0 0 1 72 680 Tm (<script>alert\\(1\\)</script> Revenue grew.) Tj\n\
+        1 0 0 1 72 640 Tm (E = mc^2) Tj\nET\nendstream\nendobj\n";
+    fs::write(&pdf_path, pdf_bytes).expect("write pdf");
+    let orig_bytes = fs::read(&pdf_path).expect("read orig pdf");
+
+    let extract_out = Command::new(translator_bin())
+        .args(["pdf", "extract", pdf_path.to_str().expect("pdf"), "--json"])
+        .output()
+        .expect("pdf extract");
+    assert!(
+        extract_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&extract_out.stderr)
+    );
+    let ir: serde_json::Value = serde_json::from_slice(&extract_out.stdout).expect("ir json");
+    assert_eq!(ir["pages"].as_array().expect("pages").len(), 1);
+    let spans = ir["spans"].as_array().expect("spans");
+    assert_eq!(spans[0]["text"], "Budget Summary");
+    assert_eq!(spans[0]["kind"], "heading");
+    assert!(
+        spans
+            .iter()
+            .any(|s| s["text"] == "E = mc^2" && s["protected"] == true),
+        "{ir}"
+    );
+
+    let overlay_out = Command::new(translator_bin())
+        .args([
+            "pdf",
+            "overlay",
+            pdf_path.to_str().expect("pdf"),
+            "--from",
+            "en",
+            "--to",
+            "de",
+            "--backend",
+            "fake",
+            "--out",
+            overlay_path.to_str().expect("overlay"),
+            "--json",
+        ])
+        .output()
+        .expect("pdf overlay");
+    assert!(
+        overlay_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&overlay_out.stderr)
+    );
+    let overlay_v: serde_json::Value =
+        serde_json::from_slice(&overlay_out.stdout).expect("overlay json");
+    assert!(
+        overlay_v["translated_spans"].as_u64().expect("cnt") >= 3,
+        "{overlay_v}"
+    );
+    assert_eq!(
+        fs::read(&pdf_path).expect("re-read"),
+        orig_bytes,
+        "source PDF must remain byte-identical"
+    );
+    let html = fs::read_to_string(&overlay_path).expect("read overlay html");
+    assert!(!html.contains("<script>"));
+    assert!(html.contains("&lt;script&gt;"));
+    assert!(html.contains("E = mc^2"));
+    assert!(html.contains("[de] Budget Summary"));
+    assert!(!html.contains("[de] E = mc^2"));
+
+    // Same-path overwrite refusal protects original PDF even with --collision overwrite
+    let same_path_err = Command::new(translator_bin())
+        .args([
+            "pdf",
+            "overlay",
+            pdf_path.to_str().expect("pdf"),
+            "--out",
+            pdf_path.to_str().expect("pdf"),
+            "--collision",
+            "overwrite",
+        ])
+        .output()
+        .expect("same path");
+    assert!(!same_path_err.status.success());
+    assert_eq!(fs::read(&pdf_path).expect("preserved"), orig_bytes);
+
+    // Syntax-aware SimulST comparison (--syntax-compare)
+    let passes_path = dir.join("syntax-passes.json");
+    let replay = serde_json::json!({
+        "schema_version": 1,
+        "passes": [
+            {
+                "at_ms": 200,
+                "words": [
+                    {"text": "Wait", "start_ms": 0, "end_ms": 100},
+                    {"text": "for", "start_ms": 100, "end_ms": 180}
+                ]
+            },
+            {
+                "at_ms": 400,
+                "words": [
+                    {"text": "Wait", "start_ms": 0, "end_ms": 100},
+                    {"text": "for", "start_ms": 100, "end_ms": 180},
+                    {"text": "the", "start_ms": 180, "end_ms": 260}
+                ]
+            },
+            {
+                "at_ms": 700,
+                "words": [
+                    {"text": "Wait", "start_ms": 0, "end_ms": 100},
+                    {"text": "for", "start_ms": 100, "end_ms": 180},
+                    {"text": "the", "start_ms": 180, "end_ms": 260},
+                    {"text": "train.", "start_ms": 260, "end_ms": 420}
+                ]
+            }
+        ]
+    });
+    fs::write(&passes_path, serde_json::to_vec(&replay).expect("json")).expect("write passes");
+    let cmp_out = Command::new(translator_bin())
+        .args([
+            "live-captions",
+            passes_path.to_str().expect("passes"),
+            "--syntax-compare",
+            "--to",
+            "ja",
+            "--n",
+            "2",
+            "--json",
+        ])
+        .output()
+        .expect("syntax compare");
+    assert!(
+        cmp_out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&cmp_out.stdout),
+        String::from_utf8_lossy(&cmp_out.stderr)
+    );
+    let cmp_v: serde_json::Value = serde_json::from_slice(&cmp_out.stdout).expect("cmp json");
+    let cmp = &cmp_v["comparison"];
+    assert_eq!(cmp["target_lang"], "ja");
+    assert_eq!(cmp["agreement_n"], 2);
+    assert_eq!(cmp["syntax_mid_clause_commits"], 0);
+    assert!(
+        cmp["uniform_mid_clause_commits"].as_u64().expect("uniform")
+            >= cmp["syntax_mid_clause_commits"].as_u64().expect("syntax")
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

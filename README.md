@@ -2,7 +2,7 @@
 
 **Local-first translation, document round-trip, speech rehearsal, and language study — zero cloud dependencies.**
 
-[Download Preview 21](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.21) · [Quick Start](#quick-start) · [Agent Harness](docs/agent-harness.md) · [User Guide](docs/guide.md) · [CLI Reference](docs/guide.md#cli-usage) · [Roadmap](ROADMAP.md) · [Security](docs/evaluation-and-security.md)
+[Download Preview 22](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.22) · [Quick Start](#quick-start) · [Agent Harness](docs/agent-harness.md) · [User Guide](docs/guide.md) · [CLI Reference](docs/guide.md#cli-usage) · [Roadmap](ROADMAP.md) · [Security](docs/evaluation-and-security.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/quick-text-dark.png">
@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | **Agentic Home, TKG & TUI** | Launch a Pi-inspired Rust agentic main screen (`Home`, `Alt+0`) with optional companion name, state-reactive `CompanionOrb`, scoped bitemporal SQLite memory, Paranoid zero-logging (`--ephemeral`), three-tier Offline/Ask/Allowlist gating with CaMeL document-taint enforcement, and split-pane `translator tui` / `translator agent --rpc`. | [Agent Harness](docs/agent-harness.md) |
 | **Text & Links** | Translate text locally or paste a public HTTPS link (`Load page` fetches explicitly with no redirects or scripts). | [User Guide](docs/guide.md) |
-| **Documents & Review** | Translate `.docx`, `.pptx`, `.xlsx`, Markdown, HTML, `.po`, `.xcstrings`, `.ftl`, `.mf2`, `.arb`, and captions while keeping untouched XML/media byte-identical. Flag layout risks and revise individual segments without re-running the job. | [Document Round-Trip](docs/document-roundtrip.md) |
+| **Documents & Review** | Translate `.docx`, `.pptx`, `.xlsx`, Markdown, HTML, `.po`, `.xcstrings`, `.ftl`, `.mf2`, `.arb`, and captions while keeping untouched XML/media byte-identical, and extract coordinate-anchored local PDF spans into non-destructive bilingual HTML overlays (`translator pdf extract\|overlay`, `/pdf <path>`). Flag layout risks and revise individual segments without re-running the job. | [Document Round-Trip](docs/document-roundtrip.md) |
 | **Comedy & Rehearsal** | Turn a situation or existing joke into angles, dialogue, a one-minute bit, or a five-part set; run offline `comedy check` / `comedy diff` script, callback, and audio-reuse checks; rehearse either dialogue role with Japanese pronunciation overrides and export timed WAV + WebVTT. | [Comedy & Japanese Rehearsal](docs/comedy.md) · [Sample Set](docs/examples/office-lights.utset) |
 | **Interpret & Shortcut** | Two-way turn-by-turn translation (`Interpret`) plus Windows **Ctrl+Alt+T** selection strip (tested on the app's own controls; password fields and elevated windows refused). | [Interpret](docs/interpret.md) · [Shortcut Strip](docs/shortcut-strip.md) |
 | **Pictures & Speech** | Translate signs with a [vision model](docs/screenshots/direct-image.png), update every block of one recurring sign via `Update occurrence`, transcribe short WAVs via the optional [Python voice helper](docs/local-models.md), retime/split/selectively undo caption wording suggestions, and practice lines with a local tutor. | [Captions & Practice](docs/preview-6.md) · [Audio & Subtitles](docs/audio-and-subtitles.md) |

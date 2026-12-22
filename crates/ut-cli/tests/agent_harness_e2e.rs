@@ -218,3 +218,92 @@ fn agent_rpc_supports_multi_turn_tree_and_fork_and_session_jsonl() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ephemeral_mode_writes_zero_files_to_disk() {
+    let empty_dir =
+        std::env::temp_dir().join(format!("ut-ephemeral-zero-{}", ut_core::JobId::new()));
+    fs::create_dir_all(&empty_dir).expect("mkdir");
+    let db = empty_dir.join("must-not-create.utdb");
+    let session = empty_dir.join("must-not-create.jsonl");
+
+    let run = Command::new(translator_bin())
+        .args([
+            "agent",
+            "-p",
+            "Hello partner",
+            "--ephemeral",
+            "--backend",
+            "fake",
+            "--from",
+            "en",
+            "--to",
+            "de",
+            "--db",
+            db.to_str().expect("db"),
+            "--session",
+            session.to_str().expect("session"),
+            "--json",
+        ])
+        .env("HOME", &empty_dir)
+        .env("USERPROFILE", &empty_dir)
+        .env("LOCALAPPDATA", &empty_dir)
+        .env("APPDATA", &empty_dir)
+        .env("XDG_DATA_HOME", &empty_dir)
+        .output()
+        .expect("ephemeral -p");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&run.stdout).expect("json");
+    assert!(v["reply"].as_str().expect("reply").contains("[de]"), "{v}");
+
+    let mut rpc = Command::new(translator_bin())
+        .args([
+            "agent",
+            "--rpc",
+            "--ephemeral",
+            "--backend",
+            "fake",
+            "--from",
+            "en",
+            "--to",
+            "de",
+        ])
+        .env("HOME", &empty_dir)
+        .env("USERPROFILE", &empty_dir)
+        .env("LOCALAPPDATA", &empty_dir)
+        .env("APPDATA", &empty_dir)
+        .env("XDG_DATA_HOME", &empty_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("ephemeral rpc");
+    rpc.stdin
+        .take()
+        .expect("stdin")
+        .write_all(
+            b"{\"method\":\"submit\",\"text\":\"Check ephemeral isolation\"}\n{\"method\":\"submit\",\"text\":\"/memory secret\"}\n{\"method\":\"submit\",\"text\":\"/tree\"}\n{\"method\":\"quit\"}\n",
+        )
+        .expect("write rpc");
+    let rpc_out = rpc.wait_with_output().expect("wait rpc");
+    assert!(
+        rpc_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rpc_out.stderr)
+    );
+
+    let entries: Vec<_> = fs::read_dir(&empty_dir)
+        .expect("read_dir")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect");
+    assert_eq!(
+        entries.len(),
+        0,
+        "ephemeral mode must write zero files to disk, found: {entries:?}"
+    );
+
+    let _ = fs::remove_dir_all(&empty_dir);
+}

@@ -37,6 +37,7 @@ const MAX_SESSION_LINES: usize = 4096;
 const MAX_PACK_FILES: usize = 32;
 const MAX_PACK_BYTES: u64 = 64 * 1024;
 const MAX_CONTRAST_BYTES: u64 = 1024 * 1024;
+const MAX_PDF_EXTRACT_BYTES: u64 = 32 * 1024 * 1024;
 
 pub type OnlineFetcher = Box<dyn FnMut(&str) -> UtResult<String> + Send>;
 
@@ -1164,7 +1165,7 @@ impl HarnessRuntime {
                     ));
                 }
                 text.push_str(
-                    "- Session & identity: /discourse <s1> || <t1> ;; ..., /tree, /fork <id>, /compact, /clear, /profile [name], /avatar <ink|ocean|amber|jade|custom|off>, /privacy <standard|ephemeral>, /online <offline|ask|allowlist>",
+                    "- Session & identity: /pdf <path>, /discourse <s1> || <t1> ;; ..., /tree, /fork <id>, /compact, /clear, /profile [name], /avatar <ink|ocean|amber|jade|custom|off>, /privacy <standard|ephemeral>, /online <offline|ask|allowlist>",
                 );
                 self.finish_reply(text, None, Vec::new())
             }
@@ -1314,6 +1315,38 @@ impl HarnessRuntime {
                     rep.parts_inspected,
                     &rep.source_sha256.0[..12.min(rep.source_sha256.0.len())]
                 );
+                self.finish_reply(reply, Some(0), vec![receipt])
+            }
+            "/pdf" => {
+                if rest.is_empty() {
+                    return Err(UtError::Usage("Use `/pdf <path>`.".into()));
+                }
+                self.visual_state = AgentVisualState::UsingTool {
+                    ability: AbilityId::Inspect,
+                    detail: "Extracting local coordinate-anchored PDF IR…".into(),
+                };
+                let bytes =
+                    read_regular_bounded(Path::new(rest), MAX_PDF_EXTRACT_BYTES, "PDF file")?;
+                let ir = ut_formats::extract_pdf_ir(&bytes)?;
+                self.document_tainted = true;
+                let selectable: usize = ir.pages.iter().map(|p| p.selectable_spans).sum();
+                let protected: usize = ir.pages.iter().map(|p| p.protected_spans).sum();
+                let ocr_pages: usize = ir.pages.iter().filter(|p| p.requires_ocr).count();
+                let receipt = serde_json::to_value(&ir)?;
+                let mut reply = format!(
+                    "Extracted PDF IR from {} (PDF {}): {} page(s), {} span(s) ({} protected math/code), {} page(s) require OCR (sha256 {}). Document marked tainted against unattended online lookups.",
+                    rest,
+                    ir.pdf_version,
+                    ir.pages.len(),
+                    selectable,
+                    protected,
+                    ocr_pages,
+                    &ir.source_sha256[..12.min(ir.source_sha256.len())]
+                );
+                if !ir.warnings.is_empty() {
+                    reply.push_str("\nWarnings: ");
+                    reply.push_str(&ir.warnings.join(" | "));
+                }
                 self.finish_reply(reply, Some(0), vec![receipt])
             }
             "/comedy" => self.handle_comedy_cmd(rest),
@@ -1992,5 +2025,35 @@ mod tests {
             .expect("discourse");
         assert!(d.reply.contains("Segment 2"), "{}", d.reply);
         assert!(d.reply.contains("Gleis"), "{}", d.reply);
+    }
+
+    #[test]
+    fn pdf_cmd_extracts_coordinate_spans_and_marks_document_tainted() {
+        let dir = std::env::temp_dir().join(format!("ut-harness-pdf-{}", JobId::new()));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let pdf_path = dir.join("sample.pdf");
+        let pdf_bytes = b"%PDF-1.7\n1 0 obj << /Type /Pages /Count 1 /Kids [2 0 R] >> endobj\n\
+            2 0 obj << /Type /Page /Parent 1 0 R /MediaBox [0 0 612 792] /Contents 3 0 R >> endobj\n\
+            3 0 obj << /Length 58 >>\nstream\nBT\n/F1 14 Tf\n1 0 0 1 72 700 Tm (Coordinate PDF hello) Tj\nET\nendstream\nendobj\n";
+        fs::write(&pdf_path, pdf_bytes).expect("write pdf");
+
+        let mut rt = HarnessRuntime::new(
+            "desktop",
+            "auto",
+            "de",
+            "fake",
+            PathBuf::from("translator"),
+            None,
+        )
+        .expect("rt");
+        assert!(!rt.document_tainted);
+        let reply = rt
+            .submit_user_input(&format!("/pdf {}", pdf_path.display()))
+            .expect("pdf cmd");
+        assert!(reply.reply.contains("Extracted PDF IR"), "{}", reply.reply);
+        assert!(reply.reply.contains("1 span(s)"), "{}", reply.reply);
+        assert!(rt.document_tainted);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
