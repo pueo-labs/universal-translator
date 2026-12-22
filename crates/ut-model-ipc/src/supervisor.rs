@@ -486,8 +486,11 @@ fn attach_windows_kill_on_close_job(child: &Child) -> Option<WinJobGuard> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
+        JOB_OBJECT_UILIMIT_EXITWINDOWS, JOB_OBJECT_UILIMIT_GLOBALATOMS,
+        JOB_OBJECT_UILIMIT_READCLIPBOARD, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS,
+        JOB_OBJECT_UILIMIT_WRITECLIPBOARD, JOBOBJECT_BASIC_UI_RESTRICTIONS,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicUIRestrictions,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
 
     // SAFETY: standard Win32 Job Object creation & assignment on our spawned child process.
@@ -508,6 +511,19 @@ fn attach_windows_kill_on_close_job(child: &Child) -> Option<WinJobGuard> {
             CloseHandle(job);
             return None;
         }
+        let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+            UIRestrictionsClass: JOB_OBJECT_UILIMIT_READCLIPBOARD
+                | JOB_OBJECT_UILIMIT_WRITECLIPBOARD
+                | JOB_OBJECT_UILIMIT_EXITWINDOWS
+                | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
+                | JOB_OBJECT_UILIMIT_GLOBALATOMS,
+        };
+        let _ = SetInformationJobObject(
+            job,
+            JobObjectBasicUIRestrictions,
+            &ui as *const _ as *const _,
+            std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
+        );
         let proc_handle = child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
         if AssignProcessToJobObject(job, proc_handle) == 0 {
             CloseHandle(job);

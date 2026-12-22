@@ -9,53 +9,11 @@ use std::time::{Duration, Instant};
 use ut_model_ipc::{AssistantReply, AssistantRequest};
 
 use ut_core::{PromptBuilder, PromptConfig, TranslationRequest, UtError, UtResult, sha256_file};
+pub use ut_model_ipc::sandbox::{
+    WorkerHardeningStatus, WorkerSandboxAudit, apply_worker_process_hardening,
+    is_offline_worker_backend, worker_sandbox_audit,
+};
 use ut_model_ipc::{WorkerRequest, WorkerResponse};
-
-/// Explicit runtime isolation inventory for `ut-worker`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct WorkerSandboxAudit {
-    pub os: String,
-    pub out_of_process: bool,
-    pub parent_death_bound: &'static str,
-    pub proxy_env_stripped: Vec<&'static str>,
-    pub kernel_network_sandbox: &'static str,
-}
-
-/// Inspect active out-of-process worker isolation guarantees on the current OS without overclaiming.
-pub fn worker_sandbox_audit() -> WorkerSandboxAudit {
-    let parent_death_bound = if cfg!(windows) {
-        "job_object_kill_on_close"
-    } else if cfg!(target_os = "linux") {
-        "pr_set_pdeathsig_sigkill"
-    } else {
-        "setpgid_pipe_eof"
-    };
-    let kernel_network_sandbox = if cfg!(target_os = "linux") {
-        "planned_wave_7_seccomp_landlock"
-    } else if cfg!(target_os = "macos") {
-        "planned_wave_7_app_sandbox"
-    } else if cfg!(windows) {
-        "planned_wave_7_appcontainer"
-    } else {
-        "unconfigured"
-    };
-    WorkerSandboxAudit {
-        os: std::env::consts::OS.to_string(),
-        out_of_process: true,
-        parent_death_bound,
-        proxy_env_stripped: vec![
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-            "NO_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "all_proxy",
-            "no_proxy",
-        ],
-        kernel_network_sandbox,
-    }
-}
 
 /// In-worker backend trait. Zero HTTP/TLS crates exist anywhere in `ut-worker`.
 pub trait WorkerBackend {
@@ -1285,6 +1243,7 @@ pub fn build_backend(
 /// Main stdio NDJSON loop for the isolated `translator __worker` process.
 /// Exits cleanly on `Shutdown` OR immediately when parent closes stdin pipe (EOF orphan guard).
 pub fn run_worker_stdio_loop(backend_spec: &str, expected_sha256: Option<String>) -> i32 {
+    let _ = apply_worker_process_hardening(backend_spec);
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -1422,6 +1381,30 @@ pub fn run_worker_stdio_loop(backend_spec: &str, expected_sha256: Option<String>
     0
 }
 
+/// Execute an isolated worker sandbox canary probe that applies OS hardening
+/// for `backend_spec`, tests `TcpListener`/`UdpSocket` denial, and emits one JSON summary.
+pub fn run_worker_sandbox_canary(backend_spec: &str) -> i32 {
+    let hardening = apply_worker_process_hardening(backend_spec);
+    let tcp_denied = matches!(
+        TcpListener::bind("127.0.0.1:0"),
+        Err(ref e) if e.kind() == io::ErrorKind::PermissionDenied
+    );
+    let udp_denied = matches!(
+        std::net::UdpSocket::bind("127.0.0.1:0"),
+        Err(ref e) if e.kind() == io::ErrorKind::PermissionDenied
+    );
+    let payload = serde_json::json!({
+        "schema_version": ut_core::SCHEMA_VERSION,
+        "backend": backend_spec,
+        "offline_backend": is_offline_worker_backend(backend_spec),
+        "hardening": hardening,
+        "tcp_denied": tcp_denied,
+        "udp_denied": udp_denied,
+    });
+    println!("{payload}");
+    0
+}
+
 fn write_resp(out: &mut impl Write, resp: &WorkerResponse) -> io::Result<()> {
     let json = serde_json::to_string(resp).unwrap_or_else(|_| {
         "{\"status\":\"error\",\"code\":\"SERIALIZE\",\"message\":\"failed to serialize\"}".into()
@@ -1477,7 +1460,7 @@ mod tests {
         let audit = worker_sandbox_audit();
         assert!(audit.out_of_process);
         assert_eq!(audit.proxy_env_stripped.len(), 8);
-        assert!(audit.proxy_env_stripped.contains(&"HTTPS_PROXY"));
+        assert!(audit.proxy_env_stripped.iter().any(|k| k == "HTTPS_PROXY"));
         assert!(!audit.kernel_network_sandbox.is_empty());
     }
 }

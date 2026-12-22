@@ -61,6 +61,8 @@ pub struct DeviceDoctorReport {
     pub builtin_formats: Vec<String>,
     pub tier1_audio_codecs: Vec<String>,
     pub tier2_ffmpeg_available: bool,
+    #[serde(default)]
+    pub worker_sandbox: ut_model_ipc::WorkerSandboxAudit,
     pub notes: Vec<String>,
 }
 
@@ -193,7 +195,7 @@ pub fn run_doctor(verify_models: bool) -> UtResult<DeviceDoctorReport> {
             "arb",
             "xliff-2.2",
             "ut-transcript",
-            "pdf (inspect-only)",
+            "pdf (local IR & bilingual overlay)",
         ]
         .into_iter()
         .map(ToString::to_string)
@@ -203,6 +205,7 @@ pub fn run_doctor(verify_models: bool) -> UtResult<DeviceDoctorReport> {
             .map(ToString::to_string)
             .collect(),
         tier2_ffmpeg_available,
+        worker_sandbox: ut_model_ipc::worker_sandbox_audit(),
         notes,
     })
 }
@@ -391,5 +394,7 @@ mod tests {
         assert!(rep.builtin_formats.iter().any(|f| f == "docx"));
         assert!(rep.builtin_formats.iter().any(|f| f == "mf2"));
         assert!(rep.tier1_audio_codecs.iter().any(|c| c == "wav"));
+        assert!(rep.worker_sandbox.out_of_process);
+        assert_eq!(rep.worker_sandbox.proxy_env_stripped.len(), 8);
     }
 }

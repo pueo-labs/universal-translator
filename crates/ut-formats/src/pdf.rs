@@ -10,6 +10,8 @@ const MAX_PDF_OBJECTS: usize = 25_000;
 const MAX_STREAM_DECODED_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CUMULATIVE_DECODED_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PDF_SPANS: usize = 20_000;
+const MAX_CMAP_ENTRIES: usize = 8_192;
+const MAX_PAGE_FONTS: usize = 32;
 
 /// Pure-Rust structural inspection summary for PDF files (separate reading/OCR fidelity tier).
 /// Intentionally does NOT claim editable-OOXML round-trip parity.
@@ -429,8 +431,13 @@ fn decode_pdf_stream(obj: &PdfIndirectObj<'_>, total_decoded: &mut usize) -> UtR
 enum ContentToken {
     Word(String),
     LiteralStr(String),
-    HexStr(String),
+    HexBytes(Vec<u8>),
     Array(Vec<ContentToken>),
+}
+
+#[derive(Debug, Clone, Default)]
+struct PdfToUnicodeMap {
+    map: BTreeMap<Vec<u8>, String>,
 }
 
 fn decode_pdf_bytes_to_string(bytes: &[u8]) -> String {
@@ -444,6 +451,248 @@ fn decode_pdf_bytes_to_string(bytes: &[u8]) -> String {
         return String::from_utf16_lossy(&units);
     }
     bytes.iter().map(|&b| b as char).collect()
+}
+
+fn decode_utf16be_hex_bytes(bytes: &[u8]) -> String {
+    if bytes.len() >= 2 && bytes.len().is_multiple_of(2) {
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn decode_hex_nibbles(raw_ascii: &[u8]) -> Vec<u8> {
+    let mut nibbles = Vec::new();
+    for &b in raw_ascii {
+        if b.is_ascii_hexdigit() {
+            let val = match b {
+                b'0'..=b'9' => b - b'0',
+                b'a'..=b'f' => b - b'a' + 10,
+                b'A'..=b'F' => b - b'A' + 10,
+                _ => 0,
+            };
+            nibbles.push(val);
+        }
+    }
+    if !nibbles.len().is_multiple_of(2) {
+        nibbles.push(0);
+    }
+    nibbles
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| (c[0] << 4) | c[1])
+        .collect()
+}
+
+fn parse_tounicode_cmap(bytes: &[u8]) -> PdfToUnicodeMap {
+    #[derive(Debug, Clone)]
+    enum CmapTok {
+        Hex(Vec<u8>),
+        Word(String),
+        LBracket,
+        RBracket,
+    }
+
+    let mut toks = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b == b'%' {
+            while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r') {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'[' {
+            toks.push(CmapTok::LBracket);
+            i += 1;
+            continue;
+        }
+        if b == b']' {
+            toks.push(CmapTok::RBracket);
+            i += 1;
+            continue;
+        }
+        if b == b'<' {
+            i += 1;
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'>' {
+                i += 1;
+            }
+            toks.push(CmapTok::Hex(decode_hex_nibbles(&bytes[start..i])));
+            if i < bytes.len() && bytes[i] == b'>' {
+                i += 1;
+            }
+            continue;
+        }
+        let start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && !matches!(bytes[i], b'<' | b'>' | b'[' | b']')
+        {
+            i += 1;
+        }
+        toks.push(CmapTok::Word(
+            String::from_utf8_lossy(&bytes[start..i]).into_owned(),
+        ));
+    }
+
+    let mut map = BTreeMap::new();
+    let mut idx = 0usize;
+    let mut mode = 0u8; // 0 = none, 1 = bfchar, 2 = bfrange
+    while idx < toks.len() && map.len() < MAX_CMAP_ENTRIES {
+        match &toks[idx] {
+            CmapTok::Word(w) if w == "beginbfchar" => {
+                mode = 1;
+                idx += 1;
+            }
+            CmapTok::Word(w) if w == "beginbfrange" => {
+                mode = 2;
+                idx += 1;
+            }
+            CmapTok::Word(w) if w == "endbfchar" || w == "endbfrange" => {
+                mode = 0;
+                idx += 1;
+            }
+            CmapTok::Hex(src) if mode == 1 => {
+                if let Some(CmapTok::Hex(dst)) = toks.get(idx + 1) {
+                    if (1..=2).contains(&src.len()) && !dst.is_empty() {
+                        map.insert(src.clone(), decode_utf16be_hex_bytes(dst));
+                    }
+                    idx += 2;
+                } else {
+                    idx += 1;
+                }
+            }
+            CmapTok::Hex(lo_b) if mode == 2 => {
+                let Some(CmapTok::Hex(hi_b)) = toks.get(idx + 1) else {
+                    idx += 1;
+                    continue;
+                };
+                if lo_b.len() != hi_b.len() || !(1..=2).contains(&lo_b.len()) {
+                    idx += 2;
+                    continue;
+                }
+                let lo = if lo_b.len() == 2 {
+                    u16::from_be_bytes([lo_b[0], lo_b[1]])
+                } else {
+                    lo_b[0] as u16
+                };
+                let hi = if hi_b.len() == 2 {
+                    u16::from_be_bytes([hi_b[0], hi_b[1]])
+                } else {
+                    hi_b[0] as u16
+                };
+                let count = hi.saturating_sub(lo).min(255);
+                match toks.get(idx + 2) {
+                    Some(CmapTok::Hex(dst_start)) if lo <= hi => {
+                        let mut units: Vec<u16> = dst_start
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                            .collect();
+                        for offset in 0..=count {
+                            if map.len() >= MAX_CMAP_ENTRIES {
+                                break;
+                            }
+                            let code = lo + offset;
+                            let key = if lo_b.len() == 2 {
+                                code.to_be_bytes().to_vec()
+                            } else {
+                                vec![code as u8]
+                            };
+                            let text = if units.is_empty() {
+                                dst_start
+                                    .first()
+                                    .map(|&b| ((b as u16 + offset) as u8) as char)
+                                    .into_iter()
+                                    .collect()
+                            } else {
+                                let mut cur = units.clone();
+                                if let Some(last) = cur.last_mut() {
+                                    *last = last.wrapping_add(offset);
+                                }
+                                String::from_utf16_lossy(&cur)
+                            };
+                            map.insert(key, text);
+                        }
+                        units.clear();
+                        idx += 3;
+                    }
+                    Some(CmapTok::LBracket) if lo <= hi => {
+                        let mut cur_idx = idx + 3;
+                        let mut offset = 0u16;
+                        while let Some(t) = toks.get(cur_idx) {
+                            match t {
+                                CmapTok::RBracket => {
+                                    cur_idx += 1;
+                                    break;
+                                }
+                                CmapTok::Hex(dst)
+                                    if offset <= count && map.len() < MAX_CMAP_ENTRIES =>
+                                {
+                                    let code = lo + offset;
+                                    let key = if lo_b.len() == 2 {
+                                        code.to_be_bytes().to_vec()
+                                    } else {
+                                        vec![code as u8]
+                                    };
+                                    map.insert(key, decode_utf16be_hex_bytes(dst));
+                                    offset += 1;
+                                    cur_idx += 1;
+                                }
+                                _ => {
+                                    cur_idx += 1;
+                                }
+                            }
+                        }
+                        idx = cur_idx;
+                    }
+                    _ => {
+                        idx += 2;
+                    }
+                }
+            }
+            _ => idx += 1,
+        }
+    }
+    PdfToUnicodeMap { map }
+}
+
+fn decode_hex_bytes_with_cmap(raw: &[u8], cmap: Option<&PdfToUnicodeMap>) -> String {
+    let Some(cmap) = cmap.filter(|c| !c.map.is_empty()) else {
+        return decode_pdf_bytes_to_string(raw);
+    };
+    let mut out = String::new();
+    let mut pos = 0usize;
+    while pos < raw.len() {
+        if pos + 2 <= raw.len()
+            && let Some(s) = cmap.map.get(&raw[pos..pos + 2])
+        {
+            out.push_str(s);
+            pos += 2;
+            continue;
+        }
+        if let Some(s) = cmap.map.get(&raw[pos..pos + 1]) {
+            out.push_str(s);
+            pos += 1;
+            continue;
+        }
+        out.push(raw[pos] as char);
+        pos += 1;
+    }
+    out
 }
 
 fn parse_literal_string(data: &[u8], i: &mut usize) -> String {
@@ -505,35 +754,17 @@ fn parse_literal_string(data: &[u8], i: &mut usize) -> String {
     decode_pdf_bytes_to_string(&out)
 }
 
-fn parse_hex_string(data: &[u8], i: &mut usize) -> String {
+fn parse_hex_bytes(data: &[u8], i: &mut usize) -> Vec<u8> {
     *i += 1; // skip '<'
-    let mut nibbles = Vec::new();
-    while *i < data.len() {
-        let b = data[*i];
+    let start = *i;
+    while *i < data.len() && data[*i] != b'>' {
         *i += 1;
-        if b == b'>' {
-            break;
-        }
-        if b.is_ascii_hexdigit() {
-            let val = match b {
-                b'0'..=b'9' => b - b'0',
-                b'a'..=b'f' => b - b'a' + 10,
-                b'A'..=b'F' => b - b'A' + 10,
-                _ => 0,
-            };
-            nibbles.push(val);
-        }
     }
-    if !nibbles.len().is_multiple_of(2) {
-        nibbles.push(0);
+    let slice = &data[start..*i];
+    if *i < data.len() && data[*i] == b'>' {
+        *i += 1;
     }
-    let bytes: Vec<u8> = nibbles
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|c| (c[0] << 4) | c[1])
-        .collect();
-    decode_pdf_bytes_to_string(&bytes)
+    decode_hex_nibbles(slice)
 }
 
 fn tokenize_content_stream(data: &[u8]) -> Vec<ContentToken> {
@@ -571,7 +802,7 @@ fn tokenize_content_stream(data: &[u8]) -> Vec<ContentToken> {
                     }
                 }
             } else {
-                out.push(ContentToken::HexStr(parse_hex_string(data, &mut i)));
+                out.push(ContentToken::HexBytes(parse_hex_bytes(data, &mut i)));
             }
             continue;
         }
@@ -590,7 +821,7 @@ fn tokenize_content_stream(data: &[u8]) -> Vec<ContentToken> {
                 if data[i] == b'(' {
                     items.push(ContentToken::LiteralStr(parse_literal_string(data, &mut i)));
                 } else if data[i] == b'<' {
-                    items.push(ContentToken::HexStr(parse_hex_string(data, &mut i)));
+                    items.push(ContentToken::HexBytes(parse_hex_bytes(data, &mut i)));
                 } else {
                     let start = i;
                     while i < data.len()
@@ -648,7 +879,10 @@ fn as_num(tok: &ContentToken) -> Option<f64> {
     }
 }
 
-fn extract_runs_from_stream(stream: &[u8]) -> Vec<RawPdfRun> {
+fn extract_runs_from_stream(
+    stream: &[u8],
+    font_cmaps: &BTreeMap<String, PdfToUnicodeMap>,
+) -> Vec<RawPdfRun> {
     let tokens = tokenize_content_stream(stream);
     let mut runs = Vec::new();
     let mut ops: Vec<ContentToken> = Vec::new();
@@ -659,6 +893,7 @@ fn extract_runs_from_stream(stream: &[u8]) -> Vec<RawPdfRun> {
     let mut tlm = tm;
     let mut leading = 0.0f64;
     let mut font_size = 12.0f64;
+    let mut current_font: Option<String> = None;
 
     let current_xy = |ctm: &[f64; 6], tm: &[f64; 6]| -> (f64, f64) {
         let x = tm[4] * ctm[0] + tm[5] * ctm[2] + ctm[4];
@@ -727,6 +962,11 @@ fn extract_runs_from_stream(stream: &[u8]) -> Vec<RawPdfRun> {
                 in_text = false;
             }
             "Tf" if ops.len() >= 2 => {
+                if let ContentToken::Word(fname) = &ops[ops.len() - 2]
+                    && fname.starts_with('/')
+                {
+                    current_font = Some(fname.clone());
+                }
                 if let Some(sz) = as_num(&ops[ops.len() - 1])
                     && sz > 0.5
                 {
@@ -774,8 +1014,12 @@ fn extract_runs_from_stream(stream: &[u8]) -> Vec<RawPdfRun> {
                     tlm[5] += -leading * tlm[3];
                     tm = tlm;
                 }
+                let active_cmap = current_font.as_deref().and_then(|f| font_cmaps.get(f));
                 let text = match ops.last() {
-                    Some(ContentToken::LiteralStr(s) | ContentToken::HexStr(s)) => s.clone(),
+                    Some(ContentToken::LiteralStr(s)) => s.clone(),
+                    Some(ContentToken::HexBytes(raw)) => {
+                        decode_hex_bytes_with_cmap(raw, active_cmap)
+                    }
                     _ => String::new(),
                 };
                 if !text.trim().is_empty() {
@@ -792,11 +1036,15 @@ fn extract_runs_from_stream(stream: &[u8]) -> Vec<RawPdfRun> {
             }
             "TJ" if in_text && !ops.is_empty() => {
                 if let Some(ContentToken::Array(items)) = ops.last() {
+                    let active_cmap = current_font.as_deref().and_then(|f| font_cmaps.get(f));
                     let mut buf = String::new();
                     for item in items {
                         match item {
-                            ContentToken::LiteralStr(s) | ContentToken::HexStr(s) => {
+                            ContentToken::LiteralStr(s) => {
                                 buf.push_str(s);
+                            }
+                            ContentToken::HexBytes(raw) => {
+                                buf.push_str(&decode_hex_bytes_with_cmap(raw, active_cmap));
                             }
                             ContentToken::Word(w) => {
                                 // Large negative kerning offsets encode visual word spaces in PDFs.
@@ -956,8 +1204,70 @@ fn merge_and_order_page_runs(
         .collect()
 }
 
+fn resolve_dict_slice<'a>(
+    dict: &'a [u8],
+    key: &[u8],
+    objects: &'a BTreeMap<(u32, u16), PdfIndirectObj<'a>>,
+) -> Option<&'a [u8]> {
+    let val = find_dict_value_slice(dict, key)?;
+    if !val.starts_with(b"<<") && !val.starts_with(b"[") {
+        let refs = parse_pdf_refs(val);
+        if let [r] = refs.as_slice() {
+            return objects.get(r).map(|o| o.dict);
+        }
+    }
+    Some(val)
+}
+
+fn extract_page_font_cmaps(
+    page_dict: &[u8],
+    objects: &BTreeMap<(u32, u16), PdfIndirectObj<'_>>,
+    total_decoded: &mut usize,
+) -> UtResult<BTreeMap<String, PdfToUnicodeMap>> {
+    let mut cmaps = BTreeMap::new();
+    let Some(res_dict) = resolve_dict_slice(page_dict, b"/Resources", objects) else {
+        return Ok(cmaps);
+    };
+    let Some(font_dict) = resolve_dict_slice(res_dict, b"/Font", objects) else {
+        return Ok(cmaps);
+    };
+    let text = String::from_utf8_lossy(font_dict);
+    let tokens: Vec<String> = text
+        .replace("<<", " ")
+        .replace(">>", " ")
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let mut idx = 0usize;
+    while idx + 3 < tokens.len() && cmaps.len() < MAX_PAGE_FONTS {
+        if tokens[idx].starts_with('/')
+            && tokens[idx + 3] == "R"
+            && let (Ok(n), Ok(g)) = (
+                tokens[idx + 1].parse::<u32>(),
+                tokens[idx + 2].parse::<u16>(),
+            )
+        {
+            let fname = tokens[idx].clone();
+            if let Some(font_obj) = objects.get(&(n, g))
+                && let Some(tu_slice) = find_dict_value_slice(font_obj.dict, b"/ToUnicode")
+                && let Some(&tu_ref) = parse_pdf_refs(tu_slice).first()
+                && let Some(tu_obj) = objects.get(&tu_ref)
+                && tu_obj.stream.is_some()
+            {
+                let decoded = decode_pdf_stream(tu_obj, total_decoded)?;
+                cmaps.insert(fname, parse_tounicode_cmap(&decoded));
+            }
+            idx += 4;
+            continue;
+        }
+        idx += 1;
+    }
+    Ok(cmaps)
+}
+
 /// Extract coordinate-anchored selectable text spans, multi-column reading order,
-/// math/code protections, and explicit scanned/OCR flags from a local PDF buffer.
+/// math/code protections, `/ToUnicode` CMap font text, and explicit scanned/OCR flags
+/// from a local PDF buffer.
 pub fn extract_pdf_ir(bytes: &[u8]) -> UtResult<PdfDocumentIr> {
     if bytes.len() > MAX_PDF_EXTRACT_BYTES {
         return Err(UtError::SecurityRefusal {
@@ -999,11 +1309,12 @@ pub fn extract_pdf_ir(bytes: &[u8]) -> UtResult<PdfDocumentIr> {
 
     if page_entries.is_empty() {
         // Fallback for synthetic single-stream PDFs lacking an indirect `/Type /Page` wrapper.
+        let empty_cmaps = BTreeMap::new();
         let mut all_runs = Vec::new();
         for obj in objects.values() {
             if obj.stream.is_some() {
                 let decoded = decode_pdf_stream(obj, &mut total_decoded)?;
-                all_runs.extend(extract_runs_from_stream(&decoded));
+                all_runs.extend(extract_runs_from_stream(&decoded, &empty_cmaps));
             }
         }
         let media = [0.0, 0.0, 612.0, 792.0];
@@ -1044,6 +1355,7 @@ pub fn extract_pdf_ir(bytes: &[u8]) -> UtResult<PdfDocumentIr> {
                 }
             }
 
+            let font_cmaps = extract_page_font_cmaps(page_obj.dict, &objects, &mut total_decoded)?;
             let content_refs: Vec<(u32, u16)> = find_dict_value_slice(page_obj.dict, b"/Contents")
                 .map(parse_pdf_refs)
                 .unwrap_or_default();
@@ -1055,7 +1367,7 @@ pub fn extract_pdf_ir(bytes: &[u8]) -> UtResult<PdfDocumentIr> {
                 }
                 if let Some(cobj) = objects.get(&cref) {
                     let decoded = decode_pdf_stream(cobj, &mut total_decoded)?;
-                    runs.extend(extract_runs_from_stream(&decoded));
+                    runs.extend(extract_runs_from_stream(&decoded, &font_cmaps));
                 }
             }
 
@@ -1186,6 +1498,58 @@ pub fn render_bilingual_overlay_html(
     html
 }
 
+/// Queueable visual OCR/VLM track slot emitted for scanned image-only PDF pages (`requires_ocr == true`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PdfOcrPageSlot {
+    pub page: usize,
+    pub width: f64,
+    pub height: f64,
+    pub selectable_spans: usize,
+    pub has_images: bool,
+    pub recommended_action: String,
+    pub target_bbox: PdfBBox,
+}
+
+/// Non-destructive visual OCR queue manifest linking scanned PDF pages cleanly to local vision/OCR pipelines.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PdfOcrTrackManifest {
+    pub schema_version: u32,
+    pub source_sha256: String,
+    pub total_pages: usize,
+    pub ocr_required_pages: usize,
+    pub slots: Vec<PdfOcrPageSlot>,
+}
+
+/// Build an OCR/VLM review manifest enumerating scanned/image-only pages flagged by `extract_pdf_ir`.
+pub fn export_pdf_ocr_track_manifest(ir: &PdfDocumentIr) -> PdfOcrTrackManifest {
+    let slots: Vec<PdfOcrPageSlot> = ir
+        .pages
+        .iter()
+        .filter(|p| p.requires_ocr)
+        .map(|p| PdfOcrPageSlot {
+            page: p.page,
+            width: p.width,
+            height: p.height,
+            selectable_spans: p.selectable_spans,
+            has_images: p.has_images,
+            recommended_action: "vision_ocr".into(),
+            target_bbox: PdfBBox {
+                x: 0.0,
+                y: 0.0,
+                width: p.width,
+                height: p.height,
+            },
+        })
+        .collect();
+    PdfOcrTrackManifest {
+        schema_version: SCHEMA_VERSION,
+        source_sha256: ir.source_sha256.clone(),
+        total_pages: ir.pages.len(),
+        ocr_required_pages: slots.len(),
+        slots,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1299,5 +1663,38 @@ mod tests {
         pdf.extend_from_slice(b"\nendstream\nendobj\n");
         let err = extract_pdf_ir(&pdf).expect_err("refuse bomb");
         assert!(err.to_string().contains("limit"));
+    }
+
+    #[test]
+    fn extracts_tounicode_cmap_german_and_japanese_and_builds_ocr_track_manifest() {
+        let cmap = b"/CIDInit /ProcSet findresource begin\n\
+            12 dict begin begincmap\n\
+            1 beginbfchar\n<0001> <00DC>\nendbfchar\n\
+            2 beginbfrange\n<0002> <0004> <6771>\n<0010> <0011> [<0062> <0063>]\nendbfrange\n\
+            endcmap CMapName currentdict /CMap defineresource pop end end\n";
+        let pdf = format!(
+            "%PDF-1.7\n\
+            1 0 obj << /Type /Pages /Count 2 /Kids [2 0 R 6 0 R] >> endobj\n\
+            2 0 obj << /Type /Page /Parent 1 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >> endobj\n\
+            3 0 obj << /Type /Font /Subtype /Type0 /ToUnicode 4 0 R >> endobj\n\
+            4 0 obj << /Length {} >>\nstream\n{}endstream\nendobj\n\
+            5 0 obj << /Length 58 >>\nstream\nBT\n/F1 12 Tf\n1 0 0 1 72 700 Tm <00010010001100020003> Tj\nET\nendstream\nendobj\n\
+            6 0 obj << /Type /Page /Parent 1 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im0 7 0 R >> >> >> endobj\n\
+            7 0 obj << /Subtype /Image /Width 300 /Height 400 >> endobj\n",
+            cmap.len(),
+            std::str::from_utf8(cmap).expect("ascii")
+        );
+        let ir = extract_pdf_ir(pdf.as_bytes()).expect("extract cmap pdf");
+        assert_eq!(ir.pages.len(), 2);
+        assert_eq!(ir.spans[0].text, "Übc東杲");
+        assert!(!ir.pages[0].requires_ocr);
+        assert!(ir.pages[1].requires_ocr);
+
+        let manifest = export_pdf_ocr_track_manifest(&ir);
+        assert_eq!(manifest.total_pages, 2);
+        assert_eq!(manifest.ocr_required_pages, 1);
+        assert_eq!(manifest.slots.len(), 1);
+        assert_eq!(manifest.slots[0].page, 2);
+        assert_eq!(manifest.slots[0].recommended_action, "vision_ocr");
     }
 }

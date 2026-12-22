@@ -1,5 +1,12 @@
 # Evaluation Methodology, "DeepL-Class Quality" Proof & Local-First Threat Model
 
+## Preview 23 kernel worker hardening, ToUnicode PDF CMap & live repair/discourse
+
+Wave 3 of the [10× Roadmap Research](10x-roadmap-research.md) strengthens runtime isolation, live verification loops, and real-world PDF extraction:
+- **Worker Process & Kernel Hardening (`crates/ut-model-ipc/src/sandbox.rs`):** `apply_worker_process_hardening` enforces `RLIMIT_CORE = 0` inside Unix workers so sensitive prose cannot write core dumps; on little-endian Linux (`x86_64` / `aarch64`), offline worker backends (`fake*`, `llama-cli:*`) install `PR_SET_NO_NEW_PRIVS` and a 10-instruction classic `seccomp-bpf` filter denying `socket(AF_INET|AF_INET6)` with `EPERM` while leaving `127.0.0.1` loopback HTTP backends (`ollama:*`, `index:*`, `hy-mt3:7b`, `llama-server*`) functional; Windows Job Objects also attach `JobObjectBasicUIRestrictions`. `translator __worker --sandbox-canary` and `translator doctor --json` (`worker_sandbox`) verify and surface these controls cleanly without claiming Linux Landlock, macOS App Sandbox, or Windows `AppContainer`.
+- **Live Verifier-Guided Repair & Privacy-Redacted Discourse Checks:** `HarnessRuntime` adds `/repair <source> || <draft>` and automatic bounded repair in natural turns via `QuickSession::translate_candidate`, strictly keeping the better draft; `translate_file` runs `DiscourseTracker` across stored document segments with scoped `project:<id>` SQLite TKG `preferred_*` terms and emits only redacted segment-number warnings so private source/target prose never leaks into receipts.
+- **Type0 `/ToUnicode` PDF CMaps & Scanned OCR Tracks:** `crates/ut-formats/src/pdf.rs` parses bounded `/ToUnicode` `bfchar`/`bfrange` tables per page font and exports `PdfOcrTrackManifest` via `translator pdf ocr-track`.
+
 ## Preview 22 PDF IR, syntax-aware SimulST & worker audit
 
 Wave 2 of the [10× Roadmap Research](10x-roadmap-research.md) adds pure-Rust coordinate-anchored PDF text-span IR and bilingual review HTML overlays (`crates/ut-formats/src/pdf.rs`) plus agentic/SimulST hardening:

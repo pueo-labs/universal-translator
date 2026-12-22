@@ -23,7 +23,7 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
         return 0
     fi
     case "${COMP_WORDS[1]}" in
-        pdf) COMPREPLY=( $(compgen -W "extract overlay" -- "${cur}") ) ;;
+        pdf) COMPREPLY=( $(compgen -W "extract overlay ocr-track" -- "${cur}") ) ;;
         comedy) COMPREPLY=( $(compgen -W "check diff" -- "${cur}") ) ;;
         jobs) COMPREPLY=( $(compgen -W "list resume retry-save purge" -- "${cur}") ) ;;
         tm) COMPREPLY=( $(compgen -W "import export stats" -- "${cur}") ) ;;
@@ -87,7 +87,7 @@ const FISH_COMPLETION: &str = r#"complete -c translator -f
 for cmd in doctor inspect pdf detect translate batch text comedy joke tutor transcribe jobs tm models glossary preset review eval agent tui mcp-serve first-contact explore replay live-captions fixtures completions version help
     complete -c translator -n "__fish_use_subcommand" -a "$cmd"
 end
-complete -c translator -n "__fish_seen_subcommand_from pdf" -a "extract overlay"
+complete -c translator -n "__fish_seen_subcommand_from pdf" -a "extract overlay ocr-track"
 complete -c translator -n "__fish_seen_subcommand_from jobs" -a "list resume retry-save purge"
 complete -c translator -n "__fish_seen_subcommand_from tm" -a "import export stats"
 complete -c translator -n "__fish_seen_subcommand_from models" -a "list import verify remove"

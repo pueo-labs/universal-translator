@@ -2110,7 +2110,7 @@ fn translate_file_internal(
         }
     })();
 
-    let (staged_bytes, coverage, warnings, format_label) = match format_res {
+    let (staged_bytes, coverage, mut warnings, format_label) = match format_res {
         Ok(v) => v,
         Err(e) => {
             let state = if matches!(e, UtError::Cancelled) {
@@ -2131,6 +2131,13 @@ fn translate_file_internal(
     if cancel.is_cancelled() {
         store.update_job_state(&job_id, "cancelled", None, None, None)?;
         return Err(UtError::Cancelled);
+    }
+    if store.doc_rev_exists(&doc_rev_id)? {
+        warnings.extend(collect_redacted_discourse_warnings(
+            &store,
+            &doc_rev_id,
+            opts,
+        )?);
     }
     let output_sha256 = sha256_bytes(&staged_bytes);
     let status = output_status(coverage.inaccessible, &warnings);
@@ -3150,6 +3157,82 @@ fn ext_lower(path: &Path) -> String {
         .to_ascii_lowercase()
 }
 
+fn collect_redacted_discourse_warnings(
+    store: &UtStore,
+    doc_rev_id: &str,
+    opts: &TranslateJobOptions,
+) -> UtResult<Vec<Warning>> {
+    let segs = store.load_doc_segments(doc_rev_id)?;
+    let mut pairs: Vec<(usize, String, String)> = Vec::new();
+    for (idx, seg) in segs.iter().enumerate() {
+        if let Some(rev) = store.load_active_revision(&seg.seg_id)?
+            && !rev.target_plain.trim().is_empty()
+        {
+            pairs.push((idx, seg.segment.source_plain.clone(), rev.target_plain));
+        }
+    }
+    if pairs.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let pref_pred = format!(
+        "preferred_{}",
+        ut_core::glossary::primary_lang(&opts.target_lang).to_ascii_lowercase()
+    );
+    let tkg_edges = store
+        .query_tkg_active(&format!("project:{}", opts.project_id), "", None, None, 64)
+        .unwrap_or_default();
+    let seeded_owned: Vec<(String, String)> = tkg_edges
+        .into_iter()
+        .filter(|e| {
+            e.predicate == "preferred"
+                || e.predicate == "preferred_term"
+                || e.predicate == pref_pred
+        })
+        .map(|e| (e.subject_name, e.object_text))
+        .collect();
+    let seeded_refs: Vec<(&str, &str)> = seeded_owned
+        .iter()
+        .map(|(s, t)| (s.as_str(), t.as_str()))
+        .collect();
+    let pair_refs: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|(_, s, t)| (s.as_str(), t.as_str()))
+        .collect();
+    let raw = crate::repair::check_discourse_coherence(
+        &pair_refs,
+        &opts.source_lang,
+        &opts.target_lang,
+        &seeded_refs,
+    );
+
+    let mut seen_seg = HashSet::new();
+    let mut out = Vec::new();
+    for dw in raw {
+        let orig_idx = pairs
+            .get(dw.segment_index)
+            .map_or(dw.segment_index, |p| p.0);
+        if !seen_seg.insert(orig_idx) {
+            continue;
+        }
+        let loc = segs.get(orig_idx).map(|s| s.segment.locator.clone());
+        out.push(Warning {
+            code: WarningCode::GlossaryMissing,
+            severity: Severity::Warning,
+            locator: loc,
+            message: format!(
+                "Cross-segment discourse terminology inconsistency near segment #{} (check approved TKG terms or recurring names).",
+                orig_idx + 1
+            ),
+            detail: None,
+        });
+        if out.len() >= 8 {
+            break;
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod bounded_io_tests {
     use super::*;
@@ -3175,5 +3258,81 @@ mod bounded_io_tests {
         ));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redacted_discourse_warnings_never_leak_raw_tkg_or_prose() {
+        let mut store = UtStore::open_in_memory().expect("mem");
+        store
+            .assert_tkg_edge(&ut_store::TkgAssertion {
+                scope: "project:rail".into(),
+                entity_type: "term".into(),
+                subject_name: "Quarterly".into(),
+                predicate: "preferred_de".into(),
+                object_text: "Quartals".into(),
+                valid_from: Some(0),
+                provenance: "user_approved".into(),
+                approval_state: "approved".into(),
+                confidence: 1.0,
+                supersede_existing: true,
+            })
+            .expect("tkg");
+        let doc_bytes = ut_ooxml::fixtures::synthetic_rich_docx();
+        let doc_hash = sha256_bytes(&doc_bytes);
+        let segs =
+            extract_segments_stream(std::io::Cursor::new(&doc_bytes), &OoxmlPolicy::default())
+                .expect("extract")
+                .1;
+        store
+            .save_doc_revision("rev:test", "rail", "doc.docx", &doc_hash, None, &segs)
+            .expect("save rev");
+        let mut any_target_term = false;
+        for s in &segs {
+            let db_id = format!("rev:test::{}", s.id);
+            if s.source_plain.to_ascii_lowercase().contains("quarterly") {
+                any_target_term = true;
+            }
+            let tgt = SegmentIr::plain("Wrong translation");
+            store
+                .save_segment_revision(
+                    &format!("sr:{}", JobId::new()),
+                    &db_id,
+                    &tgt,
+                    SegmentProvenance::FreshMt,
+                    None,
+                    "sh",
+                    &[],
+                    &[],
+                )
+                .expect("save seg");
+        }
+        assert!(any_target_term);
+        let opts = TranslateJobOptions {
+            input_path: PathBuf::from("doc.docx"),
+            output_path: None,
+            source_lang: "en".into(),
+            target_lang: "de".into(),
+            backend_spec: "fake".into(),
+            asr_spec: "fake".into(),
+            worker_exe: PathBuf::from("translator"),
+            project_id: "rail".into(),
+            db_path: None,
+            glossary: None,
+            style: StyleProfile::default_for("de"),
+            collision: CollisionPolicy::Fail,
+            allow_ffmpeg: false,
+            subtitle_mode: SubtitleMode::PreserveCues,
+            bilingual_subtitles: false,
+            ooxml_policy: OoxmlPolicy::default(),
+            write_receipt_file: false,
+            revise_from_doc_rev_id: None,
+        };
+        let warns = collect_redacted_discourse_warnings(&store, "rev:test", &opts).expect("warns");
+        assert!(!warns.is_empty());
+        for w in &warns {
+            assert!(!w.message.contains("Quarterly"));
+            assert!(!w.message.contains("Quartals"));
+            assert!(!w.message.contains("Wrong translation"));
+        }
     }
 }

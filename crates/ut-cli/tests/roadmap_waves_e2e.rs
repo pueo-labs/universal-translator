@@ -856,5 +856,61 @@ fn pdf_extract_overlay_and_syntax_compare_e2e() {
             >= cmp["syntax_mid_clause_commits"].as_u64().expect("syntax")
     );
 
+    // /ToUnicode CMap extraction & scanned-page OCR track manifest (`pdf ocr-track`)
+    let cmap_pdf = dir.join("cmap-scanned.pdf");
+    let ocr_manifest_path = dir.join("ocr-track.json");
+    let cmap_bytes = "/CIDInit /ProcSet findresource begin\n12 dict begin begincmap\n1 beginbfchar\n<0001> <00FC>\nendbfchar\nendcmap\n";
+    let cmap_pdf_bytes = format!(
+        "%PDF-1.7\n\
+        1 0 obj << /Type /Pages /Count 2 /Kids [2 0 R 6 0 R] >> endobj\n\
+        2 0 obj << /Type /Page /Parent 1 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >> endobj\n\
+        3 0 obj << /Type /Font /Subtype /Type0 /ToUnicode 4 0 R >> endobj\n\
+        4 0 obj << /Length {} >>\nstream\n{}endstream\nendobj\n\
+        5 0 obj << /Length 42 >>\nstream\nBT\n/F1 12 Tf\n1 0 0 1 72 700 Tm <0001> Tj\nET\nendstream\nendobj\n\
+        6 0 obj << /Type /Page /Parent 1 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im0 7 0 R >> >> >> endobj\n\
+        7 0 obj << /Subtype /Image /Width 200 /Height 200 >> endobj\n",
+        cmap_bytes.len(),
+        cmap_bytes
+    );
+    fs::write(&cmap_pdf, cmap_pdf_bytes.as_bytes()).expect("write cmap pdf");
+
+    let cmap_extract = Command::new(translator_bin())
+        .args([
+            "pdf",
+            "extract",
+            cmap_pdf.to_str().expect("cmap pdf"),
+            "--json",
+        ])
+        .output()
+        .expect("cmap extract");
+    assert!(
+        cmap_extract.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cmap_extract.stderr)
+    );
+    let cmap_ir: serde_json::Value = serde_json::from_slice(&cmap_extract.stdout).expect("cmap ir");
+    assert_eq!(cmap_ir["spans"][0]["text"], "ü");
+
+    let ocr_out = Command::new(translator_bin())
+        .args([
+            "pdf",
+            "ocr-track",
+            cmap_pdf.to_str().expect("cmap pdf"),
+            "--out",
+            ocr_manifest_path.to_str().expect("ocr path"),
+            "--json",
+        ])
+        .output()
+        .expect("pdf ocr-track");
+    assert!(
+        ocr_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ocr_out.stderr)
+    );
+    let ocr_v: serde_json::Value = serde_json::from_slice(&ocr_out.stdout).expect("ocr json");
+    assert_eq!(ocr_v["total_pages"], 2);
+    assert_eq!(ocr_v["ocr_required_pages"], 1);
+    assert!(ocr_manifest_path.is_file());
+
     let _ = fs::remove_dir_all(&dir);
 }

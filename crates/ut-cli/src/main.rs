@@ -36,6 +36,10 @@ fn main() -> StdExitCode {
     // Hidden multi-call isolated worker mode (zero TCP, stdio NDJSON pipes!)
     if args.first().map(String::as_str) == Some("__worker") {
         let backend = flag_value(&args, "--backend").unwrap_or_else(|| "fake".into());
+        if has_flag(&args[1..], "--sandbox-canary") {
+            let code = ut_worker::run_worker_sandbox_canary(&backend);
+            return StdExitCode::from(code as u8);
+        }
         let expected_sha = flag_value(&args, "--expected-sha256");
         let code = ut_worker::run_worker_stdio_loop(&backend, expected_sha);
         return StdExitCode::from(code as u8);
@@ -587,8 +591,62 @@ fn cmd_pdf(args: &[String], json_mode: bool) -> UtResult<()> {
             }
             Ok(())
         }
+        "ocr-track" => {
+            let input = positional(args, 1)
+                .ok_or_else(|| UtError::Usage("pdf ocr-track requires an input PDF path".into()))?;
+            let bytes = read_bounded_regular_bytes(Path::new(&input), MAX_PDF_BYTES, "PDF file")?;
+            let ir = ut_formats::extract_pdf_ir(&bytes)?;
+            let manifest = ut_formats::export_pdf_ocr_track_manifest(&ir);
+            let encoded = serde_json::to_string_pretty(&manifest)?;
+            if let Some(out_str) = flag_value(args, "--out") {
+                let out_path = PathBuf::from(&out_str);
+                if out_path == Path::new(&input) {
+                    return Err(UtError::SecurityRefusal {
+                        code: "SAME_PATH".into(),
+                        message: "PDF OCR manifest output path must be distinct from the non-destructive source PDF.".into(),
+                    });
+                }
+                let collision = parse_collision(args)?;
+                let staged = StagedOutput::write_bytes(
+                    &out_path,
+                    &ut_core::JobId::new(),
+                    encoded.as_bytes(),
+                )?;
+                let committed = commit_staged_or_cleanup(&staged, &out_path, collision)?;
+                if json_mode {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "schema_version": ut_core::SCHEMA_VERSION,
+                            "output_path": committed,
+                            "total_pages": manifest.total_pages,
+                            "ocr_required_pages": manifest.ocr_required_pages,
+                            "source_sha256": manifest.source_sha256,
+                            "manifest": manifest,
+                        })
+                    );
+                } else {
+                    println!(
+                        "Wrote PDF OCR track manifest ({}/{} page(s) require vision/OCR) -> {}",
+                        manifest.ocr_required_pages,
+                        manifest.total_pages,
+                        committed.display()
+                    );
+                }
+            } else if json_mode {
+                println!("{encoded}");
+            } else {
+                println!(
+                    "{}: {}/{} page(s) require vision/OCR",
+                    ut_core::sanitize_terminal_text(&input),
+                    manifest.ocr_required_pages,
+                    manifest.total_pages
+                );
+            }
+            Ok(())
+        }
         other => Err(UtError::Usage(format!(
-            "unknown pdf subcommand '{other}' (expected extract|overlay)"
+            "unknown pdf subcommand '{other}' (expected extract|overlay|ocr-track)"
         ))),
     }
 }
@@ -3169,6 +3227,7 @@ USAGE:
   translator inspect <file> [--json]
   translator pdf extract <file.pdf> [--out <ir.json>] [--json]
   translator pdf overlay <file.pdf> --out <overlay.html> [--from auto|<lang>] [--to <lang>] [--backend <spec>] [--collision fail|next-available|overwrite] [--json]
+  translator pdf ocr-track <file.pdf> [--out <ocr-track.json>] [--collision fail|next-available|overwrite] [--json]
   translator detect <file|text> [--explore <new-packet.json>] [--from auto|<lang>] [--to <lang>] [--backend pack:<id>] [--preview-base64] [--json]
   translator translate <file> --to <lang> [--from auto|<lang>] [--out <path>] [--preset <file.ut-preset.json>]
                        [--revise-from <doc_rev_id>]

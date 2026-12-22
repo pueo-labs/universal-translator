@@ -719,3 +719,101 @@ fn paired_check_cases_match_their_recorded_baselines() {
             .success()
     );
 }
+
+#[test]
+fn worker_sandbox_canary_enforces_kernel_hardening_and_doctor_reports_audit() {
+    let canary = std::process::Command::new(translator_bin())
+        .args(["__worker", "--backend", "fake", "--sandbox-canary"])
+        .output()
+        .expect("run sandbox canary");
+    assert!(
+        canary.status.success(),
+        "{}",
+        String::from_utf8_lossy(&canary.stderr)
+    );
+    let c: serde_json::Value = serde_json::from_slice(&canary.stdout).expect("canary json");
+    assert_eq!(c["offline_backend"], true);
+    #[cfg(unix)]
+    assert_eq!(c["hardening"]["core_dumps_disabled"], true);
+    if c["hardening"]["linux_seccomp_net_denied"] == true {
+        assert_eq!(c["tcp_denied"], true, "{c}");
+        assert_eq!(c["udp_denied"], true, "{c}");
+    }
+
+    let doc_out = std::process::Command::new(translator_bin())
+        .args(["doctor", "--json"])
+        .output()
+        .expect("doctor");
+    assert!(doc_out.status.success());
+    let doc: serde_json::Value = serde_json::from_slice(&doc_out.stdout).expect("doctor json");
+    assert_eq!(doc["worker_sandbox"]["out_of_process"], true);
+    assert_eq!(
+        doc["worker_sandbox"]["proxy_env_stripped"]
+            .as_array()
+            .expect("proxies")
+            .len(),
+        8
+    );
+}
+
+#[test]
+fn translate_file_emits_redacted_discourse_warning_for_tkg_drift() {
+    let dir = temp_test_dir("discourse-tkg");
+    let db_path = dir.join("jobs.utdb");
+    let input = dir.join("plan.docx");
+    let output = dir.join("plan.de.docx");
+    fs::write(&input, fixtures::synthetic_rich_docx()).expect("write docx");
+
+    let mut store = UtStore::open(&db_path).expect("open store");
+    store
+        .assert_tkg_edge(&ut_store::TkgAssertion {
+            scope: "project:discourse-e2e".into(),
+            entity_type: "term".into(),
+            subject_name: "Quarterly".into(),
+            predicate: "preferred_de".into(),
+            object_text: "Vierteljahr".into(),
+            valid_from: Some(0),
+            provenance: "user_approved".into(),
+            approval_state: "approved".into(),
+            confidence: 1.0,
+            supersede_existing: true,
+        })
+        .expect("seed tkg");
+    drop(store);
+
+    let opts = TranslateJobOptions {
+        input_path: input,
+        output_path: Some(output),
+        source_lang: "en".into(),
+        target_lang: "de".into(),
+        backend_spec: "fake".into(),
+        asr_spec: "fake".into(),
+        worker_exe: translator_bin(),
+        project_id: "discourse-e2e".into(),
+        db_path: Some(db_path),
+        glossary: None,
+        style: StyleProfile::default_for("de"),
+        collision: CollisionPolicy::Fail,
+        allow_ffmpeg: false,
+        subtitle_mode: SubtitleMode::PreserveCues,
+        bilingual_subtitles: false,
+        ooxml_policy: OoxmlPolicy::default(),
+        write_receipt_file: false,
+        revise_from_doc_rev_id: None,
+    };
+    let receipt = translate_file(&opts, &CancelToken::new()).expect("translate");
+    assert!(
+        receipt
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("Cross-segment discourse")),
+        "{:?}",
+        receipt.warnings
+    );
+    for w in &receipt.warnings {
+        assert!(!w.message.contains("Vierteljahr"), "{:?}", w.message);
+        assert!(!w.message.contains("Quarterly"), "{:?}", w.message);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

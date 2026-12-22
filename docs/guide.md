@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [Real translation and timings](local-validation.md) · [Validation](preview-validation.md) · [Roadmap](../ROADMAP.md)
 
-This guide follows Preview 22. Preview 14 has an earlier layout with a **Menu** button; read [its guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/guide.md) for that build.
+This guide follows Preview 23. Preview 14 has an earlier layout with a **Menu** button; read [its guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/guide.md) for that build.
 
 ## Make it yours
 
@@ -91,6 +91,7 @@ translator comedy diff before.txt after.txt --setup "手を振る" --json
 translator inspect "./demo/quarterly-plan.docx" --json
 translator pdf extract "./demo/report.pdf" --json
 translator pdf overlay "./demo/report.pdf" --from en --to de --backend fake --out "./demo/report.overlay.html"
+translator pdf ocr-track "./demo/scanned.pdf" --out "./demo/scanned.ocr-track.json" --json
 translator detect "./demo/quarterly-plan.docx" --to de --json
 translator translate "./demo/quarterly-plan.docx" --from en --to de --formality formal --out "./demo/quarterly-plan.demo.docx" --backend fake --receipt
 translator eval quick --text "Review the budget of 125 euros." --from en --to de --backend fake --json
@@ -104,6 +105,7 @@ translator review impact rev:<job_id> --glossary "./demo/glossary.csv" --formali
 translator review export-doc rev:<job_id> --out "./demo/quarterly-plan.reviewed.de.docx"
 translator eval run --backend fake:glossary --compare fake
 translator agent --ephemeral --from en --to de -p "/check Mara paid 50 euros and Nora paid 80 euros. || Mara zahlte 80 Euro und Nora zahlte 50 Euro."
+translator agent --ephemeral --from en --to de -p "/repair Pay 50 euros by Friday. || Zahlen Sie 99 Euro bis Freitag." --backend fake --json
 translator agent --ephemeral --from en --to de -p "/remember Platform | preferred_de | Gleis"
 translator agent --ephemeral --from en --to de -p "/discourse Platform 4 closes. || Gleis 4 schließt. ;; Go to Platform 4. || Gehen Sie zu Plattform 4."
 translator tui --name Kana --avatar ocean --allow-online ask

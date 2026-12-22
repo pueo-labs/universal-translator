@@ -29,7 +29,9 @@ use ut_store::{
 
 use crate::comedy::{ComedyCheckOptions, check_file, diff_files};
 use crate::live_captions::sweep_file;
-use crate::repair::check_discourse_coherence;
+use crate::repair::{
+    RepairConfig, build_repair_counter_evidence, check_discourse_coherence, verifier_guided_repair,
+};
 use crate::{QuickSession, inspect_file};
 
 const MAX_SESSION_BYTES: u64 = 4 * 1024 * 1024;
@@ -1104,7 +1106,7 @@ impl HarnessRuntime {
             }
             _ => None,
         };
-        let q = self.quick.translate(
+        let q = self.quick.translate_candidate(
             &self.project_id,
             text,
             &self.source_lang,
@@ -1113,27 +1115,74 @@ impl HarnessRuntime {
             &self.worker_exe,
             glossary.as_ref(),
             &style,
+            None,
             &self.cancel,
         )?;
-        self.visual_state = AgentVisualState::UsingTool {
-            ability: AbilityId::Check,
-            detail: "Checking bindings & modality…".into(),
-        };
-        let qa = check_segment_qa(
-            &SegmentIr::plain(text),
-            &SegmentIr::plain(&q.translation),
+        let eff_src = self.resolve_effective_source(text);
+        let qa_cfg = QaConfig::new(&eff_src, &self.target_lang);
+        let src_ir = SegmentIr::plain(text);
+        let mut final_text = q.translation.clone();
+        let mut qa = check_segment_qa(
+            &src_ir,
+            &SegmentIr::plain(&final_text),
+            glossary.as_ref(),
             None,
-            None,
-            &QaConfig::new(&self.source_lang, &self.target_lang),
+            &qa_cfg,
         );
+        let mut repair_receipt = None;
+        if !build_repair_counter_evidence(&qa.warnings).is_empty()
+            && !self.backend_spec.starts_with("fake")
+        {
+            self.visual_state = AgentVisualState::UsingTool {
+                ability: AbilityId::Check,
+                detail: "Running verifier-guided repair on flagged constraints…".into(),
+            };
+            let proj = self.project_id.clone();
+            let tgt_lang = self.target_lang.clone();
+            let backend = self.backend_spec.clone();
+            let worker_exe = self.worker_exe.clone();
+            let cancel = self.cancel.clone();
+            let style_ref = &style;
+            let quick = &mut self.quick;
+            let (repaired_ir, rep) = verifier_guided_repair(
+                &src_ir,
+                &SegmentIr::plain(&final_text),
+                &qa_cfg,
+                glossary.as_ref(),
+                &RepairConfig { max_attempts: 1 },
+                |prev, directives| {
+                    let fb = format!(
+                        "Prior draft: {prev}\nFix ONLY these deterministic issues:\n{}",
+                        directives.join("\n")
+                    );
+                    let r = quick.translate_candidate(
+                        &proj,
+                        text,
+                        &eff_src,
+                        &tgt_lang,
+                        &backend,
+                        &worker_exe,
+                        glossary.as_ref(),
+                        style_ref,
+                        Some(&fb),
+                        &cancel,
+                    )?;
+                    Ok(SegmentIr::plain(r.translation))
+                },
+            )?;
+            final_text = repaired_ir.plain_text();
+            qa = check_segment_qa(&src_ir, &repaired_ir, glossary.as_ref(), None, &qa_cfg);
+            repair_receipt = Some(rep);
+        }
         let receipt = json!({
             "ability": "translate+check",
             "model": q.model.model_id,
             "total_ms": q.timing.total_ms,
             "tkg_edges_used": active.len(),
             "warnings": qa.warnings,
+            "repair": repair_receipt,
         });
-        let mut reply = q.translation;
+        let mut reply = final_text;
         if !qa.warnings.is_empty() {
             let codes: Vec<String> = qa
                 .warnings
@@ -1148,6 +1197,23 @@ impl HarnessRuntime {
             receipt.clone(),
         );
         self.finish_reply(reply, None, vec![receipt])
+    }
+
+    fn resolve_effective_source(&self, text: &str) -> String {
+        if self.source_lang.eq_ignore_ascii_case("auto")
+            || self.source_lang.eq_ignore_ascii_case("und")
+        {
+            let det = ut_core::identify_text(text);
+            if det.detection.lang != "und" {
+                det.detection.lang
+            } else if let Some(cand) = det.candidates.first() {
+                cand.clone()
+            } else {
+                ut_core::detect_language(text).lang
+            }
+        } else {
+            self.source_lang.clone()
+        }
     }
 
     pub fn handle_slash_command(&mut self, line: &str) -> UtResult<HarnessReply> {
@@ -1165,7 +1231,7 @@ impl HarnessRuntime {
                     ));
                 }
                 text.push_str(
-                    "- Session & identity: /pdf <path>, /discourse <s1> || <t1> ;; ..., /tree, /fork <id>, /compact, /clear, /profile [name], /avatar <ink|ocean|amber|jade|custom|off>, /privacy <standard|ephemeral>, /online <offline|ask|allowlist>",
+                    "- Session & identity: /pdf <path>, /repair <src> || <draft>, /discourse <s1> || <t1> ;; ..., /tree, /fork <id>, /compact, /clear, /profile [name], /avatar <ink|ocean|amber|jade|custom|off>, /privacy <standard|ephemeral>, /online <offline|ask|allowlist>",
                 );
                 self.finish_reply(text, None, Vec::new())
             }
@@ -1185,20 +1251,7 @@ impl HarnessRuntime {
                 };
                 let src_clean = src.trim();
                 let tgt_clean = tgt.trim();
-                let effective_src = if self.source_lang.eq_ignore_ascii_case("auto")
-                    || self.source_lang.eq_ignore_ascii_case("und")
-                {
-                    let det = ut_core::identify_text(src_clean);
-                    if det.detection.lang != "und" {
-                        det.detection.lang
-                    } else if let Some(cand) = det.candidates.first() {
-                        cand.clone()
-                    } else {
-                        ut_core::detect_language(src_clean).lang
-                    }
-                } else {
-                    self.source_lang.clone()
-                };
+                let effective_src = self.resolve_effective_source(src_clean);
                 let report = check_segment_qa(
                     &SegmentIr::plain(src_clean),
                     &SegmentIr::plain(tgt_clean),
@@ -1216,6 +1269,85 @@ impl HarnessRuntime {
                         .map(|w| format!("[{:?}] {}", w.code, w.message))
                         .collect::<Vec<_>>()
                         .join("\n")
+                };
+                self.finish_reply(reply, Some(1), vec![receipt])
+            }
+            "/repair" => {
+                let Some((src, draft)) = rest.split_once("||") else {
+                    return Err(UtError::Usage("Use `/repair <source> || <draft>`.".into()));
+                };
+                self.visual_state = AgentVisualState::UsingTool {
+                    ability: AbilityId::Check,
+                    detail: "Checking constraints & running verifier-guided repair…".into(),
+                };
+                let src_clean = src.trim();
+                let draft_clean = draft.trim();
+                let eff_src = self.resolve_effective_source(src_clean);
+                let style = StyleProfile::default_for(&self.target_lang);
+                let glossary: Option<Glossary> = match &self.store {
+                    Some(db) if self.profile.privacy_mode != PrivacyMode::Ephemeral => {
+                        db.load_project_glossary(&self.project_id)?
+                    }
+                    _ => None,
+                };
+                let proj = self.project_id.clone();
+                let tgt_lang = self.target_lang.clone();
+                let backend = self.backend_spec.clone();
+                let worker_exe = self.worker_exe.clone();
+                let cancel = self.cancel.clone();
+                let quick = &mut self.quick;
+                let (final_ir, rep_receipt) = verifier_guided_repair(
+                    &SegmentIr::plain(src_clean),
+                    &SegmentIr::plain(draft_clean),
+                    &QaConfig::new(&eff_src, &self.target_lang),
+                    glossary.as_ref(),
+                    &RepairConfig::default(),
+                    |prev, directives| {
+                        if backend.trim().is_empty() {
+                            return Err(UtError::Usage(
+                                "Choose a local backend before running /repair.".into(),
+                            ));
+                        }
+                        let fb = format!(
+                            "Prior draft: {prev}\nFix ONLY these deterministic issues:\n{}",
+                            directives.join("\n")
+                        );
+                        let res = quick.translate_candidate(
+                            &proj,
+                            src_clean,
+                            &eff_src,
+                            &tgt_lang,
+                            &backend,
+                            &worker_exe,
+                            glossary.as_ref(),
+                            &style,
+                            Some(&fb),
+                            &cancel,
+                        )?;
+                        Ok(SegmentIr::plain(res.translation))
+                    },
+                )?;
+                let receipt = serde_json::to_value(&rep_receipt)?;
+                let reply = if !rep_receipt.attempted {
+                    format!(
+                        "No repair needed (0 actionable warnings).\n{}",
+                        rep_receipt.final_text
+                    )
+                } else if rep_receipt.accepted {
+                    format!(
+                        "Repaired in {} attempt(s) ({} -> {} warning(s)):\n{}",
+                        rep_receipt.attempts,
+                        rep_receipt.before_warnings,
+                        rep_receipt.after_warnings,
+                        final_ir.plain_text()
+                    )
+                } else {
+                    format!(
+                        "Repair attempt did not reduce warnings ({} -> {}); kept original draft:\n{}",
+                        rep_receipt.before_warnings,
+                        rep_receipt.after_warnings,
+                        final_ir.plain_text()
+                    )
                 };
                 self.finish_reply(reply, Some(1), vec![receipt])
             }
@@ -1251,18 +1383,7 @@ impl HarnessRuntime {
                     .iter()
                     .map(|(s, t)| (s.as_str(), t.as_str()))
                     .collect();
-                let effective_src = if self.source_lang.eq_ignore_ascii_case("auto")
-                    || self.source_lang.eq_ignore_ascii_case("und")
-                {
-                    let det = ut_core::identify_text(pair_refs[0].0);
-                    if det.detection.lang != "und" {
-                        det.detection.lang
-                    } else {
-                        ut_core::detect_language(pair_refs[0].0).lang
-                    }
-                } else {
-                    self.source_lang.clone()
-                };
+                let effective_src = self.resolve_effective_source(pair_refs[0].0);
                 let tkg_edges = self.active_tkg(None, "", 32)?;
                 let seeded_owned: Vec<(String, String)> = tkg_edges
                     .into_iter()
@@ -2055,5 +2176,21 @@ mod tests {
         assert!(rt.document_tainted);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repair_cmd_reports_clean_draft_and_requires_backend_when_broken() {
+        let mut rt =
+            HarnessRuntime::new("desktop", "en", "de", "", PathBuf::from("translator"), None)
+                .expect("rt");
+        let clean = rt
+            .submit_user_input("/repair Pay 50 euros. || Zahlen Sie 50 Euro.")
+            .expect("clean");
+        assert!(clean.reply.contains("No repair needed"), "{}", clean.reply);
+        assert_eq!(clean.receipts[0]["attempted"], false);
+        assert_eq!(clean.receipts[0]["accepted"], true);
+
+        let broken = rt.submit_user_input("/repair Pay 50 euros. || Zahlen Sie 99 Euro.");
+        assert!(broken.is_err());
     }
 }

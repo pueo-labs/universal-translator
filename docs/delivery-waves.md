@@ -171,6 +171,8 @@ Extend general cross-lingual propositional bindings ([bindings.rs](../crates/ut-
 
 Preview 21 ships directional clock/weekday range checks, Latin↔Latin mid-sentence entity preservation with multilingual exonym abstention, Dutch V2 fronting in [bindings.rs](../crates/ut-core/src/bindings.rs), `verifier_guided_repair` + `DiscourseTracker` in [repair.rs](../crates/ut-engine/src/repair.rs), and `/discourse` in [harness.rs](../crates/ut-engine/src/harness.rs).
 
+Preview 23 wires `verifier_guided_repair` directly into `HarnessRuntime` (`/repair` and guarded auto-repair in natural turns via `QuickSession::translate_candidate`) and runs `DiscourseTracker` across stored document segments in `translate_file` ([lib.rs](../crates/ut-engine/src/lib.rs)) with scoped `project:<id>` TKG `preferred_*` terms and privacy-redacted receipt warnings.
+
 ### Layout-preserving local PDF
 
 [Issue #16](https://github.com/pueo-labs/universal-translator/issues/16) · [10× Roadmap Research](10x-roadmap-research.md).
@@ -179,6 +181,8 @@ Advance PDF handling beyond structural inspection inside `crates/ut-formats` to 
 
 Preview 22 ships `extract_pdf_ir` and `render_bilingual_overlay_html` in [pdf.rs](../crates/ut-formats/src/pdf.rs), `/pdf <path>` in [harness.rs](../crates/ut-engine/src/harness.rs), and `translator pdf extract|overlay` with bounded 32 MiB/25k-object/FlateDecode limits, multi-column ordering, math/code protection, explicit `requires_ocr` page flags, HTML-escaped zero-script output, and non-destructive same-path refusal; local VLM/OCR decoding for scanned image-only PDFs remains open.
 
+Preview 23 adds `/ToUnicode` CMap font decoding (`beginbfchar` and `beginbfrange` for Type0/CIDFonts) and `export_pdf_ocr_track_manifest` / `translator pdf ocr-track` emitting non-destructive `PdfOcrTrackManifest` queues for scanned pages; live VLM/OCR inference execution over scanned page bitmaps remains open.
+
 ### Agentic harness and OS worker sandboxing
 
 [Issue #17](https://github.com/pueo-labs/universal-translator/issues/17) · [10× Roadmap Research](10x-roadmap-research.md).
@@ -186,6 +190,8 @@ Preview 22 ships `extract_pdf_ir` and `render_bilingual_overlay_html` in [pdf.rs
 Qualify the desktop **Home** (`Alt+0`) companion workspace, `CompanionOrb` animations/`reduced-motion`, bitemporal TKG isolation, `translator tui`/`--rpc`, Paranoid `--ephemeral` disk-zeroing guarantees, CaMeL `document_tainted` approval cards, and per-OS kernel worker sandboxing tests (`seccomp-bpf` + Landlock on Linux, App Sandbox entitlements on macOS, AppContainer on Windows) with negative network canary assertions in `ut-worker`.
 
 Preview 22 adds `WorkerSandboxAudit` and `worker_sandbox_audit()` in [lib.rs](../crates/ut-worker/src/lib.rs) reporting explicit process/proxy isolation alongside honest kernel-enforcement status (`seccomp-bpf`/Landlock/`AppContainer` still false/open) plus `ephemeral_mode_writes_zero_files_to_disk` E2E proof in `agent_harness_e2e`; OS kernel sandboxing enforcement and negative network canary tests remain open.
+
+Preview 23 moves worker hardening to [sandbox.rs](../crates/ut-model-ipc/src/sandbox.rs), enforcing `RLIMIT_CORE = 0` on Unix workers, a Linux `x86_64`/`aarch64` `seccomp-bpf` `EPERM` filter on `socket(AF_INET|AF_INET6)` for offline worker specs (`fake*`, `llama-cli:*`, preserving `127.0.0.1` loopback HTTP backends), Windows Job Object clipboard/UI restrictions (`JobObjectBasicUIRestrictions`), `doctor` `worker_sandbox` JSON reporting, and `translator __worker --sandbox-canary` E2E checks; Linux Landlock filesystem rules, macOS App Sandbox entitlements, and Windows `AppContainer` remain open.
 
 ## Desktop map and settings
 

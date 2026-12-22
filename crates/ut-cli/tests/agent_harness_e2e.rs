@@ -155,6 +155,34 @@ fn agent_print_checks_bindings_isolates_tkg_scopes_and_locks_ephemeral() {
     assert_eq!(ask_v["visual_state"]["state"], "awaiting_approval");
     assert!(ask_v["pending_approval"]["approval_id"].is_string());
 
+    // 5. /repair command runs verifier_guided_repair over real worker IPC
+    let repair_out = Command::new(translator_bin())
+        .args([
+            "agent",
+            "-p",
+            "/repair Pay 50 euros by Friday. || Zahlen Sie 99 Euro bis Freitag.",
+            "--ephemeral",
+            "--from",
+            "en",
+            "--to",
+            "de",
+            "--backend",
+            "fake",
+            "--json",
+        ])
+        .output()
+        .expect("repair");
+    assert!(
+        repair_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&repair_out.stderr)
+    );
+    let repair_v: serde_json::Value =
+        serde_json::from_slice(&repair_out.stdout).expect("repair json");
+    assert_eq!(repair_v["receipts"][0]["attempted"], true, "{repair_v}");
+    assert_eq!(repair_v["receipts"][0]["accepted"], true, "{repair_v}");
+    assert_eq!(repair_v["receipts"][0]["after_warnings"], 0, "{repair_v}");
+
     let _ = fs::remove_dir_all(&dir);
 }
 

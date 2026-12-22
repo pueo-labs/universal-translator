@@ -24,3 +24,4 @@ apps/desktop/ui/orb.slint
 crates/ut-engine/src/repair.rs
 crates/ut-formats/src/pdf.rs
 crates/ut-engine/src/live_captions.rs
+crates/ut-model-ipc/src/sandbox.rs

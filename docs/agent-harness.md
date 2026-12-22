@@ -66,6 +66,7 @@ Use `/comedy brief <audience> :: <premise>` in chat (or CLI/TUI) to assemble a s
 | `/help` | List all abilities, packs, and session commands |
 | `/translate <text>` | Translate using current project glossary, scoped TKG context, and local model |
 | `/check <source> \|\| <target>` | Run deterministic QA, polarity, modality, and `BindingMismatch` checks (supports `--from auto`) |
+| `/repair <source> \|\| <draft>` | Run bounded `verifier_guided_repair` from deterministic QA counter-evidence without regressions |
 | `/discourse <s1> \|\| <t1> ;; <s2> \|\| <t2>` | Check cross-segment entity and `project:<id>` TKG preferred-term consistency |
 | `/inspect <path>` | Inspect file structure/hashes locally (marks harness `document_tainted = true`) |
 | `/pdf <path>` | Extract coordinate-anchored PDF IR spans/OCR flags locally (marks `document_tainted = true`) |

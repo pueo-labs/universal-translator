@@ -1,6 +1,6 @@
 # Roadmap
 
-**Updated December 21, 2026.** [Preview 22](docs/release-notes.md) delivers Wave 2 of the [10× Roadmap Research](docs/10x-roadmap-research.md) (`#15`, `#16`, `#17`, `#10`), adding coordinate-anchored local PDF text-span IR and non-destructive bilingual HTML overlays (`translator pdf extract|overlay`, `/pdf`), syntax-boundary SimulST trigger comparison (`--syntax-compare`), and honest `WorkerSandboxAudit` metadata plus zero-disk Paranoid `--ephemeral` E2E proof (building on Preview 21's verifier-guided repair, `/discourse`, expanded bindings, Japanese homograph/breath-mora comedy lints, and Preview 20's Pi-inspired Rust agentic harness). The [delivery tests](docs/delivery-waves.md) track what works and what remains open. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
+**Updated December 21, 2026.** [Preview 23](docs/release-notes.md) delivers Wave 3 of the [10× Roadmap Research](docs/10x-roadmap-research.md) (`#15`, `#16`, `#17`, `#10`), adding Linux `seccomp-bpf` offline worker socket denial, Unix `RLIMIT_CORE=0`, Windows Job UI restrictions, `--sandbox-canary` + `doctor` `worker_sandbox` introspection (`#17`), `/repair` + harness auto-repair + redacted `DiscourseTracker` checks in `translate_file` (`#15`), and Type0 `/ToUnicode` PDF CMap decoding + `translator pdf ocr-track` scanned-page manifests (`#16`) atop Preview 22 and Preview 21. The [delivery tests](docs/delivery-waves.md) track what works and what remains open. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
 
 ## What comes first
 

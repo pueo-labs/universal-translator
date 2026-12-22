@@ -63,6 +63,65 @@ impl QuickSession {
         style: &StyleProfile,
         cancel: &CancelToken,
     ) -> UtResult<QuickResult> {
+        self.translate_inner(
+            project,
+            text,
+            source_lang,
+            target_lang,
+            backend_spec,
+            worker_exe,
+            glossary,
+            style,
+            None,
+            true,
+            cancel,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn translate_candidate(
+        &mut self,
+        project: &str,
+        text: &str,
+        source_lang: &str,
+        target_lang: &str,
+        backend_spec: &str,
+        worker_exe: &Path,
+        glossary: Option<&Glossary>,
+        style: &StyleProfile,
+        retry_feedback: Option<&str>,
+        cancel: &CancelToken,
+    ) -> UtResult<QuickResult> {
+        self.translate_inner(
+            project,
+            text,
+            source_lang,
+            target_lang,
+            backend_spec,
+            worker_exe,
+            glossary,
+            style,
+            retry_feedback,
+            false,
+            cancel,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn translate_inner(
+        &mut self,
+        project: &str,
+        text: &str,
+        source_lang: &str,
+        target_lang: &str,
+        backend_spec: &str,
+        worker_exe: &Path,
+        glossary: Option<&Glossary>,
+        style: &StyleProfile,
+        retry_feedback: Option<&str>,
+        enforce_qa_gate: bool,
+        cancel: &CancelToken,
+    ) -> UtResult<QuickResult> {
         ut_core::validate_lang_code(source_lang, true)?;
         ut_core::validate_lang_code(target_lang, false)?;
         if cancel.is_cancelled() {
@@ -159,7 +218,7 @@ impl QuickSession {
                 style: style.clone(),
                 past_context: vec![],
                 fuzzy_examples: vec![],
-                retry_feedback: None,
+                retry_feedback: retry_feedback.map(str::to_string),
             };
             // Taking the worker out of the slot makes every error and cancellation discard it.
             let (out, _, elapsed) = sup.translate(req, PromptConfig::default(), cancel)?;
@@ -181,7 +240,10 @@ impl QuickSession {
                 None,
                 &QaConfig::new(effective_src, target_lang),
             );
-            if qa.has_blocking() || out.is_empty() || out.contains(['\r', '\n']) {
+            if (enforce_qa_gate && qa.has_blocking())
+                || out.is_empty()
+                || out.contains(['\r', '\n'])
+            {
                 let messages = qa
                     .warnings
                     .iter()
