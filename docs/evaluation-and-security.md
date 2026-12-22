@@ -1,5 +1,12 @@
 # Evaluation Methodology, "DeepL-Class Quality" Proof & Local-First Threat Model
 
+## Preview 24 bug-hunt, security & QoL polish
+
+Completing Waves 1–3 with a dedicated bug/security pass and QoL refinements:
+- **TUI `/clear` Transcript Zeroing (`crates/ut-cli/src/tui.rs`):** `/clear` scrubs and zeroes every transcript line buffer before clearing the display so cleared/ephemeral text does not persist in terminal memory.
+- **Canonical PDF Path & Chunked Lookup Defenses:** `translator pdf` validates `SAME_PATH` against non-canonical paths (e.g. `./file.pdf`) and refuses symlink targets before committing (`crates/ut-cli/src/main.rs`), `extract_page_font_cmaps` deduplicates repeated `/ToUnicode` stream decoding per page (`crates/ut-formats/src/pdf.rs`), and `hardened_https_fetch` kills `curl` immediately on `>= 1 MiB + 512 B` responses instead of waiting on stalled chunked transfers (`crates/ut-cli/src/agent.rs`).
+- **Doctor & Home QoL Polish:** `translator doctor` and desktop Doctor summaries surface worker isolation mode and sandbox status (`worker_sandbox`), and desktop Home routes heavy local `/repair` requests asynchronously without blocking `CompanionOrb`.
+
 ## Preview 23 kernel worker hardening, ToUnicode PDF CMap & live repair/discourse
 
 Wave 3 of the [10× Roadmap Research](10x-roadmap-research.md) strengthens runtime isolation, live verification loops, and real-world PDF extraction:

@@ -235,6 +235,14 @@ fn cmd_doctor(args: &[String], json_mode: bool) -> UtResult<()> {
             report.tier1_audio_codecs.join(", "),
             report.tier2_ffmpeg_available
         );
+        println!(
+            "  Worker isolation: out_of_process={}, parent_death={}, kernel_sandbox={}, core_dumps_disabled={}, win_job_ui_limits={}",
+            report.worker_sandbox.out_of_process,
+            report.worker_sandbox.parent_death_bound,
+            report.worker_sandbox.kernel_network_sandbox,
+            report.worker_sandbox.core_dumps_disabled_on_worker,
+            report.worker_sandbox.windows_job_ui_restrictions
+        );
         for n in &report.notes {
             println!("  Note: {n}");
         }
@@ -450,10 +458,33 @@ fn cmd_inspect(args: &[String], json_mode: bool) -> UtResult<()> {
     Ok(())
 }
 
+fn refuse_same_pdf_path(input: &Path, output: &Path) -> UtResult<()> {
+    if output == input {
+        return Err(UtError::SecurityRefusal {
+            code: "SAME_PATH".into(),
+            message: "PDF output path must be distinct from the non-destructive source PDF.".into(),
+        });
+    }
+    if fs::symlink_metadata(output).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(UtError::SecurityRefusal {
+            code: "SYMLINK_OUTPUT".into(),
+            message: "Refusing to write PDF output through a symlink.".into(),
+        });
+    }
+    if output.try_exists()? && fs::canonicalize(output)? == fs::canonicalize(input)? {
+        return Err(UtError::SecurityRefusal {
+            code: "SAME_PATH".into(),
+            message: "PDF output path must be distinct from the non-destructive source PDF.".into(),
+        });
+    }
+    Ok(())
+}
+
 fn cmd_pdf(args: &[String], json_mode: bool) -> UtResult<()> {
     const MAX_PDF_BYTES: u64 = 32 * 1024 * 1024;
-    let sub = positional(args, 0)
-        .ok_or_else(|| UtError::Usage("pdf requires `extract` or `overlay`".into()))?;
+    let sub = positional(args, 0).ok_or_else(|| {
+        UtError::Usage("pdf requires `extract`, `overlay`, or `ocr-track`".into())
+    })?;
     match sub.as_str() {
         "extract" => {
             let input = positional(args, 1)
@@ -463,14 +494,7 @@ fn cmd_pdf(args: &[String], json_mode: bool) -> UtResult<()> {
             let encoded = serde_json::to_string_pretty(&ir)?;
             if let Some(out_str) = flag_value(args, "--out") {
                 let out_path = PathBuf::from(&out_str);
-                if out_path == Path::new(&input) {
-                    return Err(UtError::SecurityRefusal {
-                        code: "SAME_PATH".into(),
-                        message:
-                            "PDF output path must be distinct from the non-destructive source PDF."
-                                .into(),
-                    });
-                }
+                refuse_same_pdf_path(Path::new(&input), &out_path)?;
                 let collision = parse_collision(args)?;
                 let staged = StagedOutput::write_bytes(
                     &out_path,
@@ -521,14 +545,7 @@ fn cmd_pdf(args: &[String], json_mode: bool) -> UtResult<()> {
             let out_str = flag_value(args, "--out")
                 .ok_or_else(|| UtError::Usage("pdf overlay requires --out <path.html>".into()))?;
             let out_path = PathBuf::from(&out_str);
-            if out_path == Path::new(&input) {
-                return Err(UtError::SecurityRefusal {
-                    code: "SAME_PATH".into(),
-                    message:
-                        "PDF output path must be distinct from the non-destructive source PDF."
-                            .into(),
-                });
-            }
+            refuse_same_pdf_path(Path::new(&input), &out_path)?;
             let target_lang = flag_value(args, "--to").unwrap_or_else(|| "de".into());
             let source_lang = flag_value(args, "--from").unwrap_or_else(|| "auto".into());
             let backend = flag_value(args, "--backend");
@@ -600,12 +617,7 @@ fn cmd_pdf(args: &[String], json_mode: bool) -> UtResult<()> {
             let encoded = serde_json::to_string_pretty(&manifest)?;
             if let Some(out_str) = flag_value(args, "--out") {
                 let out_path = PathBuf::from(&out_str);
-                if out_path == Path::new(&input) {
-                    return Err(UtError::SecurityRefusal {
-                        code: "SAME_PATH".into(),
-                        message: "PDF OCR manifest output path must be distinct from the non-destructive source PDF.".into(),
-                    });
-                }
+                refuse_same_pdf_path(Path::new(&input), &out_path)?;
                 let collision = parse_collision(args)?;
                 let staged = StagedOutput::write_bytes(
                     &out_path,

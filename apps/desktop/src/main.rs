@@ -256,14 +256,16 @@ fn format_doctor_report(rep: &DeviceDoctorReport) -> String {
         ));
     }
     out.push_str(&format!(
-        "Audio   {}\nFFmpeg   {}\nSupported formats   {}\n",
+        "Audio   {}\nFFmpeg   {}\nSupported formats   {}\nWorker isolation   out-of-process ({}, {})\n",
         rep.tier1_audio_codecs.join(", "),
         if rep.tier2_ffmpeg_available {
             "Available"
         } else {
             "Unavailable"
         },
-        rep.builtin_formats.join(", ")
+        rep.builtin_formats.join(", "),
+        rep.worker_sandbox.parent_death_bound,
+        rep.worker_sandbox.kernel_network_sandbox
     ));
     out
 }

@@ -596,7 +596,7 @@ fn parse_tounicode_cmap(bytes: &[u8]) -> PdfToUnicodeMap {
                 let count = hi.saturating_sub(lo).min(255);
                 match toks.get(idx + 2) {
                     Some(CmapTok::Hex(dst_start)) if lo <= hi => {
-                        let mut units: Vec<u16> = dst_start
+                        let units: Vec<u16> = dst_start
                             .as_chunks::<2>()
                             .0
                             .iter()
@@ -627,7 +627,6 @@ fn parse_tounicode_cmap(bytes: &[u8]) -> PdfToUnicodeMap {
                             };
                             map.insert(key, text);
                         }
-                        units.clear();
                         idx += 3;
                     }
                     Some(CmapTok::LBracket) if lo <= hi => {
@@ -1225,6 +1224,7 @@ fn extract_page_font_cmaps(
     total_decoded: &mut usize,
 ) -> UtResult<BTreeMap<String, PdfToUnicodeMap>> {
     let mut cmaps = BTreeMap::new();
+    let mut visited_cmaps: BTreeMap<(u32, u16), PdfToUnicodeMap> = BTreeMap::new();
     let Some(res_dict) = resolve_dict_slice(page_dict, b"/Resources", objects) else {
         return Ok(cmaps);
     };
@@ -1254,8 +1254,15 @@ fn extract_page_font_cmaps(
                 && let Some(tu_obj) = objects.get(&tu_ref)
                 && tu_obj.stream.is_some()
             {
-                let decoded = decode_pdf_stream(tu_obj, total_decoded)?;
-                cmaps.insert(fname, parse_tounicode_cmap(&decoded));
+                let parsed = if let Some(cached) = visited_cmaps.get(&tu_ref) {
+                    cached.clone()
+                } else {
+                    let decoded = decode_pdf_stream(tu_obj, total_decoded)?;
+                    let m = parse_tounicode_cmap(&decoded);
+                    visited_cmaps.insert(tu_ref, m.clone());
+                    m
+                };
+                cmaps.insert(fname, parsed);
             }
             idx += 4;
             continue;

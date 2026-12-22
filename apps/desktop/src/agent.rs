@@ -245,7 +245,9 @@ pub fn install(ui: &MainWindow, cancel_slot: Arc<Mutex<Option<CancelToken>>>, an
                 let cmd_head = text.split_whitespace().next().unwrap_or("");
                 let is_slash = text.starts_with('/');
                 let is_async_lookup = animate && cmd_head.eq_ignore_ascii_case("/lookup");
-                let is_heavy_natural = (!is_slash || cmd_head.eq_ignore_ascii_case("/translate"))
+                let is_heavy_natural = (!is_slash
+                    || cmd_head.eq_ignore_ascii_case("/translate")
+                    || cmd_head.eq_ignore_ascii_case("/repair"))
                     && !guard.backend_spec.trim().is_empty()
                     && guard.backend_spec != "fake"
                     && !guard.backend_spec.starts_with("fake:");

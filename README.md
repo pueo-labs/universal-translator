@@ -2,7 +2,7 @@
 
 **Local-first translation, document round-trip, speech rehearsal, and language study — zero cloud dependencies.**
 
-[Download Preview 23](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.23) · [Quick Start](#quick-start) · [Agent Harness](docs/agent-harness.md) · [User Guide](docs/guide.md) · [CLI Reference](docs/guide.md#cli-usage) · [Roadmap](ROADMAP.md) · [Security](docs/evaluation-and-security.md)
+[Download Preview 24](https://github.com/pueo-labs/universal-translator/releases/tag/v0.1.0-preview.24) · [Quick Start](#quick-start) · [Agent Harness](docs/agent-harness.md) · [User Guide](docs/guide.md) · [CLI Reference](docs/guide.md#cli-usage) · [Roadmap](ROADMAP.md) · [Security](docs/evaluation-and-security.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/quick-text-dark.png">

@@ -1,6 +1,6 @@
 # Roadmap
 
-**Updated December 21, 2026.** [Preview 23](docs/release-notes.md) delivers Wave 3 of the [10× Roadmap Research](docs/10x-roadmap-research.md) (`#15`, `#16`, `#17`, `#10`), adding Linux `seccomp-bpf` offline worker socket denial, Unix `RLIMIT_CORE=0`, Windows Job UI restrictions, `--sandbox-canary` + `doctor` `worker_sandbox` introspection (`#17`), `/repair` + harness auto-repair + redacted `DiscourseTracker` checks in `translate_file` (`#15`), and Type0 `/ToUnicode` PDF CMap decoding + `translator pdf ocr-track` scanned-page manifests (`#16`) atop Preview 22 and Preview 21. The [delivery tests](docs/delivery-waves.md) track what works and what remains open. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
+**Updated December 21, 2026.** [Preview 24](docs/release-notes.md) completes Waves 1–3 of the [10× Roadmap Research](docs/10x-roadmap-research.md) (`#15`, `#16`, `#17`, `#10`) with security hardening and QoL polish—TUI `/clear` transcript memory zeroing, canonicalized/symlink-safe PDF output guards, immediate chunked-DoS lookup kill, `/ToUnicode` CMap stream deduplication, async desktop `/repair` responsiveness, and worker sandbox visibility in `doctor` CLI/desktop reports—atop Preview 21–23's verifier-guided repair, redacted document discourse checks, Linux `seccomp-bpf`/Windows Job UI worker hardening, and PDF IR/OCR manifests. The [delivery tests](docs/delivery-waves.md) track what works and what remains open. [Previous plans](docs/roadmap-history.md) preserve earlier estimates.
 
 ## What comes first
 

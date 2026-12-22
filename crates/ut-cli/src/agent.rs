@@ -162,8 +162,16 @@ pub(super) fn hardened_https_fetch(input: &str) -> UtResult<String> {
         .ok_or_else(|| UtError::Worker("Missing stdout from curl.".into()))?;
     let mut data = Vec::new();
     stdout.take(MAX_FETCH_BYTES + 512).read_to_end(&mut data)?;
+    if data.len() as u64 >= MAX_FETCH_BYTES + 512 {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(UtError::SecurityRefusal {
+            code: "RESPONSE_TOO_LARGE".into(),
+            message: "Online lookup exceeded 1 MiB safety limit.".into(),
+        });
+    }
     let status = child.wait()?;
-    if !status.success() || data.len() as u64 >= MAX_FETCH_BYTES + 512 {
+    if !status.success() {
         return Err(UtError::Worker(
             "Online lookup failed or exceeded 1 MiB.".into(),
         ));

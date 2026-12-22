@@ -795,6 +795,25 @@ fn pdf_extract_overlay_and_syntax_compare_e2e() {
     assert!(!same_path_err.status.success());
     assert_eq!(fs::read(&pdf_path).expect("preserved"), orig_bytes);
 
+    let non_canon_same = dir.join(".").join("report.pdf");
+    let non_canon_err = Command::new(translator_bin())
+        .args([
+            "pdf",
+            "overlay",
+            pdf_path.to_str().expect("pdf"),
+            "--out",
+            non_canon_same.to_str().expect("non_canon"),
+            "--collision",
+            "overwrite",
+        ])
+        .output()
+        .expect("non-canonical same path");
+    assert!(!non_canon_err.status.success());
+    assert_eq!(
+        fs::read(&pdf_path).expect("preserved non-canon"),
+        orig_bytes
+    );
+
     // Syntax-aware SimulST comparison (--syntax-compare)
     let passes_path = dir.join("syntax-passes.json");
     let replay = serde_json::json!({

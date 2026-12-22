@@ -147,8 +147,21 @@ impl TuiState {
             }
         }
         self.transcript.push(("You".into(), trimmed.to_string()));
+        let is_clear = trimmed
+            .split_whitespace()
+            .next()
+            .is_some_and(|c| c.eq_ignore_ascii_case("/clear"));
         match self.runtime.submit_user_input(trimmed) {
             Ok(reply) => {
+                if is_clear {
+                    for (mut who, mut line) in self.transcript.drain(..) {
+                        for buf in [&mut who, &mut line] {
+                            let mut bytes = std::mem::take(buf).into_bytes();
+                            bytes.fill(0);
+                            std::hint::black_box(&bytes);
+                        }
+                    }
+                }
                 let who = self.runtime.profile.effective_name().to_string();
                 self.transcript.push((who, reply.reply.clone()));
                 self.status_line = reply.visual_state.detail();
@@ -430,5 +443,11 @@ mod tests {
             .expect("lookup gated");
         let apr_frame = state.render_frame(100, 30);
         assert!(apr_frame.contains("[APPROVAL]"));
+
+        // /clear wipes & zeroes prior TUI transcript lines cleanly
+        state.submit("/clear").expect("clear");
+        assert_eq!(state.transcript.len(), 1);
+        let cleared_frame = state.render_frame(100, 30);
+        assert!(!cleared_frame.contains("FAKE_ESCAPE"));
     }
 }
