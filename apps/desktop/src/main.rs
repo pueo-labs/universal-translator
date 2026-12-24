@@ -563,6 +563,14 @@ fn main() {
         .expect("install headless software platform");
         Some(sw)
     } else {
+        // Linux desktops identify a window by this ID. Slint needs its platform first.
+        #[cfg(target_os = "linux")]
+        {
+            slint::BackendSelector::new()
+                .select()
+                .expect("failed to initialize native Slint window");
+            slint::set_xdg_app_id("universal-translator").expect("set the application ID");
+        }
         None
     };
 
