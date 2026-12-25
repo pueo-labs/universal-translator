@@ -2693,28 +2693,45 @@ pub(crate) fn compare_entity_temporal_order(
             uniq.sort_by_key(|x| x.1);
             let (e0, s0, end0) = uniq[0];
             let (e1, s1, end1) = uniq[1];
-            if end0 > s1 || s1 > text.len() || end1 > text.len() {
+            if end0 > s1
+                || s1 > text.len()
+                || end1 > text.len()
+                || !text.is_char_boundary(s0)
+                || !text.is_char_boundary(end0)
+                || !text.is_char_boundary(s1)
+                || !text.is_char_boundary(end1)
+            {
                 return None;
             }
             let between = &text[end0..s1];
             let before = &text[..s0];
             if lang == "ja" {
                 let neg = clause_has_negation(text, "ja");
-                let bet_before = between.contains("の前に") || between.contains("より前に");
-                let bet_after = between.contains("の後に") || between.contains("より後に");
-                let tail_before =
-                    text[end1..].contains("の前に") || text[end1..].contains("より前に");
-                let tail_after =
-                    text[end1..].contains("の後に") || text[end1..].contains("より後に");
-                let is_before = if bet_before || tail_before {
-                    true
-                } else if bet_after || tail_after {
-                    false
-                } else {
-                    return None;
+                let bet_before = between.contains("の前に")
+                    || between.contains("より前に")
+                    || between.contains("の前で");
+                let bet_after = between.contains("の後に")
+                    || between.contains("より後に")
+                    || between.contains("の後で");
+                let tail_before = text[end1..].contains("の前に")
+                    || text[end1..].contains("より前に")
+                    || text[end1..].contains("の前で");
+                let tail_after = text[end1..].contains("の後に")
+                    || text[end1..].contains("より後に")
+                    || text[end1..].contains("の後で");
+                let has_bet = bet_before != bet_after;
+                let has_tail = tail_before != tail_after;
+                return match (has_bet, has_tail) {
+                    (true, false) => {
+                        let eff = if neg { !bet_before } else { bet_before };
+                        Some(if eff { (e1, e0) } else { (e0, e1) })
+                    }
+                    (false, true) => {
+                        let eff = if neg { !tail_before } else { tail_before };
+                        Some(if eff { (e0, e1) } else { (e1, e0) })
+                    }
+                    _ => None,
                 };
-                let eff = if neg { !is_before } else { is_before };
-                return Some(if eff { (e0, e1) } else { (e1, e0) });
             }
             let before_markers: &[&str] = match lang {
                 "en" => &["before", "prior to", "earlier than", "precedes"],
@@ -7513,6 +7530,42 @@ mod tests {
                 "fr",
             )
             .is_none()
+        );
+
+        // Japanese postposition attachment in compare_entity_temporal_order (`E0の前にE1` vs `E0はE1の前に`)
+        let src_en = "Alpha arrives before Beta.";
+        let src_spans = [(0usize, 0usize, 5usize), (1usize, 21usize, 25usize)];
+        let ja_fronted_ok = "Betaの前にAlphaが到着する。";
+        assert!(
+            compare_entity_temporal_order(
+                (src_en, "en", &src_spans),
+                (ja_fronted_ok, "ja", &[(1, 0, 4), (0, 13, 18)]),
+            )
+            .is_none()
+        );
+        let ja_fronted_bad = "Alphaの前にBetaが到着する。";
+        assert!(
+            compare_entity_temporal_order(
+                (src_en, "en", &src_spans),
+                (ja_fronted_bad, "ja", &[(0, 0, 5), (1, 14, 18)]),
+            )
+            .is_some()
+        );
+        let ja_topic_ok = "AlphaはBetaの前に到着する。";
+        assert!(
+            compare_entity_temporal_order(
+                (src_en, "en", &src_spans),
+                (ja_topic_ok, "ja", &[(0, 0, 5), (1, 8, 12)]),
+            )
+            .is_none()
+        );
+        let ja_topic_bad = "AlphaはBetaの後に到着する。";
+        assert!(
+            compare_entity_temporal_order(
+                (src_en, "en", &src_spans),
+                (ja_topic_bad, "ja", &[(0, 0, 5), (1, 8, 12)]),
+            )
+            .is_some()
         );
     }
 }

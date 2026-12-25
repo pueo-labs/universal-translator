@@ -3054,5 +3054,60 @@ mod tests {
             "{:?}",
             ent_order_ok.warnings
         );
+
+        let ja_ent_fronted_ok = check_segment_qa(
+            &SegmentIr::plain("Alpha arrives before Beta."),
+            &SegmentIr::plain("Betaの前にAlphaが到着します。"),
+            None,
+            None,
+            &QaConfig::new("en", "ja"),
+        );
+        assert!(
+            ja_ent_fronted_ok.warnings.is_empty(),
+            "{:?}",
+            ja_ent_fronted_ok.warnings
+        );
+        let ja_ent_fronted_bad = check_segment_qa(
+            &SegmentIr::plain("Alpha arrives before Beta."),
+            &SegmentIr::plain("Alphaの前にBetaが到着します。"),
+            None,
+            None,
+            &QaConfig::new("en", "ja"),
+        );
+        assert!(
+            ja_ent_fronted_bad
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch),
+            "{:?}",
+            ja_ent_fronted_bad.warnings
+        );
+        let ja_ent_topic_ok = check_segment_qa(
+            &SegmentIr::plain("Alpha arrives before Beta."),
+            &SegmentIr::plain("AlphaはBetaの前に到着します。"),
+            None,
+            None,
+            &QaConfig::new("en", "ja"),
+        );
+        assert!(
+            ja_ent_topic_ok.warnings.is_empty(),
+            "{:?}",
+            ja_ent_topic_ok.warnings
+        );
+        let ja_ent_topic_bad = check_segment_qa(
+            &SegmentIr::plain("Alpha arrives before Beta."),
+            &SegmentIr::plain("AlphaはBetaの後に到着します。"),
+            None,
+            None,
+            &QaConfig::new("en", "ja"),
+        );
+        assert!(
+            ja_ent_topic_bad
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch),
+            "{:?}",
+            ja_ent_topic_bad.warnings
+        );
     }
 }
