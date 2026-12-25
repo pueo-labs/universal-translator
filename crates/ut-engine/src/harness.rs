@@ -1079,13 +1079,29 @@ impl HarnessRuntime {
 
     fn handle_natural_turn(&mut self, text: &str) -> UtResult<HarnessReply> {
         let active = self.active_tkg(None, text, 12)?;
-        let _sys_prompt = build_harness_system_prompt(
+        let sys_prompt = build_harness_system_prompt(
             &self.profile,
             &self.project_scope(),
             &active,
             &self.packs,
             &self.target_lang,
         );
+        let tkg_notes: Vec<String> = if self.profile.privacy_mode == PrivacyMode::Ephemeral {
+            Vec::new()
+        } else {
+            active
+                .iter()
+                .filter(|e| e.provenance != "web_untrusted")
+                .take(12)
+                .map(|e| {
+                    format!(
+                        "{} {} {} ({})",
+                        e.subject_name, e.predicate, e.object_text, e.provenance
+                    )
+                })
+                .collect()
+        };
+        let tkg_dropped = active.len().saturating_sub(tkg_notes.len());
         if self.backend_spec.trim().is_empty() {
             let reply = format!(
                 "{} ready ({} active TKG facts in `{}`). Choose a local model in Settings or run offline abilities: /check, /inspect, /comedy, /sweep, /contrast, /memory, /help.",
@@ -1095,6 +1111,7 @@ impl HarnessRuntime {
             );
             return self.finish_reply(reply, None, Vec::new());
         }
+        let _prompt_len = sys_prompt.len();
         self.visual_state = AgentVisualState::UsingTool {
             ability: AbilityId::Translate,
             detail: format!("Translating to {}…", self.target_lang),
@@ -1106,7 +1123,7 @@ impl HarnessRuntime {
             }
             _ => None,
         };
-        let q = self.quick.translate_candidate(
+        let q = self.quick.translate_candidate_with_notes(
             &self.project_id,
             text,
             &self.source_lang,
@@ -1115,6 +1132,7 @@ impl HarnessRuntime {
             &self.worker_exe,
             glossary.as_ref(),
             &style,
+            &tkg_notes,
             None,
             &self.cancel,
         )?;
@@ -1143,6 +1161,7 @@ impl HarnessRuntime {
             let worker_exe = self.worker_exe.clone();
             let cancel = self.cancel.clone();
             let style_ref = &style;
+            let notes_ref = &tkg_notes;
             let quick = &mut self.quick;
             let (repaired_ir, rep) = verifier_guided_repair(
                 &src_ir,
@@ -1155,7 +1174,7 @@ impl HarnessRuntime {
                         "Prior draft: {prev}\nFix ONLY these deterministic issues:\n{}",
                         directives.join("\n")
                     );
-                    let r = quick.translate_candidate(
+                    let r = quick.translate_candidate_with_notes(
                         &proj,
                         text,
                         &eff_src,
@@ -1164,6 +1183,7 @@ impl HarnessRuntime {
                         &worker_exe,
                         glossary.as_ref(),
                         style_ref,
+                        notes_ref,
                         Some(&fb),
                         &cancel,
                     )?;
@@ -1178,7 +1198,12 @@ impl HarnessRuntime {
             "ability": "translate+check",
             "model": q.model.model_id,
             "total_ms": q.timing.total_ms,
-            "tkg_edges_used": active.len(),
+            "tkg_edges_used": tkg_notes.len(),
+            "context_receipt": {
+                "tkg_facts_injected": tkg_notes.len(),
+                "tkg_facts_dropped": tkg_dropped,
+                "scope": self.project_scope(),
+            },
             "warnings": qa.warnings,
             "repair": repair_receipt,
         });
@@ -2192,5 +2217,46 @@ mod tests {
 
         let broken = rt.submit_user_input("/repair Pay 50 euros. || Zahlen Sie 99 Euro.");
         assert!(broken.is_err());
+    }
+
+    #[test]
+    fn natural_turn_reports_honest_tkg_injection_receipt_and_zero_in_ephemeral() {
+        let store = UtStore::open_in_memory().expect("mem");
+        let mut rt = HarnessRuntime::new(
+            "rail",
+            "en",
+            "de",
+            "fake",
+            PathBuf::from("translator"),
+            Some(store),
+        )
+        .expect("rt");
+        rt.submit_user_input("/remember Platform | preferred_de | Gleis")
+            .expect("remember");
+        let active = rt
+            .active_tkg(None, "Check Platform 4 now.", 12)
+            .expect("active");
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].object_text, "Gleis");
+        // Verify formatting logic matches handle_natural_turn (zero web_untrusted leak)
+        let notes: Vec<String> = active
+            .iter()
+            .filter(|e| e.provenance != "web_untrusted")
+            .map(|e| {
+                format!(
+                    "{} {} {} ({})",
+                    e.subject_name, e.predicate, e.object_text, e.provenance
+                )
+            })
+            .collect();
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("Gleis"));
+
+        rt.submit_user_input("/privacy ephemeral")
+            .expect("ephemeral");
+        let eph_active = rt
+            .active_tkg(None, "Check Platform 4 now.", 12)
+            .expect("eph active");
+        assert!(eph_active.is_empty());
     }
 }

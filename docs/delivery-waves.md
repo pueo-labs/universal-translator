@@ -193,6 +193,30 @@ Preview 22 adds `WorkerSandboxAudit` and `worker_sandbox_audit()` in [lib.rs](..
 
 Preview 23 moves worker hardening to [sandbox.rs](../crates/ut-model-ipc/src/sandbox.rs), enforcing `RLIMIT_CORE = 0` on Unix workers, a Linux `x86_64`/`aarch64` `seccomp-bpf` `EPERM` filter on `socket(AF_INET|AF_INET6)` for offline worker specs (`fake*`, `llama-cli:*`, preserving `127.0.0.1` loopback HTTP backends), Windows Job Object clipboard/UI restrictions (`JobObjectBasicUIRestrictions`), `doctor` `worker_sandbox` JSON reporting, and `translator __worker --sandbox-canary` E2E checks; Linux Landlock filesystem rules, macOS App Sandbox entitlements, and Windows `AppContainer` remain open.
 
+### Checks on every format
+
+[Issue #19](https://github.com/pueo-labs/universal-translator/issues/19) · Extend deterministic QA (`check_segment_qa`), strict placeholder masking, and Past-K acceptance gating to every format the CLI and desktop write.
+
+Shared evaluation (`evaluate_wire_segment` / `checked_wire_segment` in [lib.rs](../crates/ut-engine/src/lib.rs)) and checked format adapters ([localization.rs](../crates/ut-formats/src/localization.rs), [markdown.rs](../crates/ut-formats/src/markdown.rs), [html.rs](../crates/ut-formats/src/html.rs)) now cover all 11 README formats plus Android `strings.xml`, `.ut-transcript.json`, audio-to-subtitles, and `translator pdf overlay` (via `QuickSession::translate_span_checked` in [quick.rs](../crates/ut-engine/src/quick.rs)). Printf/`%@`/Python-named format specifiers are masked before worker calls and restored only after exact `<xN/>` `SegmentIr` parity passes; `.po` emits `msgstr ""` and `.xcstrings` emits `"state": "needs_review"` on blocked entries (respecting explicit `sourceLanguage` unit values); Markdown enforces structural `pulldown-cmark` event parity; and `Past-K` pushes only accepted outputs. Verified offline in [format_checks_e2e.rs](../crates/ut-cli/tests/format_checks_e2e.rs); real human false-alarm calibration on open localization corpora remains open.
+
+### Warm and concurrent document jobs
+
+[Issue #20](https://github.com/pueo-labs/universal-translator/issues/20) · Eliminate repeated model loads for imported GGUF packs and multi-file batches without persistent background daemons.
+
+`resolve_worker_config` ([lib.rs](../crates/ut-engine/src/lib.rs)) now routes `pack:<id>` through `llama-server-gguf:` when `llama-server` is available (`UT_LLAMA_SERVER` or `PATH`, overridable via `UT_PACK_FORCE_CLI=1`), verifies the GGUF SHA-256 at both job start and end, and passes `--offline --no-cache-prompt --parallel 1` on all managed GGUF servers ([ut-worker lib.rs](../crates/ut-worker/src/lib.rs)). `run_batch` reuses one `SharedBatchWorker` across compatible files (`BatchReport.worker_spawns`) with mandatory `flush_state()` isolation between files, verified on `fake:stateful-canary` in [hardening_e2e.rs](../crates/ut-cli/tests/hardening_e2e.rs). Real `llama.cpp` b13171 throughput/memory benchmarks and multi-slot concurrency trials on CPU/RTX 4090/ROCm remain open.
+
+### Context for the specialist models
+
+[Issue #21](https://github.com/pueo-labs/universal-translator/issues/21) · Pass bounded file context, translator notes, and confirmed TKG facts to all routes including pinned specialists, with honest receipts.
+
+`TranslationRequest` ([prompt.rs](../crates/ut-core/src/prompt.rs)) carries `section_heading`, `next_source`, and `translator_notes` alongside `past_context` and `fuzzy_examples`, fenced inside `<ctx_nonce>` for generic routes and sanitized under a bounded 1,200-char budget (`sanitize_specialist_context`) into Index soft constraints ([index.rs](../crates/ut-core/src/index.rs)) and Hy-MT3 `[Background Information]` blocks ([specialist.rs](../crates/ut-worker/src/specialist.rs)). `.po` `msgctxt`/`#.`, `.xcstrings` `comment`, `.arb` `@key.description`, Android XML comments, Markdown/HTML headings, multi-line Quick Text lines ([quick.rs](../crates/ut-engine/src/quick.rs)), and confirmed scoped TKG facts in `HarnessRuntime::handle_natural_turn` ([harness.rs](../crates/ut-engine/src/harness.rs)) now reach workers with truthful `tkg_edges_used` and `context_receipt` counters. Real-model `index:q4`/`q6`/`hy-mt3:7b` ablations on the Maya and 11 context cases remain open.
+
+### Agent jobs over MCP
+
+[Issue #22](https://github.com/pueo-labs/universal-translator/issues/22) · Let confined stdio MCP clients pause long file jobs on a budget, resume from checkpoints, cancel cleanly, and distinguish synthetic demo output.
+
+`translator mcp-serve` ([mcp.rs](../crates/ut-cli/src/mcp.rs)) now implements MCP `2026-07-28` `server/discover` beside `2024-11-05` `initialize`, deterministic sorted `tool_definitions()` with `outputSchema` and `structuredContent` (and `<= 20,000`-byte bounded text summaries), top-level `backend` / `execution_mode` + `SYNTHETIC_BACKEND` warnings whenever `deterministic_fake` runs, `time_budget_ms` pausing via a joined timer thread (`status: "budget_paused"`), `ut_resume_job` (re-validating the stored job backend against `--backend`), and `ut_cancel_job`, verified offline in [mcp_e2e.rs](../crates/ut-cli/tests/mcp_e2e.rs). Live testing against external Python SDK v2.4.1 / Kilo clients remains open.
+
 ## Desktop map and settings
 
 The sidebar lists these views. The button at the top left hides it. Preview 14 reached them through a Menu button.

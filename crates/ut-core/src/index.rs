@@ -247,6 +247,52 @@ pub fn text_prompt(req: &TranslationRequest) -> UtResult<String> {
     if !req.style.instructions.is_empty() {
         prefer.push(req.style.instructions.clone());
     }
+    // Bounded context soft constraints (budget <= 1200 chars total across heading, notes, Past-K, lookahead, fuzzy TM)
+    let mut ctx_budget = 1200usize;
+    let mut push_ctx_line = |line: String| {
+        if ctx_budget == 0 || line.is_empty() {
+            return;
+        }
+        let len = line.chars().count();
+        if len <= ctx_budget {
+            ctx_budget -= len;
+            prefer.push(line);
+        }
+    };
+    if let Some(heading) = req
+        .section_heading
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let h = crate::prompt::sanitize_specialist_context(heading, 160);
+        push_ctx_line(format!("Domain/section context (do not translate): {h}"));
+    }
+    for note in req.translator_notes.iter().take(6) {
+        let n = crate::prompt::sanitize_specialist_context(note, 200);
+        if !n.is_empty() {
+            push_ctx_line(format!("Translator context note (do not translate): {n}"));
+        }
+    }
+    for pair in req.past_context.iter().take(3) {
+        let src = crate::prompt::sanitize_specialist_context(&pair.source, 160);
+        let tgt = crate::prompt::sanitize_specialist_context(&pair.target, 160);
+        if !src.is_empty() && !tgt.is_empty() {
+            push_ctx_line(format!("Coreference/preceding context: {src} => {tgt}"));
+        }
+    }
+    if let Some(next_src) = req.next_source.as_deref().filter(|s| !s.trim().is_empty()) {
+        let nxt = crate::prompt::sanitize_specialist_context(next_src, 160);
+        push_ctx_line(format!(
+            "Following sentence (lookahead only, do not translate): {nxt}"
+        ));
+    }
+    for pair in req.fuzzy_examples.iter().take(2) {
+        let src = crate::prompt::sanitize_specialist_context(&pair.source, 160);
+        let tgt = crate::prompt::sanitize_specialist_context(&pair.target, 160);
+        if !src.is_empty() && !tgt.is_empty() {
+            push_ctx_line(format!("Approved TM reference: {src} => {tgt}"));
+        }
+    }
     if let Some(note) = &req.retry_feedback {
         prefer.push(note.clone());
     }
@@ -300,5 +346,40 @@ mod tests {
                 .expect("auto")
                 .contains("中的文本")
         );
+    }
+
+    #[test]
+    fn text_prompt_includes_bounded_sanitized_context_and_notes() {
+        use crate::{CancelToken, Glossary, JobId, StyleProfile, prompt::ContextPair};
+        let _ = CancelToken::new();
+        let req = TranslationRequest {
+            job_id: JobId::new(),
+            segment_id: "seg-ctx".into(),
+            source_lang: "en".into(),
+            target_lang: "de".into(),
+            source_wire: "Open".into(),
+            matched_terms: Vec::<crate::glossary::MatchedConcept>::new(),
+            style: StyleProfile::default_for("de"),
+            past_context: vec![ContextPair {
+                source: "Hi Mara,".into(),
+                target: "Hallo Mara,".into(),
+            }],
+            fuzzy_examples: vec![ContextPair {
+                source: "Save file".into(),
+                target: "Datei speichern".into(),
+            }],
+            retry_feedback: None,
+            section_heading: Some("File Menu".into()),
+            next_source: Some("Close window".into()),
+            translator_notes: vec!["Verb label 【源文】".into()],
+        };
+        let _g: Option<Glossary> = None;
+        let rendered = text_prompt(&req).expect("render");
+        assert!(rendered.contains("File Menu"));
+        assert!(rendered.contains("Hallo Mara,"));
+        assert!(rendered.contains("Close window"));
+        assert!(rendered.contains("Datei speichern"));
+        assert!(rendered.contains("Verb label [src]"));
+        assert!(!rendered.contains("Verb label 【源文】"));
     }
 }

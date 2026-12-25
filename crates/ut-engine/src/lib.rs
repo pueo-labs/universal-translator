@@ -41,10 +41,10 @@ use ut_core::{
     UtResult, Warning, WarningCode, detect_language, sha256_bytes, sha256_file,
 };
 use ut_formats::{
-    export_xliff_22, import_xliff_22, inspect_pdf_bytes, segment_sentences_srx,
-    translate_android_strings_xml, translate_arb_json, translate_fluent_ftl,
-    translate_html_surgical, translate_icu_message, translate_markdown_surgical, translate_po,
-    translate_xcstrings,
+    CheckedTranslation, SegmentContext, export_xliff_22, import_xliff_22, inspect_pdf_bytes,
+    segment_sentences_srx, translate_android_strings_xml_checked, translate_arb_json_checked,
+    translate_fluent_ftl_checked, translate_html_surgical_checked, translate_icu_message_checked,
+    translate_markdown_surgical_checked, translate_po_checked, translate_xcstrings_checked,
 };
 use ut_model_ipc::{WorkerConfig, WorkerSupervisor};
 use ut_ooxml::{
@@ -119,6 +119,8 @@ pub struct BatchReport {
     pub reused: usize,
     #[serde(default)]
     pub pending: usize,
+    #[serde(default)]
+    pub worker_spawns: usize,
     pub succeeded: usize,
     pub failed: usize,
     pub elapsed_ms: u64,
@@ -743,24 +745,13 @@ impl<'a> WorkerSegmentBridge<'a> {
         )
     }
 
-    fn translate_plain_str(
+    fn generate_wire_str(
         &mut self,
         seg_id: &str,
         text: &str,
         source_lang: &str,
         target_lang: &str,
-    ) -> UtResult<String> {
-        let out = self.generate_plain_str(seg_id, text, source_lang, target_lang)?;
-        self.push_past_context(text.to_string(), out.clone());
-        Ok(out)
-    }
-
-    fn generate_plain_str(
-        &mut self,
-        seg_id: &str,
-        text: &str,
-        source_lang: &str,
-        target_lang: &str,
+        ctx: Option<&SegmentContext>,
     ) -> UtResult<String> {
         let matched = self
             .glossary
@@ -771,6 +762,11 @@ impl<'a> WorkerSegmentBridge<'a> {
         if is_repair {
             cfg.mode = PromptMode::FuzzyMatchRepair;
         }
+        let translator_notes = ctx
+            .and_then(|c| c.translator_note.as_ref())
+            .filter(|n| !n.trim().is_empty())
+            .map(|n| vec![n.clone()])
+            .unwrap_or_default();
         let req = TranslationRequest {
             job_id: self.job_id.clone(),
             segment_id: seg_id.to_string(),
@@ -782,10 +778,58 @@ impl<'a> WorkerSegmentBridge<'a> {
             past_context: self.past_context.clone(),
             fuzzy_examples,
             retry_feedback: None,
+            section_heading: ctx.and_then(|c| c.section_heading.clone()),
+            next_source: ctx.and_then(|c| c.next_source.clone()),
+            translator_notes,
         };
         self.worker_calls += 1;
         let (out, _, _) = self.supervisor.translate(req, cfg, &self.cancel)?;
         Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn translate_checked_wire(
+        &mut self,
+        ctx: &SegmentContext,
+        source_wire: &str,
+        locator: ut_core::Locator,
+        cfg: &QaConfig,
+        allow_multiline: bool,
+        coverage: &mut Coverage,
+        warnings: &mut Vec<Warning>,
+    ) -> UtResult<CheckedTranslation> {
+        let draft = self.generate_wire_str(
+            &ctx.locator_hint,
+            source_wire,
+            &cfg.source_locale,
+            &cfg.target_locale,
+            Some(ctx),
+        )?;
+        let prev_warn_len = warnings.len();
+        let accepted = checked_wire_segment(
+            source_wire,
+            &draft,
+            locator,
+            cfg,
+            self.glossary,
+            allow_multiline,
+            coverage,
+            warnings,
+        );
+        let has_warnings = warnings.len() > prev_warn_len;
+        if accepted {
+            // Only push accepted outputs to Past-K so rejected drafts never poison later segments!
+            self.push_past_context(source_wire.to_string(), draft.clone());
+        }
+        Ok(CheckedTranslation {
+            wire: if accepted {
+                draft
+            } else {
+                source_wire.to_string()
+            },
+            accepted,
+            has_warnings,
+        })
     }
 }
 
@@ -907,6 +951,9 @@ impl SegmentTranslator for WorkerSegmentBridge<'_> {
             past_context: self.past_context.clone(),
             fuzzy_examples,
             retry_feedback: retry_feedback.map(ToString::to_string),
+            section_heading: None,
+            next_source: None,
+            translator_notes: vec![],
         };
         self.worker_calls += 1;
         let (out, _, _) = self
@@ -949,7 +996,78 @@ impl SegmentTranslator for StoredRevisionTranslator {
     }
 }
 
+fn find_executable_in_path(name: &str, path_env: Option<&std::ffi::OsStr>) -> bool {
+    let Some(paths) = path_env else {
+        return false;
+    };
+    for dir in std::env::split_paths(paths) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return true;
+        }
+        #[cfg(windows)]
+        if !name.to_ascii_lowercase().ends_with(".exe") {
+            let exe = dir.join(format!("{name}.exe"));
+            if exe.is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn llama_server_available_from(
+    force_cli: Option<&str>,
+    server_env: Option<&str>,
+    path_env: Option<&std::ffi::OsStr>,
+) -> bool {
+    if let Some(flag) = force_cli {
+        let norm = flag.trim().to_ascii_lowercase();
+        if matches!(norm.as_str(), "1" | "true" | "yes") {
+            return false;
+        }
+    }
+    if let Some(server) = server_env.map(str::trim).filter(|s| !s.is_empty()) {
+        if server.contains('/') || server.contains('\\') {
+            return Path::new(server).is_file();
+        }
+        return find_executable_in_path(server, path_env);
+    }
+    find_executable_in_path("llama-server", path_env)
+}
+
+/// Detect whether `llama-server` is configured or on `PATH` for warm pack execution.
+pub fn llama_server_available() -> bool {
+    llama_server_available_from(
+        std::env::var("UT_PACK_FORCE_CLI").ok().as_deref(),
+        std::env::var("UT_LLAMA_SERVER").ok().as_deref(),
+        std::env::var_os("PATH").as_deref(),
+    )
+}
+
+fn verify_expected_model_digest(expected_sha: Option<&str>, backend_spec: &str) -> UtResult<()> {
+    let (Some(expected), Some(raw_weights)) = (
+        expected_sha,
+        backend_spec.strip_prefix("llama-server-gguf:"),
+    ) else {
+        return Ok(());
+    };
+    let actual = sha256_file(Path::new(raw_weights))?;
+    if !actual.as_str().eq_ignore_ascii_case(expected) {
+        return Err(UtError::SecurityRefusal {
+            code: "MODEL_DIGEST_MISMATCH".into(),
+            message: format!(
+                "GGUF weights SHA-256 changed during job for '{}': expected {expected}, got {}",
+                raw_weights,
+                actual.as_str()
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Resolve pack:<id> via SHA-256 verified CAS registry or pass explicit backend spec directly.
+/// Uses managed `llama-server-gguf:` when `llama-server` is installed so GGUF packs avoid per-segment loads.
 fn resolve_worker_config(
     worker_exe: &Path,
     backend_spec: &str,
@@ -982,9 +1100,14 @@ fn resolve_worker_config(
             });
         }
         let (weights_path, sha) = reg.verified_weights(&manifest)?;
+        let scheme = if llama_server_available() {
+            "llama-server-gguf"
+        } else {
+            "llama-cli"
+        };
         return Ok(WorkerConfig {
             worker_exe: worker_exe.to_path_buf(),
-            backend_spec: format!("llama-cli:{}", weights_path.display()),
+            backend_spec: format!("{scheme}:{}", weights_path.display()),
             extra_args: vec![],
             expected_model_sha256: Some(sha.0),
         });
@@ -1028,7 +1151,7 @@ pub fn translate_file(
     opts: &TranslateJobOptions,
     cancel: &CancelToken,
 ) -> UtResult<TranslationReceipt> {
-    translate_file_internal(opts, None, cancel)
+    translate_file_internal(opts, None, None, cancel)
 }
 
 /// Resume an interrupted/failed job from its SQLite segment checkpoints without re-translating finished segments!
@@ -1083,7 +1206,27 @@ pub fn resume_job(
         revise_from_doc_rev_id: settings.revise_from_doc_rev_id,
     };
     drop(store);
-    translate_file_internal(&opts, Some(job.job_id), cancel)
+    translate_file_internal(&opts, Some(job.job_id), None, cancel)
+}
+
+#[derive(Default)]
+struct SharedBatchWorker {
+    slot: Option<(WorkerConfig, WorkerSupervisor)>,
+    spawns: usize,
+}
+
+impl SharedBatchWorker {
+    fn shutdown(&mut self) {
+        if let Some((_, sup)) = self.slot.take() {
+            sup.shutdown();
+        }
+    }
+}
+
+impl Drop for SharedBatchWorker {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
 }
 
 /// Batch-translate a directory of supported files locally, isolating worker state per file
@@ -1178,9 +1321,11 @@ pub fn run_batch(
     let mut files = Vec::with_capacity(discovered.len());
     let mut succeeded = 0usize;
     let mut failed = 0usize;
+    let mut shared_worker = SharedBatchWorker::default();
 
     for src in discovered {
         if cancel.is_cancelled() {
+            shared_worker.shutdown();
             return Err(UtError::Cancelled);
         }
         let rel = src.strip_prefix(&opts.input_dir).unwrap_or(&src);
@@ -1238,7 +1383,7 @@ pub fn run_batch(
             if published >= limit {
                 return Ok(None);
             }
-            let rec = translate_file(&job_opts, cancel)?;
+            let rec = translate_file_internal(&job_opts, None, Some(&mut shared_worker), cancel)?;
             if let Some(run) = &state {
                 run.record(&job_opts, &rec)?;
             }
@@ -1268,7 +1413,10 @@ pub fn run_batch(
                     error: None,
                 });
             }
-            Err(UtError::Cancelled) => return Err(UtError::Cancelled),
+            Err(UtError::Cancelled) => {
+                shared_worker.shutdown();
+                return Err(UtError::Cancelled);
+            }
             Err(e) => {
                 failed += 1;
                 files.push(BatchFileOutcome {
@@ -1283,6 +1431,9 @@ pub fn run_batch(
         }
     }
 
+    let worker_spawns = shared_worker.spawns;
+    shared_worker.shutdown();
+
     let report = BatchReport {
         schema_version: SCHEMA_VERSION,
         input_dir: opts.input_dir.display().to_string(),
@@ -1290,6 +1441,7 @@ pub fn run_batch(
         total_files: files.len(),
         reused,
         pending,
+        worker_spawns,
         succeeded,
         failed,
         elapsed_ms: started.elapsed().as_millis() as u64,
@@ -1353,6 +1505,7 @@ fn collect_batch_files(
 fn translate_file_internal(
     opts: &TranslateJobOptions,
     resume_job_id: Option<JobId>,
+    mut shared_worker: Option<&mut SharedBatchWorker>,
     cancel: &CancelToken,
 ) -> UtResult<TranslationReceipt> {
     ut_core::validate_lang_code(&opts.source_lang, true)?;
@@ -1512,17 +1665,32 @@ fn translate_file_internal(
             return Err(e);
         }
     };
-    let mut supervisor = match WorkerSupervisor::spawn_cancellable(&worker_cfg, cancel) {
-        Ok(s) => s,
-        Err(e) => {
+    let spawn_worker = |store: &mut UtStore| -> UtResult<WorkerSupervisor> {
+        WorkerSupervisor::spawn_cancellable(&worker_cfg, cancel).inspect_err(|e| {
             let state = if matches!(e, UtError::Cancelled) {
                 "cancelled"
             } else {
                 "failed"
             };
             let _ = store.update_job_state(&job_id, state, None, None, None);
-            return Err(e);
-        }
+        })
+    };
+    let mut supervisor = match shared_worker.as_deref_mut() {
+        Some(shared) => match shared.slot.take() {
+            Some((existing_cfg, existing_sup)) if existing_cfg == worker_cfg => existing_sup,
+            Some((_, existing_sup)) => {
+                existing_sup.shutdown();
+                let sup = spawn_worker(&mut store)?;
+                shared.spawns += 1;
+                sup
+            }
+            None => {
+                let sup = spawn_worker(&mut store)?;
+                shared.spawns += 1;
+                sup
+            }
+        },
+        None => spawn_worker(&mut store)?,
     };
     let model_info = supervisor.model_info.clone();
 
@@ -1660,22 +1828,90 @@ fn translate_file_internal(
                     prompt_cfg,
                     cancel,
                 );
-                let mut idx = 0usize;
-                let (out, count) = translate_markdown_surgical(&src, |s| {
-                    idx += 1;
-                    bridge.translate_plain_str(
-                        &format!("md:{idx}"),
-                        s,
-                        &opts.source_lang,
-                        &opts.target_lang,
-                    )
-                })?;
-                let cov = Coverage {
-                    total_segments: count,
-                    translated: count,
-                    ..Default::default()
-                };
-                Ok((out.into_bytes(), cov, vec![], "markdown".into()))
+                let qa_cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
+                let mut coverage = Coverage::default();
+                let mut warnings = Vec::new();
+                let (out, _count, whole_doc_rejected) = translate_markdown_surgical_checked(
+                    &src,
+                    |s, ctx| {
+                        let loc = ut_core::Locator {
+                            part_path: "markdown".into(),
+                            native_anchor: Some(ctx.locator_hint.clone()),
+                            display: format!(
+                                "{}{}",
+                                ctx.section_heading
+                                    .as_deref()
+                                    .map(|h| format!("{h} · "))
+                                    .unwrap_or_default(),
+                                ctx.locator_hint
+                            ),
+                            ..Default::default()
+                        };
+                        let draft = bridge.generate_wire_str(
+                            &ctx.locator_hint,
+                            s,
+                            &opts.source_lang,
+                            &opts.target_lang,
+                            Some(ctx),
+                        )?;
+                        let warn_before = warnings.len();
+                        let mut accepted = checked_wire_segment(
+                            s,
+                            &draft,
+                            loc.clone(),
+                            &qa_cfg,
+                            bridge.glossary,
+                            false,
+                            &mut coverage,
+                            &mut warnings,
+                        );
+                        if accepted
+                            && !ut_formats::markdown::span_preserves_markdown_inline(s, &draft)
+                        {
+                            accepted = false;
+                            coverage.translated = coverage.translated.saturating_sub(1);
+                            coverage.unchanged += 1;
+                            if warnings.len() == warn_before {
+                                coverage.suspicious += 1;
+                            }
+                            warnings.push(Warning {
+                                code: WarningCode::DegradedFormatting,
+                                severity: Severity::Blocking,
+                                locator: Some(loc),
+                                message: "Markdown syntax changed in translated span. The original span was kept.".into(),
+                                detail: None,
+                            });
+                        }
+                        let has_warnings = warnings.len() > warn_before;
+                        if accepted {
+                            bridge.push_past_context(s.to_string(), draft.clone());
+                        }
+                        Ok(CheckedTranslation {
+                            wire: if accepted { draft } else { s.to_string() },
+                            accepted,
+                            has_warnings,
+                        })
+                    },
+                )?;
+                if whole_doc_rejected > 0 {
+                    coverage.translated = coverage.translated.saturating_sub(whole_doc_rejected);
+                    coverage.unchanged += whole_doc_rejected;
+                    coverage.suspicious += whole_doc_rejected;
+                    warnings.push(Warning {
+                        code: WarningCode::DegradedFormatting,
+                        severity: Severity::Blocking,
+                        locator: Some(ut_core::Locator {
+                            part_path: "markdown".into(),
+                            display: "Markdown structure".into(),
+                            ..Default::default()
+                        }),
+                        message: format!(
+                            "{whole_doc_rejected} span(s) altered document Markdown structure. The original span was kept."
+                        ),
+                        detail: None,
+                    });
+                }
+                Ok((out.into_bytes(), coverage, warnings, "markdown".into()))
             }
             "html" | "htm" => {
                 let src = read_bounded_utf8(&opts.input_path, MAX_TEXT_INPUT_BYTES, "Input file")?;
@@ -1688,22 +1924,23 @@ fn translate_file_internal(
                     prompt_cfg,
                     cancel,
                 );
-                let mut idx = 0usize;
-                let (out, count) = translate_html_surgical(&src, &opts.target_lang, |s| {
-                    idx += 1;
-                    bridge.translate_plain_str(
-                        &format!("html:{idx}"),
-                        s,
-                        &opts.source_lang,
-                        &opts.target_lang,
-                    )
-                })?;
-                let cov = Coverage {
-                    total_segments: count,
-                    translated: count,
-                    ..Default::default()
-                };
-                Ok((out.into_bytes(), cov, vec![], "html".into()))
+                let qa_cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
+                let mut coverage = Coverage::default();
+                let mut warnings = Vec::new();
+                let (out, _count) =
+                    translate_html_surgical_checked(&src, &opts.target_lang, |s, ctx| {
+                        let loc = make_format_locator("html", ctx);
+                        bridge.translate_checked_wire(
+                            ctx,
+                            s,
+                            loc,
+                            &qa_cfg,
+                            s.contains('\n'),
+                            &mut coverage,
+                            &mut warnings,
+                        )
+                    })?;
+                Ok((out.into_bytes(), coverage, warnings, "html".into()))
             }
             "po" => {
                 let src = read_bounded_utf8(&opts.input_path, MAX_TEXT_INPUT_BYTES, "Input file")?;
@@ -1716,22 +1953,22 @@ fn translate_file_internal(
                     prompt_cfg,
                     cancel,
                 );
-                let mut idx = 0usize;
-                let (out, count) = translate_po(&src, &opts.target_lang, |s| {
-                    idx += 1;
-                    bridge.translate_plain_str(
-                        &format!("po:{idx}"),
+                let qa_cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
+                let mut coverage = Coverage::default();
+                let mut warnings = Vec::new();
+                let (out, _count) = translate_po_checked(&src, &opts.target_lang, |s, ctx| {
+                    let loc = make_format_locator("po", ctx);
+                    bridge.translate_checked_wire(
+                        ctx,
                         s,
-                        &opts.source_lang,
-                        &opts.target_lang,
+                        loc,
+                        &qa_cfg,
+                        s.contains('\n'),
+                        &mut coverage,
+                        &mut warnings,
                     )
                 })?;
-                let cov = Coverage {
-                    total_segments: count,
-                    translated: count,
-                    ..Default::default()
-                };
-                Ok((out.into_bytes(), cov, vec![], "po".into()))
+                Ok((out.into_bytes(), coverage, warnings, "po".into()))
             }
             "xcstrings" => {
                 let src = read_bounded_utf8(&opts.input_path, MAX_TEXT_INPUT_BYTES, "Input file")?;
@@ -1744,22 +1981,23 @@ fn translate_file_internal(
                     prompt_cfg,
                     cancel,
                 );
-                let mut idx = 0usize;
-                let (out, count) = translate_xcstrings(&src, &opts.target_lang, |s| {
-                    idx += 1;
-                    bridge.translate_plain_str(
-                        &format!("xc:{idx}"),
-                        s,
-                        &opts.source_lang,
-                        &opts.target_lang,
-                    )
-                })?;
-                let cov = Coverage {
-                    total_segments: count,
-                    translated: count,
-                    ..Default::default()
-                };
-                Ok((out.into_bytes(), cov, vec![], "xcstrings".into()))
+                let qa_cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
+                let mut coverage = Coverage::default();
+                let mut warnings = Vec::new();
+                let (out, _count) =
+                    translate_xcstrings_checked(&src, &opts.target_lang, |s, ctx| {
+                        let loc = make_format_locator("xcstrings", ctx);
+                        bridge.translate_checked_wire(
+                            ctx,
+                            s,
+                            loc,
+                            &qa_cfg,
+                            s.contains('\n'),
+                            &mut coverage,
+                            &mut warnings,
+                        )
+                    })?;
+                Ok((out.into_bytes(), coverage, warnings, "xcstrings".into()))
             }
             "xml" => {
                 let src = read_bounded_utf8(&opts.input_path, MAX_TEXT_INPUT_BYTES, "Input file")?;
@@ -1772,22 +2010,22 @@ fn translate_file_internal(
                     prompt_cfg,
                     cancel,
                 );
-                let mut idx = 0usize;
-                let (out, count) = translate_android_strings_xml(&src, |s| {
-                    idx += 1;
-                    bridge.translate_plain_str(
-                        &format!("xml:{idx}"),
+                let qa_cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
+                let mut coverage = Coverage::default();
+                let mut warnings = Vec::new();
+                let (out, _count) = translate_android_strings_xml_checked(&src, |s, ctx| {
+                    let loc = make_format_locator("android_xml", ctx);
+                    bridge.translate_checked_wire(
+                        ctx,
                         s,
-                        &opts.source_lang,
-                        &opts.target_lang,
+                        loc,
+                        &qa_cfg,
+                        s.contains('\n'),
+                        &mut coverage,
+                        &mut warnings,
                     )
                 })?;
-                let cov = Coverage {
-                    total_segments: count,
-                    translated: count,
-                    ..Default::default()
-                };
-                Ok((out.into_bytes(), cov, vec![], "android_xml".into()))
+                Ok((out.into_bytes(), coverage, warnings, "android_xml".into()))
             }
             "ftl" => {
                 let src = read_bounded_utf8(&opts.input_path, MAX_TEXT_INPUT_BYTES, "Input file")?;
@@ -1800,22 +2038,22 @@ fn translate_file_internal(
                     prompt_cfg,
                     cancel,
                 );
-                let mut idx = 0usize;
-                let (out, count) = translate_fluent_ftl(&src, |s| {
-                    idx += 1;
-                    bridge.translate_plain_str(
-                        &format!("ftl:{idx}"),
+                let qa_cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
+                let mut coverage = Coverage::default();
+                let mut warnings = Vec::new();
+                let (out, _count) = translate_fluent_ftl_checked(&src, |s, ctx| {
+                    let loc = make_format_locator("fluent_ftl", ctx);
+                    bridge.translate_checked_wire(
+                        ctx,
                         s,
-                        &opts.source_lang,
-                        &opts.target_lang,
+                        loc,
+                        &qa_cfg,
+                        s.contains('\n'),
+                        &mut coverage,
+                        &mut warnings,
                     )
                 })?;
-                let cov = Coverage {
-                    total_segments: count,
-                    translated: count,
-                    ..Default::default()
-                };
-                Ok((out.into_bytes(), cov, vec![], "fluent_ftl".into()))
+                Ok((out.into_bytes(), coverage, warnings, "fluent_ftl".into()))
             }
             "mf2" => {
                 let src = read_bounded_utf8(&opts.input_path, MAX_TEXT_INPUT_BYTES, "Input file")?;
@@ -1828,22 +2066,23 @@ fn translate_file_internal(
                     prompt_cfg,
                     cancel,
                 );
-                let mut idx = 0usize;
-                let (out, count) = translate_icu_message(&src, &opts.target_lang, |s| {
-                    idx += 1;
-                    bridge.translate_plain_str(
-                        &format!("mf2:{idx}"),
-                        s,
-                        &opts.source_lang,
-                        &opts.target_lang,
-                    )
-                })?;
-                let cov = Coverage {
-                    total_segments: count,
-                    translated: count,
-                    ..Default::default()
-                };
-                Ok((out.into_bytes(), cov, vec![], "icu_mf2".into()))
+                let qa_cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
+                let mut coverage = Coverage::default();
+                let mut warnings = Vec::new();
+                let (out, _count) =
+                    translate_icu_message_checked(&src, &opts.target_lang, |s, ctx| {
+                        let loc = make_format_locator("icu_mf2", ctx);
+                        bridge.translate_checked_wire(
+                            ctx,
+                            s,
+                            loc,
+                            &qa_cfg,
+                            s.contains('\n'),
+                            &mut coverage,
+                            &mut warnings,
+                        )
+                    })?;
+                Ok((out.into_bytes(), coverage, warnings, "icu_mf2".into()))
             }
             "arb" => {
                 let src = read_bounded_utf8(&opts.input_path, MAX_TEXT_INPUT_BYTES, "Input file")?;
@@ -1856,22 +2095,23 @@ fn translate_file_internal(
                     prompt_cfg,
                     cancel,
                 );
-                let mut idx = 0usize;
-                let (out, count) = translate_arb_json(&src, &opts.target_lang, |s| {
-                    idx += 1;
-                    bridge.translate_plain_str(
-                        &format!("arb:{idx}"),
-                        s,
-                        &opts.source_lang,
-                        &opts.target_lang,
-                    )
-                })?;
-                let cov = Coverage {
-                    total_segments: count,
-                    translated: count,
-                    ..Default::default()
-                };
-                Ok((out.into_bytes(), cov, vec![], "flutter_arb".into()))
+                let qa_cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
+                let mut coverage = Coverage::default();
+                let mut warnings = Vec::new();
+                let (out, _count) =
+                    translate_arb_json_checked(&src, &opts.target_lang, |s, ctx| {
+                        let loc = make_format_locator("flutter_arb", ctx);
+                        bridge.translate_checked_wire(
+                            ctx,
+                            s,
+                            loc,
+                            &qa_cfg,
+                            s.contains('\n'),
+                            &mut coverage,
+                            &mut warnings,
+                        )
+                    })?;
+                Ok((out.into_bytes(), coverage, warnings, "flutter_arb".into()))
             }
             "srt" | "vtt" => {
                 let src = read_bounded_utf8(&opts.input_path, MAX_TEXT_INPUT_BYTES, "Input file")?;
@@ -1890,26 +2130,50 @@ fn translate_file_internal(
                     prompt_cfg,
                     cancel,
                 );
-                let (src_for_bilingual, tgt_cues, warns) = match opts.subtitle_mode {
+                let qa_cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
+                let mut coverage = Coverage::default();
+                let mut warnings = Vec::new();
+                let (src_for_bilingual, tgt_cues, sub_warns) = match opts.subtitle_mode {
                     SubtitleMode::PreserveCues => {
                         let mut tgt_cues = Vec::with_capacity(cues.len());
                         for (i, c) in cues.iter().enumerate() {
-                            if c.lines.join(" ").trim() == "[inaudible]" {
+                            let joined = c.lines.join(" ");
+                            if joined.trim() == "[inaudible]" {
                                 tgt_cues.push(c.clone());
                                 continue;
                             }
-                            let tx = bridge.translate_plain_str(
-                                &format!("cue:{i}"),
-                                &c.lines.join(" "),
-                                &opts.source_lang,
-                                &opts.target_lang,
+                            let next_source = cues[i + 1..]
+                                .iter()
+                                .map(|n| n.lines.join(" "))
+                                .find(|t| !t.trim().is_empty() && t.trim() != "[inaudible]");
+                            let ctx = SegmentContext {
+                                locator_hint: format!("cue:{i}"),
+                                translator_note: c.speaker.clone(),
+                                section_heading: None,
+                                next_source,
+                            };
+                            let loc = ut_core::Locator {
+                                part_path: ext.clone(),
+                                line_number: Some((i + 1) as u32),
+                                native_anchor: Some(format!("cue:{i}")),
+                                display: format!("Cue {}", i + 1),
+                                ..Default::default()
+                            };
+                            let res = bridge.translate_checked_wire(
+                                &ctx,
+                                &joined,
+                                loc,
+                                &qa_cfg,
+                                false,
+                                &mut coverage,
+                                &mut warnings,
                             )?;
                             tgt_cues.push(ut_audio::SubtitleCue {
                                 index: i + 1,
                                 start_ms: c.start_ms,
                                 end_ms: c.end_ms,
                                 speaker: c.speaker.clone(),
-                                lines: vec![tx],
+                                lines: vec![res.wire],
                             });
                         }
                         let warns = ut_audio::validate_subtitle_cues(&tgt_cues, &opts.target_lang);
@@ -1918,18 +2182,40 @@ fn translate_file_internal(
                     SubtitleMode::ResegmentTurns => {
                         let turns = merge_cues_to_turns(&cues);
                         let mut translated_turns = Vec::with_capacity(turns.len());
-                        for turn in &turns {
+                        for (i, turn) in turns.iter().enumerate() {
                             if turn.kind == ut_audio::asr::TranscriptUnitKind::Inaudible {
                                 translated_turns.push("[inaudible]".into());
                                 continue;
                             }
-                            let tx = bridge.translate_plain_str(
-                                &turn.id,
+                            let next_source = turns[i + 1..]
+                                .iter()
+                                .find(|n| {
+                                    n.kind == ut_audio::asr::TranscriptUnitKind::Speech
+                                        && !n.text.trim().is_empty()
+                                })
+                                .map(|n| n.text.clone());
+                            let ctx = SegmentContext {
+                                locator_hint: turn.id.clone(),
+                                translator_note: turn.speaker.clone(),
+                                section_heading: None,
+                                next_source,
+                            };
+                            let loc = ut_core::Locator {
+                                part_path: ext.clone(),
+                                native_anchor: Some(turn.id.clone()),
+                                display: format!("Turn {}", i + 1),
+                                ..Default::default()
+                            };
+                            let res = bridge.translate_checked_wire(
+                                &ctx,
                                 &turn.text,
-                                &opts.source_lang,
-                                &opts.target_lang,
+                                loc,
+                                &qa_cfg,
+                                false,
+                                &mut coverage,
+                                &mut warnings,
                             )?;
-                            translated_turns.push(tx);
+                            translated_turns.push(res.wire);
                         }
                         caption_turns(
                             &turns,
@@ -1941,6 +2227,7 @@ fn translate_file_internal(
                         )
                     }
                 };
+                warnings.extend(sub_warns);
                 let rendered = if opts.bilingual_subtitles {
                     let fmt = if is_vtt {
                         SubtitleFormat::WebVtt
@@ -1953,12 +2240,7 @@ fn translate_file_internal(
                 } else {
                     emit_srt(&tgt_cues, false)
                 };
-                let cov = Coverage {
-                    total_segments: tgt_cues.len(),
-                    translated: tgt_cues.len(),
-                    ..Default::default()
-                };
-                Ok((rendered.into_bytes(), cov, warns, ext.clone()))
+                Ok((rendered.into_bytes(), coverage, warnings, ext.clone()))
             }
             "txt" => {
                 let src = read_bounded_utf8(&opts.input_path, MAX_TEXT_INPUT_BYTES, "Input file")?;
@@ -1989,7 +2271,8 @@ fn translate_file_internal(
                 } else {
                     &src
                 };
-                for (i, chunk) in input.split_inclusive('\n').enumerate() {
+                let chunks: Vec<&str> = input.split_inclusive('\n').collect();
+                for (i, &chunk) in chunks.iter().enumerate() {
                     let line = chunk
                         .strip_suffix("\r\n")
                         .or_else(|| chunk.strip_suffix('\n'))
@@ -2001,15 +2284,31 @@ fn translate_file_internal(
                     }
                     rendered.push_str(&line[..line.len() - line.trim_start().len()]);
                     let sentences = segment_sentences_srx(content, &opts.source_lang);
-                    let mut emit = |id: &str, text: &str, join: bool| -> UtResult<()> {
+                    let next_line = chunks[i + 1..]
+                        .iter()
+                        .map(|c| c.trim())
+                        .find(|c| !c.is_empty())
+                        .map(ToString::to_string);
+                    let mut emit = |id: &str,
+                                    text: &str,
+                                    next_src: Option<String>,
+                                    join: bool|
+                     -> UtResult<()> {
                         if join {
                             rendered.push_str(sep);
                         }
-                        let draft = bridge.generate_plain_str(
+                        let ctx = SegmentContext {
+                            locator_hint: id.to_string(),
+                            translator_note: None,
+                            section_heading: None,
+                            next_source: next_src,
+                        };
+                        let draft = bridge.generate_wire_str(
                             id,
                             text,
                             &opts.source_lang,
                             &opts.target_lang,
+                            Some(&ctx),
                         )?;
                         let locator = ut_core::Locator {
                             part_path: "text".into(),
@@ -2036,10 +2335,14 @@ fn translate_file_internal(
                         Ok(())
                     };
                     if sentences.len() <= 1 {
-                        emit(&format!("txt:{i}"), content, false)?;
+                        emit(&format!("txt:{i}"), content, next_line, false)?;
                     } else {
                         for (j, sent) in sentences.iter().enumerate() {
-                            emit(&format!("txt:{i}:{j}"), sent, j != 0)?;
+                            let next_sent = sentences
+                                .get(j + 1)
+                                .map(|s| (*s).to_string())
+                                .or_else(|| next_line.clone());
+                            emit(&format!("txt:{i}:{j}"), sent, next_sent, j != 0)?;
                         }
                     }
                     rendered.push_str(&chunk[line.trim_end().len()..]);
@@ -2125,8 +2428,24 @@ fn translate_file_internal(
     };
 
     // Always flush worker recurrent/KV state between documents so zero cross-document leakage occurs!
-    let _ = supervisor.flush_state();
-    supervisor.shutdown();
+    let flushed_ok = supervisor.flush_state().is_ok();
+    let digest_res = verify_expected_model_digest(
+        worker_cfg.expected_model_sha256.as_deref(),
+        &worker_cfg.backend_spec,
+    );
+    if flushed_ok
+        && digest_res.is_ok()
+        && !cancel.is_cancelled()
+        && let Some(shared) = shared_worker
+    {
+        shared.slot = Some((worker_cfg, supervisor));
+    } else {
+        supervisor.shutdown();
+    }
+    if let Err(err) = digest_res {
+        let _ = store.update_job_state(&job_id, "failed", None, None, None);
+        return Err(err);
+    }
 
     if cancel.is_cancelled() {
         store.update_job_state(&job_id, "cancelled", None, None, None)?;
@@ -2176,25 +2495,46 @@ fn translate_file_internal(
     )
 }
 
-/// Keep the source segment on a blocking change. Do not include private
-/// source/target values in a file receipt or in the next model turn.
-fn checked_plain_segment(
-    source: &str,
-    draft: &str,
+fn make_format_locator(part_path: &str, ctx: &SegmentContext) -> ut_core::Locator {
+    ut_core::Locator {
+        part_path: part_path.into(),
+        native_anchor: Some(ctx.locator_hint.clone()),
+        display: ctx.locator_hint.clone(),
+        ..Default::default()
+    }
+}
+
+/// Evaluate a candidate wire translation against source wire tags, deterministic QA, and line rules,
+/// returning `(accepted, redacted_warnings)` without leaking private source/target values.
+pub(crate) fn evaluate_wire_segment(
+    source_wire: &str,
+    draft_wire: &str,
     locator: ut_core::Locator,
     cfg: &QaConfig,
     glossary: Option<&Glossary>,
-    coverage: &mut Coverage,
-    warnings: &mut Vec<Warning>,
-) -> bool {
-    let mut report = ut_core::check_segment_qa(
-        &SegmentIr::plain(source),
-        &SegmentIr::plain(draft),
-        glossary,
-        Some(&locator),
-        cfg,
-    );
-    if draft.trim().is_empty() || draft.contains(['\n', '\r', '\0']) {
+    allow_multiline: bool,
+) -> (bool, Vec<Warning>) {
+    let src_ir =
+        SegmentIr::from_wire_input(source_wire).unwrap_or_else(|_| SegmentIr::plain(source_wire));
+    let mut report = match src_ir.parse_wire_output(draft_wire) {
+        Ok(tgt_ir) => ut_core::check_segment_qa(&src_ir, &tgt_ir, glossary, Some(&locator), cfg),
+        Err(tag_errs) => {
+            let mut r = ut_core::QaReport::default();
+            for err in tag_errs {
+                r.warnings.push(Warning {
+                    code: WarningCode::UnmatchedPlaceholder,
+                    severity: Severity::Blocking,
+                    locator: Some(locator.clone()),
+                    message: err.to_string(),
+                    detail: None,
+                });
+            }
+            r
+        }
+    };
+    let bad_lines =
+        (!allow_multiline && draft_wire.contains(['\n', '\r'])) || draft_wire.contains('\0');
+    if draft_wire.trim().is_empty() || bad_lines {
         report.warnings.push(Warning {
             code: WarningCode::DegradedFormatting,
             severity: Severity::Blocking,
@@ -2204,15 +2544,7 @@ fn checked_plain_segment(
         });
     }
     let accepted = !report.has_blocking();
-    coverage.total_segments += 1;
-    if accepted {
-        coverage.translated += 1;
-    } else {
-        coverage.unchanged += 1;
-    }
-    if !report.warnings.is_empty() {
-        coverage.suspicious += 1;
-    }
+    let mut out_warnings = Vec::with_capacity(report.warnings.len());
     for mut w in report.warnings {
         w.detail = None;
         match w.code {
@@ -2226,9 +2558,57 @@ fn checked_plain_segment(
         if w.severity == Severity::Blocking {
             w.message.push_str(" The original segment was kept.");
         }
-        warnings.push(w);
+        out_warnings.push(w);
     }
+    (accepted, out_warnings)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn checked_wire_segment(
+    source_wire: &str,
+    draft_wire: &str,
+    locator: ut_core::Locator,
+    cfg: &QaConfig,
+    glossary: Option<&Glossary>,
+    allow_multiline: bool,
+    coverage: &mut Coverage,
+    warnings: &mut Vec<Warning>,
+) -> bool {
+    let (accepted, redacted) = evaluate_wire_segment(
+        source_wire,
+        draft_wire,
+        locator,
+        cfg,
+        glossary,
+        allow_multiline,
+    );
+    coverage.total_segments += 1;
+    if accepted {
+        coverage.translated += 1;
+    } else {
+        coverage.unchanged += 1;
+    }
+    if !redacted.is_empty() {
+        coverage.suspicious += 1;
+    }
+    warnings.extend(redacted);
     accepted
+}
+
+/// Keep the source segment on a blocking change. Do not include private
+/// source/target values in a file receipt or in the next model turn.
+fn checked_plain_segment(
+    source: &str,
+    draft: &str,
+    locator: ut_core::Locator,
+    cfg: &QaConfig,
+    glossary: Option<&Glossary>,
+    coverage: &mut Coverage,
+    warnings: &mut Vec<Warning>,
+) -> bool {
+    checked_wire_segment(
+        source, draft, locator, cfg, glossary, false, coverage, warnings,
+    )
 }
 
 #[test]
@@ -2359,7 +2739,9 @@ fn translate_transcript_to_subtitles(
     bridge: &mut WorkerSegmentBridge<'_>,
 ) -> UtResult<(String, Coverage, Vec<Warning>, String)> {
     let mut translated_texts = Vec::with_capacity(transcript.units.len());
-    let mut tx_count = 0usize;
+    let qa_cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
+    let mut cov = Coverage::default();
+    let mut warnings = Vec::new();
     for (i, u) in transcript.units.iter().enumerate() {
         match u.kind {
             ut_audio::asr::TranscriptUnitKind::Silence => {
@@ -2369,14 +2751,35 @@ fn translate_transcript_to_subtitles(
                 translated_texts.push("[inaudible]".into());
             }
             ut_audio::asr::TranscriptUnitKind::Speech => {
-                tx_count += 1;
-                let tx = bridge.translate_plain_str(
-                    &format!("utt:{i}"),
+                let next_source = transcript.units[i + 1..]
+                    .iter()
+                    .find(|n| {
+                        n.kind == ut_audio::asr::TranscriptUnitKind::Speech
+                            && !n.text.trim().is_empty()
+                    })
+                    .map(|n| n.text.clone());
+                let ctx = SegmentContext {
+                    locator_hint: format!("utt:{i}"),
+                    translator_note: u.speaker.clone(),
+                    section_heading: None,
+                    next_source,
+                };
+                let loc = ut_core::Locator {
+                    part_path: "transcript".into(),
+                    native_anchor: Some(format!("utt:{i}")),
+                    display: format!("Utterance {}", i + 1),
+                    ..Default::default()
+                };
+                let res = bridge.translate_checked_wire(
+                    &ctx,
                     &u.text,
-                    &opts.source_lang,
-                    &opts.target_lang,
+                    loc,
+                    &qa_cfg,
+                    false,
+                    &mut cov,
+                    &mut warnings,
                 )?;
-                translated_texts.push(tx);
+                translated_texts.push(res.wire);
             }
         }
     }
@@ -2390,12 +2793,8 @@ fn translate_transcript_to_subtitles(
         opts.subtitle_mode,
         &out_ext,
     )?;
-    let cov = Coverage {
-        total_segments: tx_count,
-        translated: tx_count,
-        ..Default::default()
-    };
-    Ok((rendered, cov, sub_warns, out_ext))
+    warnings.extend(sub_warns);
+    Ok((rendered, cov, warnings, out_ext))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2762,6 +3161,9 @@ pub fn retry_review_segment(
         past_context: vec![],
         fuzzy_examples: vec![],
         retry_feedback: feedback.map(ToString::to_string),
+        section_heading: None,
+        next_source: None,
+        translator_notes: vec![],
     };
     let (raw_out, _, _) = sup.translate(
         req,
@@ -2864,6 +3266,9 @@ pub fn polish_review_segment(
                 past_context: vec![],
                 fuzzy_examples: vec![],
                 retry_feedback: None,
+                section_heading: None,
+                next_source: None,
+                translator_notes: vec![],
             };
             let (out, _, _) = sup.translate(
                 req,
@@ -3334,5 +3739,60 @@ mod bounded_io_tests {
             assert!(!w.message.contains("Quartals"));
             assert!(!w.message.contains("Wrong translation"));
         }
+    }
+
+    #[test]
+    fn llama_server_detection_and_end_of_job_digest_checks_work() {
+        let dir = std::env::temp_dir().join(format!("ut-pack-srv-{}", JobId::new()));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let bin_name = if cfg!(windows) {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        };
+        let bin_path = dir.join(bin_name);
+        fs::write(&bin_path, b"stub").expect("write bin");
+
+        assert!(llama_server_available_from(
+            None,
+            Some(bin_path.to_str().expect("p")),
+            None
+        ));
+        assert!(!llama_server_available_from(
+            Some("1"),
+            Some(bin_path.to_str().expect("p")),
+            None
+        ));
+        assert!(!llama_server_available_from(
+            Some("true"),
+            None,
+            Some(dir.as_os_str())
+        ));
+        assert!(llama_server_available_from(
+            None,
+            None,
+            Some(dir.as_os_str())
+        ));
+        assert!(!llama_server_available_from(
+            None,
+            Some(dir.join("missing-server").to_str().expect("m")),
+            None
+        ));
+
+        let gguf = dir.join("model.gguf");
+        fs::write(&gguf, b"weights-v1").expect("write gguf");
+        let digest = sha256_file(&gguf).expect("sha").0;
+        let spec = format!("llama-server-gguf:{}", gguf.display());
+        assert!(verify_expected_model_digest(Some(&digest), &spec).is_ok());
+
+        // Simulate in-place file replacement during job -> end-of-job digest check MUST refuse
+        fs::write(&gguf, b"weights-tampered").expect("tamper");
+        let err = verify_expected_model_digest(Some(&digest), &spec).expect_err("tamper");
+        assert!(matches!(
+            err,
+            UtError::SecurityRefusal { ref code, .. } if code == "MODEL_DIGEST_MISMATCH"
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

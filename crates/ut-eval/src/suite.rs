@@ -348,6 +348,9 @@ impl SegmentTranslator for EvalPptxBridge<'_> {
             past_context: vec![],
             fuzzy_examples: vec![],
             retry_feedback: retry_feedback.map(ToString::to_string),
+            section_heading: None,
+            next_source: None,
+            translator_notes: vec![],
         };
         let (out, _, _) = self
             .sup
@@ -409,6 +412,9 @@ pub fn run_eval_suite(
                 past_context: vec![],
                 fuzzy_examples: vec![],
                 retry_feedback: retry_feedback.clone(),
+                section_heading: None,
+                next_source: None,
+                translator_notes: vec![],
             };
             let (out_wire, _, _) = sup.translate(
                 req,
@@ -596,6 +602,9 @@ pub fn run_eval_suite(
             past_context: vec![],
             fuzzy_examples: vec![],
             retry_feedback: None,
+            section_heading: None,
+            next_source: None,
+            translator_notes: vec![],
         };
         let tx = sup
             .translate(req, PromptConfig::default(), cancel)

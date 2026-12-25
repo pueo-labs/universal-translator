@@ -1,6 +1,35 @@
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 use ut_core::glossary::primary_lang;
 use ut_core::{InlineToken, Segment, SegmentIr, UtError, UtResult};
+
+/// Context and locator hints extracted from localization & document formats for checked translation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SegmentContext {
+    pub locator_hint: String,
+    pub translator_note: Option<String>,
+    pub section_heading: Option<String>,
+    pub next_source: Option<String>,
+}
+
+/// Outcome returned by a checked translation callback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedTranslation {
+    pub wire: String,
+    pub accepted: bool,
+    pub has_warnings: bool,
+}
+
+impl CheckedTranslation {
+    pub fn plain(wire: impl Into<String>) -> Self {
+        Self {
+            wire: wire.into(),
+            accepted: true,
+            has_warnings: false,
+        }
+    }
+}
 
 /// Exact CLDR plural category list for target localization formats (PO, Android, ICU MF2, `.xcstrings`).
 pub fn cldr_plural_categories(locale: &str) -> &'static [&'static str] {
@@ -226,6 +255,23 @@ pub fn translate_po<F>(
 where
     F: FnMut(&str) -> UtResult<String>,
 {
+    translate_po_checked(src, target_lang, |wire, _ctx| {
+        Ok(CheckedTranslation::plain(translate_fn(wire)?))
+    })
+}
+
+/// Context-aware, QA-checked GNU gettext `.po` translator.
+/// - Masks `printf`-style placeholders (`%s`, `%1$s`, `%@`, `%(name)s`, `%%`) before sending to the model
+/// - Passes `msgctxt` and `#.` extracted translator comments as `translator_note`
+/// - Restores placeholders only after strict `<xN/>` validation; emits empty `msgstr ""` on blocked entries
+pub fn translate_po_checked<F>(
+    src: &str,
+    target_lang: &str,
+    mut translate_fn: F,
+) -> UtResult<(String, usize)>
+where
+    F: FnMut(&str, &SegmentContext) -> UtResult<CheckedTranslation>,
+{
     let norm = src.replace("\r\n", "\n");
     let plural_count = cldr_plural_categories(target_lang).len();
     let mut out = String::with_capacity(norm.len() + 256);
@@ -235,12 +281,24 @@ where
     for (bi, block) in blocks.iter().enumerate() {
         let mut msgid = None::<String>;
         let mut msgid_plural = None::<String>;
+        let mut msgctxt = None::<String>;
+        let mut extracted_comments: Vec<String> = Vec::new();
         let mut lines_out = Vec::new();
         let mut skip_old_plurals = false;
-        let mut active_field: u8 = 0; // 0=none, 1=msgid, 2=msgid_plural, 3=replaced_msgstr
+        let mut active_field: u8 = 0; // 0=none, 1=msgid, 2=msgid_plural, 3=replaced_msgstr, 4=msgctxt
 
-        for line in block.lines() {
-            if let Some(val) = parse_po_quoted(line, "msgid ") {
+        for (li, line) in block.lines().enumerate() {
+            if let Some(comment) = line.strip_prefix("#.") {
+                let c = comment.trim();
+                if !c.is_empty() {
+                    extracted_comments.push(c.to_string());
+                }
+                lines_out.push(line.to_string());
+            } else if let Some(val) = parse_po_quoted(line, "msgctxt ") {
+                msgctxt = Some(val);
+                active_field = 4;
+                lines_out.push(line.to_string());
+            } else if let Some(val) = parse_po_quoted(line, "msgid ") {
                 msgid = Some(val);
                 msgid_plural = None;
                 skip_old_plurals = false;
@@ -254,9 +312,22 @@ where
                 if let Some(ref src_id) = msgid
                     && !src_id.is_empty()
                 {
-                    let tx = translate_fn(src_id)?;
-                    lines_out.push(format!("msgstr \"{}\"", escape_po(&tx)));
-                    translated += 1;
+                    let ctx = SegmentContext {
+                        locator_hint: format!("po:block:{}:line:{}", bi + 1, li + 1),
+                        translator_note: build_po_note(msgctxt.as_deref(), &extracted_comments),
+                        section_heading: msgctxt.clone(),
+                        next_source: None,
+                    };
+                    let masks = find_printf_placeholders(src_id);
+                    let (tx, accepted) =
+                        translate_with_strict_masks(src_id, &masks, &ctx, &mut translate_fn)?;
+                    if accepted {
+                        lines_out.push(format!("msgstr \"{}\"", escape_po(&tx)));
+                        translated += 1;
+                    } else {
+                        // Canonical gettext untranslated state on blocking rejection
+                        lines_out.push("msgstr \"\"".to_string());
+                    }
                     active_field = 3;
                     continue;
                 }
@@ -268,16 +339,37 @@ where
                     skip_old_plurals = true;
                     let singular = msgid.as_deref().unwrap_or("");
                     let plural = msgid_plural.as_deref().unwrap_or(singular);
+                    let note = build_po_note(msgctxt.as_deref(), &extracted_comments);
+                    let mut any_accepted = false;
                     for slot in 0..plural_count {
                         let source_for_slot = if slot == 0 && plural_count > 1 {
                             singular
                         } else {
                             plural
                         };
-                        let tx = translate_fn(source_for_slot)?;
-                        lines_out.push(format!("msgstr[{slot}] \"{}\"", escape_po(&tx)));
+                        let ctx = SegmentContext {
+                            locator_hint: format!("po:block:{}:plural[{slot}]", bi + 1),
+                            translator_note: note.clone(),
+                            section_heading: msgctxt.clone(),
+                            next_source: None,
+                        };
+                        let masks = find_printf_placeholders(source_for_slot);
+                        let (tx, accepted) = translate_with_strict_masks(
+                            source_for_slot,
+                            &masks,
+                            &ctx,
+                            &mut translate_fn,
+                        )?;
+                        if accepted {
+                            lines_out.push(format!("msgstr[{slot}] \"{}\"", escape_po(&tx)));
+                            any_accepted = true;
+                        } else {
+                            lines_out.push(format!("msgstr[{slot}] \"\""));
+                        }
                     }
-                    translated += 1;
+                    if any_accepted {
+                        translated += 1;
+                    }
                 }
             } else if let Some(cont) = parse_po_quoted(line, "") {
                 match active_field {
@@ -296,6 +388,12 @@ where
                     3 => {
                         // Drop old wrapped continuation lines from replaced msgstr / msgstr[N]
                     }
+                    4 => {
+                        if let Some(ref mut s) = msgctxt {
+                            s.push_str(&cont);
+                        }
+                        lines_out.push(line.to_string());
+                    }
                     _ => lines_out.push(line.to_string()),
                 }
             } else {
@@ -311,6 +409,27 @@ where
     }
 
     Ok((out, translated))
+}
+
+fn build_po_note(msgctxt: Option<&str>, comments: &[String]) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(ctx) = msgctxt.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("Context: {ctx}"));
+    }
+    let joined = comments
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !joined.is_empty() {
+        parts.push(format!("Note: {joined}"));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" | "))
+    }
 }
 
 fn parse_po_quoted(line: &str, prefix: &str) -> Option<String> {
@@ -354,7 +473,28 @@ pub fn translate_xcstrings<F>(
 where
     F: FnMut(&str) -> UtResult<String>,
 {
+    translate_xcstrings_checked(src, target_lang, |wire, _ctx| {
+        Ok(CheckedTranslation::plain(translate_fn(wire)?))
+    })
+}
+
+/// Context-aware, QA-checked Apple `.xcstrings` translator.
+/// Prefers explicit `localizations[sourceLanguage].stringUnit.value` when set, extracts entry `comment`,
+/// masks printf/`%@` placeholders, and marks blocked or suspicious units `"needs_review"`.
+pub fn translate_xcstrings_checked<F>(
+    src: &str,
+    target_lang: &str,
+    mut translate_fn: F,
+) -> UtResult<(String, usize)>
+where
+    F: FnMut(&str, &SegmentContext) -> UtResult<CheckedTranslation>,
+{
     let mut root: Value = serde_json::from_str(src)?;
+    let source_lang = root
+        .get("sourceLanguage")
+        .and_then(|v| v.as_str())
+        .unwrap_or("en")
+        .to_string();
     let mut translated = 0usize;
 
     let Some(strings) = root.get_mut("strings").and_then(|v| v.as_object_mut()) else {
@@ -372,23 +512,59 @@ where
         if !should_tx {
             continue;
         }
-        let tx = translate_fn(key)?;
+        let source_text = entry
+            .get("localizations")
+            .and_then(|l| l.get(&source_lang))
+            .and_then(|u| u.get("stringUnit"))
+            .and_then(|s| s.get("value"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(key.as_str())
+            .to_string();
+        let comment = entry
+            .get("comment")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let note = match comment {
+            Some(c) if source_text != *key => Some(format!("Key: {key} | Note: {c}")),
+            Some(c) => Some(c),
+            None if source_text != *key => Some(format!("Key: {key}")),
+            None => None,
+        };
+        let ctx = SegmentContext {
+            locator_hint: format!("xcstrings:{key}"),
+            translator_note: note,
+            section_heading: None,
+            next_source: None,
+        };
+        let masks = find_printf_placeholders(&source_text);
+        let (tx, accepted, has_warnings) =
+            translate_with_strict_masks_status(&source_text, &masks, &ctx, &mut translate_fn)?;
         let locs = entry
             .as_object_mut()
             .ok_or_else(|| UtError::Internal("xcstrings entry not object".into()))?
             .entry("localizations")
             .or_insert_with(|| Value::Object(serde_json::Map::new()));
         if let Some(loc_map) = locs.as_object_mut() {
+            let state = if accepted && !has_warnings {
+                "translated"
+            } else {
+                "needs_review"
+            };
             loc_map.insert(
                 target_lang.to_string(),
                 serde_json::json!({
                     "stringUnit": {
-                        "state": "translated",
-                        "value": tx
+                        "state": state,
+                        "value": if accepted { tx } else { source_text }
                     }
                 }),
             );
-            translated += 1;
+            if accepted {
+                translated += 1;
+            }
         }
     }
 
@@ -400,13 +576,28 @@ pub fn translate_android_strings_xml<F>(src: &str, mut translate_fn: F) -> UtRes
 where
     F: FnMut(&str) -> UtResult<String>,
 {
+    translate_android_strings_xml_checked(src, |wire, _ctx| {
+        Ok(CheckedTranslation::plain(translate_fn(wire)?))
+    })
+}
+
+/// Context-aware, QA-checked Android `strings.xml` translator.
+pub fn translate_android_strings_xml_checked<F>(
+    src: &str,
+    mut translate_fn: F,
+) -> UtResult<(String, usize)>
+where
+    F: FnMut(&str, &SegmentContext) -> UtResult<CheckedTranslation>,
+{
     let mut out = String::with_capacity(src.len() + 128);
     let mut i = 0usize;
+    let mut idx = 0usize;
     let mut translated = 0usize;
 
     while let Some(rel_start) = src[i..].find("<string ") {
         let tag_start = i + rel_start;
-        out.push_str(&src[i..tag_start]);
+        let trivia = &src[i..tag_start];
+        out.push_str(trivia);
         let Some(open_end_rel) = src[tag_start..].find('>') else {
             out.push_str(&src[tag_start..]);
             return Ok((out, translated));
@@ -429,6 +620,19 @@ where
         if open_tag.contains("translatable=\"false\"") || body.trim().is_empty() {
             out.push_str(body);
         } else {
+            idx += 1;
+            let name = attr_val(open_tag, "name");
+            let comment = last_xml_comment(trivia);
+            let note = match (name.as_deref(), comment.as_deref()) {
+                (Some(n), Some(c)) => Some(format!("Key: {n} | Note: {c}")),
+                (None, Some(c)) => Some(c.to_string()),
+                (Some(n), None) => Some(format!("Key: {n}")),
+                (None, None) => None,
+            };
+            let locator_hint = match name.as_deref() {
+                Some(n) => format!("xml:string[@name=\"{n}\"]"),
+                None => format!("xml:string#{idx}"),
+            };
             let unescaped = body
                 .replace("\\'", "'")
                 .replace("\\\"", "\"")
@@ -437,16 +641,39 @@ where
                 .replace("&lt;", "<")
                 .replace("&gt;", ">")
                 .replace("&amp;", "&");
-            let tx = translate_fn(&unescaped)?;
-            let android_safe = esc_text(&tx).replace('\'', "\\'").replace('"', "\\\"");
-            out.push_str(&android_safe);
-            translated += 1;
+            let ctx = SegmentContext {
+                locator_hint,
+                translator_note: note,
+                section_heading: None,
+                next_source: None,
+            };
+            let masks = find_printf_placeholders(&unescaped);
+            let (tx, accepted) =
+                translate_with_strict_masks(&unescaped, &masks, &ctx, &mut translate_fn)?;
+            if accepted {
+                let android_safe = esc_text(&tx).replace('\'', "\\'").replace('"', "\\\"");
+                out.push_str(&android_safe);
+                translated += 1;
+            } else {
+                out.push_str(body);
+            }
         }
         out.push_str("</string>");
         i = close_start + "</string>".len();
     }
     out.push_str(&src[i..]);
     Ok((out, translated))
+}
+
+fn last_xml_comment(trivia: &str) -> Option<String> {
+    let end = trivia.rfind("-->")?;
+    let start = trivia[..end].rfind("<!--")?;
+    let text = trivia[start + 4..end].trim();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.to_string())
+    }
 }
 
 fn esc_text(s: &str) -> String {
@@ -459,33 +686,277 @@ fn esc_attr(s: &str) -> String {
     esc_text(s).replace('"', "&quot;")
 }
 
-/// Mask opaque placeholders with `<xN/>` tokens, translate, and strictly restore originals.
-fn translate_with_masks<F>(
+/// Detect printf-style, Objective-C (`%@`), positional (`%1$s`), and Python named (`%(key)s`)
+/// format specifiers without false-triggering on ordinary prose percentages like `"20% discount"`.
+pub fn find_printf_placeholders(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    let bytes = text.as_bytes();
+    let mut masks = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] != b'%' {
+            i += 1;
+            continue;
+        }
+        if bytes.get(i + 1) == Some(&b'%') {
+            masks.push((i..i + 2, text[i..i + 2].to_string()));
+            i += 2;
+            continue;
+        }
+        let mut j = i + 1;
+        // Python named specifier: %(ident)flags width .prec type
+        if bytes.get(j) == Some(&b'(') {
+            j += 1;
+            let name_start = j;
+            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                j += 1;
+            }
+            if j > name_start && bytes.get(j) == Some(&b')') {
+                j += 1;
+                while j < bytes.len() && matches!(bytes[j], b'#' | b'0' | b'-' | b'+') {
+                    j += 1;
+                }
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                if bytes.get(j) == Some(&b'.') {
+                    j += 1;
+                    while j < bytes.len() && bytes[j].is_ascii_digit() {
+                        j += 1;
+                    }
+                }
+                if j < bytes.len()
+                    && matches!(
+                        bytes[j],
+                        b'd' | b'i'
+                            | b'o'
+                            | b'u'
+                            | b'x'
+                            | b'X'
+                            | b'e'
+                            | b'E'
+                            | b'f'
+                            | b'F'
+                            | b'g'
+                            | b'G'
+                            | b'c'
+                            | b'r'
+                            | b's'
+                            | b'a'
+                    )
+                {
+                    j += 1;
+                    masks.push((i..j, text[i..j].to_string()));
+                    i = j;
+                    continue;
+                }
+            }
+            i += 1;
+            continue;
+        }
+
+        // Optional POSIX/Java/Android positional argument `[1-9][0-9]*$`
+        let pos_start = j;
+        if j < bytes.len() && (b'1'..=b'9').contains(&bytes[j]) {
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'$') {
+                j += 1;
+            } else {
+                j = pos_start;
+            }
+        }
+        // Flags (excluding space so `"20% discount"` stays unmasked prose)
+        while j < bytes.len() && matches!(bytes[j], b'-' | b'+' | b'#' | b'0' | b'\'') {
+            j += 1;
+        }
+        // Optional width
+        if bytes.get(j) == Some(&b'*') {
+            j += 1;
+            let w_start = j;
+            if j < bytes.len() && (b'1'..=b'9').contains(&bytes[j]) {
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                if bytes.get(j) == Some(&b'$') {
+                    j += 1;
+                } else {
+                    j = w_start;
+                }
+            }
+        } else {
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+        }
+        // Optional precision
+        if bytes.get(j) == Some(&b'.') {
+            j += 1;
+            if bytes.get(j) == Some(&b'*') {
+                j += 1;
+                let p_start = j;
+                if j < bytes.len() && (b'1'..=b'9').contains(&bytes[j]) {
+                    while j < bytes.len() && bytes[j].is_ascii_digit() {
+                        j += 1;
+                    }
+                    if bytes.get(j) == Some(&b'$') {
+                        j += 1;
+                    } else {
+                        j = p_start;
+                    }
+                }
+            } else {
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+            }
+        }
+        // Optional length modifier
+        match bytes.get(j) {
+            Some(b'h') => {
+                j += 1;
+                if bytes.get(j) == Some(&b'h') {
+                    j += 1;
+                }
+            }
+            Some(b'l') => {
+                j += 1;
+                if bytes.get(j) == Some(&b'l') {
+                    j += 1;
+                }
+            }
+            Some(b'j' | b'z' | b't' | b'L' | b'q') => j += 1,
+            _ => {}
+        }
+        // Conversion specifier
+        if j < bytes.len()
+            && matches!(
+                bytes[j],
+                b'd' | b'i'
+                    | b'u'
+                    | b'o'
+                    | b'x'
+                    | b'X'
+                    | b'f'
+                    | b'F'
+                    | b'e'
+                    | b'E'
+                    | b'g'
+                    | b'G'
+                    | b'a'
+                    | b'A'
+                    | b'c'
+                    | b's'
+                    | b'p'
+                    | b'n'
+                    | b'@'
+            )
+        {
+            j += 1;
+            masks.push((i..j, text[i..j].to_string()));
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    masks
+}
+
+fn max_existing_placeholder_id(text: &str) -> u32 {
+    let mut max_id = 0u32;
+    let mut cursor = 0usize;
+    while let Some(rel) = text[cursor..].find("<x") {
+        let start = cursor + rel + 2;
+        if let Some(end_rel) = text[start..].find("/>") {
+            if let Ok(id) = text[start..start + end_rel].parse::<u32>() {
+                max_id = max_id.max(id);
+            }
+            cursor = start + end_rel + 2;
+        } else {
+            break;
+        }
+    }
+    max_id
+}
+
+/// Mask opaque placeholders with `<xN/>` tokens, invoke the checked translator, verify exact `<xN/>`
+/// parity (`SegmentIr`), and restore originals in a single non-recursive pass.
+fn translate_with_strict_masks<F>(
     text: &str,
     masks: &[(std::ops::Range<usize>, String)],
+    ctx: &SegmentContext,
     translate_fn: &mut F,
-) -> UtResult<String>
+) -> UtResult<(String, bool)>
 where
-    F: FnMut(&str) -> UtResult<String>,
+    F: FnMut(&str, &SegmentContext) -> UtResult<CheckedTranslation>,
+{
+    let (out, accepted, _) = translate_with_strict_masks_status(text, masks, ctx, translate_fn)?;
+    Ok((out, accepted))
+}
+
+fn translate_with_strict_masks_status<F>(
+    text: &str,
+    masks: &[(std::ops::Range<usize>, String)],
+    ctx: &SegmentContext,
+    translate_fn: &mut F,
+) -> UtResult<(String, bool, bool)>
+where
+    F: FnMut(&str, &SegmentContext) -> UtResult<CheckedTranslation>,
 {
     if text.trim().is_empty() {
-        return Ok(text.to_string());
+        return Ok((text.to_string(), true, false));
     }
+    let start_id = max_existing_placeholder_id(text) + 1;
     let mut wire = String::with_capacity(text.len());
+    let mut token_map: BTreeMap<String, &str> = BTreeMap::new();
     let mut last = 0usize;
-    for (idx, (range, _)) in masks.iter().enumerate() {
+    for (idx, (range, orig)) in masks.iter().enumerate() {
+        let token = format!("<x{}/>", start_id + idx as u32);
         wire.push_str(&text[last..range.start]);
-        wire.push_str(&format!("<x{}/>", idx + 1));
+        wire.push_str(&token);
+        token_map.insert(token, orig.as_str());
         last = range.end;
     }
     wire.push_str(&text[last..]);
 
-    let mut translated = translate_fn(&wire)?;
-    for (idx, (_, orig)) in masks.iter().enumerate() {
-        let token = format!("<x{}/>", idx + 1);
-        translated = translated.replace(&token, orig);
+    let checked = translate_fn(&wire, ctx)?;
+    if !checked.accepted {
+        return Ok((text.to_string(), false, true));
     }
-    Ok(translated)
+
+    if !token_map.is_empty() {
+        let Ok(src_ir) = SegmentIr::from_wire_input(&wire) else {
+            return Ok((text.to_string(), false, true));
+        };
+        if src_ir.parse_wire_output(&checked.wire).is_err() {
+            return Ok((text.to_string(), false, true));
+        }
+    }
+
+    if token_map.is_empty() {
+        return Ok((checked.wire, true, checked.has_warnings));
+    }
+
+    // Single left-to-right scan so restored placeholder text cannot match another mask token.
+    let mut restored = String::with_capacity(checked.wire.len() + text.len());
+    let mut i = 0usize;
+    while i < checked.wire.len() {
+        if checked.wire.as_bytes()[i] == b'<'
+            && checked.wire[i..].starts_with("<x")
+            && let Some(end_rel) = checked.wire[i..].find("/>")
+        {
+            let candidate = &checked.wire[i..i + end_rel + 2];
+            if let Some(orig) = token_map.get(candidate) {
+                restored.push_str(orig);
+                i += candidate.len();
+                continue;
+            }
+        }
+        let ch = checked.wire[i..].chars().next().unwrap_or('\0');
+        restored.push(ch);
+        i += ch.len_utf8();
+    }
+    Ok((restored, true, checked.has_warnings))
 }
 
 /// AST-safe translator for both ICU MessageFormat 1.0 (`{count, plural, ...}`) and
@@ -499,24 +970,66 @@ pub fn translate_icu_message<F>(
 where
     F: FnMut(&str) -> UtResult<String>,
 {
+    translate_icu_message_checked(src, target_lang, |wire, _ctx| {
+        Ok(CheckedTranslation::plain(translate_fn(wire)?))
+    })
+}
+
+/// Context-aware, QA-checked ICU MF1/MF2 translator.
+pub fn translate_icu_message_checked<F>(
+    src: &str,
+    target_lang: &str,
+    mut translate_fn: F,
+) -> UtResult<(String, usize)>
+where
+    F: FnMut(&str, &SegmentContext) -> UtResult<CheckedTranslation>,
+{
+    translate_icu_message_with_ctx(src, target_lang, None, None, &mut translate_fn)
+}
+
+fn translate_icu_message_with_ctx<F>(
+    src: &str,
+    target_lang: &str,
+    locator_prefix: Option<&str>,
+    translator_note: Option<&str>,
+    translate_fn: &mut F,
+) -> UtResult<(String, usize)>
+where
+    F: FnMut(&str, &SegmentContext) -> UtResult<CheckedTranslation>,
+{
     let trimmed = src.trim_start();
     if trimmed.starts_with(".input")
         || trimmed.starts_with(".local")
         || trimmed.starts_with(".match")
         || trimmed.starts_with("{{")
     {
-        return translate_icu_mf2(src, target_lang, &mut translate_fn);
+        return translate_icu_mf2(
+            src,
+            target_lang,
+            locator_prefix,
+            translator_note,
+            translate_fn,
+        );
     }
-    translate_icu_mf1(src, target_lang, false, &mut translate_fn)
+    translate_icu_mf1(
+        src,
+        target_lang,
+        false,
+        locator_prefix,
+        translator_note,
+        translate_fn,
+    )
 }
 
 fn translate_icu_mf2<F>(
     src: &str,
     target_lang: &str,
+    locator_prefix: Option<&str>,
+    translator_note: Option<&str>,
     translate_fn: &mut F,
 ) -> UtResult<(String, usize)>
 where
-    F: FnMut(&str) -> UtResult<String>,
+    F: FnMut(&str, &SegmentContext) -> UtResult<CheckedTranslation>,
 {
     let mut out = String::with_capacity(src.len() + 128);
     let mut i = 0usize;
@@ -549,8 +1062,18 @@ where
             star_template = Some(body.to_string());
         }
         let masks = find_brace_placeholders(body, false);
-        let tx = translate_with_masks(body, &masks, translate_fn)?;
-        count += 1;
+        let variant_tag = seen_keys.last().map(String::as_str).unwrap_or("pattern");
+        let loc_base = locator_prefix.unwrap_or("mf2");
+        let ctx = SegmentContext {
+            locator_hint: format!("{loc_base}:{variant_tag}#{}", count + 1),
+            translator_note: translator_note.map(ToString::to_string),
+            section_heading: None,
+            next_source: None,
+        };
+        let (tx, accepted) = translate_with_strict_masks(body, &masks, &ctx, translate_fn)?;
+        if accepted {
+            count += 1;
+        }
         out.push_str(&tx);
         out.push_str("}}");
         i = body_end + 2;
@@ -569,8 +1092,18 @@ where
             }
             if !seen_keys.iter().any(|k| k == cat) {
                 let masks = find_brace_placeholders(star_src, false);
-                let tx = translate_with_masks(star_src, &masks, translate_fn)?;
-                count += 1;
+                let loc_base = locator_prefix.unwrap_or("mf2");
+                let ctx = SegmentContext {
+                    locator_hint: format!("{loc_base}:plural:{cat}"),
+                    translator_note: translator_note.map(ToString::to_string),
+                    section_heading: None,
+                    next_source: None,
+                };
+                let (tx, accepted) =
+                    translate_with_strict_masks(star_src, &masks, &ctx, translate_fn)?;
+                if accepted {
+                    count += 1;
+                }
                 missing.push(format!("{cat} {{{{{tx}}}}}"));
             }
         }
@@ -598,6 +1131,20 @@ pub fn translate_arb_json<F>(
 where
     F: FnMut(&str) -> UtResult<String>,
 {
+    translate_arb_json_checked(src, target_lang, |wire, _ctx| {
+        Ok(CheckedTranslation::plain(translate_fn(wire)?))
+    })
+}
+
+/// Context-aware, QA-checked Flutter / Dart `.arb` translator extracting `@key.description` notes.
+pub fn translate_arb_json_checked<F>(
+    src: &str,
+    target_lang: &str,
+    mut translate_fn: F,
+) -> UtResult<(String, usize)>
+where
+    F: FnMut(&str, &SegmentContext) -> UtResult<CheckedTranslation>,
+{
     let mut root: serde_json::Value = serde_json::from_str(src)?;
     let Some(obj) = root.as_object_mut() else {
         return Ok((src.to_string(), 0));
@@ -612,6 +1159,7 @@ where
         if key.starts_with('@') {
             continue;
         }
+        let note = extract_arb_note(obj.get(&format!("@{key}")), &key);
         if let Some(val) = obj
             .get(&key)
             .and_then(|v| v.as_str())
@@ -620,22 +1168,60 @@ where
             if val.trim().is_empty() {
                 continue;
             }
-            let (tx, n) = translate_icu_message(&val, target_lang, |s| translate_fn(s))?;
+            let loc = format!("arb:{key}");
+            let (tx, n) = translate_icu_message_with_ctx(
+                &val,
+                target_lang,
+                Some(&loc),
+                note.as_deref(),
+                &mut translate_fn,
+            )?;
             obj.insert(key, serde_json::Value::String(tx));
-            translated += n.max(1);
+            translated += n;
         }
     }
     Ok((serde_json::to_string_pretty(&root)?, translated))
+}
+
+fn extract_arb_note(meta: Option<&Value>, key: &str) -> Option<String> {
+    let obj = meta.and_then(Value::as_object)?;
+    let mut parts = Vec::new();
+    if let Some(desc) = obj
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("Key: {key} | Note: {desc}"));
+    }
+    if let Some(ph_obj) = obj.get("placeholders").and_then(Value::as_object) {
+        let mut ph_notes = Vec::new();
+        for (ph_name, ph_val) in ph_obj {
+            if let Some(ex) = ph_val.get("example").and_then(Value::as_str) {
+                ph_notes.push(format!("{{{ph_name}}} e.g. {ex}"));
+            }
+        }
+        if !ph_notes.is_empty() {
+            parts.push(ph_notes.join(", "));
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" | "))
+    }
 }
 
 fn translate_icu_mf1<F>(
     src: &str,
     target_lang: &str,
     in_plural: bool,
+    locator_prefix: Option<&str>,
+    translator_note: Option<&str>,
     translate_fn: &mut F,
 ) -> UtResult<(String, usize)>
 where
-    F: FnMut(&str) -> UtResult<String>,
+    F: FnMut(&str, &SegmentContext) -> UtResult<CheckedTranslation>,
 {
     let mut out = String::with_capacity(src.len() + 64);
     let mut i = 0usize;
@@ -662,8 +1248,15 @@ where
 
     if !has_complex {
         let masks = find_brace_placeholders(src, true);
-        let tx = translate_with_masks(src, &masks, translate_fn)?;
-        return Ok((tx, usize::from(!src.trim().is_empty())));
+        let ctx = SegmentContext {
+            locator_hint: locator_prefix.unwrap_or("icu:message").to_string(),
+            translator_note: translator_note.map(ToString::to_string),
+            section_heading: None,
+            next_source: None,
+        };
+        let (tx, accepted) = translate_with_strict_masks(src, &masks, &ctx, translate_fn)?;
+        let did_count = usize::from(accepted && !src.trim().is_empty());
+        return Ok((tx, did_count));
     }
 
     let mut plain_buf = String::new();
@@ -683,11 +1276,19 @@ where
             let trail = &seg[seg.len() - trail_len..];
             let core = seg.trim();
             let masks = find_brace_placeholders(core, in_plural);
-            let tx = translate_with_masks(core, &masks, tfn)?;
+            let ctx = SegmentContext {
+                locator_hint: format!("{}:text#{}", locator_prefix.unwrap_or("icu"), *count + 1),
+                translator_note: translator_note.map(ToString::to_string),
+                section_heading: None,
+                next_source: None,
+            };
+            let (tx, accepted) = translate_with_strict_masks(core, &masks, &ctx, tfn)?;
             out.push_str(lead);
             out.push_str(&tx);
             out.push_str(trail);
-            *count += 1;
+            if accepted {
+                *count += 1;
+            }
             Ok(())
         };
 
@@ -708,10 +1309,13 @@ where
                             other_src = Some(body.clone());
                         }
                         seen_keys.push(key.clone());
+                        let branch_loc = format!("{}:{var}:{key}", locator_prefix.unwrap_or("icu"));
                         let (tx_body, n) = translate_icu_mf1(
                             body,
                             target_lang,
                             is_plural || in_plural,
+                            Some(&branch_loc),
+                            translator_note,
                             translate_fn,
                         )?;
                         count += n;
@@ -723,10 +1327,14 @@ where
                         if let Some(fallback_body) = other_src {
                             for &cat in cldr_plural_categories(target_lang) {
                                 if !seen_keys.iter().any(|k| k == cat) {
+                                    let branch_loc =
+                                        format!("{}:{var}:{cat}", locator_prefix.unwrap_or("icu"));
                                     let (tx_body, n) = translate_icu_mf1(
                                         &fallback_body,
                                         target_lang,
                                         true,
+                                        Some(&branch_loc),
+                                        translator_note,
                                         translate_fn,
                                     )?;
                                     count += n;
@@ -873,13 +1481,38 @@ pub fn translate_fluent_ftl<F>(src: &str, mut translate_fn: F) -> UtResult<(Stri
 where
     F: FnMut(&str) -> UtResult<String>,
 {
+    translate_fluent_ftl_checked(src, |wire, _ctx| {
+        Ok(CheckedTranslation::plain(translate_fn(wire)?))
+    })
+}
+
+/// Context-aware, QA-checked Project Fluent (`.ftl`) translator extracting `#` comments as `translator_note`.
+pub fn translate_fluent_ftl_checked<F>(src: &str, mut translate_fn: F) -> UtResult<(String, usize)>
+where
+    F: FnMut(&str, &SegmentContext) -> UtResult<CheckedTranslation>,
+{
     let mut out_lines = Vec::new();
     let mut translated = 0usize;
     let mut in_selector = false;
+    let mut pending_comments: Vec<String> = Vec::new();
+    let mut active_id = String::new();
+    let mut active_note: Option<String> = None;
 
-    for line in src.lines() {
+    for (line_idx, line) in src.lines().enumerate() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        if trimmed.is_empty() {
+            pending_comments.clear();
+            if !in_selector {
+                active_note = None;
+            }
+            out_lines.push(line.to_string());
+            continue;
+        }
+        if let Some(comment) = trimmed.strip_prefix('#') {
+            let clean = comment.trim_start_matches('#').trim();
+            if !clean.is_empty() {
+                pending_comments.push(clean.to_string());
+            }
             out_lines.push(line.to_string());
             continue;
         }
@@ -895,6 +1528,13 @@ where
         if in_selector && (trimmed.starts_with('[') || trimmed.starts_with("*[")) {
             if let Some(rb) = line.find(']') {
                 let prefix = &line[..=rb];
+                let variant = trimmed
+                    .trim_start_matches('*')
+                    .trim_start_matches('[')
+                    .split(']')
+                    .next()
+                    .unwrap_or("variant")
+                    .trim();
                 let after = &line[rb + 1..];
                 let leading_ws_len = after.len() - after.trim_start().len();
                 let ws = &after[..leading_ws_len];
@@ -903,8 +1543,22 @@ where
                     out_lines.push(line.to_string());
                 } else {
                     let masks = find_brace_placeholders(val, false);
-                    let tx = translate_with_masks(val, &masks, &mut translate_fn)?;
-                    translated += 1;
+                    let loc = if active_id.is_empty() {
+                        format!("ftl:line:{}[{variant}]", line_idx + 1)
+                    } else {
+                        format!("ftl:{active_id}[{variant}]")
+                    };
+                    let ctx = SegmentContext {
+                        locator_hint: loc,
+                        translator_note: active_note.clone(),
+                        section_heading: None,
+                        next_source: None,
+                    };
+                    let (tx, accepted) =
+                        translate_with_strict_masks(val, &masks, &ctx, &mut translate_fn)?;
+                    if accepted {
+                        translated += 1;
+                    }
                     out_lines.push(format!("{prefix}{ws}{tx}"));
                 }
                 continue;
@@ -920,6 +1574,18 @@ where
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
             if valid_id {
+                if !lhs_trim.starts_with('.') {
+                    active_id = lhs_trim.to_string();
+                    active_note = if pending_comments.is_empty() {
+                        None
+                    } else {
+                        Some(pending_comments.join(" "))
+                    };
+                } else if !pending_comments.is_empty() {
+                    active_note = Some(pending_comments.join(" "));
+                }
+                pending_comments.clear();
+
                 let rhs = &line[eq_idx + 1..];
                 let rhs_trim = rhs.trim();
                 // Keep `-term` brand definitions untouched unless explicitly requested; start selector blocks verbatim
@@ -939,8 +1605,22 @@ where
                 let ws = &rhs[..leading_ws_len];
                 let val = &rhs[leading_ws_len..];
                 let masks = find_brace_placeholders(val, false);
-                let tx = translate_with_masks(val, &masks, &mut translate_fn)?;
-                translated += 1;
+                let loc = if lhs_trim.starts_with('.') && !active_id.is_empty() {
+                    format!("ftl:{active_id}{lhs_trim}")
+                } else {
+                    format!("ftl:{lhs_trim}")
+                };
+                let ctx = SegmentContext {
+                    locator_hint: loc,
+                    translator_note: active_note.clone(),
+                    section_heading: None,
+                    next_source: None,
+                };
+                let (tx, accepted) =
+                    translate_with_strict_masks(val, &masks, &ctx, &mut translate_fn)?;
+                if accepted {
+                    translated += 1;
+                }
                 out_lines.push(format!("{lhs}={ws}{tx}"));
                 continue;
             }
@@ -958,8 +1638,21 @@ where
             let ws = &line[..leading_ws_len];
             let val = &line[leading_ws_len..];
             let masks = find_brace_placeholders(val, false);
-            let tx = translate_with_masks(val, &masks, &mut translate_fn)?;
-            translated += 1;
+            let loc = if active_id.is_empty() {
+                format!("ftl:line:{}", line_idx + 1)
+            } else {
+                format!("ftl:{active_id}:line:{}", line_idx + 1)
+            };
+            let ctx = SegmentContext {
+                locator_hint: loc,
+                translator_note: active_note.clone(),
+                section_heading: None,
+                next_source: None,
+            };
+            let (tx, accepted) = translate_with_strict_masks(val, &masks, &ctx, &mut translate_fn)?;
+            if accepted {
+                translated += 1;
+            }
             out_lines.push(format!("{ws}{tx}"));
         } else {
             out_lines.push(line.to_string());
@@ -1084,5 +1777,55 @@ files-count =
         assert!(out.contains("    .tooltip = [de] Open local settings"));
         assert!(out.contains("[one] [de] You translated { $count } file."));
         assert!(out.contains("*[other] [de] You translated { $count } files."));
+    }
+
+    #[test]
+    fn printf_masker_and_strict_restoration_reject_mutated_tokens_and_preserve_percentages() {
+        let masks =
+            find_printf_placeholders("Save 20% discount on %1$s (%@) and 100%% fast %(user)s");
+        let tokens: Vec<&str> = masks.iter().map(|(_, s)| s.as_str()).collect();
+        assert_eq!(tokens, vec!["%1$s", "%@", "%%", "%(user)s"]);
+
+        // Renumbered `<x9/>` returned by a broken backend must never leak into output!
+        let po = "msgctxt \"toolbar\"\n#. Keep short\nmsgid \"Open %d files\"\nmsgstr \"\"\n";
+        let (out, n) = translate_po_checked(po, "de", |wire, ctx| {
+            assert_eq!(
+                ctx.translator_note.as_deref(),
+                Some("Context: toolbar | Note: Keep short")
+            );
+            assert!(wire.contains("<x1/>"));
+            Ok(CheckedTranslation::plain(wire.replace("<x1/>", "<x9/>")))
+        })
+        .expect("po checked");
+        assert_eq!(n, 0);
+        assert!(
+            out.contains("msgstr \"\""),
+            "blocked PO must emit empty msgstr:\n{out}"
+        );
+        assert!(!out.contains("<x9/>"));
+
+        // .xcstrings uses explicit sourceLanguage value + comment and marks blocked units needs_review
+        let xc = r#"{"sourceLanguage":"en","strings":{"k_welcome":{"comment":"Home header","localizations":{"en":{"stringUnit":{"state":"translated","value":"Hi %@"}}}}}}"#;
+        let (xc_out, xc_n) = translate_xcstrings_checked(xc, "de", |wire, ctx| {
+            assert_eq!(wire, "Hi <x1/>");
+            assert!(
+                ctx.translator_note
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("Home header")
+            );
+            Ok(CheckedTranslation::plain("Hallo <x9/>"))
+        })
+        .expect("xc checked");
+        assert_eq!(xc_n, 0);
+        let parsed: Value = serde_json::from_str(&xc_out).expect("json");
+        assert_eq!(
+            parsed["strings"]["k_welcome"]["localizations"]["de"]["stringUnit"]["state"],
+            "needs_review"
+        );
+        assert_eq!(
+            parsed["strings"]["k_welcome"]["localizations"]["de"]["stringUnit"]["value"],
+            "Hi %@"
+        );
     }
 }

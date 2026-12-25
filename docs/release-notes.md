@@ -1,3 +1,13 @@
+## Unreleased (main)
+
+Adds Wave 4 enhancements on `main` (building on Preview 24):
+- **Format-Wide QA Parity & Strict Masking (`#19`):** All 11 README formats plus Android `strings.xml`, `.ut-transcript.json`, audio-to-subtitles, and `translator pdf overlay` now run `check_segment_qa` and strict placeholder parity checks, prevent rejected drafts from entering `Past-K`, mask printf/`%@` placeholders (`find_printf_placeholders`), emit empty `msgstr` / `"needs_review"` on blocked localization units, and guard Markdown structure via `pulldown-cmark`.
+- **Warm Packs & Batch Worker Reuse (`#20`):** `pack:` automatically uses managed `llama-server-gguf:` (`--offline --no-cache-prompt --parallel 1`) with start/end SHA-256 verification when `llama-server` is installed, and `run_batch` reuses one `SharedBatchWorker` across compatible files with mandatory `FlushState` isolation.
+- **Specialist & TKG Context Delivery (`#21`):** Bounded, sanitized `section_heading`, `next_source`, `translator_notes`, `past_context`, and `fuzzy_examples` now flow into `index` soft constraints and `hy-mt3` `[Background Information]` blocks alongside generic FATH `<ctx_nonce>` envelopes, multi-line Quick Text gains local line context, and `HarnessRuntime` injects confirmed non-`web_untrusted` TKG facts with truthful `context_receipt` counters.
+- **Resumable Budgeted MCP `2026-07-28` (`#22`) & Dependabot (`#23`):** `translator mcp-serve` adds `server/discover`, `outputSchema`, `structuredContent` + 20 KiB text cap, `SYNTHETIC_BACKEND` warnings, `time_budget_ms` checkpoint pauses, `ut_resume_job`, and `ut_cancel_job`, plus daily grouped `.github/dependabot.yml`.
+
+---
+
 Preview 24 completes Waves 1–3 of the [10× Roadmap Research](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.24/docs/10x-roadmap-research.md) with a final security hardening, bug-hunt, documentation, and QoL polish pass atop Preview 21–23. The unsigned archives include the CLI, desktop, and libraries for Windows x64, Apple silicon, Linux x64, and Linux ARM64.
 
 ### What changed in Preview 24

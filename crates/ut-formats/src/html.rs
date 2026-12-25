@@ -1,6 +1,8 @@
 use ut_core::UtResult;
 use ut_core::glossary::primary_lang;
 
+use crate::localization::{CheckedTranslation, SegmentContext};
+
 /// Zero-extra-dependency surgical HTML5 translator.
 /// - Preserves untouched formatting, tags, scripts, styles, code, pre, svg, comments
 /// - Honors HTML5 `translate="no"` and `class="... notranslate ..."`
@@ -16,12 +18,31 @@ pub fn translate_html_surgical<F>(
 where
     F: FnMut(&str) -> UtResult<String>,
 {
+    translate_html_surgical_checked(src, target_lang, |wire, _ctx| {
+        Ok(CheckedTranslation::plain(translate_fn(wire)?))
+    })
+}
+
+/// Context-aware, QA-checked surgical HTML5 translator tracking active `<h1>..<h6>` headings
+/// and keeping untouched original text/attributes on rejected translations.
+pub fn translate_html_surgical_checked<F>(
+    src: &str,
+    target_lang: &str,
+    mut translate_fn: F,
+) -> UtResult<(String, usize)>
+where
+    F: FnMut(&str, &SegmentContext) -> UtResult<CheckedTranslation>,
+{
     let mut out = String::with_capacity(src.len() + 128);
     let bytes = src.as_bytes();
     let mut i = 0usize;
     let mut skip_depth: usize = 0;
     let mut skip_tag_stack: Vec<(String, usize)> = Vec::new();
     let mut translated_count = 0usize;
+    let mut run_idx = 0usize;
+    let mut in_heading = false;
+    let mut heading_buf = String::new();
+    let mut active_heading: Option<String> = None;
     let is_rtl = matches!(
         primary_lang(target_lang).to_ascii_lowercase().as_str(),
         "ar" | "he" | "fa" | "ur"
@@ -69,6 +90,13 @@ where
                         skip_depth = skip_depth.saturating_sub(1);
                     }
                 }
+                if is_html_heading(&name) {
+                    in_heading = false;
+                    let h = heading_buf.trim().to_string();
+                    if !h.is_empty() {
+                        active_heading = Some(h);
+                    }
+                }
                 out.push_str(tag_str);
                 i += gt_rel + 1;
                 continue;
@@ -80,6 +108,10 @@ where
                 .unwrap_or("")
                 .to_ascii_lowercase();
             let self_closing = trimmed.ends_with('/') || is_html_void_element(&tag_name);
+            if !self_closing && is_html_heading(&tag_name) {
+                in_heading = true;
+                heading_buf.clear();
+            }
 
             // HTML5 raw text elements (`<script>`, `<style>`): scan directly for `</script` / `</style`
             // followed by HTML5 tag delimiter (`>`, `/`, whitespace) so JS string literals like `"</scripture>"` never close early!
@@ -141,8 +173,15 @@ where
                 rewritten_tag = update_html_root_attrs(&rewritten_tag, target_lang, is_rtl);
             } else if tag_name == "meta" && skip_depth == 0 && !is_non_translatable {
                 if is_translatable_meta_tag(&rewritten_tag) {
+                    run_idx += 1;
+                    let ctx = SegmentContext {
+                        locator_hint: format!("html:meta@content#{run_idx}"),
+                        translator_note: None,
+                        section_heading: active_heading.clone(),
+                        next_source: None,
+                    };
                     let (next_tag, did_tx) =
-                        translate_html_attr(&rewritten_tag, "content", &mut translate_fn)?;
+                        translate_html_attr(&rewritten_tag, "content", &ctx, &mut translate_fn)?;
                     if did_tx {
                         translated_count += 1;
                         rewritten_tag = next_tag;
@@ -150,8 +189,15 @@ where
                 }
             } else if skip_depth == 0 && !is_non_translatable {
                 for attr in ["alt", "title", "placeholder", "aria-label"] {
+                    run_idx += 1;
+                    let ctx = SegmentContext {
+                        locator_hint: format!("html:{tag_name}@{attr}#{run_idx}"),
+                        translator_note: None,
+                        section_heading: active_heading.clone(),
+                        next_source: None,
+                    };
                     let (next_tag, did_tx) =
-                        translate_html_attr(&rewritten_tag, attr, &mut translate_fn)?;
+                        translate_html_attr(&rewritten_tag, attr, &ctx, &mut translate_fn)?;
                     if did_tx {
                         translated_count += 1;
                         rewritten_tag = next_tag;
@@ -171,21 +217,44 @@ where
                 let lead = &text[..lead_len];
                 let trail = &text[text.len() - trail_len..];
                 let decoded = html_unescape_basic(text.trim());
-                let tx = translate_fn(&decoded)?;
-                let escaped = tx
-                    .replace('&', "&amp;")
-                    .replace('<', "&lt;")
-                    .replace('>', "&gt;");
-                out.push_str(lead);
-                out.push_str(&escaped);
-                out.push_str(trail);
-                translated_count += 1;
+                if in_heading {
+                    heading_buf.push_str(&decoded);
+                }
+                run_idx += 1;
+                let ctx = SegmentContext {
+                    locator_hint: format!("html:text#{run_idx}"),
+                    translator_note: None,
+                    section_heading: if in_heading {
+                        None
+                    } else {
+                        active_heading.clone()
+                    },
+                    next_source: None,
+                };
+                let checked = translate_fn(&decoded, &ctx)?;
+                if checked.accepted {
+                    let escaped = checked
+                        .wire
+                        .replace('&', "&amp;")
+                        .replace('<', "&lt;")
+                        .replace('>', "&gt;");
+                    out.push_str(lead);
+                    out.push_str(&escaped);
+                    out.push_str(trail);
+                    translated_count += 1;
+                } else {
+                    out.push_str(text);
+                }
             }
             i = next_lt;
         }
     }
 
     Ok((out, translated_count))
+}
+
+fn is_html_heading(tag: &str) -> bool {
+    matches!(tag, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
 }
 
 fn has_notranslate_class(tag: &str) -> bool {
@@ -332,16 +401,25 @@ fn extract_html_attr_lower(tag: &str, attr: &str) -> Option<String> {
     Some(tag[start..end].trim().to_ascii_lowercase())
 }
 
-fn translate_html_attr<F>(tag: &str, attr: &str, translate_fn: &mut F) -> UtResult<(String, bool)>
+fn translate_html_attr<F>(
+    tag: &str,
+    attr: &str,
+    ctx: &SegmentContext,
+    translate_fn: &mut F,
+) -> UtResult<(String, bool)>
 where
-    F: FnMut(&str) -> UtResult<String>,
+    F: FnMut(&str, &SegmentContext) -> UtResult<CheckedTranslation>,
 {
     if let Some((val_start, val_end, quote)) = find_html_attr_value_span(tag, attr) {
         let val = &tag[val_start..val_end];
         if !val.trim().is_empty() {
             let decoded = html_unescape_basic(val);
-            let tx = translate_fn(&decoded)?;
-            let mut escaped = tx
+            let checked = translate_fn(&decoded, ctx)?;
+            if !checked.accepted {
+                return Ok((tag.to_string(), false));
+            }
+            let mut escaped = checked
+                .wire
                 .replace('&', "&amp;")
                 .replace('<', "&lt;")
                 .replace('>', "&gt;");
@@ -456,5 +534,28 @@ mod tests {
             out.contains("<p>[de] R&amp;D Report</p>"),
             "must not double-escape &amp;: {out}"
         );
+    }
+
+    #[test]
+    fn html_checked_tracks_headings_and_keeps_original_on_rejection() {
+        let html =
+            "<html><body><h1>Release Notes</h1><p title=\"Keep\">Stay safe</p></body></html>";
+        let (out, count) = translate_html_surgical_checked(html, "de", |s, ctx| {
+            if s == "Keep" {
+                assert_eq!(ctx.section_heading.as_deref(), Some("Release Notes"));
+                Ok(CheckedTranslation {
+                    wire: "Bad".into(),
+                    accepted: false,
+                    has_warnings: true,
+                })
+            } else {
+                Ok(CheckedTranslation::plain(format!("[de] {s}")))
+            }
+        })
+        .expect("html checked");
+        assert_eq!(count, 2);
+        assert!(out.contains("<h1>[de] Release Notes</h1>"));
+        assert!(out.contains("title=\"Keep\""));
+        assert!(out.contains(">Stay safe</p>") || out.contains(">[de] Stay safe</p>"));
     }
 }

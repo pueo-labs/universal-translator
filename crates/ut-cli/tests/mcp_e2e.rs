@@ -424,3 +424,233 @@ fn mcp_stdio_server_enforces_path_confinement_and_runs_local_tools() {
     assert!(status.success());
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn mcp_supports_discover_2026_structured_synthetic_warning_and_budgeted_resume() {
+    let base = std::env::temp_dir().join(format!("ut-mcp-wave4-{}", JobId::new()));
+    let jail = base.join("allowed");
+    fs::create_dir_all(&jail).expect("mkdir jail");
+    fs::write(jail.join("plan.docx"), fixtures::synthetic_rich_docx()).expect("write docx");
+
+    // 1. Default server (no --backend pinned) -> discover 2026-07-28 + outputSchema + structuredContent + SYNTHETIC_BACKEND
+    let mut child = Command::new(translator_bin())
+        .arg("mcp-serve")
+        .arg("--allow-root")
+        .arg(&jail)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("spawn mcp-serve");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+
+    let disc = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {}}),
+    );
+    assert_eq!(disc["result"]["protocolVersion"], "2026-07-28");
+    assert_eq!(disc["result"]["resultType"], "complete");
+    assert!(disc["result"]["ttlMs"].as_u64().unwrap_or(0) > 0);
+
+    let list = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+    );
+    assert_eq!(list["result"]["resultType"], "complete");
+    let tools = list["result"]["tools"].as_array().expect("tools");
+    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted, "tools/list must be deterministically sorted");
+    assert!(names.contains(&"ut_resume_job"));
+    assert!(names.contains(&"ut_cancel_job"));
+    assert!(tools.iter().all(|t| t["outputSchema"].is_object()));
+
+    let txt_call = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "ut_translate_text",
+                "arguments": { "text": "Open file", "from": "en", "to": "de" }
+            }
+        }),
+    );
+    assert_eq!(txt_call["result"]["isError"], false);
+    assert_eq!(txt_call["result"]["resultType"], "complete");
+    let sc = &txt_call["result"]["structuredContent"];
+    assert_eq!(sc["execution_mode"], "deterministic_fake");
+    assert_eq!(sc["backend"], "fake");
+    assert!(
+        sc["warnings"]
+            .as_array()
+            .expect("warnings")
+            .iter()
+            .any(|w| w["code"] == "SYNTHETIC_BACKEND"),
+        "missing SYNTHETIC_BACKEND warning: {sc}"
+    );
+
+    let file_call = send_rpc(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "ut_translate_file",
+                "arguments": { "path": "plan.docx", "to": "de", "out_path": "syn.de.docx" }
+            }
+        }),
+    );
+    assert_eq!(file_call["result"]["isError"], false);
+    assert!(
+        file_call["result"]["structuredContent"]["warnings"]
+            .as_array()
+            .expect("warns")
+            .iter()
+            .any(|w| w["code"] == "SYNTHETIC_BACKEND")
+    );
+    drop(stdin);
+    assert!(child.wait().expect("wait").success());
+
+    // 2. Pinned slow server (`fake:slow:60`) -> budgeted pause -> resume to completion + cancel test
+    let mut slow_child = Command::new(translator_bin())
+        .arg("mcp-serve")
+        .arg("--allow-root")
+        .arg(&jail)
+        .arg("--backend")
+        .arg("fake:slow:60")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("spawn slow mcp");
+    let mut s_in = slow_child.stdin.take().expect("stdin");
+    let mut s_out = BufReader::new(slow_child.stdout.take().expect("stdout"));
+
+    let paused = send_rpc(
+        &mut s_in,
+        &mut s_out,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "ut_translate_file",
+                "arguments": {
+                    "path": "plan.docx",
+                    "to": "fr",
+                    "out_path": "resumed.fr.docx",
+                    "db_path": "budget.utdb",
+                    "time_budget_ms": 140
+                }
+            }
+        }),
+    );
+    assert_eq!(paused["result"]["isError"], false, "{paused}");
+    let p_sc = &paused["result"]["structuredContent"];
+    assert_eq!(p_sc["status"], "budget_paused", "{p_sc}");
+    assert_eq!(p_sc["resumable"], true);
+    let job_id = p_sc["job_id"].as_str().expect("job_id").to_string();
+    assert!(!jail.join("resumed.fr.docx").exists());
+
+    // Resume without time limit to finish from SQLite checkpoints
+    let resumed = send_rpc(
+        &mut s_in,
+        &mut s_out,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "ut_resume_job",
+                "arguments": {
+                    "job_id": job_id,
+                    "db_path": "budget.utdb"
+                }
+            }
+        }),
+    );
+    assert_eq!(resumed["result"]["isError"], false, "{resumed}");
+    let r_sc = &resumed["result"]["structuredContent"];
+    assert!(
+        matches!(
+            r_sc["status"].as_str(),
+            Some("completed" | "completed_with_warnings" | "partial")
+        ),
+        "{r_sc}"
+    );
+    assert!(jail.join("resumed.fr.docx").exists());
+
+    // Start a second budgeted job and cancel it explicitly via ut_cancel_job
+    let paused2 = send_rpc(
+        &mut s_in,
+        &mut s_out,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "ut_translate_file",
+                "arguments": {
+                    "path": "plan.docx",
+                    "to": "es",
+                    "out_path": "cancelled.es.docx",
+                    "db_path": "budget.utdb",
+                    "time_budget_ms": 140
+                }
+            }
+        }),
+    );
+    let p2_sc = &paused2["result"]["structuredContent"];
+    assert_eq!(p2_sc["status"], "budget_paused", "{p2_sc}");
+    let job2_id = p2_sc["job_id"].as_str().expect("job2_id").to_string();
+
+    let cancelled = send_rpc(
+        &mut s_in,
+        &mut s_out,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": "ut_cancel_job",
+                "arguments": {
+                    "job_id": job2_id,
+                    "db_path": "budget.utdb"
+                }
+            }
+        }),
+    );
+    assert_eq!(cancelled["result"]["isError"], false, "{cancelled}");
+    assert_eq!(
+        cancelled["result"]["structuredContent"]["status"],
+        "cancelled"
+    );
+
+    let missing_cancel = send_rpc(
+        &mut s_in,
+        &mut s_out,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {
+                "name": "ut_cancel_job",
+                "arguments": { "job_id": "nonexistent-job", "db_path": "budget.utdb" }
+            }
+        }),
+    );
+    assert_eq!(missing_cancel["result"]["isError"], true);
+
+    drop(s_in);
+    assert!(slow_child.wait().expect("wait slow").success());
+    let _ = fs::remove_dir_all(&base);
+}

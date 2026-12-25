@@ -63,6 +63,34 @@ impl QuickSession {
         style: &StyleProfile,
         cancel: &CancelToken,
     ) -> UtResult<QuickResult> {
+        self.translate_with_notes(
+            project,
+            text,
+            source_lang,
+            target_lang,
+            backend_spec,
+            worker_exe,
+            glossary,
+            style,
+            &[],
+            cancel,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn translate_with_notes(
+        &mut self,
+        project: &str,
+        text: &str,
+        source_lang: &str,
+        target_lang: &str,
+        backend_spec: &str,
+        worker_exe: &Path,
+        glossary: Option<&Glossary>,
+        style: &StyleProfile,
+        translator_notes: &[String],
+        cancel: &CancelToken,
+    ) -> UtResult<QuickResult> {
         self.translate_inner(
             project,
             text,
@@ -72,10 +100,57 @@ impl QuickSession {
             worker_exe,
             glossary,
             style,
+            translator_notes,
             None,
             true,
             cancel,
         )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn translate_span_checked(
+        &mut self,
+        text: &str,
+        source_lang: &str,
+        target_lang: &str,
+        backend_spec: &str,
+        worker_exe: &Path,
+        glossary: Option<&Glossary>,
+        style: &StyleProfile,
+        locator: ut_core::Locator,
+        cancel: &CancelToken,
+    ) -> UtResult<(String, bool, Vec<Warning>, ModelExecutionInfo)> {
+        let res = self.translate_inner(
+            "",
+            text,
+            source_lang,
+            target_lang,
+            backend_spec,
+            worker_exe,
+            glossary,
+            style,
+            &[],
+            None,
+            false,
+            cancel,
+        )?;
+        let report = ut_core::identify_text(text).with_source(source_lang)?;
+        let eff_src = report.source()?;
+        let cfg = QaConfig::new(eff_src, target_lang);
+        let (accepted, warnings) = crate::evaluate_wire_segment(
+            text,
+            &res.translation,
+            locator,
+            &cfg,
+            glossary,
+            text.contains('\n'),
+        );
+        let final_text = if accepted {
+            res.translation
+        } else {
+            text.to_string()
+        };
+        Ok((final_text, accepted, warnings, res.model))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -92,6 +167,36 @@ impl QuickSession {
         retry_feedback: Option<&str>,
         cancel: &CancelToken,
     ) -> UtResult<QuickResult> {
+        self.translate_candidate_with_notes(
+            project,
+            text,
+            source_lang,
+            target_lang,
+            backend_spec,
+            worker_exe,
+            glossary,
+            style,
+            &[],
+            retry_feedback,
+            cancel,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn translate_candidate_with_notes(
+        &mut self,
+        project: &str,
+        text: &str,
+        source_lang: &str,
+        target_lang: &str,
+        backend_spec: &str,
+        worker_exe: &Path,
+        glossary: Option<&Glossary>,
+        style: &StyleProfile,
+        translator_notes: &[String],
+        retry_feedback: Option<&str>,
+        cancel: &CancelToken,
+    ) -> UtResult<QuickResult> {
         self.translate_inner(
             project,
             text,
@@ -101,6 +206,7 @@ impl QuickSession {
             worker_exe,
             glossary,
             style,
+            translator_notes,
             retry_feedback,
             false,
             cancel,
@@ -118,6 +224,7 @@ impl QuickSession {
         worker_exe: &Path,
         glossary: Option<&Glossary>,
         style: &StyleProfile,
+        translator_notes: &[String],
         retry_feedback: Option<&str>,
         enforce_qa_gate: bool,
         cancel: &CancelToken,
@@ -195,78 +302,112 @@ impl QuickSession {
         let mut translation = String::with_capacity(text.len());
         let mut warnings = Vec::new();
         let mut compute_ms = 0u64;
-        for (index, line) in text.split_inclusive(['\r', '\n']).enumerate() {
-            let text = line.trim();
-            if text.is_empty() {
+        let lines: Vec<&str> = text.split_inclusive(['\r', '\n']).collect();
+        let mut msg_past_context: Vec<ut_core::prompt::ContextPair> = Vec::new();
+        for (index, &line) in lines.iter().enumerate() {
+            let line_text = line.trim();
+            if line_text.is_empty() {
                 translation.push_str(line);
                 continue;
             }
-            let src_ir = SegmentIr::from_wire_input(text).map_err(|errors| {
+            let src_ir = SegmentIr::from_wire_input(line_text).map_err(|errors| {
                 UtError::Usage(format!("Check the source markup. {}", errors[0]))
             })?;
             let start_byte = line.len() - line.trim_start().len();
             let matched = effective_glossary
-                .map(|g| g.match_source(text, effective_src, target_lang))
+                .map(|g| g.match_source(line_text, effective_src, target_lang))
                 .unwrap_or_default();
+            let next_source = lines[index + 1..]
+                .iter()
+                .map(|l| l.trim())
+                .find(|l| !l.is_empty())
+                .map(ToString::to_string);
             let req = TranslationRequest {
                 job_id: job_id.clone(),
                 segment_id: format!("text:{index}"),
                 source_lang: effective_src.to_string(),
                 target_lang: target_lang.to_string(),
-                source_wire: text.to_string(),
+                source_wire: line_text.to_string(),
                 matched_terms: matched,
                 style: style.clone(),
-                past_context: vec![],
+                past_context: msg_past_context.clone(),
                 fuzzy_examples: vec![],
                 retry_feedback: retry_feedback.map(str::to_string),
+                section_heading: None,
+                next_source,
+                translator_notes: translator_notes.to_vec(),
             };
             // Taking the worker out of the slot makes every error and cancellation discard it.
             let (out, _, elapsed) = sup.translate(req, PromptConfig::default(), cancel)?;
-            sup.flush_state()?;
             if cancel.is_cancelled() {
                 return Err(UtError::Cancelled);
             }
             let out = out.trim();
-            let tgt_ir = src_ir.parse_wire_output(out).map_err(|errors| {
-                UtError::QaThresholdTripped(format!(
-                    "Translation changed protected markup. {}",
-                    errors[0]
-                ))
-            })?;
-            let qa = ut_core::check_segment_qa(
-                &src_ir,
-                &tgt_ir,
-                effective_glossary,
-                None,
-                &QaConfig::new(effective_src, target_lang),
-            );
-            if (enforce_qa_gate && qa.has_blocking())
-                || out.is_empty()
-                || out.contains(['\r', '\n'])
-            {
-                let messages = qa
-                    .warnings
-                    .iter()
-                    .map(|w| w.message.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                return Err(UtError::QaThresholdTripped(format!(
-                    "No safe translation was produced. {messages}"
-                )));
+            let mut line_accepted = true;
+            if enforce_qa_gate {
+                let tgt_ir = src_ir.parse_wire_output(out).map_err(|errors| {
+                    UtError::QaThresholdTripped(format!(
+                        "Translation changed protected markup. {}",
+                        errors[0]
+                    ))
+                })?;
+                let qa = ut_core::check_segment_qa(
+                    &src_ir,
+                    &tgt_ir,
+                    effective_glossary,
+                    None,
+                    &QaConfig::new(effective_src, target_lang),
+                );
+                if qa.has_blocking() || out.is_empty() || out.contains(['\r', '\n']) {
+                    let messages = qa
+                        .warnings
+                        .iter()
+                        .map(|w| w.message.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    return Err(UtError::QaThresholdTripped(format!(
+                        "No safe translation was produced. {messages}"
+                    )));
+                }
+                warnings.extend(qa.warnings);
+            } else if let Ok(tgt_ir) = src_ir.parse_wire_output(out) {
+                let qa = ut_core::check_segment_qa(
+                    &src_ir,
+                    &tgt_ir,
+                    effective_glossary,
+                    None,
+                    &QaConfig::new(effective_src, target_lang),
+                );
+                if qa.has_blocking() || out.is_empty() || out.contains(['\r', '\n']) {
+                    line_accepted = false;
+                }
+                warnings.extend(qa.warnings);
+            } else {
+                line_accepted = false;
             }
             if cancel.is_cancelled() {
                 return Err(UtError::Cancelled);
             }
 
+            if line_accepted {
+                msg_past_context.push(ut_core::prompt::ContextPair {
+                    source: line_text.to_string(),
+                    target: out.to_string(),
+                });
+                if msg_past_context.len() > 3 {
+                    msg_past_context.remove(0);
+                }
+            }
+
             translation.push_str(&line[..start_byte]);
             translation.push_str(out);
-            translation.push_str(&line[start_byte + text.len()..]);
+            translation.push_str(&line[start_byte + line_text.len()..]);
             if translation.len() > 16 * 1024 * 1024 {
                 return Err(UtError::Usage("Quick Text result exceeds 16 MiB.".into()));
             }
             compute_ms = compute_ms.saturating_add(elapsed);
-            warnings.extend(qa.warnings);
         }
+        sup.flush_state()?;
         self.active = Some((key, sup, Instant::now()));
         Ok(QuickResult {
             translation,

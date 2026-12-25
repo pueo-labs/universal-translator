@@ -763,8 +763,14 @@ fn pdf_extract_overlay_and_syntax_compare_e2e() {
     );
     let overlay_v: serde_json::Value =
         serde_json::from_slice(&overlay_out.stdout).expect("overlay json");
-    assert!(
-        overlay_v["translated_spans"].as_u64().expect("cnt") >= 3,
+    assert_eq!(
+        overlay_v["translated_spans"].as_u64().expect("cnt"),
+        2,
+        "{overlay_v}"
+    );
+    assert_eq!(
+        overlay_v["unchanged_spans"].as_u64().expect("unchanged"),
+        1,
         "{overlay_v}"
     );
     assert_eq!(

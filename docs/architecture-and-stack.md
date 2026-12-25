@@ -176,7 +176,7 @@ models/
 
 - **Tier 1 (Default):** Stable CLI with `--json` (`schema_version: 1`) and deterministic exit codes (`0` ok, `1` internal, `2` usage, `3` missing model, `4` unsupported/refused file, `5` output collision/locked, `6` QA threshold, `130` cancelled).
 - **Tier 2 (Portable Agent Teaching):** [`skills/universal-translator/SKILL.md`](../skills/universal-translator/SKILL.md) teaches host agents `translator doctor --json` → `translator inspect --json` → `translator translate --json` → receipt inspection. Zero resident daemon, zero extra dependencies, explicitly forbidding `--collision overwrite` and unattended model downloads.
-- **Tier 3 (Opt-In Named MCP Hosts Only):** Thin `stdio`-only wrapper (`translator mcp-serve --allow-root <canon-dir> --backend <spec>`) enforcing canonical path confinement (`std::fs::canonicalize`, blocking `..`, mixed-separator UNC paths, and symlink escapes), bounded 4 MiB line reads, non-clobbering outputs, startup `--backend` pinning for real local models, and omitting model-mutation or network tools.
+- **Tier 3 (Opt-In Named MCP Hosts Only):** Thin `stdio`-only wrapper (`translator mcp-serve --allow-root <canon-dir> --backend <spec>`) supporting both MCP `2026-07-28` (`server/discover`) and legacy `2024-11-05` (`initialize`), canonical path confinement (`std::fs::canonicalize`, blocking `..`, mixed-separator UNC paths, and symlink escapes), bounded 4 MiB line reads and 20,000-byte text responses alongside `structuredContent`/`outputSchema`, non-clobbering outputs, `time_budget_ms` checkpointed pauses (`ut_resume_job`, `ut_cancel_job`), startup `--backend` pinning & stored-job backend validation, explicit `SYNTHETIC_BACKEND` warnings on `deterministic_fake`, and omitting model-mutation or network tools.
 
 ---
 

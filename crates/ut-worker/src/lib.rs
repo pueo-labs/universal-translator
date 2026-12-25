@@ -1024,12 +1024,9 @@ impl ManagedLlamaServerGgufBackend {
             std::env::var("UT_LLAMA_DEVICE").ok().as_deref(),
             std::env::var("UT_LLAMA_THREADS").ok().as_deref(),
         )?);
+        command.args(["--offline", "--no-cache-prompt", "--parallel", "1"]);
         if specialist.is_some() {
             command.args([
-                "--offline",
-                "--no-cache-prompt",
-                "--parallel",
-                "1",
                 "--jinja",
                 "--chat-template-kwargs",
                 r#"{"enable_thinking":false}"#,

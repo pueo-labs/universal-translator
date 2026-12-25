@@ -1,5 +1,12 @@
 # Evaluation Methodology, "DeepL-Class Quality" Proof & Local-First Threat Model
 
+## Unreleased (main): Format-wide QA parity, warm batch isolation & MCP hardening
+
+- **Post-Translation QA Parity Across All 11+ Formats (`crates/ut-formats`, `crates/ut-engine`):** All localization (`.po`, `.xcstrings`, Android `.xml`, `.ftl`, `.mf2`, `.arb`), Markdown, HTML, subtitle (`.srt`/`.vtt`), transcript, and `translator pdf overlay` routes now run `evaluate_wire_segment` (`check_segment_qa` + strict `<xN/>` placeholder token validation), gate `Past-K` updates strictly on segment acceptance, and enforce `pulldown-cmark` non-text structural skeleton parity on Markdown.
+- **Specialist Context Sanitization:** Generic routes continue to fence `section_heading`, `next_source`, `translator_notes`, `past_context`, and `fuzzy_examples` inside per-attempt 128-bit FATH `<ctx_nonce>` delimiters; specialist prompts (`index::text_prompt` and `hy_prompt`) do **not** use FATH nonces and explicitly sanitize context strings via `sanitize_specialist_context` under a bounded 1,200-character budget.
+- **Warm Pack Digest Parity & Shared Batch Canary Proof:** Warm `pack:` managed `llama-server-gguf:` jobs re-verify GGUF SHA-256 at both job start and job end (`MODEL_DIGEST_MISMATCH` on in-place tampering), and `run_batch` proves zero cross-file canary leakage across a 5-format batch sharing one warm worker (`batch_reuses_one_warm_worker_without_cross_file_canary_leakage`).
+- **MCP Confinement, Synthetic Labeling & Resume Guards (`crates/ut-cli/src/mcp.rs`):** `ut_resume_job` re-validates the stored job backend against `--backend` before resuming, `ut_translate_text`/`ut_translate_file`/`ut_resume_job` surface `SYNTHETIC_BACKEND` in `warnings[]` whenever `execution_mode == "deterministic_fake"`, and `tools/call` bounds text fallbacks at 20,000 bytes alongside typed `structuredContent`.
+
 ## Preview 24 bug-hunt, security & QoL polish
 
 Completing Waves 1–3 with a dedicated bug/security pass and QoL refinements:

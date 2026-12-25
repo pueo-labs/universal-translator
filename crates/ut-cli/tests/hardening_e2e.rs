@@ -181,6 +181,9 @@ fn cross_document_canary_never_leaks_after_flush_state() {
         past_context: vec![],
         fuzzy_examples: vec![],
         retry_feedback: None,
+        section_heading: None,
+        next_source: None,
+        translator_notes: vec![],
     };
     let (out_a, _, _) = sup
         .translate(req_a, PromptConfig::default(), &cancel)
@@ -202,6 +205,9 @@ fn cross_document_canary_never_leaks_after_flush_state() {
         past_context: vec![],
         fuzzy_examples: vec![],
         retry_feedback: None,
+        section_heading: None,
+        next_source: None,
+        translator_notes: vec![],
     };
     let (out_b, _, _) = sup
         .translate(req_b, PromptConfig::default(), &cancel)
@@ -227,6 +233,9 @@ fn prompt_injection_is_fenced_by_per_segment_fath_nonce() {
         past_context: vec![],
         fuzzy_examples: vec![],
         retry_feedback: None,
+        section_heading: None,
+        next_source: None,
+        translator_notes: vec![],
     };
     let (prompt, env, _) = PromptBuilder::build(&req, &PromptConfig::default());
     // Nonce is per-job + per-segment cryptographic digest, never predictable static delimiter
@@ -377,6 +386,9 @@ fn mid_generation_cancel_aborts_slow_worker_immediately() {
         past_context: vec![],
         fuzzy_examples: vec![],
         retry_feedback: None,
+        section_heading: None,
+        next_source: None,
+        translator_notes: vec![],
     };
     let res = sup.translate(req, PromptConfig::default(), &cancel);
     let elapsed_ms = started.elapsed().as_millis();
@@ -499,8 +511,80 @@ fn auto_detect_live_revise_from_and_batch_directory_work_end_to_end() {
     assert_eq!(report.total_files, 3);
     assert_eq!(report.succeeded, 3);
     assert_eq!(report.failed, 0);
+    assert_eq!(
+        report.worker_spawns, 1,
+        "batch should reuse one warm worker across compatible files"
+    );
     assert!(batch_out.join("batch-summary.json").exists());
     assert!(batch_out.join("nested").join("readme.de.md").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn batch_reuses_one_warm_worker_without_cross_file_canary_leakage() {
+    let dir = temp_test_dir("batch-warm-canary");
+    let batch_in = dir.join("in");
+    let batch_out = dir.join("out");
+    let db_path = dir.join("batch.utdb");
+    fs::create_dir_all(&batch_in).expect("mkdir");
+
+    fs::write(
+        batch_in.join("01-secret.txt"),
+        "Confidential clause CANARY_9F3A internal only.\n",
+    )
+    .expect("w1");
+    fs::write(batch_in.join("02-public.txt"), "Public announcement.\n").expect("w2");
+    fs::write(batch_in.join("03-guide.md"), "# Guide\n\nLocal workflow.\n").expect("w3");
+    fs::write(
+        batch_in.join("04-app.po"),
+        "msgid \"Open workspace\"\nmsgstr \"\"\n",
+    )
+    .expect("w4");
+    fs::write(
+        batch_in.join("05-plan.docx"),
+        fixtures::synthetic_rich_docx(),
+    )
+    .expect("w5");
+
+    let report = translate_batch_directory(
+        &BatchJobOptions {
+            input_dir: batch_in,
+            output_dir: batch_out.clone(),
+            recursive: true,
+            extensions: vec![],
+            source_lang: "en".into(),
+            target_lang: "de".into(),
+            backend_spec: "fake:stateful-canary".into(),
+            asr_spec: "fake".into(),
+            worker_exe: translator_bin(),
+            project_id: "warm-batch".into(),
+            db_path: Some(db_path),
+            glossary: None,
+            style: StyleProfile::default_for("de"),
+            collision: CollisionPolicy::Fail,
+            allow_ffmpeg: false,
+            write_receipt_files: false,
+        },
+        &CancelToken::new(),
+    )
+    .expect("warm batch");
+
+    assert_eq!(report.total_files, 5);
+    assert_eq!(report.succeeded, 5);
+    assert_eq!(report.failed, 0);
+    assert_eq!(report.worker_spawns, 1);
+
+    let f1 = fs::read_to_string(batch_out.join("01-secret.de.txt")).expect("f1");
+    assert!(f1.contains("CANARY_9F3A"));
+
+    for out_name in ["02-public.de.txt", "03-guide.de.md", "04-app.de.po"] {
+        let body = fs::read_to_string(batch_out.join(out_name)).expect("read");
+        assert!(
+            !body.contains("CANARY_9F3A") && !body.contains("[LEAK:"),
+            "{out_name} leaked canary across warm batch file boundary:\n{body}"
+        );
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

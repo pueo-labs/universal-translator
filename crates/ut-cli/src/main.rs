@@ -556,23 +556,54 @@ fn cmd_pdf(args: &[String], json_mode: bool) -> UtResult<()> {
             let ir = ut_formats::extract_pdf_ir(&bytes)?;
 
             let mut translations = std::collections::BTreeMap::new();
+            let mut all_warnings: Vec<ut_core::Warning> = ir
+                .warnings
+                .iter()
+                .map(|msg| ut_core::Warning {
+                    code: ut_core::WarningCode::PdfFidelityTier,
+                    severity: ut_core::Severity::Info,
+                    locator: None,
+                    message: msg.clone(),
+                    detail: None,
+                })
+                .collect();
+            let mut translated_spans = 0usize;
+            let mut unchanged_spans = 0usize;
             if let Some(ref backend_spec) = backend {
+                let mut session = ut_engine::QuickSession::default();
+                let worker_exe = TranslateJobOptions::default_worker_exe();
+                let cancel = CancelToken::new();
                 for span in &ir.spans {
                     if span.protected {
                         translations.insert(span.span_id.clone(), span.text.clone());
+                        unchanged_spans += 1;
                         continue;
                     }
-                    let (translated, _warnings, _model) = translate_text(
-                        &span.text,
-                        &source_lang,
-                        &target_lang,
-                        backend_spec,
-                        &TranslateJobOptions::default_worker_exe(),
-                        None,
-                        &style,
-                        &CancelToken::new(),
-                    )?;
-                    translations.insert(span.span_id.clone(), translated);
+                    let locator = ut_core::Locator {
+                        part_path: format!("page:{}", span.page),
+                        native_anchor: Some(span.span_id.clone()),
+                        display: format!("Page {} · {}", span.page, span.span_id),
+                        ..Default::default()
+                    };
+                    let (final_text, accepted, span_warns, _model) = session
+                        .translate_span_checked(
+                            &span.text,
+                            &source_lang,
+                            &target_lang,
+                            backend_spec,
+                            &worker_exe,
+                            None,
+                            &style,
+                            locator,
+                            &cancel,
+                        )?;
+                    if accepted {
+                        translated_spans += 1;
+                    } else {
+                        unchanged_spans += 1;
+                    }
+                    all_warnings.extend(span_warns);
+                    translations.insert(span.span_id.clone(), final_text);
                 }
             }
 
@@ -593,16 +624,19 @@ fn cmd_pdf(args: &[String], json_mode: bool) -> UtResult<()> {
                         "output_path": committed,
                         "pages": ir.pages.len(),
                         "spans": ir.spans.len(),
-                        "translated_spans": translations.len(),
+                        "translated_spans": translated_spans,
+                        "unchanged_spans": unchanged_spans,
                         "source_sha256": ir.source_sha256,
-                        "warnings": ir.warnings,
+                        "extraction_warnings": ir.warnings,
+                        "warnings": all_warnings,
                     })
                 );
             } else {
                 println!(
-                    "Wrote PDF bilingual overlay ({} span(s), {} translated) -> {}",
+                    "Wrote PDF bilingual overlay ({} span(s), {} translated, {} warning(s)) -> {}",
                     ir.spans.len(),
-                    translations.len(),
+                    translated_spans,
+                    all_warnings.len(),
                     committed.display()
                 );
             }

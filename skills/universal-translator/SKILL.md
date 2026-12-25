@@ -96,4 +96,4 @@ translator batch ./docs-in --to de --out-dir ./docs-out --recursive --json
 translator completions bash   # or zsh | fish | powershell
 translator mcp-serve --allow-root ./allowed-workspace --backend <spec>
 ```
-MCP mode strictly confines all file reads/writes inside `--allow-root` (blocking `..`, mixed-separator UNC paths, and symlink escapes with `PATH_CONFINEMENT_DENIED`), forbids file overwrite, and requires `--backend <spec>` at server startup for any real local model backend (`ollama:`, `llama-cli:`, `llama-server-gguf:`, `pack:`).
+MCP mode supports MCP `2026-07-28` (`server/discover`, `outputSchema`, `structuredContent`) and `2024-11-05` (`initialize`), strictly confines all file reads/writes inside `--allow-root` (blocking `..`, mixed-separator UNC paths, and symlink escapes with `PATH_CONFINEMENT_DENIED`), forbids file overwrite, requires `--backend <spec>` at server startup for any real local model backend (`ollama:`, `llama-cli:`, `llama-server-gguf:`, `pack:`), supports bounded `time_budget_ms` calls with `ut_resume_job` / `ut_cancel_job`, and emits `SYNTHETIC_BACKEND` in `warnings[]` whenever `execution_mode` is `deterministic_fake`.

@@ -47,6 +47,9 @@ fn lesson_tool(
                 past_context: vec![],
                 fuzzy_examples: vec![],
                 retry_feedback: None,
+                section_heading: None,
+                next_source: None,
+                translator_notes: vec![],
             };
             let (draft, _) = model.translate(&req, &PromptConfig::default())?;
             Ok((
