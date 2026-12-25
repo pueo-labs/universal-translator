@@ -31,7 +31,7 @@ unicode-width = "0.2"
 unicode-segmentation = "1.12"
 zip = { version = "9.9", default-features = false, features = ["deflate"] }
 roxmltree = "0.21"
-quick-xml = "0.42"
+quick-xml = "0.43"
 rusqlite = { version = "0.44", features = ["bundled"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 symphonia = { version = "0.5", default-features = false, features = ["pcm", "wav", "flac", "mp3", "vorbis", "aac", "alac", "ogg", "isomp4", "mkv"] }
