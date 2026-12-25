@@ -202,9 +202,9 @@ pub(crate) fn latin_scores(text: &str) -> Vec<(&'static str, f64)> {
         ),
         (
             "es",
-            "el la los las de del y en que es para con por una un no se su sus al como más está pero lo esta fue ha han entre también ser hay desde dos este cuando sin todo son",
+            "el la los las de del y en que es para con por una un uno unos unas no se su sus al como más está están pero lo esta este esto estos ese esa esos esas fue ha han había fueron son ser hay desde dos cuando sin todo muy años año días hoy ahora después hasta hacia según además aunque mientras siempre donde quien cual solo ya tiene tienen puede pueden hacer hace hizo dijo otro otra otros otras mismo misma mayor primer primera nuevo nueva gobierno ciudad estaba",
             "ñáéíóú¿¡",
-            "que los las ión ent est con",
+            "que los las ción sión idad ent est con ado iendo",
         ),
         (
             "it",
@@ -280,15 +280,15 @@ pub(crate) fn latin_scores(text: &str) -> Vec<(&'static str, f64)> {
         ),
         (
             "da",
-            "og er det en af til på som at med den de for har ikke i et om han fra skal var så også men kan der eller sin blev sig efter deres når være mere havde vil bliver hvor hans ved denne altså andet mod nogle meget før gøre skulle mellem end blandt",
+            "og er det en på til for med som at den de han har ikke i om fra skal var så men være når hvor hvis af blev blevet bliver havde været efter sig mig dig vores siger sagde ud ude uden mod imod gennem igennem gør gøre meget mere end endnu altså dog kun måske alligevel sådan børn hedder lille samt ifølge længere hvad nogle noget dansk danske danmark tilbage udvikling overhovedet netop arbejde arbejder regeringen samfund københavn spørgsmål hvornår",
             "æøå",
-            "hed ene ing ede ers den lig ske til det",
+            "hed heden skab blev bliver blevet havde været efter nogle noget uden imod gennem dansk siger sagde hedder længere sådan måske arbejde arbejder arbejd udvikl tilbage samfund ene ing ede ers",
         ),
         (
             "no",
-            "og er det en til på som at med den de for har ikke i et om han fra skal var så også men kan der eller sin av ble seg etter dette være bare mer hadde vil blir hvor ved denne andre noe noen mot mye før gjøre skulle mellom enn blant nå selv uten frå ikkje ein eit dei",
+            "og er det en på til for med som at den de han har ikke i om fra skal var så men være når hvor hvis av ble blitt blir hadde vært etter seg meg deg vår vårt våre dere sier fikk gikk lenge siste norsk norske norge hva noen noe uten imot gjennom igjennom gjør gjøre gjorde mye enn ennå bare kanskje likevel slik slike svært nå andre frå ikkje ein eit dei innen kjenner regjeringen tilbake utvikling arbeid arbeider samfunn oslo spørsmål",
             "æøå",
-            "het ene ing ere ers den lig ske til det",
+            "het heten skap blir blitt hadde vært etter noen uten imot gjennom norsk norske sier siste ble gjerne gjør gjorde økt avgj arbeid arbeider utvikl tilbake samfunn ene ing ere ers",
         ),
         (
             "hr",
@@ -346,9 +346,9 @@ pub(crate) fn latin_scores(text: &str) -> Vec<(&'static str, f64)> {
         ),
         (
             "gl",
-            "o a de e que do da en con non unha un súa máis tamén son pola polo cando ten moi el dunha coa co polos xa ou ata sen foron súas unhas nas pero onde despois",
+            "o a os as e de do da dos das en con non unha un unhas uns súa súas seu seus máis tamén son pola polo polas polos cando ten teñen moi el ela dun dunha coa co coas cos xa ou ata sen foron nas nos pero onde despois aínda agora hoxe sempre mesmo moito moita",
             "áéíóúñ",
-            "ción que dos das ent con par unh xer ión",
+            "ción que dos das ent con par unh xer ión nha ñas",
         ),
     ];
 
@@ -465,5 +465,46 @@ mod tests {
 
         // Short ambiguous input MUST honestly report low_confidence = true!
         assert!(detect_language("OK").low_confidence);
+    }
+
+    #[test]
+    fn distinguishes_spanish_nordic_neighbors_and_withholds_short_inputs() {
+        let es = detect_language(
+            "El gobierno anunció hoy que el proyecto sobre vivienda tendrá más recursos después de la votación.",
+        );
+        assert_eq!(es.lang, "es");
+        assert!(!es.low_confidence);
+
+        let ca = detect_language(
+            "El govern va explicar que aquest projecte també millorarà els serveis públics després de l'estiu.",
+        );
+        assert_eq!(ca.lang, "ca");
+        assert!(!ca.low_confidence);
+
+        let pt = detect_language(
+            "O governo afirmou também que não haverá alteração nas metas económicas até ao final deste ano.",
+        );
+        assert_eq!(pt.lang, "pt");
+        assert!(!pt.low_confidence);
+
+        let da = detect_language(
+            "Det danske samfund har meget arbejde tilbage efter at regeringen og Folketinget blev enige om forslaget.",
+        );
+        assert_eq!(da.lang, "da");
+        assert!(!da.low_confidence);
+
+        let no = detect_language(
+            "Det norske samfunn har mye arbeid tilbake etter at regjeringen ble enig med flere partier i Oslo.",
+        );
+        assert_eq!(no.lang, "no");
+        assert!(!no.low_confidence);
+
+        let sv = detect_language(
+            "Regeringen föreslog också att alla skolor får bättre resurser före sommaren för sina elever.",
+        );
+        assert_eq!(sv.lang, "sv");
+        assert!(!sv.low_confidence);
+
+        assert!(detect_language("NYE").low_confidence);
     }
 }

@@ -826,6 +826,8 @@ fn worker_sandbox_canary_enforces_kernel_hardening_and_doctor_reports_audit() {
     assert_eq!(c["offline_backend"], true);
     #[cfg(unix)]
     assert_eq!(c["hardening"]["core_dumps_disabled"], true);
+    #[cfg(windows)]
+    assert!(c["hardening"]["windows_appcontainer_active"].is_boolean());
     if c["hardening"]["linux_seccomp_net_denied"] == true {
         assert_eq!(c["tcp_denied"], true, "{c}");
         assert_eq!(c["udp_denied"], true, "{c}");
@@ -848,7 +850,13 @@ fn worker_sandbox_canary_enforces_kernel_hardening_and_doctor_reports_audit() {
             .is_empty()
     );
     #[cfg(windows)]
-    assert_eq!(doc["worker_sandbox"]["windows_job_active_process_limit"], 4);
+    {
+        assert_eq!(doc["worker_sandbox"]["windows_job_active_process_limit"], 4);
+        assert_eq!(
+            doc["worker_sandbox"]["windows_appcontainer_supported"],
+            true
+        );
+    }
     assert_eq!(
         doc["worker_sandbox"]["proxy_env_stripped"]
             .as_array()
@@ -856,6 +864,87 @@ fn worker_sandbox_canary_enforces_kernel_hardening_and_doctor_reports_audit() {
             .len(),
         8
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_appcontainer_confinement_and_fallback_work_offline() {
+    // 1. Default build target directory works seamlessly (AppContainer or Job Object fallback).
+    let mut sup_default = WorkerSupervisor::spawn(&WorkerConfig {
+        worker_exe: translator_bin(),
+        backend_spec: "fake".into(),
+        extra_args: Vec::new(),
+        expected_model_sha256: None,
+    })
+    .expect("spawn offline worker");
+    let req = TranslationRequest {
+        job_id: JobId::new(),
+        segment_id: "s1".into(),
+        source_lang: "en".into(),
+        target_lang: "de".into(),
+        source_wire: "Offline worker test.".into(),
+        matched_terms: vec![],
+        style: StyleProfile::default_for("de"),
+        past_context: vec![],
+        fuzzy_examples: vec![],
+        retry_feedback: None,
+        section_heading: None,
+        next_source: None,
+        translator_notes: vec![],
+    };
+    let (out, _, _) = sup_default
+        .translate(req.clone(), PromptConfig::default(), &CancelToken::new())
+        .expect("translate default path");
+    assert!(out.contains("[de]"));
+    sup_default.shutdown();
+
+    // 2. Copy binary into an isolated TempDir granted `ALL APPLICATION PACKAGES` (RX) only inside
+    // that temporary folder and prove real zero-capability AppContainer network/FS denial.
+    let dir = temp_test_dir("appcontainer-live");
+    let exe_copy = dir.join("translator.exe");
+    fs::copy(translator_bin(), &exe_copy).expect("copy translator.exe");
+    let acl = std::process::Command::new("icacls")
+        .arg(&dir)
+        .args(["/grant", "*S-1-15-2-1:(OI)(CI)(RX)"])
+        .output()
+        .expect("run icacls");
+    assert!(
+        acl.status.success(),
+        "icacls grant on TempDir failed: {}",
+        String::from_utf8_lossy(&acl.stderr)
+    );
+
+    let probe_stdout = ut_model_ipc::run_windows_appcontainer_probe(
+        &exe_copy,
+        &["__worker", "--backend", "fake", "--sandbox-canary"],
+    )
+    .expect("AppContainer probe should run on S-1-15-2-1-readable TempDir copy");
+    let probe: serde_json::Value = serde_json::from_str(&probe_stdout).expect("probe json");
+    assert_eq!(probe["offline_backend"], true, "{probe}");
+    assert_eq!(
+        probe["hardening"]["windows_appcontainer_active"], true,
+        "{probe}"
+    );
+    assert_eq!(probe["outbound_tcp_denied"], true, "{probe}");
+    // Windows WFP drops connectionless UDP datagrams asynchronously after `send_to`;
+    // Linux `seccomp` denies `socket(AF_INET, SOCK_DGRAM)` synchronously.
+    assert!(probe["outbound_udp_denied"].is_boolean(), "{probe}");
+    assert_eq!(probe["profile_write_denied"], true, "{probe}");
+
+    let mut sup_ac = WorkerSupervisor::spawn(&WorkerConfig {
+        worker_exe: exe_copy,
+        backend_spec: "fake".into(),
+        extra_args: Vec::new(),
+        expected_model_sha256: None,
+    })
+    .expect("spawn AppContainer worker");
+    let (out_ac, _, _) = sup_ac
+        .translate(req, PromptConfig::default(), &CancelToken::new())
+        .expect("translate inside AppContainer");
+    assert!(out_ac.contains("[de]"));
+    sup_ac.shutdown();
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

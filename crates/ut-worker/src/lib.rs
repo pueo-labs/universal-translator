@@ -1590,13 +1590,27 @@ pub fn run_worker_stdio_loop(backend_spec: &str, expected_sha256: Option<String>
 /// Execute an isolated worker sandbox canary probe that applies OS hardening
 /// for `backend_spec`, tests `TcpListener`/`UdpSocket` denial, and emits one JSON summary.
 pub fn run_worker_sandbox_canary(backend_spec: &str) -> i32 {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
+    use std::time::Duration;
+
     let hardening = apply_worker_process_hardening(backend_spec);
     let tcp_denied = matches!(
         TcpListener::bind("127.0.0.1:0"),
         Err(ref e) if e.kind() == io::ErrorKind::PermissionDenied
     );
     let udp_denied = matches!(
-        std::net::UdpSocket::bind("127.0.0.1:0"),
+        UdpSocket::bind("127.0.0.1:0"),
+        Err(ref e) if e.kind() == io::ErrorKind::PermissionDenied
+    );
+    let outbound_tcp_denied = matches!(
+        TcpStream::connect_timeout(
+            &SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 80),
+            Duration::from_millis(150),
+        ),
+        Err(ref e) if e.kind() == io::ErrorKind::PermissionDenied
+    );
+    let outbound_udp_denied = matches!(
+        UdpSocket::bind("0.0.0.0:0").and_then(|s| s.send_to(&[0u8], "192.0.2.1:9")),
         Err(ref e) if e.kind() == io::ErrorKind::PermissionDenied
     );
     let probe_path =
@@ -1613,6 +1627,24 @@ pub fn run_worker_sandbox_canary(backend_spec: &str) -> i32 {
         }
         Err(ref e) => e.kind() == io::ErrorKind::PermissionDenied,
     };
+    let profile_write_denied = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+        .is_some_and(|dir| {
+            let p = dir.join(format!("ut-sandbox-canary-{}.tmp", std::process::id()));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&p)
+            {
+                Ok(file) => {
+                    drop(file);
+                    let _ = std::fs::remove_file(&p);
+                    false
+                }
+                Err(ref e) => e.kind() == io::ErrorKind::PermissionDenied,
+            }
+        });
     let payload = serde_json::json!({
         "schema_version": ut_core::SCHEMA_VERSION,
         "backend": backend_spec,
@@ -1620,7 +1652,10 @@ pub fn run_worker_sandbox_canary(backend_spec: &str) -> i32 {
         "hardening": hardening,
         "tcp_denied": tcp_denied,
         "udp_denied": udp_denied,
+        "outbound_tcp_denied": outbound_tcp_denied,
+        "outbound_udp_denied": outbound_udp_denied,
         "fs_write_denied": fs_write_denied,
+        "profile_write_denied": profile_write_denied,
     });
     println!("{payload}");
     0

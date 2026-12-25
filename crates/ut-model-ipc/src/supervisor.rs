@@ -1,6 +1,10 @@
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
+#[cfg(windows)]
+use std::os::windows::process::ExitStatusExt;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -11,6 +15,17 @@ use ut_core::{
 };
 
 use crate::protocol::{WorkerRequest, WorkerResponse};
+
+const STRIPPED_PROXY_ENVS: &[&str] = &[
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+];
 
 const MAX_IPC_LINE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -69,16 +84,114 @@ fn spawn_owned(mut cmd: Command) -> UtResult<(Child, std::sync::mpsc::Sender<()>
     Ok((child, owner))
 }
 
+enum WorkerChild {
+    Std(Child),
+    #[cfg(windows)]
+    AppContainer {
+        process: std::os::windows::io::OwnedHandle,
+        pid: u32,
+    },
+}
+
+impl WorkerChild {
+    fn kill_and_wait(&mut self) {
+        match self {
+            Self::Std(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            #[cfg(windows)]
+            Self::AppContainer { process, pid } => {
+                terminate_windows_pid(*pid);
+                // SAFETY: valid owned Win32 process handle waiting briefly for exit cleanup.
+                unsafe {
+                    windows_sys::Win32::System::Threading::WaitForSingleObject(
+                        process.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
+                        5000,
+                    );
+                }
+            }
+        }
+    }
+
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        match self {
+            Self::Std(child) => child.try_wait(),
+            #[cfg(windows)]
+            Self::AppContainer { process, .. } => {
+                let handle = process.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+                // SAFETY: polling owned Win32 process handle with timeout `0`.
+                let wait = unsafe {
+                    windows_sys::Win32::System::Threading::WaitForSingleObject(handle, 0)
+                };
+                if wait != windows_sys::Win32::Foundation::WAIT_OBJECT_0 {
+                    return Ok(None);
+                }
+                let mut code: u32 = 1;
+                // SAFETY: `handle` is an owned signaled Win32 process handle.
+                if unsafe {
+                    windows_sys::Win32::System::Threading::GetExitCodeProcess(handle, &mut code)
+                } == 0
+                {
+                    code = 1;
+                }
+                Ok(Some(ExitStatus::from_raw(code)))
+            }
+        }
+    }
+}
+
+enum WorkerStdin {
+    Std(ChildStdin),
+    #[cfg(windows)]
+    Pipe(std::fs::File),
+}
+
+impl Write for WorkerStdin {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Std(s) => s.write(buf),
+            #[cfg(windows)]
+            Self::Pipe(f) => f.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Std(s) => s.flush(),
+            #[cfg(windows)]
+            Self::Pipe(f) => f.flush(),
+        }
+    }
+}
+
+enum WorkerStdout {
+    Std(ChildStdout),
+    #[cfg(windows)]
+    Pipe(std::fs::File),
+}
+
+impl Read for WorkerStdout {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Std(s) => s.read(buf),
+            #[cfg(windows)]
+            Self::Pipe(f) => f.read(buf),
+        }
+    }
+}
+
 /// Manages an out-of-process, crash-isolated inference worker over anonymous stdin/stdout pipes.
-/// Uses a Windows Job Object (`KILL_ON_JOB_CLOSE`) on Windows and `PR_SET_PDEATHSIG` on Linux
-/// so parent crashes or mid-generation cancels terminate the entire worker tree immediately.
+/// Uses a Windows AppContainer (offline backends) + Job Object (`KILL_ON_JOB_CLOSE`) on Windows
+/// and `PR_SET_PDEATHSIG` on Linux so parent crashes or mid-generation cancels terminate the
+/// entire worker tree immediately.
 pub struct WorkerSupervisor {
     #[cfg(target_os = "linux")]
     _parent: std::sync::mpsc::Sender<()>,
-    child: Child,
+    child: WorkerChild,
     child_pid: u32,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    stdin: WorkerStdin,
+    stdout: BufReader<WorkerStdout>,
     pub model_info: ModelExecutionInfo,
     #[cfg(windows)]
     job_guard: Option<Arc<WinJobGuard>>,
@@ -93,6 +206,21 @@ impl WorkerSupervisor {
         if cancel.is_cancelled() {
             return Err(UtError::Cancelled);
         }
+
+        let parallel_env = cfg
+            .extra_args
+            .iter()
+            .position(|a| a == "--parallel")
+            .and_then(|pos| cfg.extra_args.get(pos + 1))
+            .map(String::as_str);
+
+        #[cfg(windows)]
+        if crate::sandbox::is_offline_worker_backend(&cfg.backend_spec)
+            && let Some(res) = Self::try_spawn_windows_appcontainer(cfg, parallel_env, cancel)
+        {
+            return res;
+        }
+
         let mut cmd = Command::new(&cfg.worker_exe);
         cmd.arg("__worker")
             .arg("--backend")
@@ -105,22 +233,14 @@ impl WorkerSupervisor {
         if let Some(sha) = &cfg.expected_model_sha256 {
             cmd.arg("--expected-sha256").arg(sha);
         }
-        if let Some(pos) = cfg.extra_args.iter().position(|a| a == "--parallel")
-            && let Some(slots) = cfg.extra_args.get(pos + 1)
-        {
+        if let Some(slots) = parallel_env {
             cmd.env("UT_LLAMA_PARALLEL", slots);
         }
 
-        // Deny proxy/cloud env variables inside the worker (both uppercase and lowercase variants)
-        cmd.env_remove("HTTP_PROXY")
-            .env_remove("HTTPS_PROXY")
-            .env_remove("ALL_PROXY")
-            .env_remove("NO_PROXY")
-            .env_remove("http_proxy")
-            .env_remove("https_proxy")
-            .env_remove("all_proxy")
-            .env_remove("no_proxy")
-            .env("UT_NETWORK_EGRESS", "denied");
+        for key in STRIPPED_PROXY_ENVS {
+            cmd.env_remove(key);
+        }
+        cmd.env("UT_NETWORK_EGRESS", "denied");
 
         #[cfg(unix)]
         {
@@ -154,25 +274,28 @@ impl WorkerSupervisor {
         let child_pid = child.id();
 
         #[cfg(windows)]
-        let job_guard = attach_windows_kill_on_close_job(&child).map(Arc::new);
+        let job_guard = attach_windows_kill_on_close_job(
+            child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE
+        )
+        .map(Arc::new);
 
         let stdin = child
             .stdin
             .take()
             .ok_or_else(|| UtError::Worker("worker stdin pipe missing".into()))?;
-        let stdout = BufReader::new(
+        let stdout = BufReader::new(WorkerStdout::Std(
             child
                 .stdout
                 .take()
                 .ok_or_else(|| UtError::Worker("worker stdout pipe missing".into()))?,
-        );
+        ));
 
         let mut sup = Self {
             #[cfg(target_os = "linux")]
             _parent: parent,
-            child,
+            child: WorkerChild::Std(child),
             child_pid,
-            stdin,
+            stdin: WorkerStdin::Std(stdin),
             stdout,
             model_info: ModelExecutionInfo {
                 backend_id: cfg.backend_spec.clone(),
@@ -185,17 +308,92 @@ impl WorkerSupervisor {
             job_guard,
         };
 
-        // Handshake
-        match sup.roundtrip_cancellable(&WorkerRequest::Ping, cancel)? {
+        sup.finish_handshake(cancel)?;
+        Ok(sup)
+    }
+
+    #[cfg(windows)]
+    fn try_spawn_windows_appcontainer(
+        cfg: &WorkerConfig,
+        parallel_env: Option<&str>,
+        cancel: &CancelToken,
+    ) -> Option<UtResult<Self>> {
+        let mut args: Vec<&std::ffi::OsStr> = Vec::with_capacity(4 + cfg.extra_args.len() + 2);
+        args.push(std::ffi::OsStr::new("__worker"));
+        args.push(std::ffi::OsStr::new("--backend"));
+        args.push(std::ffi::OsStr::new(&cfg.backend_spec));
+        for a in &cfg.extra_args {
+            args.push(std::ffi::OsStr::new(a));
+        }
+        if let Some(sha) = &cfg.expected_model_sha256 {
+            args.push(std::ffi::OsStr::new("--expected-sha256"));
+            args.push(std::ffi::OsStr::new(sha));
+        }
+
+        let mut env_overrides = vec![("UT_NETWORK_EGRESS", "denied")];
+        if let Some(slots) = parallel_env {
+            env_overrides.push(("UT_LLAMA_PARALLEL", slots));
+        }
+
+        let spawn = crate::sandbox::spawn_windows_appcontainer_worker(
+            &cfg.worker_exe,
+            &args,
+            STRIPPED_PROXY_ENVS,
+            &env_overrides,
+        )?;
+        let job_guard = attach_windows_kill_on_close_job(
+            spawn.process.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE
+        )
+        .map(Arc::new);
+
+        let mut sup = Self {
+            child: WorkerChild::AppContainer {
+                process: spawn.process,
+                pid: spawn.pid,
+            },
+            child_pid: spawn.pid,
+            stdin: WorkerStdin::Pipe(spawn.stdin),
+            stdout: BufReader::new(WorkerStdout::Pipe(spawn.stdout)),
+            model_info: ModelExecutionInfo {
+                backend_id: cfg.backend_spec.clone(),
+                model_id: cfg.backend_spec.clone(),
+                model_sha256: cfg.expected_model_sha256.clone().map(ut_core::ContentHash),
+                execution_mode: "local_isolated_worker".into(),
+                network_egress: "denied".into(),
+            },
+            job_guard,
+        };
+
+        match sup.finish_handshake(cancel) {
+            Ok(()) => Some(Ok(sup)),
+            Err(UtError::Cancelled) => {
+                sup.kill_now();
+                Some(Err(UtError::Cancelled))
+            }
+            // Pre-handshake worker crash in AppContainer (e.g. directory missing
+            // `ALL APPLICATION PACKAGES` execute ACL): terminate and fall back cleanly.
+            Err(UtError::Worker(_)) => {
+                sup.kill_now();
+                None
+            }
+            Err(other) => {
+                sup.kill_now();
+                Some(Err(other))
+            }
+        }
+    }
+
+    fn finish_handshake(&mut self, cancel: &CancelToken) -> UtResult<()> {
+        match self.roundtrip_cancellable(&WorkerRequest::Ping, cancel)? {
             WorkerResponse::Pong {
                 backend_id,
                 model_id,
                 execution_mode,
             } => {
-                sup.model_info.backend_id = backend_id;
-                sup.model_info.model_id = model_id;
-                sup.model_info.execution_mode = execution_mode;
-                Ok(sup)
+                self.model_info.backend_id = backend_id;
+                self.model_info.model_id = model_id;
+                self.model_info.execution_mode = execution_mode;
+                Ok(())
             }
             WorkerResponse::Error { code, message } => map_worker_error(code, message),
             other => Err(UtError::Worker(format!(
@@ -364,8 +562,7 @@ impl WorkerSupervisor {
                 libc::kill(-(self.child_pid as libc::pid_t), libc::SIGKILL);
             }
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.child.kill_and_wait();
     }
 
     fn send_raw(&mut self, req: &WorkerRequest) -> UtResult<()> {
@@ -539,8 +736,9 @@ fn terminate_windows_pid(pid: u32) {
 }
 
 #[cfg(windows)]
-fn attach_windows_kill_on_close_job(child: &Child) -> Option<WinJobGuard> {
-    use std::os::windows::io::AsRawHandle;
+fn attach_windows_kill_on_close_job(
+    proc_handle: windows_sys::Win32::Foundation::HANDLE,
+) -> Option<WinJobGuard> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
@@ -584,7 +782,6 @@ fn attach_windows_kill_on_close_job(child: &Child) -> Option<WinJobGuard> {
             &ui as *const _ as *const _,
             std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
         );
-        let proc_handle = child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
         if AssignProcessToJobObject(job, proc_handle) == 0 {
             CloseHandle(job);
             return None;

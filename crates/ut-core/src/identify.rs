@@ -444,6 +444,71 @@ mod tests {
     }
 
     #[test]
+    fn identifies_spanish_danish_norwegian_while_abstaining_on_galician_and_short_ties() {
+        for (text, expected) in [
+            (
+                "El gobierno explicó hoy que el proyecto sobre vivienda tendrá más apoyo después de la reunión.",
+                "es",
+            ),
+            (
+                "Aquest projecte també ajudarà els veïns amb una inversió més gran durant els propers mesos.",
+                "ca",
+            ),
+            (
+                "Det danske samfund har meget arbejde tilbage efter at Folketinget blev enig om en ny plan.",
+                "da",
+            ),
+            (
+                "Det norske samfunn har mye arbeid tilbake etter at regjeringen ble enig med flere partier i Oslo.",
+                "no",
+            ),
+            (
+                "Vi ska diskutera förslaget också med alla kollegor när vi träffas i Stockholm nästa vecka.",
+                "sv",
+            ),
+        ] {
+            let report = identify_text(text);
+            assert_eq!(
+                report.status,
+                IdentificationStatus::Identified,
+                "{report:?}"
+            );
+            assert_eq!(report.detection.lang, expected, "{report:?}");
+        }
+
+        // Galician, Afrikaans, and Icelandic controls MUST withhold as Unknown (`und`).
+        for (text, expected_name) in [
+            (
+                "A Xunta presentou hoxe un novo proxecto coa colaboración das entidades locais porque tamén mellora o servizo.",
+                "Galician",
+            ),
+            (
+                "Die regering het vandag die wetsontwerp goedgekeur en hulle sal nie die besluit verander nie.",
+                "Afrikaans",
+            ),
+            (
+                "Ríkisstjórnin samþykkti í dag frumvarpið sem á að bæta aðgengi að heilbrigðisþjónustu fyrir alla.",
+                "Icelandic",
+            ),
+        ] {
+            let report = identify_text(text);
+            assert_eq!(report.status, IdentificationStatus::Unknown, "{report:?}");
+            assert_eq!(report.detection.lang, "und", "{report:?}");
+            assert!(
+                report.evidence.contains(expected_name),
+                "expected {expected_name} in {:?}",
+                report.evidence
+            );
+        }
+
+        let mixed = identify_text(
+            "El gobierno anunció hoy que el nuevo plan tendrá más inversión. Det norske samfunn har mye arbeid tilbake i Oslo.",
+        );
+        assert_eq!(mixed.status, IdentificationStatus::Mixed, "{mixed:?}");
+        assert_eq!(mixed.detection.lang, "und");
+    }
+
+    #[test]
     fn decoding_is_only_an_explicit_bounded_preview() {
         assert_eq!(preview_base64("SGVsbG8=").expect("text"), "Hello");
         for raw in [

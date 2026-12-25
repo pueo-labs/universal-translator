@@ -138,3 +138,28 @@ python -I -B scripts/research/identification.py --translator ./bin/translator --
 ```
 
 The evaluator strips surrounding whitespace from each `# text =` annotation, removes empty lines and exact duplicates, sorts by SHA-256 of UTF-8 text and selects the requested range before shortening. It checks every file digest before invoking the CLI and verifies that input bytes and span boundaries remain intact. Output contains counts and hashes. No inference, model training or API key is involved.
+
+## Wave 17: Spanish and Danish/Norwegian refinement
+
+Refined the Latin-script stopword and fragment profiles for Spanish (`es`), Danish (`da`), Norwegian (`no`), and the out-of-offer Galician guard (`gl`) in [lang_detect.rs](../crates/ut-core/src/lang_detect.rs), guided exclusively by the `0..99` sentence split and development passages (`identification-passages.json`), then scored once on the held-out `300..399` block without tuning on it (`scripts/research/identification.py --self-test` passed).
+
+Each cell shows **matching / different / withheld**:
+
+| Language (passages) | Passages | First sentence before | First sentence after | Passage before | Passage after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Spanish (`es`) | 40 | 30 / 1 / 9 | 33 / 0 / 7 | 37 / 0 / 3 | 38 / 0 / 2 |
+| Portuguese (`pt`) | 40 | 35 / 1 / 4 | 35 / 1 / 4 | 37 / 0 / 3 | 37 / 0 / 3 |
+| Danish (`da`) | 40 | 8 / 0 / 32 | 12 / 0 / 28 | 1 / 0 / 39 | 31 / 0 / 9 |
+| Norwegian (`no`) | 40 | 9 / 1 / 30 | 12 / 0 / 28 | 12 / 0 / 28 | 30 / 0 / 10 |
+| Catalan (`ca`) | 40 | 35 / 0 / 5 | 36 / 1 / 3 | 40 / 0 / 0 | 39 / 0 / 1 |
+| Swedish (`sv`) | 40 | 33 / 0 / 7 | 33 / 0 / 7 | 40 / 0 / 0 | 40 / 0 / 0 |
+| Galician (outside list) | 40 | 0 / 2 / 38 | 0 / 1 / 39 | 0 / 0 / 40 | 0 / 0 / 40 |
+| Afrikaans (outside list) | 24 | 0 / 7 / 17 | 0 / 7 / 17 | 0 / 0 / 24 | 0 / 0 / 24 |
+| Icelandic (outside list) | 40 | 0 / 0 / 40 | 0 / 0 / 40 | 0 / 0 / 40 | 0 / 0 / 40 |
+| **All 18 passages** | **704** | **400 / 16 / 288** | **411 / 14 / 279** | **508 / 0 / 196** | **556 / 0 / 148** |
+
+Across the 2,100-sentence `identification.py` slices (`21` languages × `100` sentences each):
+
+- **Dev `0..99`**: `1,487 / 16 / 597` -> **`1,532 / 15 / 553`** (`es`: `79/2/19` -> `87/0/13`; `da`: `15/0/85` -> `31/1/68`; `no`: `23/0/77` -> `47/1/52`; `pt`: `80/2/18` -> `76/1/23`; `sv`: `80/0/20` -> `81/0/19`; `ca`: `95/0/5` unchanged).
+- **Blind held-out `300..399`**: `1,482 / 15 / 603` -> **`1,514 / 18 / 568`** (`es`: `81/1/18` -> `85/1/14`; `da`: `21/0/79` -> `39/1/60`; `no`: `28/0/72` -> `37/1/62`; `sv`: `90/0/10` -> `92/0/8`; `ca`: `88/0/12` unchanged; `pt`: `84/2/14` -> `83/3/14`). Total wrong labels rose by `3` (`15` -> `18`, `0.86%` of `2,100`) alongside `+32` matches, so `#8` remains open for rendered GUI reopen, OCR-damage/transliteration checks, and further precision calibration without tuning on held-out slices.
+- **Blind held-out `300..399`, `--prefix 18`**: `593 / 36 / 1,471` -> **`605 / 37 / 1,458`** (`es`: `28/3/69` -> `33/3/64`; `da`: `5/0/95` -> `11/0/89`; `no`: `11/0/89` -> `15/0/85`; `sv`: `39/4/57` -> `40/4/56`; `pt`: `39/6/55` -> `34/6/60`; `nl`: `20/3/77` -> `21/4/75`).
