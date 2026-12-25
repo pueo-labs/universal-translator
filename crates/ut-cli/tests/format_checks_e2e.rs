@@ -131,6 +131,17 @@ fn all_documented_formats_detect_drift_and_protect_placeholders() {
                 .any(|c| c == "NUMBER_MISMATCH" || c == "UNMATCHED_PLACEHOLDER"),
             "{name} should emit QA drift warning under fake:polish-drift: {rec}"
         );
+        assert!(
+            rec["coverage"]["suspicious"].as_u64().unwrap_or(0) >= 1,
+            "{name} should count suspicious segments under fake:polish-drift: {rec}"
+        );
+        if name == "sheet.xlsx" {
+            assert_eq!(
+                rec["coverage"]["skipped"].as_u64(),
+                Some(2),
+                "sheet.xlsx should separate 2 skipped formula cells from translated/suspicious: {rec}"
+            );
+        }
     }
 
     for (name, body) in text_fixtures {
@@ -334,6 +345,61 @@ fn all_documented_formats_detect_drift_and_protect_placeholders() {
     assert_eq!(pdf_repaired["unchanged_spans"].as_u64(), Some(0));
     let html_body = fs::read_to_string(&pdf_repaired_out).expect("read repaired html");
     assert!(html_body.contains("[de:repaired]"));
+
+    // 4. Benign clean translations across Office & text/localization/caption formats verify
+    // receipt coverage separation and zero blocking warnings.
+    let benign_files = [
+        "plan.docx",
+        "deck.pptx",
+        "sheet.xlsx",
+        "guide.md",
+        "page.html",
+        "app.po",
+        "Local.xcstrings",
+        "strings.xml",
+        "app.ftl",
+        "messages.mf2",
+        "app_en.arb",
+        "captions.vtt",
+        "captions.srt",
+        "notes.txt",
+    ];
+    for name in benign_files {
+        let in_path = dir.join(name);
+        let out_path = dir.join(format!("benign-{name}"));
+        let rec = run_json(&[
+            "translate",
+            in_path.to_str().expect("in"),
+            "--from",
+            "en",
+            "--to",
+            "de",
+            "--backend",
+            "fake",
+            "--db",
+            db_s,
+            "--out",
+            out_path.to_str().expect("out"),
+            "--json",
+        ]);
+        let blocking: Vec<&Value> = rec["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|w| w["severity"] == "blocking")
+            .collect();
+        assert!(
+            blocking.is_empty(),
+            "{name} emitted blocking warnings on benign translation: {blocking:?}"
+        );
+        let total = rec["coverage"]["total_segments"].as_u64().unwrap_or(0);
+        let translated = rec["coverage"]["translated"].as_u64().unwrap_or(0);
+        let unchanged = rec["coverage"]["unchanged"].as_u64().unwrap_or(99);
+        let suspicious = rec["coverage"]["suspicious"].as_u64().unwrap_or(99);
+        assert!(total >= 1 && translated >= 1, "{name} bad coverage: {rec}");
+        assert_eq!(unchanged, 0, "{name} had unchanged segments: {rec}");
+        assert_eq!(suspicious, 0, "{name} had suspicious segments: {rec}");
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -972,3 +972,188 @@ fn pdf_extract_overlay_and_syntax_compare_e2e() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pdf_table_multicolumn_equation_and_scanned_control_e2e() {
+    let dir = std::env::temp_dir().join(format!("ut-pdf-matrix-e2e-{}", ut_core::JobId::new()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let pdf_path = dir.join("matrix.pdf");
+    let overlay_path = dir.join("matrix.overlay.html");
+    let ocr_manifest_path = dir.join("matrix.ocr-track.json");
+
+    let form_stream = "BT\n/F1 11 Tf\n1 0 0 1 0 0 Tm (Form sidebar total: 98.4%) Tj\nET\n";
+    let page1_stream = concat!(
+        "BT\n",
+        "/F1 18 Tf\n1 0 0 1 72 740 Tm (Annual Research Review) Tj\n",
+        "/F1 11 Tf\n1 0 0 1 72 700 Tm (Standardization enables inter-) Tj\n",
+        "1 0 0 1 72 686 Tm (national interoperability across labs.) Tj\n",
+        "1 0 0 1 72 650 Tm (E = mc^2 + \\\\frac{a}{b}) Tj\n",
+        "1 0 0 1 72 610 Tm (Region | Q1 Revenue | Q2 Revenue) Tj\n",
+        "1 0 0 1 72 580 Tm (North | $1,200 | $1,450) Tj\n",
+        "1 0 0 1 348 700 Tm (Right column analysis notes.) Tj\n",
+        "1 0 0 1 348 670 Tm (Quarterly variance remains low.) Tj\n",
+        "ET\n/Fm0 Do\n"
+    );
+    let pdf_bytes = format!(
+        "%PDF-1.7\n\
+        1 0 obj << /Type /Pages /Count 2 /Kids [2 0 R 6 0 R] >> endobj\n\
+        2 0 obj << /Type /Page /Parent 1 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Fm0 3 0 R >> >> /Contents 4 0 R >> endobj\n\
+        3 0 obj << /Subtype /Form /Matrix [1 0 0 1 348 640] /Length {} >>\nstream\n{}endstream\nendobj\n\
+        4 0 obj << /Length {} >>\nstream\n{}endstream\nendobj\n\
+        6 0 obj << /Type /Page /Parent 1 0 R /MediaBox [0 0 595 842] /Resources << /XObject << /Im0 7 0 R >> >> >> endobj\n\
+        7 0 obj << /Subtype /Image /Width 800 /Height 1000 >> endobj\n",
+        form_stream.len(),
+        form_stream,
+        page1_stream.len(),
+        page1_stream,
+    );
+    fs::write(&pdf_path, pdf_bytes.as_bytes()).expect("write pdf");
+    let orig_bytes = fs::read(&pdf_path).expect("read orig");
+
+    let extract_out = Command::new(translator_bin())
+        .args(["pdf", "extract", pdf_path.to_str().expect("pdf"), "--json"])
+        .output()
+        .expect("pdf extract");
+    assert!(
+        extract_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&extract_out.stderr)
+    );
+    let ir: serde_json::Value = serde_json::from_slice(&extract_out.stdout).expect("ir json");
+    let pages = ir["pages"].as_array().expect("pages");
+    assert_eq!(pages.len(), 2, "{ir}");
+    assert_eq!(pages[0]["requires_ocr"], false, "{ir}");
+    assert_eq!(pages[1]["requires_ocr"], true, "{ir}");
+    assert_eq!(pages[1]["selectable_spans"], 0, "{ir}");
+
+    let spans = ir["spans"].as_array().expect("spans");
+    assert!(
+        spans.len() >= 8,
+        "expected multi-col/table/form spans: {ir}"
+    );
+    assert!(
+        spans
+            .iter()
+            .any(|s| s["text"] == "Annual Research Review" && s["kind"] == "heading"),
+        "{ir}"
+    );
+    assert!(
+        spans.iter().any(|s| {
+            s["text"] == "Standardization enables international interoperability across labs."
+                && s["column"] == 0
+        }),
+        "{ir}"
+    );
+    assert!(
+        spans.iter().any(|s| {
+            s["text"] == "E = mc^2 + \\frac{a}{b}"
+                && s["kind"] == "math_or_code"
+                && s["protected"] == true
+        }),
+        "{ir}"
+    );
+    assert!(
+        spans
+            .iter()
+            .any(|s| s["text"] == "Region | Q1 Revenue | Q2 Revenue" && s["column"] == 0),
+        "{ir}"
+    );
+    assert!(
+        spans
+            .iter()
+            .any(|s| s["text"] == "North | $1,200 | $1,450" && s["column"] == 0),
+        "{ir}"
+    );
+    assert!(
+        spans
+            .iter()
+            .any(|s| s["text"] == "Right column analysis notes." && s["column"] == 1),
+        "{ir}"
+    );
+    assert!(
+        spans
+            .iter()
+            .any(|s| s["text"] == "Form sidebar total: 98.4%" && s["column"] == 1),
+        "{ir}"
+    );
+    let first_col1_idx = spans
+        .iter()
+        .position(|s| s["column"] == 1)
+        .expect("col1 span");
+    assert!(
+        spans[..first_col1_idx].iter().all(|s| s["column"] == 0),
+        "left column spans must precede right column spans: {ir}"
+    );
+
+    let overlay_out = Command::new(translator_bin())
+        .args([
+            "pdf",
+            "overlay",
+            pdf_path.to_str().expect("pdf"),
+            "--from",
+            "en",
+            "--to",
+            "de",
+            "--backend",
+            "fake",
+            "--out",
+            overlay_path.to_str().expect("overlay"),
+            "--json",
+        ])
+        .output()
+        .expect("pdf overlay");
+    assert!(
+        overlay_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&overlay_out.stderr)
+    );
+    let overlay_v: serde_json::Value =
+        serde_json::from_slice(&overlay_out.stdout).expect("overlay json");
+    assert!(
+        overlay_v["translated_spans"].as_u64().unwrap_or(0) >= 6,
+        "{overlay_v}"
+    );
+    assert_eq!(
+        overlay_v["unchanged_spans"].as_u64(),
+        Some(1),
+        "{overlay_v}"
+    );
+    assert_eq!(fs::read(&pdf_path).expect("re-read"), orig_bytes);
+
+    let html = fs::read_to_string(&overlay_path).expect("read overlay html");
+    assert!(
+        html.contains("[de] Standardization enables international interoperability across labs.")
+    );
+    assert!(html.contains("[de] Form sidebar total: 98.4%"));
+    assert!(html.contains("E = mc^2 + \\frac{a}{b}"));
+    assert!(!html.contains("[de] E = mc^2"));
+    assert!(html.contains("href=\"#page-1\"") && html.contains("href=\"#page-2\""));
+    assert!(html.contains("Scanned or image-only page"));
+
+    let ocr_out = Command::new(translator_bin())
+        .args([
+            "pdf",
+            "ocr-track",
+            pdf_path.to_str().expect("pdf"),
+            "--out",
+            ocr_manifest_path.to_str().expect("ocr"),
+            "--json",
+        ])
+        .output()
+        .expect("pdf ocr-track");
+    assert!(
+        ocr_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ocr_out.stderr)
+    );
+    let ocr_v: serde_json::Value = serde_json::from_slice(&ocr_out.stdout).expect("ocr json");
+    assert_eq!(ocr_v["total_pages"], 2);
+    assert_eq!(ocr_v["ocr_required_pages"], 1);
+    assert_eq!(ocr_v["manifest"]["slots"][0]["page"], 2);
+    assert_eq!(
+        ocr_v["manifest"]["slots"][0]["recommended_action"],
+        "vision_ocr"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

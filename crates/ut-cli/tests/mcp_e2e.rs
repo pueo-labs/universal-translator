@@ -654,3 +654,319 @@ fn mcp_supports_discover_2026_structured_synthetic_warning_and_budgeted_resume()
     assert!(slow_child.wait().expect("wait slow").success());
     let _ = fs::remove_dir_all(&base);
 }
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let mask = 0u32.wrapping_sub(crc & 1);
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for &(name, data) in entries {
+        let offset = out.len() as u32;
+        let name_bytes = name.as_bytes();
+        let name_len = name_bytes.len() as u16;
+        let crc = crc32_ieee(data);
+        let size = data.len() as u32;
+
+        // Local file header (STORED = 0)
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        // Central directory header
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    let count = entries.len() as u16;
+    out.extend_from_slice(&central);
+
+    // End of central directory
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn build_50_para_docx() -> Vec<u8> {
+    let content_types = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#;
+    let root_rels = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#;
+    let mut doc = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+         <w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"\n\
+                     xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\">\n\
+         <w:body>\n",
+    );
+    for i in 1..=50u32 {
+        doc.push_str(&format!(
+            "  <w:p w14:paraId=\"{:08X}\"><w:r><w:t>Clause {i:02}: Review item {} with limit {i}0.</w:t></w:r></w:p>\n",
+            0x2000_0000 + i,
+            i + 100
+        ));
+    }
+    doc.push_str("</w:body>\n</w:document>\n");
+
+    build_stored_zip(&[
+        ("[Content_Types].xml", content_types),
+        ("_rels/.rels", root_rels),
+        ("word/document.xml", doc.as_bytes()),
+    ])
+}
+
+#[test]
+fn mcp_50_segment_docx_budgeted_resume_matches_single_call_and_schemas() {
+    let base = std::env::temp_dir().join(format!("ut-mcp-50seg-{}", JobId::new()));
+    let jail = base.join("allowed");
+    fs::create_dir_all(&jail).expect("mkdir jail");
+    let docx_path = jail.join("big50.docx");
+    fs::write(&docx_path, build_50_para_docx()).expect("write 50-para docx");
+
+    // 1. Baseline 1-call fake server: verify 2024-11-05 + 2026-07-28 handshake parity and full output
+    let mut single_child = Command::new(translator_bin())
+        .arg("mcp-serve")
+        .arg("--allow-root")
+        .arg(&jail)
+        .arg("--backend")
+        .arg("fake")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("spawn single mcp");
+    let mut stdin1 = single_child.stdin.take().expect("stdin");
+    let mut stdout1 = BufReader::new(single_child.stdout.take().expect("stdout"));
+
+    let init = send_rpc(
+        &mut stdin1,
+        &mut stdout1,
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+    );
+    assert_eq!(init["result"]["protocolVersion"], "2024-11-05", "{init}");
+
+    let disc = send_rpc(
+        &mut stdin1,
+        &mut stdout1,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "server/discover", "params": {}}),
+    );
+    assert_eq!(disc["result"]["protocolVersion"], "2026-07-28", "{disc}");
+    assert_eq!(disc["result"]["resultType"], "complete");
+
+    let list = send_rpc(
+        &mut stdin1,
+        &mut stdout1,
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}}),
+    );
+    let tools = list["result"]["tools"].as_array().expect("tools");
+    assert!(tools.iter().all(|t| t["outputSchema"].is_object()));
+
+    let single_call = send_rpc(
+        &mut stdin1,
+        &mut stdout1,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "ut_translate_file",
+                "arguments": {
+                    "path": "big50.docx",
+                    "from": "en",
+                    "to": "de",
+                    "out_path": "single.de.docx",
+                    "db_path": "single50.utdb"
+                }
+            }
+        }),
+    );
+    assert_eq!(single_call["result"]["isError"], false, "{single_call}");
+    assert_eq!(single_call["result"]["resultType"], "complete");
+    let s_sc = &single_call["result"]["structuredContent"];
+    assert_eq!(s_sc["coverage"]["translated"], 50, "{s_sc}");
+    assert!(
+        s_sc["warnings"]
+            .as_array()
+            .expect("warnings")
+            .iter()
+            .any(|w| w["code"] == "SYNTHETIC_BACKEND"),
+        "{s_sc}"
+    );
+    drop(stdin1);
+    assert!(single_child.wait().expect("wait single").success());
+
+    // 2. Slow server (`fake:slow:15`): budgeted ut_translate_file + ut_resume_job loop to completion
+    let mut slow_child = Command::new(translator_bin())
+        .arg("mcp-serve")
+        .arg("--allow-root")
+        .arg(&jail)
+        .arg("--backend")
+        .arg("fake:slow:15")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("spawn slow mcp");
+    let mut stdin2 = slow_child.stdin.take().expect("stdin");
+    let mut stdout2 = BufReader::new(slow_child.stdout.take().expect("stdout"));
+
+    let disc2 = send_rpc(
+        &mut stdin2,
+        &mut stdout2,
+        json!({"jsonrpc": "2.0", "id": 10, "method": "server/discover", "params": {}}),
+    );
+    assert_eq!(disc2["result"]["protocolVersion"], "2026-07-28");
+
+    let mut resp = send_rpc(
+        &mut stdin2,
+        &mut stdout2,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "ut_translate_file",
+                "arguments": {
+                    "path": "big50.docx",
+                    "from": "en",
+                    "to": "de",
+                    "out_path": "resumed.de.docx",
+                    "db_path": "resume50.utdb",
+                    "time_budget_ms": 200
+                }
+            }
+        }),
+    );
+    assert_eq!(resp["result"]["isError"], false, "{resp}");
+    assert_eq!(resp["result"]["resultType"], "complete");
+    assert_eq!(
+        resp["result"]["structuredContent"]["status"], "budget_paused",
+        "{resp}"
+    );
+    assert_eq!(resp["result"]["structuredContent"]["total_segments"], 50);
+    let job_id = resp["result"]["structuredContent"]["job_id"]
+        .as_str()
+        .expect("job_id")
+        .to_string();
+
+    let mut hops = 0u64;
+    while resp["result"]["structuredContent"]["status"] == "budget_paused" {
+        hops += 1;
+        assert!(hops <= 20, "resume loop exceeded cap: {resp}");
+        let mut args = json!({
+            "job_id": job_id,
+            "db_path": "resume50.utdb"
+        });
+        if hops <= 2 {
+            args.as_object_mut()
+                .expect("obj")
+                .insert("time_budget_ms".into(), json!(200));
+        }
+        resp = send_rpc(
+            &mut stdin2,
+            &mut stdout2,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 11 + hops,
+                "method": "tools/call",
+                "params": {
+                    "name": "ut_resume_job",
+                    "arguments": args
+                }
+            }),
+        );
+        assert_eq!(resp["result"]["isError"], false, "hop {hops}: {resp}");
+        assert_eq!(resp["result"]["resultType"], "complete");
+        assert!(
+            resp["result"]["structuredContent"]["warnings"]
+                .as_array()
+                .expect("warnings")
+                .iter()
+                .any(|w| w["code"] == "SYNTHETIC_BACKEND"),
+            "hop {hops}: {resp}"
+        );
+    }
+    let final_sc = &resp["result"]["structuredContent"];
+    assert!(
+        matches!(
+            final_sc["status"].as_str(),
+            Some("completed" | "completed_with_warnings")
+        ),
+        "{final_sc}"
+    );
+    assert_eq!(final_sc["coverage"]["total_segments"], 50, "{final_sc}");
+    assert_eq!(final_sc["coverage"]["unchanged"], 0, "{final_sc}");
+    drop(stdin2);
+    assert!(slow_child.wait().expect("wait slow").success());
+
+    let single_bytes = fs::read(jail.join("single.de.docx")).expect("single out");
+    let resumed_bytes = fs::read(jail.join("resumed.de.docx")).expect("resumed out");
+    let policy = ut_ooxml::OoxmlPolicy::default();
+    let (_, single_segs, _) =
+        ut_ooxml::extract_segments_stream(std::io::Cursor::new(&single_bytes), &policy)
+            .expect("extract single");
+    let (_, resumed_segs, _) =
+        ut_ooxml::extract_segments_stream(std::io::Cursor::new(&resumed_bytes), &policy)
+            .expect("extract resumed");
+    assert_eq!(single_segs.len(), 50);
+    assert_eq!(resumed_segs.len(), single_segs.len());
+    let single_pairs: Vec<(String, String)> = single_segs
+        .into_iter()
+        .map(|s| (s.id, s.source_plain))
+        .collect();
+    let resumed_pairs: Vec<(String, String)> = resumed_segs
+        .into_iter()
+        .map(|s| (s.id, s.source_plain))
+        .collect();
+    assert_eq!(resumed_pairs, single_pairs);
+
+    let _ = fs::remove_dir_all(&base);
+}
