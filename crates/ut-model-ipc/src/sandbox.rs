@@ -9,8 +9,14 @@ pub struct WorkerSandboxAudit {
     pub proxy_env_stripped: Vec<String>,
     pub core_dumps_disabled_on_worker: bool,
     pub windows_job_ui_restrictions: bool,
+    #[serde(default)]
+    pub windows_job_active_process_limit: Option<u32>,
     pub linux_seccomp_offline_net_deny: bool,
+    #[serde(default)]
+    pub linux_landlock_supported: bool,
     pub kernel_network_sandbox: String,
+    #[serde(default)]
+    pub kernel_filesystem_sandbox: String,
 }
 
 impl Default for WorkerSandboxAudit {
@@ -25,6 +31,8 @@ pub struct WorkerHardeningStatus {
     pub core_dumps_disabled: bool,
     pub linux_no_new_privs: bool,
     pub linux_seccomp_net_denied: bool,
+    #[serde(default)]
+    pub linux_landlock_fs_confined: bool,
 }
 
 /// Return `true` only for purely local offline worker backends that require zero sockets.
@@ -58,6 +66,41 @@ pub fn worker_sandbox_audit() -> WorkerSandboxAudit {
     } else {
         "unconfigured"
     };
+    let linux_landlock_supported = {
+        #[cfg(all(
+            target_os = "linux",
+            target_endian = "little",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        {
+            probe_linux_landlock_abi().is_some()
+        }
+        #[cfg(not(all(
+            target_os = "linux",
+            target_endian = "little",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        {
+            false
+        }
+    };
+    let kernel_filesystem_sandbox = if cfg!(all(
+        target_os = "linux",
+        target_endian = "little",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )) {
+        if linux_landlock_supported {
+            "linux_landlock_offline_ro"
+        } else {
+            "linux_landlock_unsupported_kernel"
+        }
+    } else if cfg!(target_os = "windows") {
+        "windows_job_process_ui_limits_appcontainer_planned"
+    } else if cfg!(target_os = "macos") {
+        "unix_rlimit_core_app_sandbox_planned"
+    } else {
+        "unconfigured"
+    };
     WorkerSandboxAudit {
         os: std::env::consts::OS.to_string(),
         out_of_process: true,
@@ -74,9 +117,208 @@ pub fn worker_sandbox_audit() -> WorkerSandboxAudit {
         ],
         core_dumps_disabled_on_worker: cfg!(unix),
         windows_job_ui_restrictions: cfg!(windows),
+        windows_job_active_process_limit: cfg!(windows).then_some(4),
         linux_seccomp_offline_net_deny,
+        linux_landlock_supported,
         kernel_network_sandbox: kernel_network_sandbox.to_string(),
+        kernel_filesystem_sandbox: kernel_filesystem_sandbox.to_string(),
     }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_endian = "little",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+fn probe_linux_landlock_abi() -> Option<i32> {
+    const SYS_LANDLOCK_CREATE_RULESET: libc::c_long = 444;
+    const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1;
+    // SAFETY: ABI version query passes null attribute pointer, 0 size, and version flag.
+    let abi = unsafe {
+        libc::syscall(
+            SYS_LANDLOCK_CREATE_RULESET,
+            std::ptr::null::<libc::c_void>(),
+            0usize,
+            LANDLOCK_CREATE_RULESET_VERSION,
+        )
+    };
+    (abi >= 1).then_some(abi as i32)
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_endian = "little",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+fn install_linux_landlock_fs_sandbox(backend_spec: &str) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::PathBuf;
+
+    // Never confine filesystem writes during instrumented coverage profiling runs.
+    if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+        return false;
+    }
+
+    let Some(abi) = probe_linux_landlock_abi() else {
+        return false;
+    };
+
+    const SYS_LANDLOCK_CREATE_RULESET: libc::c_long = 444;
+    const SYS_LANDLOCK_ADD_RULE: libc::c_long = 445;
+    const SYS_LANDLOCK_RESTRICT_SELF: libc::c_long = 446;
+    const LANDLOCK_RULE_PATH_BENEATH: libc::c_uint = 1;
+    const PR_SET_NO_NEW_PRIVS: libc::c_int = 38;
+
+    const ACCESS_EXECUTE: u64 = 1 << 0;
+    const ACCESS_WRITE_FILE: u64 = 1 << 1;
+    const ACCESS_READ_FILE: u64 = 1 << 2;
+    const ACCESS_READ_DIR: u64 = 1 << 3;
+    const ACCESS_TRUNCATE: u64 = 1 << 14;
+
+    #[repr(C)]
+    struct LandlockRulesetAttr {
+        handled_access_fs: u64,
+    }
+
+    #[repr(C, packed)]
+    struct LandlockPathBeneathAttr {
+        allowed_access: u64,
+        parent_fd: libc::c_int,
+    }
+
+    struct OwnedRawFd(libc::c_int);
+    impl Drop for OwnedRawFd {
+        fn drop(&mut self) {
+            if self.0 >= 0 {
+                // SAFETY: closes a valid file descriptor solely owned by `OwnedRawFd`.
+                unsafe {
+                    libc::close(self.0);
+                }
+            }
+        }
+    }
+
+    let mut handled_fs: u64 = (1u64 << 13) - 1;
+    if abi >= 3 {
+        handled_fs |= ACCESS_TRUNCATE;
+    }
+    let attr = LandlockRulesetAttr {
+        handled_access_fs: handled_fs,
+    };
+    // SAFETY: valid pointer and byte size to stack-allocated `LandlockRulesetAttr`.
+    let raw_ruleset = unsafe {
+        libc::syscall(
+            SYS_LANDLOCK_CREATE_RULESET,
+            &attr as *const LandlockRulesetAttr,
+            std::mem::size_of::<LandlockRulesetAttr>(),
+            0u32,
+        )
+    };
+    if raw_ruleset < 0 {
+        return false;
+    }
+    let ruleset_fd = OwnedRawFd(raw_ruleset as libc::c_int);
+
+    let add_path_rule = |path: &std::path::Path, allow_write: bool| -> bool {
+        let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let Ok(meta) = std::fs::metadata(&resolved) else {
+            return true;
+        };
+        let Ok(cpath) = CString::new(resolved.as_os_str().as_bytes()) else {
+            return false;
+        };
+        // SAFETY: `cpath` is NUL-terminated; `O_PATH | O_CLOEXEC` acquires a path fd cleanly.
+        let raw_fd = unsafe { libc::open(cpath.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+        if raw_fd < 0 {
+            return true;
+        }
+        let fd = OwnedRawFd(raw_fd);
+        let mut access = if meta.is_dir() {
+            ACCESS_READ_FILE | ACCESS_READ_DIR | ACCESS_EXECUTE
+        } else {
+            ACCESS_READ_FILE | ACCESS_EXECUTE
+        };
+        if allow_write && !meta.is_dir() {
+            access |= ACCESS_WRITE_FILE;
+        }
+        let rule = LandlockPathBeneathAttr {
+            allowed_access: access & handled_fs,
+            parent_fd: fd.0,
+        };
+        // SAFETY: valid ruleset fd and packed `LandlockPathBeneathAttr` struct.
+        let rc = unsafe {
+            libc::syscall(
+                SYS_LANDLOCK_ADD_RULE,
+                ruleset_fd.0,
+                LANDLOCK_RULE_PATH_BENEATH,
+                &rule as *const LandlockPathBeneathAttr,
+                0u32,
+            )
+        };
+        rc == 0
+    };
+
+    let ro_paths: Vec<PathBuf> = [
+        "/usr",
+        "/lib",
+        "/lib64",
+        "/etc",
+        "/proc/self",
+        "/dev/urandom",
+        "/dev/zero",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect();
+    for p in &ro_paths {
+        if !add_path_rule(p, false) {
+            return false;
+        }
+    }
+    if !add_path_rule(std::path::Path::new("/dev/null"), true) {
+        return false;
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+        && !add_path_rule(parent, false)
+    {
+        return false;
+    }
+    if let Some(model_path) = backend_spec.strip_prefix("llama-cli:") {
+        let mp = std::path::Path::new(model_path);
+        if let Some(parent) = mp.parent()
+            && !parent.as_os_str().is_empty()
+            && !add_path_rule(parent, false)
+        {
+            return false;
+        }
+    }
+    if let Some(cli_bin) = std::env::var_os("UT_LLAMA_CLI") {
+        let cp = PathBuf::from(cli_bin);
+        if let Some(parent) = cp.parent()
+            && !parent.as_os_str().is_empty()
+            && !add_path_rule(parent, false)
+        {
+            return false;
+        }
+    }
+
+    // SAFETY: scalar `PR_SET_NO_NEW_PRIVS` drop before restricting Landlock ruleset.
+    let no_new_privs = unsafe {
+        libc::prctl(
+            PR_SET_NO_NEW_PRIVS,
+            1 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+        )
+    } == 0;
+    if !no_new_privs {
+        return false;
+    }
+    // SAFETY: restricts current worker thread/process with the constructed Landlock ruleset.
+    unsafe { libc::syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd.0, 0u32) == 0 }
 }
 
 #[cfg(all(
@@ -243,6 +485,7 @@ pub fn apply_worker_process_hardening(backend_spec: &str) -> WorkerHardeningStat
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     if is_offline_worker_backend(backend_spec) {
+        status.linux_landlock_fs_confined = install_linux_landlock_fs_sandbox(backend_spec);
         let (no_new_privs, seccomp_ok) = install_linux_seccomp_net_deny();
         status.linux_no_new_privs = no_new_privs;
         status.linux_seccomp_net_denied = seccomp_ok;
@@ -279,7 +522,12 @@ mod tests {
         assert_eq!(audit.proxy_env_stripped.len(), 8);
         assert!(audit.proxy_env_stripped.iter().any(|k| k == "HTTPS_PROXY"));
         assert!(!audit.kernel_network_sandbox.is_empty());
+        assert!(!audit.kernel_filesystem_sandbox.is_empty());
         assert_eq!(audit.windows_job_ui_restrictions, cfg!(windows));
+        assert_eq!(
+            audit.windows_job_active_process_limit,
+            cfg!(windows).then_some(4)
+        );
         assert_eq!(audit.core_dumps_disabled_on_worker, cfg!(unix));
     }
 }

@@ -830,6 +830,9 @@ fn worker_sandbox_canary_enforces_kernel_hardening_and_doctor_reports_audit() {
         assert_eq!(c["tcp_denied"], true, "{c}");
         assert_eq!(c["udp_denied"], true, "{c}");
     }
+    if c["hardening"]["linux_landlock_fs_confined"] == true {
+        assert_eq!(c["fs_write_denied"], true, "{c}");
+    }
 
     let doc_out = std::process::Command::new(translator_bin())
         .args(["doctor", "--json"])
@@ -838,6 +841,14 @@ fn worker_sandbox_canary_enforces_kernel_hardening_and_doctor_reports_audit() {
     assert!(doc_out.status.success());
     let doc: serde_json::Value = serde_json::from_slice(&doc_out.stdout).expect("doctor json");
     assert_eq!(doc["worker_sandbox"]["out_of_process"], true);
+    assert!(
+        !doc["worker_sandbox"]["kernel_filesystem_sandbox"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty()
+    );
+    #[cfg(windows)]
+    assert_eq!(doc["worker_sandbox"]["windows_job_active_process_limit"], 4);
     assert_eq!(
         doc["worker_sandbox"]["proxy_env_stripped"]
             .as_array()

@@ -1568,6 +1568,20 @@ pub fn run_worker_sandbox_canary(backend_spec: &str) -> i32 {
         std::net::UdpSocket::bind("127.0.0.1:0"),
         Err(ref e) if e.kind() == io::ErrorKind::PermissionDenied
     );
+    let probe_path =
+        std::env::temp_dir().join(format!("ut-sandbox-canary-{}.tmp", std::process::id()));
+    let fs_write_denied = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe_path)
+    {
+        Ok(file) => {
+            drop(file);
+            let _ = std::fs::remove_file(&probe_path);
+            false
+        }
+        Err(ref e) => e.kind() == io::ErrorKind::PermissionDenied,
+    };
     let payload = serde_json::json!({
         "schema_version": ut_core::SCHEMA_VERSION,
         "backend": backend_spec,
@@ -1575,6 +1589,7 @@ pub fn run_worker_sandbox_canary(backend_spec: &str) -> i32 {
         "hardening": hardening,
         "tcp_denied": tcp_denied,
         "udp_denied": udp_denied,
+        "fs_write_denied": fs_write_denied,
     });
     println!("{payload}");
     0
