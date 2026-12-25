@@ -729,9 +729,14 @@ impl MorphFst {
                         after_cond = next;
                     }
 
+                    let suffix_starts_vowel = graphemes(suffix)
+                        .first()
+                        .is_some_and(|g| is_vowel_grapheme(g));
                     let mut pre_suffix_states = vec![after_cond];
                     for alt in stem_alternations {
-                        if alt.edge == AffixEdge::Suffix {
+                        if alt.edge == AffixEdge::Suffix
+                            && (!alt.before_vowel_only || suffix_starts_vowel)
+                        {
                             let alt_s = fst.new_state();
                             fst.add_arc(FstTransition {
                                 from: after_cond,
@@ -746,7 +751,7 @@ impl MorphFst {
                         }
                     }
 
-                    for (idx, pre) in pre_suffix_states.into_iter().enumerate() {
+                    for pre in pre_suffix_states {
                         let after_rem = if remove_suffix.is_empty() {
                             pre
                         } else {
@@ -755,20 +760,28 @@ impl MorphFst {
                                 pre,
                                 remove_suffix,
                                 true,
-                                (idx == 0 && suffix.is_empty()).then_some(rule.id.as_str()),
-                                (idx == 0 && suffix.is_empty()).then_some(rule.gloss.as_str()),
+                                suffix.is_empty().then_some(rule.id.as_str()),
+                                suffix.is_empty().then_some(rule.gloss.as_str()),
+                                if suffix.is_empty() {
+                                    base_weight
+                                } else {
+                                    TropicalWeight::ONE
+                                },
+                            )
+                        };
+                        let fin = if suffix.is_empty() {
+                            after_rem
+                        } else {
+                            emit_literal_chain(
+                                &mut fst,
+                                after_rem,
+                                suffix,
+                                false,
+                                Some(&rule.id),
+                                Some(&rule.gloss),
                                 base_weight,
                             )
                         };
-                        let fin = emit_literal_chain(
-                            &mut fst,
-                            after_rem,
-                            suffix,
-                            false,
-                            Some(&rule.id),
-                            Some(&rule.gloss),
-                            base_weight,
-                        );
                         fst.finals.insert(fin, TropicalWeight::ONE);
                     }
                 }
@@ -793,9 +806,14 @@ impl MorphFst {
                     base_weight,
                 );
                 let stem_loop = emit_stem_loop(&mut fst, after_pref, 1);
+                let suffix_starts_vowel = graphemes(suffix)
+                    .first()
+                    .is_some_and(|g| is_vowel_grapheme(g));
                 let mut pre_suf = vec![stem_loop];
                 for alt in stem_alternations {
-                    if alt.edge == AffixEdge::Suffix {
+                    if alt.edge == AffixEdge::Suffix
+                        && (!alt.before_vowel_only || suffix_starts_vowel)
+                    {
                         let s = fst.new_state();
                         fst.add_arc(FstTransition {
                             from: stem_loop,
@@ -2570,7 +2588,8 @@ impl MdlState {
         candidates.truncate(128);
 
         for (edge, aff, _) in candidates {
-            let aff_len = graphemes(&aff).len();
+            let aff_gs = graphemes(&aff);
+            let aff_len = aff_gs.len();
             let backup = self.plans.clone();
             let mut changed = false;
 
@@ -2582,8 +2601,8 @@ impl MdlState {
                         let pgs = graphemes(p);
                         if pgs.len() > aff_len {
                             match edge {
-                                AffixEdge::Prefix if p.starts_with(&aff) => {
-                                    let stem = p[aff.len()..].to_owned();
+                                AffixEdge::Prefix if pgs.starts_with(&aff_gs) => {
+                                    let stem = pgs[aff_len..].concat();
                                     if !stem.is_empty() {
                                         new_parts.push(aff.clone());
                                         new_parts.push(stem);
@@ -2591,8 +2610,8 @@ impl MdlState {
                                         continue;
                                     }
                                 }
-                                AffixEdge::Suffix if p.ends_with(&aff) => {
-                                    let stem = p[..p.len() - aff.len()].to_owned();
+                                AffixEdge::Suffix if pgs.ends_with(&aff_gs) => {
+                                    let stem = pgs[..pgs.len() - aff_len].concat();
                                     if !stem.is_empty() {
                                         new_parts.push(stem);
                                         new_parts.push(aff.clone());
@@ -3488,5 +3507,174 @@ mod tests {
         let mdl_noise = segment_mdl(&noise, 6);
         assert!(mdl_noise.segmented_dl_bits <= mdl_noise.baseline_dl_bits + 1e-9);
         assert!(mdl_noise.discovered_affixes.is_empty());
+
+        // 5. NFD combining diacritics safety: never split base letter from combining mark
+        let nfd_stems = [
+            "te\u{0301}st",
+            "ba\u{0301}se",
+            "lo\u{0301}ad",
+            "pa\u{0301}ck",
+            "ma\u{0301}rk",
+            "fo\u{0301}ld",
+            "tu\u{0301}rn",
+            "wa\u{0301}lk",
+        ];
+        let mut nfd_words = Vec::new();
+        for s in nfd_stems {
+            nfd_words.push(s.to_owned());
+            nfd_words.push(format!("{s}ra\u{0301}"));
+            nfd_words.push(format!("ka\u{0301}{s}"));
+            nfd_words.push(format!("ka{s}"));
+        }
+        let nfd_refs: Vec<&str> = nfd_words.iter().map(String::as_str).collect();
+        let mdl_nfd = segment_mdl(&nfd_refs, 8);
+        assert!(mdl_nfd.segmented_dl_bits < mdl_nfd.baseline_dl_bits);
+        for seg in mdl_nfd.words.values() {
+            for morph in &seg.morphemes {
+                assert!(
+                    !morph.starts_with('\u{0301}'),
+                    "combining mark orphaned at start of morph '{morph}' in {:?}",
+                    seg.morphemes
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn weighted_suffix_replacement_subtractive_alternation_and_before_vowel_only_work() {
+        // 1. Non-zero weight Suffix with both remove_suffix and suffix must NOT double-count weight
+        let repl_rule = MorphRule {
+            id: "es-masc-to-fem".into(),
+            gloss: "FEM".into(),
+            paradigm_class: None,
+            weight: 2.5,
+            spec: MorphRuleKind::Suffix {
+                suffix: "a".into(),
+                condition_suffix: None,
+                remove_suffix: "o".into(),
+                stem_alternations: Vec::new(),
+            },
+        };
+        let fst_repl = MorphFst::compile_rule(&repl_rule).expect("compile repl");
+        let syn = fst_repl.synthesize("niño");
+        assert_eq!(syn.len(), 1);
+        assert_eq!(syn[0].surface, "niña");
+        assert!(
+            (syn[0].weight - 2.5).abs() < 1e-9,
+            "weight={}",
+            syn[0].weight
+        );
+
+        let ana = fst_repl.analyze("niña");
+        assert_eq!(ana.len(), 1);
+        assert_eq!(ana[0].stem_or_root, "niño");
+        assert!(
+            (ana[0].weight - 2.5).abs() < 1e-9,
+            "weight={}",
+            ana[0].weight
+        );
+        assert_eq!(ana[0].applied_rules, ["es-masc-to-fem"]);
+        assert_eq!(ana[0].glosses, ["FEM"]);
+
+        // 2. Pure subtractive suffix with stem_alternations must retain rule_id and gloss on alternation branch
+        let subtractive = MorphRule {
+            id: "sub-sg".into(),
+            gloss: "SG".into(),
+            paradigm_class: None,
+            weight: 1.25,
+            spec: MorphRuleKind::Suffix {
+                suffix: String::new(),
+                condition_suffix: None,
+                remove_suffix: "e".into(),
+                stem_alternations: vec![StemAlternation {
+                    edge: AffixEdge::Suffix,
+                    base_form: "b".into(),
+                    surface_form: "p".into(),
+                    before_vowel_only: false,
+                }],
+            },
+        };
+        let sub_fst = MorphFst::compile_rule(&subtractive).expect("subtractive");
+        let sub_syn = sub_fst.synthesize("stabe");
+        let alt_hit = sub_syn
+            .iter()
+            .find(|s| s.surface == "stap")
+            .expect("alternation surface");
+        assert_eq!(alt_hit.applied_rules, ["sub-sg"]);
+        assert_eq!(alt_hit.glosses, ["SG"]);
+        assert!((alt_hit.weight - 1.25).abs() < 1e-9);
+
+        let sub_ana = sub_fst.analyze("stap");
+        let alt_ana = sub_ana
+            .iter()
+            .find(|a| a.stem_or_root == "stabe")
+            .expect("alternation analysis");
+        assert_eq!(alt_ana.applied_rules, ["sub-sg"]);
+        assert_eq!(alt_ana.glosses, ["SG"]);
+        assert!((alt_ana.weight - 1.25).abs() < 1e-9);
+
+        // 3. before_vowel_only gating on Suffix and Circumfix
+        let vo_alt = vec![StemAlternation {
+            edge: AffixEdge::Suffix,
+            base_form: "k".into(),
+            surface_form: "ğ".into(),
+            before_vowel_only: true,
+        }];
+        let suf_cons = MorphRule {
+            id: "suf-cons".into(),
+            gloss: "ABL".into(),
+            paradigm_class: None,
+            weight: 0.0,
+            spec: MorphRuleKind::Suffix {
+                suffix: "tan".into(),
+                condition_suffix: None,
+                remove_suffix: String::new(),
+                stem_alternations: vo_alt.clone(),
+            },
+        };
+        let suf_vowel = MorphRule {
+            id: "suf-vowel".into(),
+            gloss: "DAT".into(),
+            paradigm_class: None,
+            weight: 0.0,
+            spec: MorphRuleKind::Suffix {
+                suffix: "a".into(),
+                condition_suffix: None,
+                remove_suffix: String::new(),
+                stem_alternations: vo_alt.clone(),
+            },
+        };
+        let circ_cons = MorphRule {
+            id: "circ-cons".into(),
+            gloss: "PTCP".into(),
+            paradigm_class: None,
+            weight: 0.0,
+            spec: MorphRuleKind::Circumfix {
+                prefix: "ge".into(),
+                suffix: "t".into(),
+                stem_alternations: vo_alt.clone(),
+            },
+        };
+        let circ_vowel = MorphRule {
+            id: "circ-vowel".into(),
+            gloss: "NMLZ".into(),
+            paradigm_class: None,
+            weight: 0.0,
+            spec: MorphRuleKind::Circumfix {
+                prefix: "ke".into(),
+                suffix: "an".into(),
+                stem_alternations: vo_alt,
+            },
+        };
+
+        let gating_ana =
+            MorphAnalyzer::compile(&[suf_cons, suf_vowel, circ_cons, circ_vowel]).expect("gate");
+        let sokak_syn = gating_ana.synthesize("sokak");
+        assert!(sokak_syn.iter().any(|s| s.surface == "sokaktan"));
+        assert!(!sokak_syn.iter().any(|s| s.surface == "sokağtan"));
+        assert!(sokak_syn.iter().any(|s| s.surface == "sokağa"));
+        assert!(!sokak_syn.iter().any(|s| s.surface == "gesokağt"));
+        assert!(sokak_syn.iter().any(|s| s.surface == "gesokakt"));
+        assert!(sokak_syn.iter().any(|s| s.surface == "kesokağan"));
     }
 }
