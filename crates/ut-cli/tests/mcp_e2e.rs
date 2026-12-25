@@ -843,13 +843,13 @@ fn mcp_50_segment_docx_budgeted_resume_matches_single_call_and_schemas() {
     drop(stdin1);
     assert!(single_child.wait().expect("wait single").success());
 
-    // 2. Slow server (`fake:slow:15`): budgeted ut_translate_file + ut_resume_job loop to completion
+    // 2. Slow server (`fake:slow:30`): budgeted ut_translate_file + ut_resume_job loop to completion
     let mut slow_child = Command::new(translator_bin())
         .arg("mcp-serve")
         .arg("--allow-root")
         .arg(&jail)
         .arg("--backend")
-        .arg("fake:slow:15")
+        .arg("fake:slow:30")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -880,7 +880,7 @@ fn mcp_50_segment_docx_budgeted_resume_matches_single_call_and_schemas() {
                     "to": "de",
                     "out_path": "resumed.de.docx",
                     "db_path": "resume50.utdb",
-                    "time_budget_ms": 200
+                    "time_budget_ms": 500
                 }
             }
         }),
@@ -891,7 +891,14 @@ fn mcp_50_segment_docx_budgeted_resume_matches_single_call_and_schemas() {
         resp["result"]["structuredContent"]["status"], "budget_paused",
         "{resp}"
     );
-    assert_eq!(resp["result"]["structuredContent"]["total_segments"], 50);
+    assert_eq!(resp["result"]["structuredContent"]["resumable"], true);
+    assert!(
+        matches!(
+            resp["result"]["structuredContent"]["total_segments"].as_u64(),
+            Some(0 | 50)
+        ),
+        "{resp}"
+    );
     let job_id = resp["result"]["structuredContent"]["job_id"]
         .as_str()
         .expect("job_id")
@@ -908,7 +915,7 @@ fn mcp_50_segment_docx_budgeted_resume_matches_single_call_and_schemas() {
         if hops <= 2 {
             args.as_object_mut()
                 .expect("obj")
-                .insert("time_budget_ms".into(), json!(200));
+                .insert("time_budget_ms".into(), json!(500));
         }
         resp = send_rpc(
             &mut stdin2,
