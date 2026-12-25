@@ -1,6 +1,10 @@
 use super::*;
 use ut_store::{DocRevisionRecord, JobRecord, ProjectRecord, atomic::commit_recoverable};
 
+fn default_concurrency() -> usize {
+    1
+}
+
 /// Paths, executable and override choices stay in the caller. Only job inputs are persisted.
 #[derive(Serialize, Deserialize)]
 pub(super) struct SavedSettings {
@@ -13,6 +17,8 @@ pub(super) struct SavedSettings {
     pub write_receipt_file: bool,
     pub ooxml_policy: OoxmlPolicy,
     pub revise_from_doc_rev_id: Option<String>,
+    #[serde(default = "default_concurrency")]
+    pub concurrency: usize,
 }
 
 impl From<&TranslateJobOptions> for SavedSettings {
@@ -27,6 +33,7 @@ impl From<&TranslateJobOptions> for SavedSettings {
             write_receipt_file: opts.write_receipt_file,
             ooxml_policy: opts.ooxml_policy.clone(),
             revise_from_doc_rev_id: opts.revise_from_doc_rev_id.clone(),
+            concurrency: opts.concurrency.clamp(1, 8),
         }
     }
 }
@@ -65,6 +72,7 @@ pub(super) fn saved_settings(store: &UtStore, job: &JobRecord) -> UtResult<Saved
         write_receipt_file: false,
         ooxml_policy: OoxmlPolicy::default(),
         revise_from_doc_rev_id: None,
+        concurrency: 1,
     })
 }
 

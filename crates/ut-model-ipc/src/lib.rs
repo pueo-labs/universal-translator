@@ -3,8 +3,8 @@ pub mod sandbox;
 pub mod supervisor;
 
 pub use protocol::{
-    AssistantReply, AssistantRequest, ComedyFormat, Purpose, TutorTools, WorkerRequest,
-    WorkerResponse,
+    AssistantReply, AssistantRequest, ComedyFormat, Purpose, TranslateManyItem, TranslatedManyItem,
+    TutorTools, WorkerRequest, WorkerResponse,
 };
 pub use sandbox::{
     WorkerHardeningStatus, WorkerSandboxAudit, apply_worker_process_hardening,

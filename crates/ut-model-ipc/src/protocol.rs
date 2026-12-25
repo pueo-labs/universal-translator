@@ -1,6 +1,19 @@
 use serde::{Deserialize, Serialize};
 use ut_core::{PromptConfig, TranslationRequest};
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranslateManyItem {
+    pub request: TranslationRequest,
+    pub prompt_config: PromptConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranslatedManyItem {
+    pub output_wire: String,
+    pub prompt_hash: String,
+    pub elapsed_ms: u64,
+}
+
 /// Newline-delimited JSON IPC messages sent over anonymous stdin/stdout pipes
 /// (zero localhost TCP ports, zero firewall prompts, zero CSRF/DNS-rebinding surface).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -16,6 +29,10 @@ pub enum WorkerRequest {
     Translate {
         request: Box<TranslationRequest>,
         prompt_config: PromptConfig,
+    },
+    TranslateMany {
+        items: Vec<TranslateManyItem>,
+        max_concurrency: usize,
     },
     /// Explicit state flush between documents/projects so hybrid DeltaNet/KV caches never bleed across projects.
     FlushState,
@@ -34,6 +51,9 @@ pub enum WorkerResponse {
         output_wire: String,
         prompt_hash: String,
         elapsed_ms: u64,
+    },
+    TranslatedMany {
+        items: Vec<TranslatedManyItem>,
     },
     Flushed,
     Answer(AssistantReply),

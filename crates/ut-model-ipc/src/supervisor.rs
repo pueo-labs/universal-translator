@@ -105,6 +105,11 @@ impl WorkerSupervisor {
         if let Some(sha) = &cfg.expected_model_sha256 {
             cmd.arg("--expected-sha256").arg(sha);
         }
+        if let Some(pos) = cfg.extra_args.iter().position(|a| a == "--parallel")
+            && let Some(slots) = cfg.extra_args.get(pos + 1)
+        {
+            cmd.env("UT_LLAMA_PARALLEL", slots);
+        }
 
         // Deny proxy/cloud env variables inside the worker (both uppercase and lowercase variants)
         cmd.env_remove("HTTP_PROXY")
@@ -230,6 +235,59 @@ impl WorkerSupervisor {
             WorkerResponse::Error { code, message } => map_worker_error(code, message),
             other => Err(UtError::Worker(format!(
                 "unexpected translate response: {other:?}"
+            ))),
+        }
+    }
+
+    pub fn translate_many(
+        &mut self,
+        items: Vec<(TranslationRequest, PromptConfig)>,
+        max_concurrency: usize,
+        cancel: &CancelToken,
+    ) -> UtResult<Vec<(String, String, u64)>> {
+        if cancel.is_cancelled() {
+            self.kill_now();
+            return Err(UtError::Cancelled);
+        }
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let expected = items.len();
+        let packed = items
+            .into_iter()
+            .map(
+                |(request, prompt_config)| crate::protocol::TranslateManyItem {
+                    request,
+                    prompt_config,
+                },
+            )
+            .collect();
+        match self.roundtrip_cancellable(
+            &WorkerRequest::TranslateMany {
+                items: packed,
+                max_concurrency: max_concurrency.clamp(1, 8),
+            },
+            cancel,
+        )? {
+            WorkerResponse::TranslatedMany { items } => {
+                if cancel.is_cancelled() {
+                    self.kill_now();
+                    return Err(UtError::Cancelled);
+                }
+                if items.len() != expected {
+                    return Err(UtError::Worker(format!(
+                        "worker returned {} item(s) for {expected}-item batch",
+                        items.len()
+                    )));
+                }
+                Ok(items
+                    .into_iter()
+                    .map(|it| (it.output_wire, it.prompt_hash, it.elapsed_ms))
+                    .collect())
+            }
+            WorkerResponse::Error { code, message } => map_worker_error(code, message),
+            other => Err(UtError::Worker(format!(
+                "unexpected translate_many response: {other:?}"
             ))),
         }
     }

@@ -965,6 +965,7 @@ fn dispatch_tool(
                     .get("revise_from")
                     .and_then(Value::as_str)
                     .map(ToString::to_string),
+                concurrency: 1,
             };
             let (res, budget_hit) =
                 run_with_time_budget(budget_ms, |cancel| translate_file(&opts, cancel));

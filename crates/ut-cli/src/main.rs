@@ -403,6 +403,23 @@ fn load_glossary_file(path: &str, src_lang: &str, tgt_lang: &str) -> UtResult<Gl
     }
 }
 
+fn parse_concurrency(args: &[String]) -> UtResult<usize> {
+    match flag_value(args, "--concurrency") {
+        None => Ok(1),
+        Some(raw) => {
+            let n = raw.trim().parse::<usize>().map_err(|_| {
+                UtError::Usage("Use an integer from 1 to 8 with --concurrency.".into())
+            })?;
+            if !(1..=8).contains(&n) {
+                return Err(UtError::Usage(
+                    "Use an integer from 1 to 8 with --concurrency.".into(),
+                ));
+            }
+            Ok(n)
+        }
+    }
+}
+
 fn parse_collision(args: &[String]) -> UtResult<CollisionPolicy> {
     match flag_value(args, "--collision").as_deref() {
         Some("next-available") => Ok(CollisionPolicy::NextAvailable),
@@ -550,6 +567,7 @@ fn cmd_pdf(args: &[String], json_mode: bool) -> UtResult<()> {
             let source_lang = flag_value(args, "--from").unwrap_or_else(|| "auto".into());
             let backend = flag_value(args, "--backend");
             let collision = parse_collision(args)?;
+            let concurrency = parse_concurrency(args)?;
             let style = StyleProfile::default_for(&target_lang);
 
             let bytes = read_bounded_regular_bytes(Path::new(&input), MAX_PDF_BYTES, "PDF file")?;
@@ -573,37 +591,67 @@ fn cmd_pdf(args: &[String], json_mode: bool) -> UtResult<()> {
                 let mut session = ut_engine::QuickSession::default();
                 let worker_exe = TranslateJobOptions::default_worker_exe();
                 let cancel = CancelToken::new();
-                for span in &ir.spans {
+
+                let mut active_heading: Option<String> = None;
+                let mut active_page = 0usize;
+                let mut pending_inputs: Vec<(usize, ut_engine::QuickSpanInput)> = Vec::new();
+                for (idx, span) in ir.spans.iter().enumerate() {
+                    if span.page != active_page {
+                        active_page = span.page;
+                        active_heading = None;
+                    }
+                    if span.kind == ut_formats::PdfSpanKind::Heading {
+                        active_heading = Some(span.text.clone());
+                    }
                     if span.protected {
                         translations.insert(span.span_id.clone(), span.text.clone());
                         unchanged_spans += 1;
                         continue;
                     }
+                    let next_source = ir.spans[idx + 1..]
+                        .iter()
+                        .find(|s| s.page == span.page && !s.protected)
+                        .map(|s| s.text.clone());
                     let locator = ut_core::Locator {
                         part_path: format!("page:{}", span.page),
                         native_anchor: Some(span.span_id.clone()),
                         display: format!("Page {} · {}", span.page, span.span_id),
                         ..Default::default()
                     };
-                    let (final_text, accepted, span_warns, _model) = session
-                        .translate_span_checked(
-                            &span.text,
-                            &source_lang,
-                            &target_lang,
-                            backend_spec,
-                            &worker_exe,
-                            None,
-                            &style,
+                    pending_inputs.push((
+                        idx,
+                        ut_engine::QuickSpanInput {
+                            text: span.text.clone(),
                             locator,
-                            &cancel,
-                        )?;
+                            section_heading: active_heading.clone(),
+                            next_source,
+                        },
+                    ));
+                }
+
+                let inputs: Vec<ut_engine::QuickSpanInput> =
+                    pending_inputs.iter().map(|(_, q)| q.clone()).collect();
+                let checked = session.translate_spans_checked(
+                    &inputs,
+                    &source_lang,
+                    &target_lang,
+                    backend_spec,
+                    &worker_exe,
+                    None,
+                    &style,
+                    concurrency,
+                    &cancel,
+                )?;
+                for ((orig_idx, _), (final_text, accepted, span_warns, _model)) in
+                    pending_inputs.into_iter().zip(checked)
+                {
                     if accepted {
                         translated_spans += 1;
                     } else {
                         unchanged_spans += 1;
                     }
                     all_warnings.extend(span_warns);
-                    translations.insert(span.span_id.clone(), final_text);
+                    translations.insert(ir.spans[orig_idx].span_id.clone(), final_text);
                 }
             }
 
@@ -778,6 +826,8 @@ fn cmd_translate(args: &[String], json_mode: bool) -> UtResult<()> {
         }
     };
 
+    let concurrency = parse_concurrency(args)?;
+
     let opts = TranslateJobOptions {
         input_path: PathBuf::from(&input),
         output_path,
@@ -797,6 +847,7 @@ fn cmd_translate(args: &[String], json_mode: bool) -> UtResult<()> {
         write_receipt_file: has_flag(args, "--receipt"),
         ooxml_policy,
         revise_from_doc_rev_id: flag_value(args, "--revise-from"),
+        concurrency,
     };
 
     let receipt = translate_file(&opts, &CancelToken::new())?;
@@ -955,6 +1006,8 @@ fn cmd_batch(args: &[String], json_mode: bool) -> UtResult<()> {
         .unwrap_or_else(|| StyleProfile::default_for(&target_lang));
     style.formality = formality.trim().to_ascii_lowercase();
 
+    let concurrency = parse_concurrency(args)?;
+
     let opts = BatchJobOptions {
         input_dir: PathBuf::from(input_dir),
         output_dir: PathBuf::from(output_dir),
@@ -972,6 +1025,7 @@ fn cmd_batch(args: &[String], json_mode: bool) -> UtResult<()> {
         collision,
         allow_ffmpeg: has_flag(args, "--allow-ffmpeg"),
         write_receipt_files: has_flag(args, "--receipt"),
+        concurrency,
     };
     let limit = flag_value(args, "--limit")
         .map(|s| s.parse::<usize>())

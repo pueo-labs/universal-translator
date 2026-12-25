@@ -871,6 +871,7 @@ fn main() {
                     write_receipt_file: true,
                     ooxml_policy,
                     revise_from_doc_rev_id,
+                    concurrency: 1,
                 };
                 let res = if !glossary_path.is_empty() && opts.glossary.is_none() {
                     Err(ut_core::UtError::Usage("Cannot read the selected glossary. Choose a glossary or clear it.".into()))

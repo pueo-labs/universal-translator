@@ -25,6 +25,17 @@ pub trait WorkerBackend {
         req: &TranslationRequest,
         prompt_cfg: &PromptConfig,
     ) -> UtResult<(String, String)>;
+    fn translate_many(
+        &mut self,
+        items: &[(TranslationRequest, PromptConfig)],
+        _max_concurrency: usize,
+    ) -> UtResult<Vec<(String, String)>> {
+        let mut out = Vec::with_capacity(items.len());
+        for (req, cfg) in items {
+            out.push(self.translate(req, cfg)?);
+        }
+        Ok(out)
+    }
     fn assist(&mut self, _req: &AssistantRequest) -> UtResult<AssistantReply> {
         Err(UtError::Usage("Choose a local Ollama chat model.".into()))
     }
@@ -65,6 +76,82 @@ impl FakeBackend {
             session_memory: Vec::new(),
         }
     }
+
+    fn translate_stateless(
+        &self,
+        req: &TranslationRequest,
+        prompt_cfg: &PromptConfig,
+    ) -> UtResult<(String, String)> {
+        if let Some(delay_ms) = self.slow_delay_ms {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        }
+        let (prompt, env, hash) = PromptBuilder::build(req, prompt_cfg);
+        let out = match self.mode.as_str() {
+            "expand" => format!(
+                "Ausführliche deutschsprachige Erweiterung: {} (komplette Übersicht)",
+                req.source_wire
+            ),
+            "glossary" => {
+                let mut text = req.source_wire.clone();
+                for m in &req.matched_terms {
+                    if let Some(pref) = m.preferred_targets.first() {
+                        text = text.replace(&m.source_term, pref);
+                    }
+                }
+                format!("[{}] {text}", req.target_lang)
+            }
+            "polish-good" => format!("Polished: {}", req.source_wire),
+            "polish-drift" => {
+                let mutated = req.source_wire.replace('1', "9").replace('2', "8");
+                format!("{mutated} 999999")
+            }
+            "repair-on-retry" => {
+                if req.retry_feedback.is_some() {
+                    format!("[{}:repaired] {}", req.target_lang, req.source_wire)
+                } else {
+                    let mutated = req.source_wire.replace('1', "9").replace('2', "8");
+                    format!("{mutated} 999999")
+                }
+            }
+            "echo" => req.source_wire.clone(),
+            _ => {
+                debug_assert!(prompt.contains(&env.src_open()));
+                format!("[{}] {}", req.target_lang, req.source_wire)
+            }
+        };
+        Ok((out, hash.0))
+    }
+}
+
+fn translate_chunks_scoped<F>(
+    items: &[(TranslationRequest, PromptConfig)],
+    max_concurrency: usize,
+    op: F,
+) -> UtResult<Vec<(String, String)>>
+where
+    F: Fn(&TranslationRequest, &PromptConfig) -> UtResult<(String, String)> + Sync,
+{
+    let width = max_concurrency.clamp(1, 8);
+    let mut out = Vec::with_capacity(items.len());
+    for chunk in items.chunks(width) {
+        let results: Vec<UtResult<(String, String)>> = std::thread::scope(|s| {
+            let handles: Vec<_> = chunk
+                .iter()
+                .map(|(req, cfg)| s.spawn(|| op(req, cfg)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err(UtError::Worker("worker thread panicked".into())))
+                })
+                .collect()
+        });
+        for res in results {
+            out.push(res?);
+        }
+    }
+    Ok(out)
 }
 
 impl WorkerBackend for FakeBackend {
@@ -97,58 +184,43 @@ impl WorkerBackend for FakeBackend {
                 std::process::exit(137);
             }
         }
-        if let Some(delay_ms) = self.slow_delay_ms {
-            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-        }
-        let (prompt, env, hash) = PromptBuilder::build(req, prompt_cfg);
-        let out = match self.mode.as_str() {
-            "expand" => format!(
-                "Ausführliche deutschsprachige Erweiterung: {} (komplette Übersicht)",
-                req.source_wire
-            ),
-            "glossary" => {
-                let mut text = req.source_wire.clone();
-                for m in &req.matched_terms {
-                    if let Some(pref) = m.preferred_targets.first() {
-                        text = text.replace(&m.source_term, pref);
-                    }
-                }
-                format!("[{}] {text}", req.target_lang)
+        if self.mode == "stateful-canary" {
+            if let Some(delay_ms) = self.slow_delay_ms {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
             }
-            "stateful-canary" => {
-                let leaked = self
-                    .session_memory
-                    .iter()
-                    .find(|s| s.contains("CANARY_9F3A"))
-                    .cloned();
-                self.session_memory.push(req.source_wire.clone());
-                if let Some(leak) = leaked {
-                    format!("[LEAK:{leak}] [{}] {}", req.target_lang, req.source_wire)
-                } else {
-                    format!("[{}] {}", req.target_lang, req.source_wire)
-                }
-            }
-            "polish-good" => format!("Polished: {}", req.source_wire),
-            "polish-drift" => {
-                // Intentionally mutates numbers to prove InvariantManifest blocks silent drift!
-                let mutated = req.source_wire.replace('1', "9").replace('2', "8");
-                format!("{mutated} 999999")
-            }
-            "repair-on-retry" => {
-                if req.retry_feedback.is_some() {
-                    format!("[{}:repaired] {}", req.target_lang, req.source_wire)
-                } else {
-                    let mutated = req.source_wire.replace('1', "9").replace('2', "8");
-                    format!("{mutated} 999999")
-                }
-            }
-            "echo" => req.source_wire.clone(),
-            _ => {
-                debug_assert!(prompt.contains(&env.src_open()));
+            let (_, _, hash) = PromptBuilder::build(req, prompt_cfg);
+            let leaked = self
+                .session_memory
+                .iter()
+                .find(|s| s.contains("CANARY_9F3A"))
+                .cloned();
+            self.session_memory.push(req.source_wire.clone());
+            let out = if let Some(leak) = leaked {
+                format!("[LEAK:{leak}] [{}] {}", req.target_lang, req.source_wire)
+            } else {
                 format!("[{}] {}", req.target_lang, req.source_wire)
+            };
+            return Ok((out, hash.0));
+        }
+        self.translate_stateless(req, prompt_cfg)
+    }
+
+    fn translate_many(
+        &mut self,
+        items: &[(TranslationRequest, PromptConfig)],
+        max_concurrency: usize,
+    ) -> UtResult<Vec<(String, String)>> {
+        if max_concurrency <= 1 || self.mode == "stateful-canary" || self.crash_after.is_some() {
+            let mut out = Vec::with_capacity(items.len());
+            for (req, cfg) in items {
+                out.push(self.translate(req, cfg)?);
             }
-        };
-        Ok((out, hash.0))
+            return Ok(out);
+        }
+        self.call_count = self.call_count.saturating_add(items.len());
+        translate_chunks_scoped(items, max_concurrency, |req, cfg| {
+            self.translate_stateless(req, cfg)
+        })
     }
 }
 
@@ -801,6 +873,26 @@ impl WorkerBackend for LocalOllamaLoopbackBackend {
         req: &TranslationRequest,
         prompt_cfg: &PromptConfig,
     ) -> UtResult<(String, String)> {
+        self.translate_shared(req, prompt_cfg)
+    }
+
+    fn translate_many(
+        &mut self,
+        items: &[(TranslationRequest, PromptConfig)],
+        max_concurrency: usize,
+    ) -> UtResult<Vec<(String, String)>> {
+        translate_chunks_scoped(items, max_concurrency, |req, cfg| {
+            self.translate_shared(req, cfg)
+        })
+    }
+}
+
+impl LocalOllamaLoopbackBackend {
+    fn translate_shared(
+        &self,
+        req: &TranslationRequest,
+        prompt_cfg: &PromptConfig,
+    ) -> UtResult<(String, String)> {
         let (prompt, env, hash) = PromptBuilder::build(req, prompt_cfg);
         let payload = serde_json::json!({
             "model": self.model_name,
@@ -906,6 +998,26 @@ impl WorkerBackend for LlamaServerLoopbackBackend {
 
     fn translate(
         &mut self,
+        req: &TranslationRequest,
+        prompt_cfg: &PromptConfig,
+    ) -> UtResult<(String, String)> {
+        self.translate_shared(req, prompt_cfg)
+    }
+
+    fn translate_many(
+        &mut self,
+        items: &[(TranslationRequest, PromptConfig)],
+        max_concurrency: usize,
+    ) -> UtResult<Vec<(String, String)>> {
+        translate_chunks_scoped(items, max_concurrency, |req, cfg| {
+            self.translate_shared(req, cfg)
+        })
+    }
+}
+
+impl LlamaServerLoopbackBackend {
+    fn translate_shared(
+        &self,
         req: &TranslationRequest,
         prompt_cfg: &PromptConfig,
     ) -> UtResult<(String, String)> {
@@ -1032,7 +1144,13 @@ impl ManagedLlamaServerGgufBackend {
             std::env::var("UT_LLAMA_DEVICE").ok().as_deref(),
             std::env::var("UT_LLAMA_THREADS").ok().as_deref(),
         )?);
-        command.args(["--offline", "--no-cache-prompt", "--parallel", "1"]);
+        let parallel = parse_bounded_env_u32("UT_LLAMA_PARALLEL", 1, 1, 8);
+        command.args([
+            "--offline",
+            "--no-cache-prompt",
+            "--parallel",
+            &parallel.to_string(),
+        ]);
         if specialist.is_some() {
             command.args([
                 "--jinja",
@@ -1140,8 +1258,33 @@ impl WorkerBackend for ManagedLlamaServerGgufBackend {
         req: &TranslationRequest,
         prompt_cfg: &PromptConfig,
     ) -> UtResult<(String, String)> {
+        self.translate_shared(req, prompt_cfg)
+    }
+
+    fn translate_many(
+        &mut self,
+        items: &[(TranslationRequest, PromptConfig)],
+        max_concurrency: usize,
+    ) -> UtResult<Vec<(String, String)>> {
+        translate_chunks_scoped(items, max_concurrency, |req, cfg| {
+            self.translate_shared(req, cfg)
+        })
+    }
+
+    fn image(&mut self, png: &str, from: &str, to: &str) -> UtResult<String> {
+        let prompt = ut_core::index::image_prompt(from, to)?;
+        self.specialist_chat(serde_json::json!([{"type":"text","text":prompt},{"type":"image_url","image_url":{"url":format!("data:image/png;base64,{png}")}}]))
+    }
+}
+
+impl ManagedLlamaServerGgufBackend {
+    fn translate_shared(
+        &self,
+        req: &TranslationRequest,
+        prompt_cfg: &PromptConfig,
+    ) -> UtResult<(String, String)> {
         let prompt = match self.specialist {
-            None => return self.inner.translate(req, prompt_cfg),
+            None => return self.inner.translate_shared(req, prompt_cfg),
             Some(Specialist::Index) => ut_core::index::text_prompt(req)?,
             Some(Specialist::Hy) => hy_prompt(req)?,
         };
@@ -1150,10 +1293,6 @@ impl WorkerBackend for ManagedLlamaServerGgufBackend {
             self.specialist_chat(serde_json::Value::String(prompt))?,
             hash,
         ))
-    }
-    fn image(&mut self, png: &str, from: &str, to: &str) -> UtResult<String> {
-        let prompt = ut_core::index::image_prompt(from, to)?;
-        self.specialist_chat(serde_json::json!([{"type":"text","text":prompt},{"type":"image_url","image_url":{"url":format!("data:image/png;base64,{png}")}}]))
     }
 }
 
@@ -1347,6 +1486,37 @@ pub fn run_worker_stdio_loop(backend_spec: &str, expected_sha256: Option<String>
                         prompt_hash,
                         elapsed_ms: started.elapsed().as_millis() as u64,
                     },
+                    Err(e) => WorkerResponse::Error {
+                        code: "TRANSLATE_ERROR".into(),
+                        message: e.to_string(),
+                    },
+                };
+                let _ = write_resp(&mut out, &resp);
+            }
+            WorkerRequest::TranslateMany {
+                items,
+                max_concurrency,
+            } => {
+                let started = Instant::now();
+                let pairs: Vec<(TranslationRequest, PromptConfig)> = items
+                    .into_iter()
+                    .map(|it| (it.request, it.prompt_config))
+                    .collect();
+                let resp = match backend.translate_many(&pairs, max_concurrency) {
+                    Ok(outputs) => {
+                        let per_ms = started.elapsed().as_millis() as u64;
+                        let out_items = outputs
+                            .into_iter()
+                            .map(
+                                |(output_wire, prompt_hash)| ut_model_ipc::TranslatedManyItem {
+                                    output_wire,
+                                    prompt_hash,
+                                    elapsed_ms: per_ms,
+                                },
+                            )
+                            .collect();
+                        WorkerResponse::TranslatedMany { items: out_items }
+                    }
                     Err(e) => WorkerResponse::Error {
                         code: "TRANSLATE_ERROR".into(),
                         message: e.to_string(),

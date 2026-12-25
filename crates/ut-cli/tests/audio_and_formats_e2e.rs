@@ -84,6 +84,7 @@ fn editable_transcript_json_roundtrip_and_fluent_file_translation() {
         write_receipt_file: false,
         ooxml_policy: OoxmlPolicy::default(),
         revise_from_doc_rev_id: None,
+        concurrency: 1,
     };
     let receipt = translate_file(&opts, &CancelToken::new()).expect("translate transcript");
     assert_eq!(receipt.format, "ut-transcript->vtt");

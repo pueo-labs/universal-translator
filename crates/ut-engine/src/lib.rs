@@ -14,7 +14,7 @@ pub mod speech;
 pub mod track;
 pub mod track_link;
 pub mod vision;
-pub use quick::{QuickResult, QuickSession, QuickTiming};
+pub use quick::{QuickResult, QuickSession, QuickSpanInput, QuickTiming};
 mod batch;
 mod recovery;
 use recovery::*;
@@ -77,6 +77,7 @@ pub struct TranslateJobOptions {
     pub ooxml_policy: OoxmlPolicy,
     /// Optional prior SQLite `doc_rev_id` to run live 4-tier incremental alignment against (`--revise-from`).
     pub revise_from_doc_rev_id: Option<String>,
+    pub concurrency: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +98,7 @@ pub struct BatchJobOptions {
     pub collision: CollisionPolicy,
     pub allow_ffmpeg: bool,
     pub write_receipt_files: bool,
+    pub concurrency: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -583,6 +585,7 @@ struct WorkerSegmentBridge<'a> {
     prompt_cfg: PromptConfig,
     cancel: CancelToken,
     past_context: Vec<ContextPair>,
+    prefetched_segments: HashMap<String, String>,
     pending_checkpoints: HashMap<String, (SegmentProvenance, Vec<(String, String)>)>,
     reused_ice: usize,
     reused_tm: usize,
@@ -745,6 +748,154 @@ impl<'a> WorkerSegmentBridge<'a> {
         )
     }
 
+    fn prewarm_ooxml_segments(
+        &mut self,
+        ordered: &[Segment],
+        source_lang: &str,
+        target_lang: &str,
+        concurrency: usize,
+    ) -> UtResult<()> {
+        let width = concurrency.clamp(1, 8);
+        if width <= 1 {
+            return Ok(());
+        }
+        let mut pending: Vec<(String, TranslationRequest, PromptConfig)> = Vec::new();
+        for segment in ordered {
+            if let (Some(store), Some(rev_id)) = (self.store.as_deref(), self.doc_rev_id.as_deref())
+            {
+                let db_seg_id = format!("{rev_id}::{}", segment.id);
+                if store
+                    .load_active_revision(&db_seg_id)
+                    .is_ok_and(|o| o.is_some())
+                {
+                    continue;
+                }
+            }
+            if self.revision_plans.contains_key(&segment.id) {
+                continue;
+            }
+            let canon = self
+                .canonical_segments
+                .get(&segment.id)
+                .cloned()
+                .unwrap_or_else(|| segment.clone());
+            if self
+                .lookup_tm_auto_reuse(&canon, source_lang, target_lang)
+                .is_some()
+            {
+                continue;
+            }
+            let matched = self
+                .glossary
+                .map(|g| g.match_source(&segment.source_plain, source_lang, target_lang))
+                .unwrap_or_default();
+            let (fuzzy_examples, is_repair) = self.lookup_tm_fuzzy_examples(&segment.source_plain);
+            let mut effective_cfg = self.prompt_cfg.clone();
+            if is_repair {
+                effective_cfg.mode = PromptMode::FuzzyMatchRepair;
+            }
+            pending.push((
+                segment.id.clone(),
+                TranslationRequest {
+                    job_id: self.job_id.clone(),
+                    segment_id: segment.id.clone(),
+                    source_lang: source_lang.to_string(),
+                    target_lang: target_lang.to_string(),
+                    source_wire: segment.ir.to_wire_string(),
+                    matched_terms: matched,
+                    style: self.style.clone(),
+                    past_context: Vec::new(),
+                    fuzzy_examples,
+                    retry_feedback: None,
+                    section_heading: None,
+                    next_source: None,
+                    translator_notes: vec![],
+                },
+                effective_cfg,
+            ));
+        }
+        for chunk in pending.chunks(width) {
+            let reqs: Vec<(TranslationRequest, PromptConfig)> = chunk
+                .iter()
+                .map(|(_, req, cfg)| {
+                    let mut r = req.clone();
+                    r.past_context = self.past_context.clone();
+                    (r, cfg.clone())
+                })
+                .collect();
+            let outputs = self.supervisor.translate_many(reqs, width, &self.cancel)?;
+            self.worker_calls += outputs.len();
+            for ((seg_id, req, _), (wire, _, _)) in chunk.iter().zip(outputs) {
+                self.push_past_context(req.source_wire.clone(), wire.clone());
+                self.prefetched_segments.insert(seg_id.clone(), wire);
+            }
+        }
+        // Reset Past-K before `translate_stream` validates and checkpoints in strict XML order.
+        self.past_context.clear();
+        Ok(())
+    }
+
+    fn prewarm_wire_items(
+        &mut self,
+        items: &[(String, String, SegmentContext)],
+        source_lang: &str,
+        target_lang: &str,
+        concurrency: usize,
+    ) -> UtResult<()> {
+        let width = concurrency.clamp(1, 8);
+        if width <= 1 || items.len() <= 1 {
+            return Ok(());
+        }
+        for chunk in items.chunks(width) {
+            let reqs: Vec<(TranslationRequest, PromptConfig)> = chunk
+                .iter()
+                .map(|(seg_id, text, ctx)| {
+                    let matched = self
+                        .glossary
+                        .map(|g| g.match_source(text, source_lang, target_lang))
+                        .unwrap_or_default();
+                    let (fuzzy_examples, is_repair) = self.lookup_tm_fuzzy_examples(text);
+                    let mut cfg = self.prompt_cfg.clone();
+                    if is_repair {
+                        cfg.mode = PromptMode::FuzzyMatchRepair;
+                    }
+                    let translator_notes = ctx
+                        .translator_note
+                        .as_ref()
+                        .filter(|n| !n.trim().is_empty())
+                        .map(|n| vec![n.clone()])
+                        .unwrap_or_default();
+                    (
+                        TranslationRequest {
+                            job_id: self.job_id.clone(),
+                            segment_id: seg_id.clone(),
+                            source_lang: source_lang.to_string(),
+                            target_lang: target_lang.to_string(),
+                            source_wire: text.clone(),
+                            matched_terms: matched,
+                            style: self.style.clone(),
+                            past_context: self.past_context.clone(),
+                            fuzzy_examples,
+                            retry_feedback: None,
+                            section_heading: ctx.section_heading.clone(),
+                            next_source: ctx.next_source.clone(),
+                            translator_notes,
+                        },
+                        cfg,
+                    )
+                })
+                .collect();
+            let outputs = self.supervisor.translate_many(reqs, width, &self.cancel)?;
+            self.worker_calls += outputs.len();
+            for ((seg_id, text, _), (wire, _, _)) in chunk.iter().zip(outputs) {
+                self.push_past_context(text.clone(), wire.clone());
+                self.prefetched_segments.insert(seg_id.clone(), wire);
+            }
+        }
+        self.past_context.clear();
+        Ok(())
+    }
+
     fn generate_wire_str(
         &mut self,
         seg_id: &str,
@@ -754,6 +905,11 @@ impl<'a> WorkerSegmentBridge<'a> {
         ctx: Option<&SegmentContext>,
         retry_feedback: Option<&str>,
     ) -> UtResult<String> {
+        if retry_feedback.is_none()
+            && let Some(prefetched) = self.prefetched_segments.remove(seg_id)
+        {
+            return Ok(prefetched);
+        }
         let matched = self
             .glossary
             .map(|g| g.match_source(text, source_lang, target_lang))
@@ -1008,10 +1164,15 @@ impl SegmentTranslator for WorkerSegmentBridge<'_> {
             next_source: None,
             translator_notes: vec![],
         };
-        self.worker_calls += 1;
-        let (out, _, _) = self
-            .supervisor
-            .translate(req, effective_cfg, &self.cancel)?;
+        let (out, _, _) = if retry_feedback.is_none()
+            && let Some(prefetched) = self.prefetched_segments.remove(&segment.id)
+        {
+            (prefetched, String::new(), 0)
+        } else {
+            self.worker_calls += 1;
+            self.supervisor
+                .translate(req, effective_cfg, &self.cancel)?
+        };
 
         // Defer checkpoint + context window push until `on_segment_accepted` confirms tag + QA checks pass!
         self.pending_checkpoints
@@ -1127,6 +1288,21 @@ fn resolve_worker_config(
     from: &str,
     to: &str,
 ) -> UtResult<WorkerConfig> {
+    resolve_worker_config_with_parallel(worker_exe, backend_spec, from, to, 1)
+}
+
+fn resolve_worker_config_with_parallel(
+    worker_exe: &Path,
+    backend_spec: &str,
+    from: &str,
+    to: &str,
+    concurrency: usize,
+) -> UtResult<WorkerConfig> {
+    let extra_args = if concurrency > 1 {
+        vec!["--parallel".into(), concurrency.clamp(1, 8).to_string()]
+    } else {
+        vec![]
+    };
     if backend_spec == "hy-mt3:7b" {
         ut_core::languages::hy_target(to).map_err(|_| UtError::UnsupportedInput {
             code: "UNSUPPORTED_MODEL_PAIR".into(),
@@ -1161,14 +1337,14 @@ fn resolve_worker_config(
         return Ok(WorkerConfig {
             worker_exe: worker_exe.to_path_buf(),
             backend_spec: format!("{scheme}:{}", weights_path.display()),
-            extra_args: vec![],
+            extra_args,
             expected_model_sha256: Some(sha.0),
         });
     }
     Ok(WorkerConfig {
         worker_exe: worker_exe.to_path_buf(),
         backend_spec: backend_spec.to_string(),
-        extra_args: vec![],
+        extra_args,
         expected_model_sha256: None,
     })
 }
@@ -1257,6 +1433,7 @@ pub fn resume_job(
         write_receipt_file: settings.write_receipt_file,
         ooxml_policy: settings.ooxml_policy,
         revise_from_doc_rev_id: settings.revise_from_doc_rev_id,
+        concurrency: settings.concurrency.clamp(1, 8),
     };
     drop(store);
     translate_file_internal(&opts, Some(job.job_id), None, cancel)
@@ -1403,6 +1580,7 @@ pub fn run_batch(
             write_receipt_file: opts.write_receipt_files,
             ooxml_policy: OoxmlPolicy::default(),
             revise_from_doc_rev_id: None,
+            concurrency: opts.concurrency.clamp(1, 8),
         };
         let mut process = || -> UtResult<Option<TranslationReceipt>> {
             let dest = job_opts
@@ -1706,11 +1884,12 @@ fn translate_file_internal(
     let project_tm = store.list_project_tm(&opts.project_id)?;
     let style_hash = opts.style.hash().0;
 
-    let worker_cfg = match resolve_worker_config(
+    let worker_cfg = match resolve_worker_config_with_parallel(
         &opts.worker_exe,
         &opts.backend_spec,
         &opts.source_lang,
         &opts.target_lang,
+        opts.concurrency.clamp(1, 8),
     ) {
         Ok(c) => c,
         Err(e) => {
@@ -1816,6 +1995,7 @@ fn translate_file_internal(
                     }
                 }
 
+                let ordered_for_prewarm = canonical_list.clone();
                 let canonical_segments: HashMap<String, Segment> = canonical_list
                     .into_iter()
                     .map(|s| (s.id.clone(), s))
@@ -1835,12 +2015,19 @@ fn translate_file_internal(
                     prompt_cfg,
                     cancel: cancel.clone(),
                     past_context: Vec::new(),
+                    prefetched_segments: HashMap::new(),
                     pending_checkpoints: HashMap::new(),
                     reused_ice: 0,
                     reused_tm: 0,
                     reused_checkpoint: 0,
                     worker_calls: 0,
                 };
+                bridge.prewarm_ooxml_segments(
+                    &ordered_for_prewarm,
+                    &opts.source_lang,
+                    &opts.target_lang,
+                    opts.concurrency.clamp(1, 8),
+                )?;
                 let src_file = File::open(&opts.input_path)?;
                 let mut out_cursor = Cursor::new(Vec::new());
                 let (kind, outcome) = translate_stream(
@@ -2176,6 +2363,39 @@ fn translate_file_internal(
                 let mut warnings = Vec::new();
                 let (src_for_bilingual, tgt_cues, sub_warns) = match opts.subtitle_mode {
                     SubtitleMode::PreserveCues => {
+                        if opts.concurrency > 1 {
+                            let prewarm: Vec<(String, String, SegmentContext)> = cues
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(i, c)| {
+                                    let joined = c.lines.join(" ");
+                                    if joined.trim() == "[inaudible]" {
+                                        return None;
+                                    }
+                                    let next_source =
+                                        cues[i + 1..].iter().map(|n| n.lines.join(" ")).find(|t| {
+                                            !t.trim().is_empty() && t.trim() != "[inaudible]"
+                                        });
+                                    let id = format!("cue:{i}");
+                                    Some((
+                                        id.clone(),
+                                        joined,
+                                        SegmentContext {
+                                            locator_hint: id,
+                                            translator_note: c.speaker.clone(),
+                                            section_heading: None,
+                                            next_source,
+                                        },
+                                    ))
+                                })
+                                .collect();
+                            bridge.prewarm_wire_items(
+                                &prewarm,
+                                &opts.source_lang,
+                                &opts.target_lang,
+                                opts.concurrency,
+                            )?;
+                        }
                         let mut tgt_cues = Vec::with_capacity(cues.len());
                         for (i, c) in cues.iter().enumerate() {
                             let joined = c.lines.join(" ");
@@ -2313,6 +2533,62 @@ fn translate_file_internal(
                     &src
                 };
                 let chunks: Vec<&str> = input.split_inclusive('\n').collect();
+                if opts.concurrency > 1 {
+                    let mut prewarm = Vec::new();
+                    for (i, &chunk) in chunks.iter().enumerate() {
+                        let line = chunk
+                            .strip_suffix("\r\n")
+                            .or_else(|| chunk.strip_suffix('\n'))
+                            .unwrap_or(chunk);
+                        let content = line.trim();
+                        if content.is_empty() {
+                            continue;
+                        }
+                        let sentences = segment_sentences_srx(content, &opts.source_lang);
+                        let next_line = chunks[i + 1..]
+                            .iter()
+                            .map(|c| c.trim())
+                            .find(|c| !c.is_empty())
+                            .map(ToString::to_string);
+                        if sentences.len() <= 1 {
+                            let id = format!("txt:{i}");
+                            prewarm.push((
+                                id.clone(),
+                                content.to_string(),
+                                SegmentContext {
+                                    locator_hint: id,
+                                    translator_note: None,
+                                    section_heading: None,
+                                    next_source: next_line,
+                                },
+                            ));
+                        } else {
+                            for (j, sent) in sentences.iter().enumerate() {
+                                let next_sent = sentences
+                                    .get(j + 1)
+                                    .map(|s| (*s).to_string())
+                                    .or_else(|| next_line.clone());
+                                let id = format!("txt:{i}:{j}");
+                                prewarm.push((
+                                    id.clone(),
+                                    (*sent).to_string(),
+                                    SegmentContext {
+                                        locator_hint: id,
+                                        translator_note: None,
+                                        section_heading: None,
+                                        next_source: next_sent,
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                    bridge.prewarm_wire_items(
+                        &prewarm,
+                        &opts.source_lang,
+                        &opts.target_lang,
+                        opts.concurrency,
+                    )?;
+                }
                 for (i, &chunk) in chunks.iter().enumerate() {
                     let line = chunk
                         .strip_suffix("\r\n")
@@ -2653,6 +2929,7 @@ fn make_plain_bridge<'a>(
         prompt_cfg,
         cancel: cancel.clone(),
         past_context: Vec::new(),
+        prefetched_segments: HashMap::new(),
         pending_checkpoints: HashMap::new(),
         reused_ice: 0,
         reused_tm: 0,
@@ -3718,6 +3995,7 @@ mod bounded_io_tests {
             ooxml_policy: OoxmlPolicy::default(),
             write_receipt_file: false,
             revise_from_doc_rev_id: None,
+            concurrency: 1,
         };
         let warns = collect_redacted_discourse_warnings(&store, "rev:test", &opts).expect("warns");
         assert!(!warns.is_empty());

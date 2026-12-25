@@ -53,6 +53,7 @@ fn worker_crash_mid_document_resumes_from_sqlite_checkpoints() {
         write_receipt_file: false,
         ooxml_policy: OoxmlPolicy::default(),
         revise_from_doc_rev_id: None,
+        concurrency: 1,
     };
     let err = translate_file(&opts, &CancelToken::new());
     assert!(err.is_err(), "worker crash must surface cleanly as error");
@@ -124,6 +125,7 @@ fn live_project_tm_ice_reuses_approved_segments_and_isolates_projects() {
         write_receipt_file: false,
         ooxml_policy: OoxmlPolicy::default(),
         revise_from_doc_rev_id: None,
+        concurrency: 1,
     };
 
     // Run 1 in project A -> fresh MT (0 ICE/TM reuse)
@@ -287,6 +289,7 @@ fn review_polish_invariant_lock_xliff_and_clean_export_work_end_to_end() {
         write_receipt_file: false,
         ooxml_policy: OoxmlPolicy::default(),
         revise_from_doc_rev_id: None,
+        concurrency: 1,
     };
     let receipt = translate_file(&opts, &CancelToken::new()).expect("translate");
     let doc_rev_id = format!("rev:{}", receipt.job_id);
@@ -446,6 +449,7 @@ fn auto_detect_live_revise_from_and_batch_directory_work_end_to_end() {
         write_receipt_file: false,
         ooxml_policy: OoxmlPolicy::default(),
         revise_from_doc_rev_id: None,
+        concurrency: 1,
     };
     let r1 = translate_file(&opts_v1, &CancelToken::new()).expect("v1");
     assert_eq!(
@@ -506,6 +510,7 @@ fn auto_detect_live_revise_from_and_batch_directory_work_end_to_end() {
         collision: CollisionPolicy::Fail,
         allow_ffmpeg: false,
         write_receipt_files: false,
+        concurrency: 1,
     };
     let report = translate_batch_directory(&batch_opts, &CancelToken::new()).expect("batch");
     assert_eq!(report.total_files, 3);
@@ -565,6 +570,7 @@ fn batch_reuses_one_warm_worker_without_cross_file_canary_leakage() {
             collision: CollisionPolicy::Fail,
             allow_ffmpeg: false,
             write_receipt_files: false,
+            concurrency: 1,
         },
         &CancelToken::new(),
     )
@@ -618,6 +624,7 @@ fn a_second_revision_keeps_the_first_and_changes_only_its_own_line() {
         write_receipt_file: false,
         ooxml_policy: policy.clone(),
         revise_from_doc_rev_id: None,
+        concurrency: 1,
     };
     let job = translate_file(&opts, &CancelToken::new()).expect("translate deck");
     let rev = format!("rev:{}", job.job_id);
@@ -884,6 +891,7 @@ fn translate_file_emits_redacted_discourse_warning_for_tkg_drift() {
         ooxml_policy: OoxmlPolicy::default(),
         write_receipt_file: false,
         revise_from_doc_rev_id: None,
+        concurrency: 1,
     };
     let receipt = translate_file(&opts, &CancelToken::new()).expect("translate");
     assert!(
@@ -897,6 +905,169 @@ fn translate_file_emits_redacted_discourse_warning_for_tkg_drift() {
     for w in &receipt.warnings {
         assert!(!w.message.contains("Vierteljahr"), "{:?}", w.message);
         assert!(!w.message.contains("Quarterly"), "{:?}", w.message);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn translate_many_preserves_order_speeds_up_slow_worker_and_cli_concurrency_works() {
+    // 1. Direct WorkerSupervisor::translate_many deterministic ordering + concurrency speedup proof
+    let cfg = WorkerConfig {
+        worker_exe: translator_bin(),
+        backend_spec: "fake:slow:60".into(),
+        extra_args: vec!["--parallel".into(), "4".into()],
+        expected_model_sha256: None,
+    };
+    let mut sup = WorkerSupervisor::spawn(&cfg).expect("spawn slow worker");
+    let cancel = CancelToken::new();
+    let reqs: Vec<(TranslationRequest, PromptConfig)> = (0..8)
+        .map(|i| {
+            (
+                TranslationRequest {
+                    job_id: JobId::new(),
+                    segment_id: format!("seg:{i}"),
+                    source_lang: "en".into(),
+                    target_lang: "de".into(),
+                    source_wire: format!("Line {i}"),
+                    matched_terms: vec![],
+                    style: StyleProfile::default_for("de"),
+                    past_context: vec![],
+                    fuzzy_examples: vec![],
+                    retry_feedback: None,
+                    section_heading: None,
+                    next_source: None,
+                    translator_notes: vec![],
+                },
+                PromptConfig::default(),
+            )
+        })
+        .collect();
+
+    let t_seq = std::time::Instant::now();
+    let out_seq = sup
+        .translate_many(reqs.clone(), 1, &cancel)
+        .expect("seq translate_many");
+    let seq_ms = t_seq.elapsed().as_millis();
+
+    let t_par = std::time::Instant::now();
+    let out_par = sup
+        .translate_many(reqs, 4, &cancel)
+        .expect("par translate_many");
+    let par_ms = t_par.elapsed().as_millis();
+    sup.shutdown();
+
+    assert_eq!(out_seq.len(), 8);
+    assert_eq!(out_par.len(), 8);
+    for i in 0..8 {
+        assert_eq!(out_seq[i].0, format!("[de] Line {i}"));
+        assert_eq!(out_par[i].0, format!("[de] Line {i}"));
+    }
+    assert!(
+        par_ms * 2 < seq_ms,
+        "concurrency=4 ({par_ms}ms) should be noticeably faster than concurrency=1 ({seq_ms}ms)"
+    );
+
+    // 2. CLI --concurrency 4 on DOCX, TXT, and PDF overlay, plus invalid --concurrency 0 / 9 refusal
+    let dir = temp_test_dir("concurrency-cli");
+    let docx_in = dir.join("plan.docx");
+    let docx_out = dir.join("plan.de.docx");
+    let txt_in = dir.join("notes.txt");
+    let txt_out = dir.join("notes.de.txt");
+    let db = dir.join("jobs.utdb");
+    fs::write(&docx_in, fixtures::synthetic_rich_docx()).expect("write docx");
+    fs::write(&txt_in, "Line one.\nLine two.\nLine three.\nLine four.\n").expect("write txt");
+
+    let run_cli = |args: &[&str]| {
+        std::process::Command::new(translator_bin())
+            .args(args)
+            .output()
+            .expect("run translator")
+    };
+
+    let d_res = run_cli(&[
+        "translate",
+        docx_in.to_str().expect("in"),
+        "--to",
+        "de",
+        "--concurrency",
+        "4",
+        "--db",
+        db.to_str().expect("db"),
+        "--out",
+        docx_out.to_str().expect("out"),
+        "--json",
+    ]);
+    assert!(
+        d_res.status.success(),
+        "{}",
+        String::from_utf8_lossy(&d_res.stderr)
+    );
+
+    let t_res = run_cli(&[
+        "translate",
+        txt_in.to_str().expect("in"),
+        "--from",
+        "en",
+        "--to",
+        "de",
+        "--concurrency",
+        "4",
+        "--db",
+        db.to_str().expect("db"),
+        "--out",
+        txt_out.to_str().expect("out"),
+        "--json",
+    ]);
+    assert!(
+        t_res.status.success(),
+        "{}",
+        String::from_utf8_lossy(&t_res.stderr)
+    );
+    let txt_body = fs::read_to_string(&txt_out).expect("read txt");
+    assert!(txt_body.contains("[de] Line four."));
+
+    let pdf_in = dir.join("doc.pdf");
+    let pdf_out = dir.join("doc.html");
+    let pdf_bytes = b"%PDF-1.7\n1 0 obj << /Type /Pages /Count 1 /Kids [2 0 R] >> endobj\n\
+        2 0 obj << /Type /Page /Parent 1 0 R /MediaBox [0 0 612 792] /Contents 3 0 R >> endobj\n\
+        3 0 obj << /Length 145 >>\nstream\n\
+        BT\n/F1 18 Tf\n1 0 0 1 72 720 Tm (Schedule Heading) Tj\n\
+        /F1 11 Tf\n1 0 0 1 72 680 Tm (First span.) Tj\n\
+        1 0 0 1 72 650 Tm (Second span.) Tj\nET\nendstream\nendobj\n";
+    fs::write(&pdf_in, pdf_bytes).expect("write pdf");
+    let p_res = run_cli(&[
+        "pdf",
+        "overlay",
+        pdf_in.to_str().expect("pdf"),
+        "--from",
+        "en",
+        "--to",
+        "de",
+        "--backend",
+        "fake",
+        "--concurrency",
+        "4",
+        "--out",
+        pdf_out.to_str().expect("html"),
+        "--json",
+    ]);
+    assert!(
+        p_res.status.success(),
+        "{}",
+        String::from_utf8_lossy(&p_res.stderr)
+    );
+
+    for bad in ["0", "9"] {
+        let err = run_cli(&[
+            "translate",
+            txt_in.to_str().expect("in"),
+            "--to",
+            "de",
+            "--concurrency",
+            bad,
+        ]);
+        assert!(!err.status.success(), "--concurrency {bad} must fail");
     }
 
     let _ = fs::remove_dir_all(&dir);
