@@ -1,0 +1,924 @@
+use std::f32::consts::PI;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::Value;
+use ut_audio::write_wav_16k_mono;
+use ut_core::JobId;
+
+fn translator_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_translator"))
+}
+
+fn run_cli(args: &[&str]) -> Output {
+    Command::new(translator_bin())
+        .env_remove("UT_INDEX_DIR")
+        .env_remove("UT_HY_DIR")
+        .env_remove("UT_LLAMA_SERVER")
+        .env("UT_OLLAMA_PORT", "0")
+        .args(args)
+        .output()
+        .expect("execute translator cli")
+}
+
+fn run_cli_json(args: &[&str]) -> Value {
+    let out = run_cli(args);
+    assert!(
+        out.status.success(),
+        "cli {args:?} failed (code={:?}):\nstdout={}\nstderr={}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|err| {
+        panic!(
+            "invalid json for {args:?}: {err}\nstdout={}",
+            String::from_utf8_lossy(&out.stdout)
+        )
+    })
+}
+
+fn temp_test_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ut-phd-waves-{tag}-{}", JobId::new()));
+    fs::create_dir_all(&dir).expect("create temp test dir");
+    dir
+}
+
+fn append_syllable(buf: &mut Vec<f32>, sr: u32, dur_ms: u32, f0_start: f32, f0_end: f32, amp: f32) {
+    let n = (sr as usize * dur_ms as usize) / 1000;
+    let mut phase = 0.0f32;
+    for i in 0..n {
+        let u = i as f32 / n.max(1) as f32;
+        let f0 = f0_start + (f0_end - f0_start) * u;
+        phase += 2.0 * PI * f0 / sr as f32;
+        let env = (u * 8.0).min(1.0) * ((1.0 - u) * 8.0).min(1.0);
+        let harm = 0.65 * phase.sin() + 0.25 * (2.0 * phase).sin() + 0.10 * (3.0 * phase).sin();
+        buf.push(amp * env * harm);
+    }
+}
+
+fn append_chirp_motif(
+    buf: &mut Vec<f32>,
+    sr: u32,
+    dur_ms: u32,
+    f_start: f32,
+    f_mid: f32,
+    f_end: f32,
+    amp: f32,
+) {
+    let n = (sr as usize * dur_ms as usize) / 1000;
+    let mut phase = 0.0f32;
+    for i in 0..n {
+        let u = i as f32 / n.max(1) as f32;
+        let f = if u < 0.5 {
+            f_start + (f_mid - f_start) * (u * 2.0)
+        } else {
+            f_mid + (f_end - f_mid) * ((u - 0.5) * 2.0)
+        };
+        phase += 2.0 * PI * f / sr as f32;
+        let env = (u * 10.0).min(1.0) * ((1.0 - u) * 10.0).min(1.0);
+        let s = 0.60 * phase.sin() + 0.25 * (2.0 * phase).sin() + 0.15 * (3.0 * phase).sin();
+        buf.push(amp * env * s);
+    }
+}
+
+fn append_silence(buf: &mut Vec<f32>, sr: u32, dur_ms: u32) {
+    let n = (sr as usize * dur_ms as usize) / 1000;
+    buf.extend(std::iter::repeat_n(0.0f32, n));
+}
+
+#[test]
+fn detect_conformal_ood_codeswitch_romanization_and_zero_mutation_contract() {
+    let dir = temp_test_dir("detect");
+    let sample_path = dir.join("mixed.txt");
+    let sample_content = "Das Projekt ist ready for deployment";
+    fs::write(&sample_path, sample_content).expect("write sample.txt");
+
+    // 1. Default `detect --json` MUST keep exact schema without additive PhD fields.
+    let base_text = run_cli_json(&[
+        "detect",
+        "Review the quarterly budget locally without cloud upload.",
+        "--json",
+    ]);
+    assert_eq!(base_text["lang"], "en");
+    assert_eq!(base_text["status"], "identified");
+    assert_eq!(base_text["format"], "text");
+    assert!(base_text["spans"].is_array());
+    assert!(base_text.get("conformal_prediction").is_none());
+    assert!(base_text.get("code_switches").is_none());
+    assert!(base_text.get("romanization").is_none());
+
+    let base_file = run_cli_json(&["detect", sample_path.to_str().expect("path"), "--json"]);
+    assert_eq!(base_file["format"], "txt");
+    assert_eq!(base_file["status"], "mixed");
+    assert_eq!(base_file["lang"], "und");
+    assert!(base_file.get("conformal_prediction").is_none());
+    assert!(base_file.get("code_switches").is_none());
+    assert!(base_file.get("romanization").is_none());
+
+    // 2. Conformal prediction with default and custom --alpha, preserving core fields.
+    let conf_en = run_cli_json(&[
+        "detect",
+        "Please check the local document before sharing it.",
+        "--conformal",
+        "--alpha",
+        "0.05",
+        "--json",
+    ]);
+    assert_eq!(conf_en["lang"], "en");
+    assert_eq!(conf_en["status"], "identified");
+    assert_eq!(conf_en["conformal_prediction"]["is_ood"], false);
+    assert_eq!(conf_en["conformal_prediction"]["alpha"], 0.05);
+    assert!(
+        conf_en["conformal_prediction"]["prediction_set"]
+            .as_array()
+            .expect("prediction_set")
+            .iter()
+            .any(|v| v == "en")
+    );
+    assert!(conf_en["romanization"].is_null());
+
+    // Ambiguous da/no pair keeps lang="und", status="ambiguous", conformal set has both.
+    let conf_nordic = run_cli_json(&[
+        "detect",
+        "Det er ikke en god dag for os i dag.",
+        "--conformal",
+        "--json",
+    ]);
+    assert_eq!(conf_nordic["lang"], "und");
+    assert_eq!(conf_nordic["status"], "ambiguous");
+    let nordic_set = conf_nordic["conformal_prediction"]["prediction_set"]
+        .as_array()
+        .expect("nordic set");
+    assert!(nordic_set.iter().any(|v| v == "da"));
+    assert!(nordic_set.iter().any(|v| v == "no"));
+
+    // 3. OOD rejection on gibberish & unseen Latin languages.
+    for ood in [
+        "xkqz wjtp mnbv rtyf ghjk pqzm",
+        "Mae'r rhaglen hon yn helpu pobl i ddysgu Cymraeg bob dydd",
+    ] {
+        let res = run_cli_json(&["detect", ood, "--conformal", "--json"]);
+        assert_eq!(res["lang"], "und", "{ood}");
+        assert_eq!(res["status"], "unknown", "{ood}");
+        assert_eq!(res["conformal_prediction"]["is_ood"], true, "{ood}");
+        assert_eq!(
+            res["conformal_prediction"]["prediction_set"]
+                .as_array()
+                .expect("empty set")
+                .len(),
+            0
+        );
+    }
+
+    // 4. Sub-sentence code-switching on inline text and file input.
+    let cs_inline = run_cli_json(&[
+        "detect",
+        "Vamos al meeting en München mañana",
+        "--code-switches",
+        "--json",
+    ]);
+    assert_eq!(cs_inline["lang"], "und");
+    assert_eq!(cs_inline["status"], "mixed");
+    let cs_spans = cs_inline["code_switches"]
+        .as_array()
+        .expect("code_switches");
+    assert!(cs_spans.len() >= 2, "{cs_inline}");
+    assert!(cs_spans.iter().any(|s| s["lang"] == "es"));
+
+    let cs_file = run_cli_json(&[
+        "detect",
+        sample_path.to_str().expect("path"),
+        "--conformal",
+        "--code-switches",
+        "--json",
+    ]);
+    assert_eq!(cs_file["format"], "txt");
+    assert_eq!(cs_file["status"], "mixed");
+    let file_switches = cs_file["code_switches"].as_array().expect("file switches");
+    assert!(file_switches.len() >= 2, "{cs_file}");
+    assert!(file_switches.iter().any(|s| s["lang"] == "de"));
+    assert!(file_switches.iter().any(|s| s["lang"] == "en"));
+    assert!(cs_file["conformal_prediction"].is_object());
+
+    // 5. Arabizi & Pinyin withholding.
+    let arabizi = run_cli_json(&[
+        "detect",
+        "mar7aba ya 7abibi keef 7alak",
+        "--conformal",
+        "--json",
+    ]);
+    assert_eq!(arabizi["lang"], "und");
+    assert_eq!(arabizi["status"], "unknown");
+    assert_eq!(arabizi["romanization"], "Arabizi");
+    assert_eq!(arabizi["conformal_prediction"]["is_ood"], true);
+
+    let pinyin = run_cli_json(&[
+        "detect",
+        "nǐ hǎo, zhōngguó běijīng",
+        "--conformal",
+        "--json",
+    ]);
+    assert_eq!(pinyin["lang"], "und");
+    assert_eq!(pinyin["status"], "unknown");
+    assert_eq!(pinyin["romanization"], "Pinyin");
+    assert_eq!(pinyin["conformal_prediction"]["is_ood"], true);
+
+    // Invalid alpha fails cleanly with usage code 2; --alpha alone also enables conformal output.
+    let bad_alpha = run_cli(&["detect", "Hello world", "--alpha", "1.5", "--json"]);
+    assert_eq!(bad_alpha.status.code(), Some(2));
+    let alpha_only = run_cli_json(&[
+        "detect",
+        "Please check the local document before sharing it.",
+        "--alpha",
+        "0.05",
+        "--json",
+    ]);
+    assert_eq!(alpha_only["conformal_prediction"]["alpha"], 0.05);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn frame_analyze_checks_temporal_order_and_underspecification_alerts() {
+    let dir = temp_test_dir("frame");
+    let src_file = dir.join("schedule.txt");
+    fs::write(&src_file, "The 09:30 meeting was moved to 11:00.").expect("write schedule");
+
+    // 1. Compatible temporal order.
+    let ok = run_cli_json(&[
+        "frame",
+        "analyze",
+        "--src",
+        "The 09:30 meeting was moved to 11:00.",
+        "--tgt",
+        "Die Besprechung um 09:30 Uhr wurde auf 11:00 Uhr verschoben.",
+        "--from",
+        "en",
+        "--to",
+        "de",
+        "--json",
+    ]);
+    assert_eq!(ok["temporal_comparison"]["status"], "compatible");
+    assert!(ok["temporal_mismatch"].is_null());
+    assert!(
+        !ok["frame"]["temporal_graph"]["edges"]
+            .as_array()
+            .expect("edges")
+            .is_empty()
+    );
+
+    // 2. Reversed temporal shift caught from --file input.
+    let reversed = run_cli_json(&[
+        "frame",
+        "analyze",
+        "--file",
+        src_file.to_str().expect("file"),
+        "--tgt",
+        "Die Besprechung um 11:00 Uhr wurde auf 09:30 Uhr verschoben.",
+        "--from",
+        "en",
+        "--to",
+        "de",
+        "--json",
+    ]);
+    assert_ne!(reversed["temporal_comparison"]["status"], "compatible");
+    assert!(
+        reversed["temporal_mismatch"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+
+    // 3. Before/after subordination reversal caught.
+    let sub_rev = run_cli_json(&[
+        "frame",
+        "analyze",
+        "--src",
+        "Please sign the form, before the session ends.",
+        "--tgt",
+        "Bitte unterschreiben Sie das Formular, nachdem die Sitzung endet.",
+        "--from",
+        "en",
+        "--to",
+        "de",
+        "--json",
+    ]);
+    assert_ne!(sub_rev["temporal_comparison"]["status"], "compatible");
+    assert!(sub_rev["temporal_mismatch"].is_string());
+
+    // 4. Typological under-specification alerts.
+    let clusivity_alert = run_cli_json(&[
+        "frame",
+        "analyze",
+        "--src",
+        "We will send the report tomorrow.",
+        "--from",
+        "en",
+        "--to",
+        "id",
+        "--clusivity",
+        "--json",
+    ]);
+    assert!(
+        clusivity_alert["underspec_alerts"]
+            .as_array()
+            .expect("alerts")
+            .iter()
+            .any(|a| a["code"] == "CLUSIVITY_AMBIGUOUS")
+    );
+
+    let clusivity_clear = run_cli_json(&[
+        "frame",
+        "analyze",
+        "--src",
+        "You and I will send the report tomorrow.",
+        "--from",
+        "en",
+        "--to",
+        "id",
+        "--clusivity",
+        "--json",
+    ]);
+    assert_eq!(
+        clusivity_clear["underspec_alerts"]
+            .as_array()
+            .expect("alerts")
+            .len(),
+        0
+    );
+
+    let evidential_alert = run_cli_json(&[
+        "frame",
+        "analyze",
+        "--src",
+        "Mara arrived in Ankara yesterday.",
+        "--from",
+        "en",
+        "--to",
+        "tr",
+        "--evidential",
+        "--json",
+    ]);
+    assert!(
+        evidential_alert["underspec_alerts"]
+            .as_array()
+            .expect("alerts")
+            .iter()
+            .any(|a| a["code"] == "EVIDENTIAL_UNSPECIFIED")
+    );
+
+    let honorific_alert = run_cli_json(&[
+        "frame",
+        "analyze",
+        "--src",
+        "Can you review this report?",
+        "--from",
+        "en",
+        "--to",
+        "ja",
+        "--honorific",
+        "--json",
+    ]);
+    assert!(
+        honorific_alert["underspec_alerts"]
+            .as_array()
+            .expect("alerts")
+            .iter()
+            .any(|a| a["code"] == "HONORIFIC_UNSPECIFIED")
+    );
+
+    // Underspec flag without --to must return usage error 2.
+    let missing_to = run_cli(&[
+        "frame",
+        "analyze",
+        "--src",
+        "We will leave soon.",
+        "--clusivity",
+    ]);
+    assert_eq!(missing_to.status.code(), Some(2));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn langpack_igt_ingest_retrieve_and_verify_end_to_end() {
+    let dir = temp_test_dir("langpack");
+    let igt_path = dir.join("sample.igt.txt");
+    let pack_path = dir.join("kalamang.pack.json");
+
+    let igt_content = "\
+(1) Ma he bo
+    ma he bo
+    3SG go market
+    'She went to the market.'
+
+(2) Ka bo-ko se
+    ka bo-ko se
+    1SG market-LOC stay
+    'I stay at the market.'
+
+(3) Ma se he
+    ma se he
+    3SG stay go
+    'She stays and goes.'
+";
+    fs::write(&igt_path, igt_content).expect("write igt");
+
+    let ingested = run_cli_json(&[
+        "langpack",
+        "ingest-igt",
+        igt_path.to_str().expect("igt"),
+        "--iso",
+        "kgv",
+        "--name",
+        "Kalamang",
+        "--to",
+        "en",
+        "--out",
+        pack_path.to_str().expect("pack"),
+        "--json",
+    ]);
+    assert_eq!(ingested["ok"], true);
+    assert_eq!(ingested["iso_tag"], "kgv");
+    assert_eq!(ingested["examples_count"], 3);
+    assert!(ingested["lexicon_entries"].as_u64().unwrap_or(0) >= 4);
+    assert!(pack_path.is_file());
+
+    let retrieved = run_cli_json(&[
+        "langpack",
+        "retrieve",
+        pack_path.to_str().expect("pack"),
+        "--text",
+        "he bo zxqplk",
+        "--max-chars",
+        "512",
+        "--json",
+    ]);
+    assert!(retrieved["total_chars"].as_u64().unwrap_or(9999) <= 512);
+    assert!(
+        retrieved["unknown_tokens"]
+            .as_array()
+            .expect("unknown")
+            .iter()
+            .any(|t| t == "zxqplk")
+    );
+    assert!(
+        !retrieved["retrieved_examples"]
+            .as_array()
+            .expect("examples")
+            .is_empty()
+    );
+    assert!(
+        !retrieved["translator_notes"]
+            .as_array()
+            .expect("notes")
+            .is_empty()
+    );
+
+    let verified_ok = run_cli_json(&[
+        "langpack",
+        "verify",
+        pack_path.to_str().expect("pack"),
+        "--src",
+        "he bo",
+        "--tgt",
+        "go market",
+        "--json",
+    ]);
+    assert_eq!(verified_ok["passed"], true);
+    assert_eq!(verified_ok["glossed_lexicon_coverage"], 1.0);
+
+    let verified_missing = run_cli_json(&[
+        "langpack",
+        "verify",
+        pack_path.to_str().expect("pack"),
+        "--src",
+        "he bo",
+        "--tgt",
+        "sleep river",
+        "--json",
+    ]);
+    assert_eq!(verified_missing["passed"], false);
+    assert!(
+        !verified_missing["missing_glosses"]
+            .as_array()
+            .expect("missing")
+            .is_empty()
+    );
+
+    let verified_unknown = run_cli_json(&[
+        "langpack",
+        "verify",
+        pack_path.to_str().expect("pack"),
+        "--src",
+        "he zxqplk",
+        "--tgt",
+        "go dragon",
+        "--json",
+    ]);
+    assert_eq!(verified_unknown["passed"], false);
+    assert_eq!(verified_unknown["abstention_recommended"], true);
+    assert_eq!(
+        verified_unknown["unknown_stems"],
+        serde_json::json!(["zxqplk"])
+    );
+
+    let verified_abstain = run_cli_json(&[
+        "langpack",
+        "verify",
+        pack_path.to_str().expect("pack"),
+        "--src",
+        "he zxqplk",
+        "--tgt",
+        "[ABSTAIN] unknown stem zxqplk",
+        "--json",
+    ]);
+    assert_eq!(verified_abstain["passed"], true);
+    assert_eq!(verified_abstain["model_abstained"], true);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn morphology_mdl_segmentation_discovers_affixes_and_compresses() {
+    let dir = temp_test_dir("morph");
+    let corpus_path = dir.join("morph.txt");
+    let corpus = "\
+walk walks walked walking rewalk
+talk talks talked talking retalk
+play plays played playing replay
+work works worked working rework
+jump jumps jumped jumping rejump
+pack packs packed packing repack
+walk walks walked walking rewalk
+talk talks talked talking retalk
+play plays played playing replay
+work works worked working rework
+";
+    fs::write(&corpus_path, corpus).expect("write morph corpus");
+
+    let seg = run_cli_json(&[
+        "morphology",
+        "segment",
+        corpus_path.to_str().expect("corpus"),
+        "--iters",
+        "12",
+        "--json",
+    ]);
+    let base_bits = seg["baseline_dl_bits"].as_f64().expect("baseline bits");
+    let seg_bits = seg["segmented_dl_bits"].as_f64().expect("seg bits");
+    assert!(
+        seg_bits < base_bits,
+        "expected MDL compression {seg_bits} < {base_bits}"
+    );
+    assert!(seg["compression_ratio"].as_f64().unwrap_or(2.0) < 1.0);
+    assert!(
+        !seg["discovered_affixes"]
+            .as_array()
+            .expect("affixes")
+            .is_empty()
+    );
+    assert!(seg["iterations_run"].as_u64().unwrap_or(0) >= 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn first_contact_ccg_bench_rsa_demo_and_decipher_controls_work_end_to_end() {
+    let dir = temp_test_dir("fc2");
+
+    // 1. CCG + Active EIG + EquivalenceClass isomorphism bench
+    let ccg = run_cli_json(&["first-contact", "ccg-bench", "--json"]);
+    assert_eq!(ccg["structural_grammars_checked"], 64);
+    assert_eq!(ccg["all_grammars_derive_s"], true);
+    assert_eq!(ccg["combinators_ok"], true);
+    assert_eq!(ccg["all_passed"], true);
+    let worlds = ccg["worlds"].as_array().expect("worlds");
+    assert_eq!(worlds.len(), 4);
+    for w in worlds {
+        assert!(w["target_word_order_posterior"].as_f64().unwrap_or(0.0) > 0.90);
+        assert_eq!(w["heldout_parse_ok"], true);
+        assert_eq!(w["heldout_compose_ok"], true);
+    }
+    assert_eq!(ccg["isomorphism_check"]["single_obs_abstained"], true);
+    assert_eq!(ccg["isomorphism_check"]["sov_isomorphism_detected"], true);
+    assert_eq!(
+        ccg["isomorphism_check"]["ambiguous_interpret_abstained"],
+        true
+    );
+
+    // 2. RSA scalar implicature + collaborative repair without lexicon mutation
+    let rsa = run_cli_json(&["first-contact", "rsa-demo", "--json"]);
+    assert_eq!(rsa["lexicon_mutated"], false);
+    assert_eq!(rsa["scalar_implicature"]["outcome"]["outcome"], "confident");
+    assert_eq!(
+        rsa["scalar_implicature"]["outcome"]["meaning_id"],
+        "some_not_all"
+    );
+    assert_eq!(
+        rsa["repair_turn1_ambiguous"]["outcome"]["outcome"],
+        "abstain"
+    );
+    assert_eq!(rsa["repair_turn2_resolved"]["repair_detected"], true);
+    assert_eq!(
+        rsa["repair_turn2_resolved"]["contrastive_target_id"],
+        "give_cup"
+    );
+    assert_eq!(
+        rsa["repair_turn2_resolved"]["outcome"]["outcome"],
+        "confident"
+    );
+
+    // 3. Decipherment ScriptEntropyProfile + Shuffled-Anchor negative control
+    let syll_path = dir.join("syllabary.txt");
+    let syll_lines = build_synthetic_syllabary_lines(42, 420);
+    fs::write(&syll_path, syll_lines.join("\n")).expect("write syllabary");
+
+    let dec = run_cli_json(&[
+        "first-contact",
+        "decipher",
+        syll_path.to_str().expect("syll"),
+        "--shuffle-control",
+        "--json",
+    ]);
+    assert_eq!(dec["profile"]["regime"], "structured_linguistic_candidate");
+    assert!(
+        dec["profile"]["excess_bigram_mi_bits"]
+            .as_f64()
+            .unwrap_or(0.0)
+            >= 0.10
+    );
+    assert!(
+        dec["profile"]["zipf_mandelbrot_alpha"]
+            .as_f64()
+            .unwrap_or(0.0)
+            >= 0.40
+    );
+    assert_ne!(
+        dec["shuffled_corpus_profile"]["regime"],
+        "structured_linguistic_candidate"
+    );
+    assert!(
+        dec["shuffled_corpus_profile"]["excess_bigram_mi_bits"]
+            .as_f64()
+            .unwrap_or(1.0)
+            < 0.10
+    );
+    assert_eq!(
+        dec["ot_shuffle_control"]["valid_alignment"]["global_abstained"],
+        false
+    );
+    assert!(
+        dec["ot_shuffle_control"]["valid_alignment"]["heldout_accuracy"]
+            .as_f64()
+            .unwrap_or(0.0)
+            >= 0.625
+    );
+    assert_eq!(
+        dec["ot_shuffle_control"]["shuffled_anchor_control"]["global_abstained"],
+        true
+    );
+    assert_eq!(
+        dec["ot_shuffle_control"]["shuffled_anchor_control"]["committed_non_anchor_count"],
+        0
+    );
+
+    // Uniform random noise corpus negative control
+    let noise_path = dir.join("noise.txt");
+    let mut rng = 123_456_789u64;
+    let mut noise_lines = Vec::new();
+    for _ in 0..320 {
+        let mut row = Vec::new();
+        for _ in 0..5 {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let sym = ((rng >> 32) as usize) % 12;
+            row.push(format!("N_{sym:02}"));
+        }
+        noise_lines.push(row.join(" "));
+    }
+    fs::write(&noise_path, noise_lines.join("\n")).expect("write noise");
+    let dec_noise = run_cli_json(&[
+        "first-contact",
+        "decipher",
+        noise_path.to_str().expect("noise"),
+        "--json",
+    ]);
+    assert_eq!(dec_noise["profile"]["regime"], "uniform_random_noise");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn build_synthetic_syllabary_lines(seed: u64, count: usize) -> Vec<String> {
+    let mut rng = seed.wrapping_mul(6364136223846793005).wrapping_add(17);
+    let mut next_u64 = || -> u64 {
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+        rng
+    };
+    let pick_zipf = |rng_fn: &mut dyn FnMut() -> u64, items: &[usize]| -> usize {
+        let r = (rng_fn() >> 32) as f64 / (u32::MAX as f64);
+        let weights: Vec<f64> = (0..items.len())
+            .map(|i| 1.0 / (i as f64 + 1.0).powf(1.2))
+            .collect();
+        let tot: f64 = weights.iter().sum();
+        let mut acc = 0.0;
+        for (&item, w) in items.iter().zip(weights) {
+            acc += w / tot;
+            if r <= acc {
+                return item;
+            }
+        }
+        items[0]
+    };
+
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut toks = Vec::new();
+        let s0 = pick_zipf(&mut next_u64, &[0, 1, 2]);
+        toks.push(format!("SYL_{s0:02}"));
+        let s1 = match s0 {
+            0 => pick_zipf(&mut next_u64, &[3, 4, 5]),
+            1 => pick_zipf(&mut next_u64, &[4, 5, 6]),
+            _ => pick_zipf(&mut next_u64, &[5, 6, 3]),
+        };
+        toks.push(format!("SYL_{s1:02}"));
+        let s2 = match s1 {
+            3 | 4 => pick_zipf(&mut next_u64, &[7, 8]),
+            _ => pick_zipf(&mut next_u64, &[8, 9]),
+        };
+        toks.push(format!("SYL_{s2:02}"));
+        let s3 = if s2 == 7 {
+            10
+        } else {
+            pick_zipf(&mut next_u64, &[10, 11])
+        };
+        toks.push(format!("SYL_{s3:02}"));
+        if (next_u64() >> 32).is_multiple_of(3) {
+            let s4 = pick_zipf(&mut next_u64, &[3, 4, 6]);
+            toks.push(format!("SYL_{s4:02}"));
+            let s5 = pick_zipf(&mut next_u64, &[10, 11]);
+            toks.push(format!("SYL_{s5:02}"));
+        }
+        out.push(toks.join(" "));
+    }
+    out
+}
+
+#[test]
+fn audio_prosody_and_dtw_motif_discovery_work_end_to_end() {
+    let dir = temp_test_dir("audio");
+    let sr = 16_000u32;
+
+    // 1. Prosody rising-question WAV with stressed focus syllable and internal pause.
+    let prosody_wav = dir.join("question.wav");
+    let mut q_pcm = Vec::new();
+    append_syllable(&mut q_pcm, sr, 220, 140.0, 140.0, 0.25);
+    append_silence(&mut q_pcm, sr, 60);
+    append_syllable(&mut q_pcm, sr, 240, 145.0, 150.0, 0.75);
+    append_silence(&mut q_pcm, sr, 220);
+    append_syllable(&mut q_pcm, sr, 280, 150.0, 225.0, 0.28);
+    write_wav_16k_mono(&prosody_wav, &q_pcm).expect("write prosody wav");
+
+    let pros = run_cli_json(&[
+        "audio",
+        "prosody",
+        prosody_wav.to_str().expect("wav"),
+        "--json",
+    ]);
+    assert_eq!(pros["decoder_used"], "symphonia-pure-rust");
+    assert_eq!(pros["is_rising_question"], true);
+    assert!(
+        !pros["focus_peaks"]
+            .as_array()
+            .expect("focus_peaks")
+            .is_empty()
+    );
+    assert_eq!(pros["pauses"].as_array().expect("pauses").len(), 1);
+    let markup = pros["inline_markup"].as_str().expect("inline_markup");
+    assert!(markup.contains("<focus>"));
+    assert!(markup.contains("<rising-q>"));
+    assert!(markup.contains("<pause ms=\""));
+
+    // 2. Motif discovery WAV: 2 time-warped & gain-scaled motifs (A x2, B x2) + 1 singleton.
+    let motif_wav = dir.join("motifs.wav");
+    let mut m_pcm = Vec::new();
+    append_silence(&mut m_pcm, sr, 80);
+    append_chirp_motif(&mut m_pcm, sr, 240, 320.0, 780.0, 950.0, 0.50);
+    append_silence(&mut m_pcm, sr, 140);
+    append_chirp_motif(&mut m_pcm, sr, 240, 1450.0, 820.0, 420.0, 0.45);
+    append_silence(&mut m_pcm, sr, 140);
+    append_chirp_motif(&mut m_pcm, sr, 290, 320.0, 780.0, 950.0, 0.28);
+    append_silence(&mut m_pcm, sr, 140);
+    append_chirp_motif(&mut m_pcm, sr, 230, 600.0, 610.0, 600.0, 0.40);
+    append_silence(&mut m_pcm, sr, 140);
+    append_chirp_motif(&mut m_pcm, sr, 200, 1450.0, 820.0, 420.0, 0.65);
+    append_silence(&mut m_pcm, sr, 80);
+    write_wav_16k_mono(&motif_wav, &m_pcm).expect("write motif wav");
+
+    let motifs = run_cli_json(&[
+        "audio",
+        "motifs",
+        motif_wav.to_str().expect("wav"),
+        "--json",
+    ]);
+    assert_eq!(motifs["decoder_used"], "symphonia-pure-rust");
+    assert_eq!(motifs["cluster_count"], 2);
+    let clusters = motifs["clusters"].as_array().expect("clusters");
+    assert_eq!(clusters.len(), 2);
+    assert_eq!(clusters[0]["instances"].as_array().expect("inst").len(), 2);
+    assert_eq!(clusters[1]["instances"].as_array().expect("inst").len(), 2);
+
+    // 3. White-noise negative control yields zero motif clusters.
+    let noise_wav = dir.join("noise.wav");
+    let mut rng = 987_654_321u64;
+    let mut noise_pcm = Vec::new();
+    for _ in 0..4 {
+        for _ in 0..(sr as usize / 4) {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let u1 = ((rng >> 32) as f32 / u32::MAX as f32) * 2.0 - 1.0;
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let u2 = ((rng >> 32) as f32 / u32::MAX as f32) * 2.0 - 1.0;
+            noise_pcm.push(0.3 * (u1 + u2) * 0.5);
+        }
+        append_silence(&mut noise_pcm, sr, 140);
+    }
+    write_wav_16k_mono(&noise_wav, &noise_pcm).expect("write noise wav");
+    let noise_motifs = run_cli_json(&[
+        "audio",
+        "motifs",
+        noise_wav.to_str().expect("wav"),
+        "--json",
+    ]);
+    assert_eq!(noise_motifs["cluster_count"], 0);
+
+    // 4. Help includes new PhD subcommands cleanly alongside existing ones.
+    let help = run_cli(&["--help"]);
+    assert!(help.status.success());
+    let help_text = String::from_utf8(help.stdout).expect("utf8 help");
+    for expected in [
+        "translator frame analyze",
+        "translator langpack ingest-igt",
+        "translator morphology segment",
+        "translator first-contact ccg-bench|rsa-demo",
+        "translator first-contact decipher",
+        "translator audio prosody|motifs",
+        "translator pdf extract",
+        "translator live-captions",
+    ] {
+        assert!(help_text.contains(expected), "help missing '{expected}'");
+    }
+
+    // Missing file check does not panic.
+    let missing = Path::new("nonexistent-phd-file.wav");
+    let missing_out = run_cli(&[
+        "audio",
+        "prosody",
+        missing.to_str().expect("path"),
+        "--json",
+    ]);
+    assert!(!missing_out.status.success());
+
+    // Human-readable (non-JSON) outputs across new subcommands render cleanly.
+    let hr_detect = run_cli(&[
+        "detect",
+        "Please check the local document before sharing it.",
+        "--conformal",
+        "--code-switches",
+    ]);
+    assert!(hr_detect.status.success());
+    assert!(String::from_utf8_lossy(&hr_detect.stdout).contains("conformal("));
+
+    let hr_frame = run_cli(&[
+        "frame",
+        "analyze",
+        "--src",
+        "We will send the report tomorrow.",
+        "--from",
+        "en",
+        "--to",
+        "id",
+        "--clusivity",
+    ]);
+    assert!(hr_frame.status.success());
+    assert!(String::from_utf8_lossy(&hr_frame.stdout).contains("CLUSIVITY_AMBIGUOUS"));
+
+    let hr_prosody = run_cli(&["audio", "prosody", prosody_wav.to_str().expect("wav")]);
+    assert!(hr_prosody.status.success());
+    assert!(String::from_utf8_lossy(&hr_prosody.stdout).contains("Audio Prosody"));
+
+    let hr_motifs = run_cli(&["audio", "motifs", motif_wav.to_str().expect("wav")]);
+    assert!(hr_motifs.status.success());
+    assert!(String::from_utf8_lossy(&hr_motifs.stdout).contains("2 cluster(s)"));
+
+    let hr_ccg = run_cli(&["first-contact", "ccg-bench"]);
+    assert!(hr_ccg.status.success());
+    assert!(
+        String::from_utf8_lossy(&hr_ccg.stdout).contains("First Contact CCG Bench: passed=true")
+    );
+
+    let hr_rsa = run_cli(&["first-contact", "rsa-demo"]);
+    assert!(hr_rsa.status.success());
+    assert!(String::from_utf8_lossy(&hr_rsa.stdout).contains("First Contact RSA Demo"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

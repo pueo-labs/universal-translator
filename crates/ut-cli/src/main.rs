@@ -3,6 +3,7 @@ mod completions;
 mod explore;
 mod live_captions;
 mod mcp;
+mod phd_cmd;
 mod replay;
 mod tui;
 
@@ -114,6 +115,10 @@ fn run_cli(args: &[String], json_mode: bool) -> UtResult<()> {
         "inspect" => cmd_inspect(&args[1..], json_mode),
         "pdf" => cmd_pdf(&args[1..], json_mode),
         "detect" => cmd_detect(&args[1..], json_mode),
+        "frame" => phd_cmd::cmd_frame(&args[1..], json_mode),
+        "langpack" => phd_cmd::cmd_langpack(&args[1..], json_mode),
+        "morphology" => phd_cmd::cmd_morphology(&args[1..], json_mode),
+        "audio" => phd_cmd::cmd_audio(&args[1..], json_mode),
         "translate" => cmd_translate(&args[1..], json_mode),
         "batch" => cmd_batch(&args[1..], json_mode),
         "joke" | "comedy" | "tutor" => cmd_assist(cmd, &args[1..], json_mode),
@@ -273,12 +278,12 @@ fn read_bounded_regular_bytes(path: &Path, max_bytes: u64, label: &str) -> UtRes
     Ok(bytes)
 }
 
-fn read_bounded_utf8_file(path: &Path, max_bytes: u64, label: &str) -> UtResult<String> {
+pub(crate) fn read_bounded_utf8_file(path: &Path, max_bytes: u64, label: &str) -> UtResult<String> {
     let bytes = read_bounded_regular_bytes(path, max_bytes, label)?;
     String::from_utf8(bytes).map_err(|_| UtError::Usage(format!("{label} must be valid UTF-8")))
 }
 
-fn commit_staged_or_cleanup(
+pub(crate) fn commit_staged_or_cleanup(
     staged: &StagedOutput,
     target: &Path,
     collision: CollisionPolicy,
@@ -420,7 +425,7 @@ fn parse_concurrency(args: &[String]) -> UtResult<usize> {
     }
 }
 
-fn parse_collision(args: &[String]) -> UtResult<CollisionPolicy> {
+pub(crate) fn parse_collision(args: &[String]) -> UtResult<CollisionPolicy> {
     match flag_value(args, "--collision").as_deref() {
         Some("next-available") => Ok(CollisionPolicy::NextAvailable),
         Some("overwrite") => Ok(CollisionPolicy::Overwrite),
@@ -871,12 +876,25 @@ fn cmd_translate(args: &[String], json_mode: bool) -> UtResult<()> {
 fn cmd_detect(args: &[String], json_mode: bool) -> UtResult<()> {
     let target = positional(args, 0)
         .ok_or_else(|| UtError::Usage("detect requires a file path or text string".into()))?;
+    let want_conformal = has_flag(args, "--conformal") || flag_value(args, "--alpha").is_some();
+    let want_code_switches = has_flag(args, "--code-switches");
+    let alpha = phd_cmd::parse_detect_alpha(args)?;
     let handoff = flag_value(args, "--explore");
     let mut handoff_source = None;
+    let inline_sample = if Path::new(&target).is_file() {
+        None
+    } else {
+        Some(target.clone())
+    };
     let report = if has_flag(args, "--preview-base64") {
         if handoff.is_some() {
             return Err(UtError::Usage(
                 "Preview and evidence import are separate actions.".into(),
+            ));
+        }
+        if want_conformal || want_code_switches {
+            return Err(UtError::Usage(
+                "Preview cannot be combined with --conformal, --alpha, or --code-switches.".into(),
             ));
         }
         let decoded = ut_core::identify::preview_base64(&target)?;
@@ -931,6 +949,18 @@ fn cmd_detect(args: &[String], json_mode: bool) -> UtResult<()> {
         flag_value(args, "--to").as_deref(),
         flag_value(args, "--backend").as_deref().unwrap_or_default(),
     )?;
+    let sample_text = if want_conformal || want_code_switches {
+        phd_cmd::extract_detect_sample_text(
+            &target,
+            &report,
+            handoff_source
+                .as_ref()
+                .map(|(_, s)| s.as_str())
+                .or(inline_sample.as_deref()),
+        )?
+    } else {
+        String::new()
+    };
     if let Some(dest) = handoff {
         let mut packet = ut_engine::discovery::Packet::empty();
         let (name, raw) = handoff_source.unwrap_or_else(|| ("Pasted text".into(), target));
@@ -939,6 +969,16 @@ fn cmd_detect(args: &[String], json_mode: bool) -> UtResult<()> {
             packet.restrict();
         }
         packet.save(Path::new(&dest), false, false)?;
+    }
+    if want_conformal || want_code_switches {
+        return phd_cmd::emit_enriched_detect(
+            &report,
+            &sample_text,
+            want_conformal,
+            want_code_switches,
+            alpha,
+            json_mode,
+        );
     }
     if json_mode {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -3090,8 +3130,11 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
             }
             Ok(())
         }
+        "ccg-bench" => phd_cmd::cmd_first_contact_ccg_bench(&args[1..], json_mode),
+        "rsa-demo" => phd_cmd::cmd_first_contact_rsa_demo(&args[1..], json_mode),
+        "decipher" => phd_cmd::cmd_first_contact_decipher(&args[1..], json_mode),
         other => Err(UtError::Usage(format!(
-            "unknown first-contact subcommand '{other}' (expected init|propose|observe|confirm|retract|summary|interpret|compose|export|contrast|benchmark|contamination)"
+            "unknown first-contact subcommand '{other}' (expected init|propose|observe|confirm|retract|summary|interpret|compose|export|contrast|benchmark|contamination|ccg-bench|rsa-demo|decipher)"
         ))),
     }
 }
@@ -3237,6 +3280,12 @@ const VALUE_FLAGS: &[&str] = &[
     "--allow-online",
     "--avatar",
     "--packs",
+    "--alpha",
+    "--src",
+    "--tgt",
+    "--iso",
+    "--max-chars",
+    "--iters",
 ];
 
 fn validate_value_flags(args: &[String]) -> UtResult<()> {
@@ -3263,7 +3312,7 @@ fn validate_value_flags(args: &[String]) -> UtResult<()> {
     Ok(())
 }
 
-fn flag_value(args: &[String], flag: &str) -> Option<String> {
+pub(crate) fn flag_value(args: &[String], flag: &str) -> Option<String> {
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
@@ -3285,7 +3334,7 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
     None
 }
 
-fn has_flag(args: &[String], flag: &str) -> bool {
+pub(crate) fn has_flag(args: &[String], flag: &str) -> bool {
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
@@ -3304,7 +3353,7 @@ fn has_flag(args: &[String], flag: &str) -> bool {
     false
 }
 
-fn positional(args: &[String], index: usize) -> Option<String> {
+pub(crate) fn positional(args: &[String], index: usize) -> Option<String> {
     let mut pos = Vec::new();
     let mut i = 0;
     let mut after_terminator = false;
@@ -3341,7 +3390,13 @@ USAGE:
   translator pdf extract <file.pdf> [--out <ir.json>] [--json]
   translator pdf overlay <file.pdf> --out <overlay.html> [--from auto|<lang>] [--to <lang>] [--backend <spec>] [--collision fail|next-available|overwrite] [--json]
   translator pdf ocr-track <file.pdf> [--out <ocr-track.json>] [--collision fail|next-available|overwrite] [--json]
-  translator detect <file|text> [--explore <new-packet.json>] [--from auto|<lang>] [--to <lang>] [--backend pack:<id>] [--preview-base64] [--json]
+  translator detect <file|text> [--explore <new-packet.json>] [--from auto|<lang>] [--to <lang>] [--backend pack:<id>] [--conformal] [--alpha <f64>] [--code-switches] [--preview-base64] [--json]
+  translator frame analyze (--src <text> | --file <path>) [--tgt <text> --from <lang> --to <lang>] [--clusivity] [--evidential] [--honorific] [--json]
+  translator langpack ingest-igt <file.txt> --iso <tag> --name <name> --out <pack.json> [--to <tag>] [--json]
+  translator langpack retrieve <pack.json> --text <str> [--max-chars <n>] [--json]
+  translator langpack verify <pack.json> --src <str> --tgt <str> [--json]
+  translator morphology segment <file.txt> [--iters <n>] [--json]
+  translator audio prosody|motifs <file.wav> [--allow-ffmpeg] [--json]
   translator translate <file> --to <lang> [--from auto|<lang>] [--out <path>] [--preset <file.ut-preset.json>]
                        [--revise-from <doc_rev_id>]
                        [--backend fake|fake:expand|index:q4|index:q6|hy-mt3:7b|pack:<id>@<version>|llama-cli:<gguf>|llama-server-gguf:<gguf>|ollama:<model>]
@@ -3389,6 +3444,9 @@ USAGE:
   translator first-contact init|propose|observe|confirm|retract|summary|interpret|compose|export <session.json> [--json]
   translator first-contact contrast [study.json] [--tolerate 0..8 | --bayesian] [--json]
   translator first-contact benchmark|contamination [--seeds N] [--budget N] [--json]
+  translator first-contact ccg-bench|rsa-demo [--json]
+  translator first-contact decipher <corpus.txt> [--shuffle-control] [--json]
+  Note: local llama.cpp worker decoding honors UT_LLAMA_GBNF=1, UT_LLAMA_GBNF_ON_RETRY=1, and UT_LLAMA_LOGPROBS=1.
   translator agent [-p <prompt> | --rpc] [--ephemeral] [--session <file.jsonl>] [--project <id>] [--from <lang>] [--to <lang>] [--backend <spec>] [--allow-online offline|ask|allowlist] [--name <name>] [--avatar ink|ocean|amber|jade|custom|off] [--packs <dir>] [--db <path>] [--json]
   translator tui [--ephemeral] [--session <file.jsonl>] [--project <id>] [--backend <spec>] [--allow-online offline|ask|allowlist] [--name <name>] [--db <path>]
   translator fixtures generate <out_dir>"
