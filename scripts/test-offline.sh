@@ -8,7 +8,12 @@ CASES=$(realpath "$(dirname "$0")/../docs/index-examples.json")
 SUITE=$(realpath "$(dirname "$0")/evaluate.py")
 TWINS=$(realpath "$(dirname "$0")/../docs/eval")
 export BIN WORKDIR CASES SUITE TWINS
-unshare -rn bash -euo pipefail <<'OFFLINE'
+if unshare -rn true 2>/dev/null; then
+  UNSHARE=(unshare -rn)
+else
+  UNSHARE=(sudo -n unshare -n -- sudo -u "$USER")
+fi
+"${UNSHARE[@]}" env "BIN=$BIN" "WORKDIR=$WORKDIR" "CASES=$CASES" "SUITE=$SUITE" "TWINS=$TWINS" "UT_DB_PATH=$UT_DB_PATH" "UT_MODEL_DIR=$UT_MODEL_DIR" bash -euo pipefail <<'OFFLINE'
 "$BIN" --version
 python3 -B "$SUITE" --translator "$BIN" --out "$WORKDIR/challenge"
 "$BIN" doctor --json > "$WORKDIR/doctor.json"

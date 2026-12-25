@@ -23,13 +23,13 @@ jobs:
       matrix:
         include:
           - label: Linux Audit, Zero-Egress & Desktop ($0)
-            runs_on: [self-hosted, Linux]
+            runs_on: ubuntu-24.04
             os: Linux
           - label: macOS ARM64 Core & Desktop ($0)
-            runs_on: [self-hosted, pueo-macos]
+            runs_on: macos-15
             os: macOS
           - label: Windows x64 Core & Desktop ($0)
-            runs_on: [self-hosted, pueo-windows]
+            runs_on: windows-latest
             os: Windows
     runs-on: ${{ matrix.runs_on }}
     steps:
@@ -155,15 +155,20 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --release --locked -p ut-cli -p ut-ffi
-          unshare -rn python3 -I -B scripts/research/repeat.py --translator target/release/translator --count 12 --history "$RUNNER_TEMP/language-runs-$GITHUB_RUN_ID"
-          unshare -rn python3 -I -B scripts/research/principal_parts.py --translator target/release/translator --self-test
-          unshare -rn python3 -I -B scripts/research/identification.py --translator target/release/translator --self-test
-          unshare -rn python3 -I -B scripts/research/train_qa.py --translator target/release/translator
-          unshare -rn python3 -I -B scripts/research/parallel.py --self-test
-          unshare -rn python3 -I -B scripts/research/story.py
-          unshare -rn python3 -I -B scripts/compare-local.py --self-test
-          unshare -rn python3 -I -B scripts/research/twins.py --check
-          unshare -rn python3 -I -B scripts/research/facts.py --self-test
+          if unshare -rn true 2>/dev/null; then
+            UNSHARE=(unshare -rn)
+          else
+            UNSHARE=(sudo -n unshare -n -- sudo -u "$USER")
+          fi
+          "${UNSHARE[@]}" python3 -I -B scripts/research/repeat.py --translator target/release/translator --count 12 --history "$RUNNER_TEMP/language-runs-$GITHUB_RUN_ID"
+          "${UNSHARE[@]}" python3 -I -B scripts/research/principal_parts.py --translator target/release/translator --self-test
+          "${UNSHARE[@]}" python3 -I -B scripts/research/identification.py --translator target/release/translator --self-test
+          "${UNSHARE[@]}" python3 -I -B scripts/research/train_qa.py --translator target/release/translator
+          "${UNSHARE[@]}" python3 -I -B scripts/research/parallel.py --self-test
+          "${UNSHARE[@]}" python3 -I -B scripts/research/story.py
+          "${UNSHARE[@]}" python3 -I -B scripts/compare-local.py --self-test
+          "${UNSHARE[@]}" python3 -I -B scripts/research/twins.py --check
+          "${UNSHARE[@]}" python3 -I -B scripts/research/facts.py --self-test
           bash scripts/test-offline.sh "$PWD/target/release/translator"
 
       - name: Native Slint Desktop Clippy (-D warnings)
