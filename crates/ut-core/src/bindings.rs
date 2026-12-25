@@ -3,7 +3,7 @@
 //! Designed to abstain cleanly under syntactic ambiguity, passive voice,
 //! symmetric predicates, or tied transliteration candidates.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -11,6 +11,12 @@ use crate::glossary::primary_lang;
 use crate::ir::Locator;
 use crate::qa::numbers_in_prose;
 use crate::receipt::{Severity, Warning, WarningCode};
+use crate::semantic_frame::{
+    compare_entity_temporal_order, compare_temporal_frames, extract_clock_tokens_in_lang,
+    extract_month_day_tokens, extract_month_tokens, extract_schedule_event_tokens,
+    extract_weekday_tokens, fold_ascii_latin, preceding_word_lower, preceding_word_skippable,
+    split_clauses_with_coordinators, split_temporal_clauses,
+};
 
 const ENGLISH_SENTENCE_INITIAL_STOPWORDS: &[&str] = &[
     "the",
@@ -120,12 +126,6 @@ struct EntitySpan {
     end: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TemporalPhase {
-    Origin,
-    Destination,
-}
-
 /// Verify propositional bindings (agent/recipient roles, clause-local entity->amount,
 /// contrastive negation scope, and origin/destination clock phase) between source and target.
 pub(crate) fn check_propositional_bindings(
@@ -191,6 +191,20 @@ pub(crate) fn check_propositional_bindings(
     if let Some(msg) =
         check_entity_temporal_bindings(src_plain, tgt_plain, &entities, src_lang, tgt_lang)
     {
+        return Some(binding_warning(locator, msg));
+    }
+    let src_triples: Vec<(usize, usize, usize)> = shared_src_spans
+        .iter()
+        .map(|s| (s.entity_idx, s.start, s.end))
+        .collect();
+    let tgt_triples: Vec<(usize, usize, usize)> = shared_tgt_spans
+        .iter()
+        .map(|s| (s.entity_idx, s.start, s.end))
+        .collect();
+    if let Some(msg) = compare_entity_temporal_order(
+        (src_plain, src_lang, &src_triples),
+        (tgt_plain, tgt_lang, &tgt_triples),
+    ) {
         return Some(binding_warning(locator, msg));
     }
 
@@ -712,76 +726,7 @@ fn kat_single(c: char) -> Option<&'static str> {
 }
 
 fn split_clauses(text: &str, lang: &str) -> Vec<String> {
-    let mut clauses = Vec::new();
-    let mut current = String::new();
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-
-    for idx in 0..chars.len() {
-        let (byte_pos, ch) = chars[idx];
-        let prev = idx.checked_sub(1).map(|p| chars[p].1);
-        let next = chars.get(idx + 1).map(|n| n.1);
-
-        let hard_punct = matches!(
-            ch,
-            ';' | '；' | '!' | '！' | '?' | '？' | '\n' | '、' | '。' | '，'
-        );
-        let sentence_period = ch == '.'
-            && !prev.is_some_and(|p| p.is_ascii_digit())
-            && !next.is_some_and(|n| n.is_ascii_digit())
-            && !text[..byte_pos].to_ascii_lowercase().ends_with("kl");
-        let clause_comma = ch == ','
-            && !(prev.is_some_and(|p| p.is_ascii_digit())
-                && next.is_some_and(|n| n.is_ascii_digit()));
-
-        if hard_punct || sentence_period || clause_comma {
-            if !current.trim().is_empty() {
-                clauses.push(current.trim().to_string());
-            }
-            current.clear();
-            continue;
-        }
-        current.push(ch);
-    }
-    if !current.trim().is_empty() {
-        clauses.push(current.trim().to_string());
-    }
-
-    let coordinators: &[&str] = match lang {
-        "en" => &["and", "but", "while", "whereas", "then"],
-        "de" => &["und", "aber", "während", "sondern", "dann"],
-        "fr" => &["et", "mais", "alors", "puis"],
-        "es" => &["y", "pero", "mientras", "luego"],
-        "it" => &["e", "ma", "mentre", "poi"],
-        "pt" => &["e", "mas", "porém", "enquanto", "depois"],
-        "nl" => &["en", "maar", "terwijl", "daarna"],
-        _ => &[],
-    };
-    if coordinators.is_empty() {
-        return clauses;
-    }
-
-    let mut out = Vec::new();
-    for clause in clauses {
-        let mut buf = String::new();
-        for tok in clause.split_whitespace() {
-            let clean = tok.to_lowercase();
-            if coordinators.contains(&clean.as_str()) {
-                if !buf.trim().is_empty() {
-                    out.push(buf.trim().to_string());
-                    buf.clear();
-                }
-            } else {
-                if !buf.is_empty() {
-                    buf.push(' ');
-                }
-                buf.push_str(tok);
-            }
-        }
-        if !buf.trim().is_empty() {
-            out.push(buf.trim().to_string());
-        }
-    }
-    out
+    split_clauses_with_coordinators(text, lang)
 }
 
 fn collect_clause_pairs_with_splitter<FA, FV>(
@@ -922,7 +867,7 @@ fn extract_non_clock_amount_keys(clause: &str, locale: &str) -> Option<Vec<Strin
 }
 
 fn extract_clock_keys(clause: &str, lang: &str) -> Option<Vec<String>> {
-    let mut keys: Vec<String> = extract_clock_tokens(clause)
+    let mut keys: Vec<String> = extract_clock_tokens_in_lang(clause, Some(lang))
         .into_iter()
         .map(|t| t.key)
         .collect();
@@ -1037,417 +982,71 @@ fn check_entity_temporal_bindings(
                 .into(),
         );
     }
+    if check_clause_pair_bindings(
+        src_plain,
+        tgt_plain,
+        src_lang,
+        tgt_lang,
+        |c, l| extract_entity_keys_in_clause(c, entities, l),
+        |c, l| {
+            Some(
+                extract_month_day_tokens(c, l)
+                    .into_iter()
+                    .map(|t| t.key)
+                    .collect(),
+            )
+        },
+    ) {
+        return Some(
+            "Check schedule bindings across clauses: a date appears attached to a different entity or place."
+                .into(),
+        );
+    }
     None
 }
 
 fn extract_schedule_event_keys(clause: &str, lang: &str) -> Option<Vec<String>> {
-    const TABLE: &[(&str, &[&str])] = &[
-        (
-            "ev:breakfast",
-            &[
-                "breakfast",
-                "frühstück",
-                "petit-déjeuner",
-                "desayuno",
-                "colazione",
-                "pequeno-almoço",
-                "desjejum",
-                "ontbijt",
-                "朝食",
-                "朝ごはん",
-            ],
-        ),
-        (
-            "ev:lunch",
-            &[
-                "lunch",
-                "mittagessen",
-                "déjeuner",
-                "almuerzo",
-                "pranzo",
-                "almoço",
-                "昼食",
-                "ランチ",
-            ],
-        ),
-        (
-            "ev:dinner",
-            &[
-                "dinner",
-                "abendessen",
-                "dîner",
-                "cena",
-                "jantar",
-                "diner",
-                "夕食",
-                "ディナー",
-            ],
-        ),
-        (
-            "ev:meeting",
-            &[
-                "meeting",
-                "besprechung",
-                "sitzung",
-                "konferenz",
-                "réunion",
-                "reunión",
-                "riunione",
-                "reunião",
-                "vergadering",
-                "overleg",
-                "会議",
-                "ミーティング",
-            ],
-        ),
-        (
-            "ev:call",
-            &[
-                "call",
-                "telefonat",
-                "anruf",
-                "appel",
-                "llamada",
-                "chiamata",
-                "chamada",
-                "ligação",
-                "telefoongesprek",
-                "通話",
-                "電話",
-            ],
-        ),
-        (
-            "ev:tour",
-            &[
-                "tour",
-                "führung",
-                "visite",
-                "recorrido",
-                "visita",
-                "passeio",
-                "rondleiding",
-                "ツアー",
-                "見学",
-            ],
-        ),
-        (
-            "ev:train",
-            &[
-                "train",
-                "zug",
-                "expresszug",
-                "trén",
-                "tren",
-                "treno",
-                "trem",
-                "comboio",
-                "trein",
-                "列車",
-                "電車",
-            ],
-        ),
-        (
-            "ev:flight",
-            &[
-                "flight",
-                "flug",
-                "vol",
-                "vuelo",
-                "volo",
-                "voo",
-                "vlucht",
-                "フライト",
-                "航空便",
-                "飛行機",
-            ],
-        ),
-        (
-            "ev:bus",
-            &[
-                "bus",
-                "shuttle",
-                "autobus",
-                "autobús",
-                "autocarro",
-                "ônibus",
-                "バス",
-                "シャトル",
-            ],
-        ),
-        (
-            "ev:ferry",
-            &[
-                "ferry",
-                "fähre",
-                "ferri",
-                "traghetto",
-                "balsa",
-                "veerboot",
-                "フェリー",
-            ],
-        ),
-        (
-            "ev:clinic",
-            &[
-                "clinic",
-                "klinik",
-                "praxis",
-                "clinique",
-                "clínica",
-                "clinica",
-                "kliniek",
-                "クリニック",
-                "診療所",
-            ],
-        ),
-        (
-            "ev:office",
-            &[
-                "office",
-                "büro",
-                "bureau",
-                "oficina",
-                "ufficio",
-                "escritório",
-                "kantoor",
-                "オフィス",
-                "事務所",
-            ],
-        ),
-        (
-            "ev:library",
-            &[
-                "library",
-                "bibliothek",
-                "bibliothèque",
-                "biblioteca",
-                "bibliotheek",
-                "図書館",
-            ],
-        ),
-        (
-            "ev:museum",
-            &["museum", "musée", "museo", "museu", "博物館", "美術館"],
-        ),
-        (
-            "ev:pharmacy",
-            &[
-                "pharmacy",
-                "apotheke",
-                "pharmacie",
-                "farmacia",
-                "farmácia",
-                "apotheek",
-                "薬局",
-            ],
-        ),
-        (
-            "ev:exam",
-            &[
-                "exam", "prüfung", "klausur", "examen", "esame", "exame", "tentamen", "試験",
-            ],
-        ),
-        (
-            "ev:class",
-            &[
-                "class",
-                "lecture",
-                "vorlesung",
-                "unterricht",
-                "cours",
-                "clase",
-                "lezione",
-                "aula",
-                "les",
-                "授業",
-                "講義",
-            ],
-        ),
-        (
-            "ev:shift",
-            &[
-                "shift",
-                "schicht",
-                "équipe",
-                "turno",
-                "dienst",
-                "シフト",
-                "勤務",
-            ],
-        ),
-        (
-            "ev:delivery",
-            &[
-                "delivery",
-                "lieferung",
-                "zustellung",
-                "livraison",
-                "entrega",
-                "consegna",
-                "levering",
-                "bezorging",
-                "配達",
-                "配送",
-            ],
-        ),
-        (
-            "ev:pickup",
-            &[
-                "pickup",
-                "abholung",
-                "retrait",
-                "recogida",
-                "ritiro",
-                "recolha",
-                "retirada",
-                "ophalen",
-                "afhalen",
-                "受け取り",
-                "受取",
-            ],
-        ),
-        (
-            "ev:inspection",
-            &[
-                "inspection",
-                "inspektion",
-                "contrôle",
-                "inspección",
-                "ispezione",
-                "inspeção",
-                "inspectie",
-                "点検",
-                "検査",
-            ],
-        ),
-        (
-            "ev:rehearsal",
-            &[
-                "rehearsal",
-                "probe",
-                "répétition",
-                "ensayo",
-                "ensaio",
-                "repetitie",
-                "リハーサル",
-                "稽古",
-            ],
-        ),
-        (
-            "ev:concert",
-            &["concert", "konzert", "concierto", "concerto", "コンサート"],
-        ),
-        (
-            "ev:ceremony",
-            &[
-                "ceremony",
-                "zeremonie",
-                "cérémonie",
-                "ceremonia",
-                "cerimonia",
-                "cerimônia",
-                "ceremonie",
-                "式典",
-            ],
-        ),
-        (
-            "ev:interview",
-            &[
-                "interview",
-                "vorstellungsgespräch",
-                "entretien",
-                "entrevista",
-                "colloquio",
-                "sollicitatiegesprek",
-                "面接",
-            ],
-        ),
-        (
-            "ev:deadline",
-            &[
-                "deadline",
-                "frist",
-                "échéance",
-                "plazo",
-                "scadenza",
-                "prazo",
-                "締切",
-                "期限",
-            ],
-        ),
-        (
-            "ev:registration",
-            &[
-                "registration",
-                "anmeldung",
-                "registrierung",
-                "inscription",
-                "inscripción",
-                "iscrizione",
-                "inscrição",
-                "inschrijving",
-                "受付",
-                "登録",
-            ],
-        ),
-        (
-            "ev:workshop",
-            &[
-                "workshop",
-                "atelier",
-                "taller",
-                "laboratorio",
-                "ワークショップ",
-            ],
-        ),
-        (
-            "ev:checkin",
-            &[
-                "checkin",
-                "check-in",
-                "einchecken",
-                "enregistrement",
-                "facturación",
-                "inchecken",
-                "チェックイン",
-            ],
-        ),
-        (
-            "ev:checkout",
-            &[
-                "checkout",
-                "check-out",
-                "auschecken",
-                "uitchecken",
-                "チェックアウト",
-            ],
-        ),
-    ];
+    Some(
+        extract_schedule_event_tokens(clause, lang)
+            .into_iter()
+            .map(|t| t.key)
+            .collect(),
+    )
+}
 
-    let mut found = Vec::new();
-    if lang == "ja" {
-        for &(key, aliases) in TABLE {
-            if aliases.iter().any(|a| clause.contains(a)) {
-                found.push(key.to_string());
-            }
-        }
-        return Some(found);
-    }
-
-    let lower = clause.to_lowercase();
-    let words: Vec<&str> = lower.unicode_words().collect();
-    for &(key, aliases) in TABLE {
-        if aliases.iter().any(|alias| {
-            if alias.contains('-') {
-                lower.contains(alias)
-            } else {
-                words.contains(alias)
-            }
-        }) {
-            found.push(key.to_string());
-        }
-    }
-    Some(found)
+fn check_clause_pair_bindings_with_locales<FA, FV>(
+    src: (&str, &str, &str),
+    tgt: (&str, &str, &str),
+    extract_anchor: FA,
+    extract_value: FV,
+) -> bool
+where
+    FA: Fn(&str, &str, &str) -> Option<Vec<String>>,
+    FV: Fn(&str, &str, &str) -> Option<Vec<String>>,
+{
+    let (src_plain, src_lang, src_locale) = src;
+    let (tgt_plain, tgt_lang, tgt_locale) = tgt;
+    let Some(sp) = collect_clause_pairs(
+        src_plain,
+        src_lang,
+        |c, l| extract_anchor(c, l, src_locale),
+        |c, l| extract_value(c, l, src_locale),
+    ) else {
+        return false;
+    };
+    let Some(tp) = collect_clause_pairs(
+        tgt_plain,
+        tgt_lang,
+        |c, l| extract_anchor(c, l, tgt_locale),
+        |c, l| extract_value(c, l, tgt_locale),
+    ) else {
+        return false;
+    };
+    let sa: BTreeSet<&str> = sp.iter().map(|p| p.0.as_str()).collect();
+    let ta: BTreeSet<&str> = tp.iter().map(|p| p.0.as_str()).collect();
+    let sv: BTreeSet<&str> = sp.iter().map(|p| p.1.as_str()).collect();
+    let tv: BTreeSet<&str> = tp.iter().map(|p| p.1.as_str()).collect();
+    sp.len() == tp.len() && sa == ta && sv == tv && sp != tp
 }
 
 fn check_schedule_pair_bindings(
@@ -1505,48 +1104,78 @@ fn check_schedule_pair_bindings(
                 .into(),
         );
     }
-    let weekday_amt_swap = {
-        let s = collect_clause_pairs(
-            src_plain,
-            src_lang,
-            |c, _| {
-                Some(
-                    extract_weekday_tokens(c)
-                        .into_iter()
-                        .map(|t| t.key)
-                        .collect(),
-                )
-            },
-            |c, _| extract_non_clock_amount_keys(c, src_locale),
-        );
-        let t = collect_clause_pairs(
-            tgt_plain,
-            tgt_lang,
-            |c, _| {
-                Some(
-                    extract_weekday_tokens(c)
-                        .into_iter()
-                        .map(|t| t.key)
-                        .collect(),
-                )
-            },
-            |c, _| extract_non_clock_amount_keys(c, tgt_locale),
-        );
-        match (s, t) {
-            (Some(sp), Some(tp)) if sp.len() == tp.len() && sp != tp => {
-                let sa: BTreeSet<&str> = sp.iter().map(|p| p.0.as_str()).collect();
-                let ta: BTreeSet<&str> = tp.iter().map(|p| p.0.as_str()).collect();
-                let sv: BTreeSet<&str> = sp.iter().map(|p| p.1.as_str()).collect();
-                let tv: BTreeSet<&str> = tp.iter().map(|p| p.1.as_str()).collect();
-                sa == ta && sv == tv
-            }
-            _ => false,
-        }
-    };
+    let weekday_amt_swap = check_clause_pair_bindings_with_locales(
+        (src_plain, src_lang, src_locale),
+        (tgt_plain, tgt_lang, tgt_locale),
+        |c, _, _| {
+            Some(
+                extract_weekday_tokens(c)
+                    .into_iter()
+                    .map(|t| t.key)
+                    .collect(),
+            )
+        },
+        |c, _, loc| extract_non_clock_amount_keys(c, loc),
+    );
     if weekday_amt_swap {
         return Some("Check numeric bindings across weekdays: values swapped between days.".into());
     }
+    let num_clock_swap = check_clause_pair_bindings_with_locales(
+        (src_plain, src_lang, src_locale),
+        (tgt_plain, tgt_lang, tgt_locale),
+        |c, _, loc| extract_non_clock_amount_keys(c, loc),
+        |c, lang, _| extract_clock_keys(c, lang),
+    );
+    if num_clock_swap {
+        return Some(
+            "Check schedule bindings: clock times swapped across numbered items between source and translation."
+                .into(),
+        );
+    }
+    let code_clock_swap = check_clause_pair_bindings_with_locales(
+        (src_plain, src_lang, src_locale),
+        (tgt_plain, tgt_lang, tgt_locale),
+        |c, _, _| Some(extract_label_code_keys(c)),
+        |c, lang, _| extract_clock_keys(c, lang),
+    );
+    if code_clock_swap {
+        return Some(
+            "Check schedule bindings: clock times swapped across labeled gates/zones between source and translation."
+                .into(),
+        );
+    }
     None
+}
+
+fn extract_label_code_keys(clause: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let words: Vec<(usize, &str)> = clause.unicode_word_indices().collect();
+    for (idx, &(off, w)) in words.iter().enumerate() {
+        let b = w.as_bytes();
+        // Match alphanumeric codes like `A1`, `B2`, `T1`, `C12` or single uppercase code letters (`Gate A`, `Terminal B`).
+        let is_alnum_code = (2..=4).contains(&b.len())
+            && b[0].is_ascii_uppercase()
+            && b[1..].iter().all(u8::is_ascii_digit);
+        let is_single_code = b.len() == 1
+            && b[0].is_ascii_uppercase()
+            && !matches!(b[0], b'I' | b'O' | b'E')
+            && (b[0] != b'A'
+                || (idx > 0
+                    && clause[..off]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c == ' ' || !c.is_ascii())));
+        if is_alnum_code || is_single_code {
+            keys.push(format!("code:{w}"));
+        } else if !w.is_ascii()
+            && let Some(last_ch) = w.chars().next_back()
+            && last_ch.is_ascii_uppercase()
+            && !matches!(last_ch, 'I' | 'O' | 'E')
+        {
+            keys.push(format!("code:{last_ch}"));
+        }
+    }
+    keys
 }
 
 fn check_clause_entity_polarity(
@@ -1956,34 +1585,6 @@ fn find_contrastive_negated_entity(text: &str, spans: &[EntitySpan], lang: &str)
         }
     }
     found
-}
-
-fn fold_ascii_latin(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        let lower = ch.to_ascii_lowercase();
-        match lower {
-            'ä' | 'á' | 'à' | 'â' | 'ã' | 'å' => out.push('a'),
-            'é' | 'è' | 'ê' | 'ë' => out.push('e'),
-            'í' | 'ì' | 'î' | 'ï' => out.push('i'),
-            'ó' | 'ò' | 'ô' | 'õ' | 'ö' | 'ø' => out.push('o'),
-            'ú' | 'ù' | 'û' | 'ü' => out.push('u'),
-            'ñ' => out.push('n'),
-            'ç' => out.push('c'),
-            'ß' => out.push_str("ss"),
-            'ý' | 'ÿ' => out.push('y'),
-            'ž' => out.push('z'),
-            'š' => out.push('s'),
-            'č' => out.push('c'),
-            'ł' => out.push('l'),
-            _ => {
-                for lc in ch.to_lowercase() {
-                    out.push(lc);
-                }
-            }
-        }
-    }
-    out
 }
 
 fn exonym_cluster(word: &str) -> Option<&'static str> {
@@ -2423,1345 +2024,13 @@ fn check_entity_preservation(
     None
 }
 
-fn split_temporal_clauses(text: &str, lang: &str) -> Vec<String> {
-    let base = split_clauses(text, lang);
-    let splits: &[&str] = match lang {
-        "en" => &[" before ", " after ", " followed by ", " prior to "],
-        "de" => &[
-            " bevor ",
-            " vor ",
-            " nachdem ",
-            " danach ",
-            " anschließend ",
-        ],
-        "fr" => &[" avant de ", " avant ", " après ", " ensuite "],
-        "es" => &[" antes de ", " antes ", " después de ", " después "],
-        "it" => &[" prima di ", " prima ", " dopo ", " in seguito "],
-        "pt" => &[
-            " antes de ",
-            " antes ",
-            " depois de ",
-            " depois ",
-            " em seguida ",
-        ],
-        "nl" => &[" voordat ", " voor ", " nadat ", " daarna ", " vervolgens "],
-        _ => &[],
-    };
-    let mut out = Vec::new();
-    for clause in base {
-        let clocks = extract_clock_tokens(&clause);
-        if clocks.len() == 2 {
-            let mut split_done = false;
-            if lang == "ja" {
-                for marker in ["して", "出し", "まり", "開き", "着し", "閉館し", "終了し"]
-                {
-                    if let Some(pos) = clause.find(marker) {
-                        let cut = pos + marker.len();
-                        let left = clause[..cut].trim();
-                        let right = clause[cut..].trim();
-                        if !left.is_empty() && !right.is_empty() {
-                            out.push(left.to_string());
-                            out.push(right.to_string());
-                            split_done = true;
-                            break;
-                        }
-                    }
-                }
-            } else {
-                let lower = clause.to_lowercase();
-                for sep in splits {
-                    if let Some(pos) = lower.find(sep) {
-                        let left = clause[..pos].trim();
-                        let right = clause[pos + 1..].trim();
-                        if extract_clock_tokens(left).len() == 1
-                            && extract_clock_tokens(right).len() == 1
-                        {
-                            out.push(left.to_string());
-                            out.push(right.to_string());
-                            split_done = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            if split_done {
-                continue;
-            }
-        }
-        out.push(clause);
-    }
-    out
-}
-
-fn find_replaced_range_token(text: &str, tokens: &[RangeToken], lang: &str) -> Option<String> {
-    if lang == "ja" {
-        let mut found: Option<String> = None;
-        for t in tokens {
-            let tail = text[t.end..].trim_start();
-            let is_rep = tail.starts_with("の代わりに")
-                || tail.starts_with("ではなく")
-                || tail.starts_with("じゃなく");
-            if is_rep {
-                match &found {
-                    None => found = Some(t.key.clone()),
-                    Some(prev) if prev != &t.key => return None,
-                    _ => {}
-                }
-            }
-        }
-        return found;
-    }
-    let markers: &[&str] = match lang {
-        "en" => &["instead of", "rather than"],
-        "de" => &["statt", "anstatt"],
-        "fr" => &["au lieu de", "au lieu du", "au lieu des"],
-        "es" => &["en lugar de", "en lugar del", "en vez de", "en vez del"],
-        "it" => &[
-            "invece di",
-            "invece del",
-            "invece della",
-            "invece delle",
-            "anziché",
-        ],
-        "pt" => &[
-            "em vez de",
-            "em vez do",
-            "em vez da",
-            "em vez das",
-            "em vez dos",
-            "no lugar de",
-            "no lugar do",
-            "no lugar da",
-            "ao invés de",
-            "ao invés das",
-        ],
-        "nl" => &["in plaats van"],
-        _ => return None,
-    };
-    let lower = text.to_lowercase();
-    let mut found: Option<String> = None;
-    for t in tokens {
-        let mut prefix = lower[..t.start].trim_end();
-        for _ in 0..2 {
-            if let Some(m) = markers.iter().find(|m| {
-                prefix
-                    .strip_suffix(*m)
-                    .is_some_and(|b| b.is_empty() || b.ends_with(|c: char| !c.is_alphanumeric()))
-            }) {
-                let _ = m;
-                match &found {
-                    None => found = Some(t.key.clone()),
-                    Some(prev) if prev != &t.key => return None,
-                    _ => {}
-                }
-                break;
-            }
-            let Some((head, tail_word)) = prefix.rsplit_once(char::is_whitespace) else {
-                break;
-            };
-            if matches!(
-                tail_word,
-                "at" | "on"
-                    | "in"
-                    | "by"
-                    | "from"
-                    | "to"
-                    | "um"
-                    | "am"
-                    | "à"
-                    | "a"
-                    | "au"
-                    | "aux"
-                    | "en"
-                    | "alle"
-                    | "all'"
-                    | "alla"
-                    | "às"
-                    | "as"
-                    | "ao"
-                    | "las"
-                    | "los"
-                    | "el"
-                    | "la"
-                    | "om"
-                    | "op"
-            ) {
-                prefix = head.trim_end();
-                continue;
-            }
-            break;
-        }
-    }
-    found
-}
-
-fn find_negated_range_token(text: &str, tokens: &[RangeToken], lang: &str) -> Option<String> {
-    if lang == "ja" {
-        let mut found: Option<String> = None;
-        for t in tokens {
-            let tail = text[t.end..].trim_start();
-            let after_p = tail
-                .strip_prefix('に')
-                .or_else(|| tail.strip_prefix('で'))
-                .unwrap_or(tail);
-            if after_p.starts_with("ではなく")
-                || after_p.starts_with("ではない")
-                || after_p.starts_with("ではありません")
-                || after_p.starts_with("じゃなくて")
-                || after_p.starts_with("じゃない")
-            {
-                match &found {
-                    None => found = Some(t.key.clone()),
-                    Some(prev) if prev != &t.key => return None,
-                    _ => {}
-                }
-            }
-        }
-        return found;
-    }
-    let neg_words: &[&str] = match lang {
-        "en" => &["not"],
-        "de" => &["nicht"],
-        "fr" => &["pas"],
-        "es" => &["no"],
-        "it" => &["non"],
-        "pt" => &["não"],
-        "nl" => &["niet"],
-        _ => return None,
-    };
-    let lower = text.to_lowercase();
-    let mut found: Option<String> = None;
-    for t in tokens {
-        let mut prefix = lower[..t.start].trim_end();
-        for _ in 0..3 {
-            if let Some(neg) = neg_words.iter().find(|nw| {
-                prefix
-                    .strip_suffix(*nw)
-                    .is_some_and(|b| b.is_empty() || b.ends_with(|c: char| !c.is_alphanumeric()))
-            }) {
-                let _ = neg;
-                match &found {
-                    None => found = Some(t.key.clone()),
-                    Some(prev) if prev != &t.key => return None,
-                    _ => {}
-                }
-                break;
-            }
-            let Some((head, tail_word)) = prefix.rsplit_once(char::is_whitespace) else {
-                break;
-            };
-            if matches!(
-                tail_word,
-                "at" | "on"
-                    | "in"
-                    | "by"
-                    | "from"
-                    | "to"
-                    | "um"
-                    | "am"
-                    | "à"
-                    | "a"
-                    | "au"
-                    | "en"
-                    | "alle"
-                    | "allem"
-                    | "às"
-                    | "ao"
-                    | "as"
-                    | "os"
-                    | "o"
-                    | "las"
-                    | "los"
-                    | "el"
-                    | "la"
-                    | "om"
-                    | "op"
-                    | "em"
-                    | "no"
-                    | "na"
-            ) {
-                prefix = head.trim_end();
-                continue;
-            }
-            break;
-        }
-    }
-    found
-}
-
 fn check_temporal_phase_bindings(
     src_plain: &str,
     tgt_plain: &str,
     src_lang: &str,
     tgt_lang: &str,
 ) -> Option<String> {
-    if let Some(msg) = check_directional_time_or_day_range(src_plain, tgt_plain, src_lang, tgt_lang)
-    {
-        return Some(msg);
-    }
-
-    // Check replacement/negation contrast across clocks, weekdays, and month-day dates.
-    let src_clocks = extract_clock_tokens(src_plain);
-    let tgt_clocks = extract_clock_tokens(tgt_plain);
-    if let (Some(sr), Some(tr)) = (
-        find_replaced_range_token(src_plain, &src_clocks, src_lang),
-        find_replaced_range_token(tgt_plain, &tgt_clocks, tgt_lang),
-    ) && sr != tr
-    {
-        return Some(
-            "Check time choice: the replaced or excluded clock time switched between source and translation."
-                .into(),
-        );
-    }
-    if let (Some(sn), Some(tn)) = (
-        find_negated_range_token(src_plain, &src_clocks, src_lang),
-        find_negated_range_token(tgt_plain, &tgt_clocks, tgt_lang),
-    ) && sn != tn
-    {
-        return Some(
-            "Check negated time: the excluded clock time switched between source and translation."
-                .into(),
-        );
-    }
-
-    let src_days = extract_weekday_tokens(src_plain);
-    let tgt_days = extract_weekday_tokens(tgt_plain);
-    if let (Some(sr), Some(tr)) = (
-        find_replaced_range_token(src_plain, &src_days, src_lang),
-        find_replaced_range_token(tgt_plain, &tgt_days, tgt_lang),
-    ) && sr != tr
-    {
-        return Some(
-            "Check schedule choice: the replaced or excluded weekday switched between source and translation."
-                .into(),
-        );
-    }
-    if let (Some(sn), Some(tn)) = (
-        find_negated_range_token(src_plain, &src_days, src_lang),
-        find_negated_range_token(tgt_plain, &tgt_days, tgt_lang),
-    ) && sn != tn
-    {
-        return Some(
-            "Check negated schedule: the excluded weekday switched between source and translation."
-                .into(),
-        );
-    }
-
-    let src_dates = extract_month_day_tokens(src_plain);
-    let tgt_dates = extract_month_day_tokens(tgt_plain);
-    if let (Some(sr), Some(tr)) = (
-        find_replaced_range_token(src_plain, &src_dates, src_lang),
-        find_replaced_range_token(tgt_plain, &tgt_dates, tgt_lang),
-    ) && sr != tr
-    {
-        return Some(
-            "Check date choice: the replaced or excluded calendar date switched between source and translation."
-                .into(),
-        );
-    }
-
-    let side_phases = |text: &str, lang: &str| -> Option<BTreeMap<String, TemporalPhase>> {
-        let mut by_clock: BTreeMap<String, TemporalPhase> = BTreeMap::new();
-        for clause in split_temporal_clauses(text, lang) {
-            let clocks = extract_clock_tokens(&clause);
-            if clocks.len() != 1 {
-                if clocks.len() > 1 {
-                    return None;
-                }
-                continue;
-            }
-            let phase = classify_temporal_phase(&clause, lang)?;
-            by_clock.insert(clocks[0].key.clone(), phase);
-        }
-        let has_origin = by_clock.values().any(|&p| p == TemporalPhase::Origin);
-        let has_dest = by_clock.values().any(|&p| p == TemporalPhase::Destination);
-        (by_clock.len() >= 2 && has_origin && has_dest).then_some(by_clock)
-    };
-
-    let src_map = side_phases(src_plain, src_lang)?;
-    let tgt_map = side_phases(tgt_plain, tgt_lang)?;
-    let src_keys: BTreeSet<&str> = src_map.keys().map(String::as_str).collect();
-    let tgt_keys: BTreeSet<&str> = tgt_map.keys().map(String::as_str).collect();
-    if src_keys == tgt_keys && src_map != tgt_map {
-        return Some(
-            "Check time bindings: departure/start and arrival/end times swapped between clauses."
-                .into(),
-        );
-    }
-    None
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RangeToken {
-    key: String,
-    start: usize,
-    end: usize,
-}
-
-fn weekday_canonical(word: &str) -> Option<&'static str> {
-    let f = fold_ascii_latin(word);
-    match f.as_str() {
-        "monday" | "montag" | "lundi" | "lunes" | "lunedi" | "segunda" | "maandag" | "月曜"
-        | "月曜日" => Some("day:mon"),
-        "tuesday" | "dienstag" | "mardi" | "martes" | "martedi" | "terca" | "dinsdag" | "火曜"
-        | "火曜日" => Some("day:tue"),
-        "wednesday" | "mittwoch" | "mercredi" | "miercoles" | "mercoledi" | "quarta"
-        | "woensdag" | "水曜" | "水曜日" => Some("day:wed"),
-        "thursday" | "donnerstag" | "jeudi" | "jueves" | "giovedi" | "quinta" | "donderdag"
-        | "木曜" | "木曜日" => Some("day:thu"),
-        "friday" | "freitag" | "vendredi" | "viernes" | "venerdi" | "sexta" | "vrijdag"
-        | "金曜" | "金曜日" => Some("day:fri"),
-        "saturday" | "samstag" | "sonnabend" | "samedi" | "sabado" | "sabato" | "zaterdag"
-        | "土曜" | "土曜日" => Some("day:sat"),
-        "sunday" | "sonntag" | "dimanche" | "domingo" | "domenica" | "zondag" | "日曜"
-        | "日曜日" => Some("day:sun"),
-        _ => None,
-    }
-}
-
-fn parse_am_pm_suffix(after: &str) -> Option<(bool, usize)> {
-    let ws = after.bytes().take_while(|&b| b == b' ').count();
-    let rest = &after[ws..];
-    for (pat, is_pm) in [("a.m.", false), ("p.m.", true), ("am", false), ("pm", true)] {
-        if rest
-            .get(..pat.len())
-            .is_some_and(|s| s.eq_ignore_ascii_case(pat))
-            && !rest
-                .as_bytes()
-                .get(pat.len())
-                .is_some_and(u8::is_ascii_alphanumeric)
-        {
-            return Some((is_pm, ws + pat.len()));
-        }
-    }
-    None
-}
-
-fn adjust_12h(hh: u32, is_pm: bool) -> u32 {
-    if is_pm {
-        if hh < 12 { hh + 12 } else { hh }
-    } else if hh == 12 {
-        0
-    } else {
-        hh
-    }
-}
-
-fn extract_clock_tokens(text: &str) -> Vec<RangeToken> {
-    let mut out = Vec::new();
-    let bytes = text.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if !bytes[i].is_ascii_digit() {
-            i += 1;
-            continue;
-        }
-        let start = i;
-        while i < bytes.len() && bytes[i].is_ascii_digit() {
-            i += 1;
-        }
-        let num_len = i - start;
-        let bound_left = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
-        if num_len <= 2 && bound_left && i < bytes.len() && bytes[i] == b':' {
-            let min_start = i + 1;
-            if min_start + 1 < bytes.len()
-                && bytes[min_start].is_ascii_digit()
-                && bytes[min_start + 1].is_ascii_digit()
-                && !bytes.get(min_start + 2).is_some_and(u8::is_ascii_digit)
-            {
-                let mut hh: u32 = text[start..i].parse().unwrap_or(99);
-                let mm: u32 = text[min_start..min_start + 2].parse().unwrap_or(99);
-                if hh <= 24 && mm <= 59 {
-                    let mut end = min_start + 2;
-                    if let Some((is_pm, extra)) = parse_am_pm_suffix(&text[end..])
-                        && hh <= 12
-                    {
-                        hh = adjust_12h(hh, is_pm);
-                        end += extra;
-                    }
-                    out.push(RangeToken {
-                        key: format!("{hh:02}:{mm:02}"),
-                        start,
-                        end,
-                    });
-                    i = end;
-                    continue;
-                }
-            }
-        }
-        // German dot clock `08.30 Uhr` or `um 08.30`
-        if num_len <= 2 && bound_left && i < bytes.len() && bytes[i] == b'.' {
-            let min_start = i + 1;
-            if min_start + 1 < bytes.len()
-                && bytes[min_start].is_ascii_digit()
-                && bytes[min_start + 1].is_ascii_digit()
-                && !bytes.get(min_start + 2).is_some_and(u8::is_ascii_digit)
-            {
-                let hh: u32 = text[start..i].parse().unwrap_or(99);
-                let mm: u32 = text[min_start..min_start + 2].parse().unwrap_or(99);
-                let after = text[min_start + 2..].trim_start().to_lowercase();
-                let before_word = preceding_word_lower(text, start).unwrap_or_default();
-                let clock_cue = after.starts_with("uhr")
-                    || after.starts_with("uur")
-                    || matches!(before_word.as_str(), "um" | "om" | "kl" | "alle" | "às");
-                if clock_cue && hh <= 24 && mm <= 59 {
-                    out.push(RangeToken {
-                        key: format!("{hh:02}:{mm:02}"),
-                        start,
-                        end: min_start + 2,
-                    });
-                    i = min_start + 2;
-                    continue;
-                }
-            }
-        }
-        // French / Portuguese `08h30`, `8 h 30`, or whole hour `à 9h`
-        if num_len <= 2 && bound_left {
-            let mut h_pos = i;
-            while h_pos < bytes.len() && bytes[h_pos] == b' ' {
-                h_pos += 1;
-            }
-            if bytes.get(h_pos).copied() == Some(b'h') {
-                let mut m_start = h_pos + 1;
-                while m_start < bytes.len() && bytes[m_start] == b' ' {
-                    m_start += 1;
-                }
-                if m_start + 1 < bytes.len()
-                    && bytes[m_start].is_ascii_digit()
-                    && bytes[m_start + 1].is_ascii_digit()
-                    && !bytes
-                        .get(m_start + 2)
-                        .is_some_and(u8::is_ascii_alphanumeric)
-                {
-                    let hh: u32 = text[start..i].parse().unwrap_or(99);
-                    let mm: u32 = text[m_start..m_start + 2].parse().unwrap_or(99);
-                    if hh <= 24 && mm <= 59 {
-                        out.push(RangeToken {
-                            key: format!("{hh:02}:{mm:02}"),
-                            start,
-                            end: m_start + 2,
-                        });
-                        i = m_start + 2;
-                        continue;
-                    }
-                } else if h_pos == i && !bytes.get(i + 1).is_some_and(u8::is_ascii_alphanumeric) {
-                    let hh: u32 = text[start..i].parse().unwrap_or(99);
-                    let prev_w = preceding_word_lower(text, start).unwrap_or_default();
-                    let prev_dash = text[..start].trim_end().ends_with(['-', '–', '—']);
-                    if hh <= 24
-                        && (prev_dash
-                            || matches!(
-                                prev_w.as_str(),
-                                "à" | "a"
-                                    | "de"
-                                    | "dès"
-                                    | "vers"
-                                    | "avant"
-                                    | "après"
-                                    | "jusqu"
-                                    | "às"
-                                    | "das"
-                                    | "para"
-                                    | "até"
-                            ))
-                    {
-                        out.push(RangeToken {
-                            key: format!("{hh:02}:00"),
-                            start,
-                            end: i + 1,
-                        });
-                        i += 1;
-                        continue;
-                    }
-                }
-            }
-        }
-        // Japanese `9時30分`, `9時半`, or `9時` (never match durations like `9時間` or invalid `9時70分`)
-        if num_len <= 2 && bound_left && text[i..].starts_with('時') {
-            let hh: u32 = text[start..i].parse().unwrap_or(99);
-            let after_ji = &text[i + '時'.len_utf8()..];
-            let m_bytes = after_ji.bytes().take_while(u8::is_ascii_digit).count();
-            if after_ji.starts_with('間') {
-                // Duration (`9時間`), not a clock time.
-            } else if (1..=2).contains(&m_bytes) && after_ji[m_bytes..].starts_with('分') {
-                let mm: u32 = after_ji[..m_bytes].parse().unwrap_or(99);
-                if hh <= 24 && mm <= 59 {
-                    let end = i + '時'.len_utf8() + m_bytes + '分'.len_utf8();
-                    out.push(RangeToken {
-                        key: format!("{hh:02}:{mm:02}"),
-                        start,
-                        end,
-                    });
-                    i = end;
-                    continue;
-                }
-            } else if m_bytes == 0 && after_ji.starts_with('半') && hh <= 24 {
-                let end = i + '時'.len_utf8() + '半'.len_utf8();
-                out.push(RangeToken {
-                    key: format!("{hh:02}:30"),
-                    start,
-                    end,
-                });
-                i = end;
-                continue;
-            } else if m_bytes == 0 && hh <= 24 {
-                let end = i + '時'.len_utf8();
-                out.push(RangeToken {
-                    key: format!("{hh:02}:00"),
-                    start,
-                    end,
-                });
-                i = end;
-                continue;
-            }
-        }
-        // German `9 Uhr` / `9 Uhr 30`
-        if num_len <= 2 && bound_left {
-            let after = &text[i..];
-            let ws = after.bytes().take_while(|&b| b == b' ').count();
-            if ws >= 1 && after[ws..].starts_with("Uhr") {
-                let hh: u32 = text[start..i].parse().unwrap_or(99);
-                if hh <= 24 {
-                    let mut end = i + ws + 3;
-                    let mut mm = 0u32;
-                    let after_uhr = &text[end..];
-                    let ws2 = after_uhr.bytes().take_while(|&b| b == b' ').count();
-                    let min_s = &after_uhr[ws2..];
-                    let min_b = min_s.bytes().take_while(u8::is_ascii_digit).count();
-                    if min_b == 2
-                        && !min_s.as_bytes().get(2).is_some_and(u8::is_ascii_digit)
-                        && let Ok(parsed_m) = min_s[..2].parse::<u32>()
-                        && parsed_m <= 59
-                    {
-                        mm = parsed_m;
-                        end += ws2 + 2;
-                    }
-                    out.push(RangeToken {
-                        key: format!("{hh:02}:{mm:02}"),
-                        start,
-                        end,
-                    });
-                    i = end;
-                    continue;
-                }
-            }
-        }
-        // English `9 AM` / `2 PM`
-        if num_len <= 2
-            && bound_left
-            && let Some((is_pm, extra)) = parse_am_pm_suffix(&text[i..])
-        {
-            let hh: u32 = text[start..i].parse().unwrap_or(99);
-            if (1..=12).contains(&hh) {
-                let h24 = adjust_12h(hh, is_pm);
-                let end = i + extra;
-                out.push(RangeToken {
-                    key: format!("{h24:02}:00"),
-                    start,
-                    end,
-                });
-                i = end;
-                continue;
-            }
-        }
-    }
-    out
-}
-
-fn month_canonical(word: &str) -> Option<&'static str> {
-    let f = fold_ascii_latin(word);
-    match f.as_str() {
-        "january" | "januar" | "janvier" | "enero" | "gennaio" | "janeiro" | "januari" | "1月" => {
-            Some("mon:01")
-        }
-        "february" | "februar" | "fevrier" | "febrero" | "febbraio" | "fevereiro" | "februari"
-        | "2月" => Some("mon:02"),
-        "march" | "marz" | "mars" | "marzo" | "marco" | "maart" | "3月" => Some("mon:03"),
-        "april" | "avril" | "abril" | "aprile" | "4月" => Some("mon:04"),
-        "may" | "mai" | "mayo" | "maggio" | "maio" | "mei" | "5月" => Some("mon:05"),
-        "june" | "juni" | "juin" | "junio" | "giugno" | "junho" | "6月" => Some("mon:06"),
-        "july" | "juli" | "juillet" | "julio" | "luglio" | "julho" | "7月" => Some("mon:07"),
-        "august" | "aout" | "agosto" | "augustus" | "8月" => Some("mon:08"),
-        "september" | "septembre" | "septiembre" | "settembre" | "setembro" | "9月" => {
-            Some("mon:09")
-        }
-        "october" | "oktober" | "octobre" | "octubre" | "ottobre" | "outubro" | "10月" => {
-            Some("mon:10")
-        }
-        "november" | "novembre" | "noviembre" | "novembro" | "11月" => Some("mon:11"),
-        "december" | "dezember" | "decembre" | "diciembre" | "dicembre" | "dezembro" | "12月" => {
-            Some("mon:12")
-        }
-        _ => None,
-    }
-}
-
-fn extract_month_tokens(text: &str) -> Vec<RangeToken> {
-    let mut out = Vec::new();
-    for (offset, word) in text.unicode_word_indices() {
-        // Avoid English auxiliary verb "may" in modals like "may not"
-        if word == "may" {
-            continue;
-        }
-        if let Some(canon) = month_canonical(word) {
-            out.push(RangeToken {
-                key: canon.to_string(),
-                start: offset,
-                end: offset + word.len(),
-            });
-        }
-    }
-    if out.is_empty() {
-        for m in (1u8..=12).rev() {
-            let needle = format!("{m}月");
-            if let Some(pos) = text.find(&needle)
-                && !text[pos + needle.len()..]
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c == '日')
-            {
-                out.push(RangeToken {
-                    key: format!("mon:{m:02}"),
-                    start: pos,
-                    end: pos + needle.len(),
-                });
-            }
-        }
-        out.sort_by_key(|t| t.start);
-    }
-    out
-}
-
-fn extract_month_day_tokens(text: &str) -> Vec<RangeToken> {
-    let mut out = Vec::new();
-    let words: Vec<(usize, &str)> = text.unicode_word_indices().collect();
-    for i in 0..words.len() {
-        let (off, w) = words[i];
-        if w == "may" {
-            continue;
-        }
-        let Some(mon) = month_canonical(w) else {
-            continue;
-        };
-        let mon_num = &mon[4..];
-        // "June 4"
-        if let Some(&(next_off, nw)) = words.get(i + 1)
-            && !text[off + w.len()..next_off].contains([',', '.', ';', ':', '\n'])
-            && let Ok(day) = nw.parse::<u32>()
-            && (1..=31).contains(&day)
-        {
-            out.push(RangeToken {
-                key: format!("date:{mon_num}-{day:02}"),
-                start: off,
-                end: next_off + nw.len(),
-            });
-            continue;
-        }
-        // "4 June" / "4. Juni" / "4 de junio"
-        let prev_idx = i.checked_sub(1).and_then(|p| {
-            if matches!(words[p].1.to_lowercase().as_str(), "de" | "of") {
-                p.checked_sub(1)
-            } else {
-                Some(p)
-            }
-        });
-        if let Some(pi) = prev_idx {
-            let (poff, pw) = words[pi];
-            if !text[poff + pw.len()..off].contains([',', ';', ':', '\n'])
-                && let Ok(day) = pw.parse::<u32>()
-                && (1..=31).contains(&day)
-            {
-                out.push(RangeToken {
-                    key: format!("date:{mon_num}-{day:02}"),
-                    start: poff,
-                    end: off + w.len(),
-                });
-            }
-        }
-    }
-    // Japanese "6月4日"
-    for (pos, _) in text.match_indices('月') {
-        let before = &text[..pos];
-        let m_start = before.trim_end_matches(|c: char| c.is_ascii_digit()).len();
-        let after = &text[pos + '月'.len_utf8()..];
-        let d_len = after.bytes().take_while(u8::is_ascii_digit).count();
-        if let (Ok(m), Ok(d)) = (
-            before[m_start..].parse::<u32>(),
-            after[..d_len].parse::<u32>(),
-        ) && (1..=12).contains(&m)
-            && (1..=31).contains(&d)
-            && after[d_len..].starts_with('日')
-        {
-            out.push(RangeToken {
-                key: format!("date:{m:02}-{d:02}"),
-                start: m_start,
-                end: pos + '月'.len_utf8() + d_len + '日'.len_utf8(),
-            });
-        }
-    }
-    out.sort_by_key(|t| t.start);
-    out.dedup_by(|a, b| a.start == b.start);
-    out
-}
-
-fn preceding_word_skippable(text: &str, byte_offset: usize) -> Option<String> {
-    let unconditional = [
-        "the", "las", "los", "le", "les", "el", "as", "os", "o", "il", "lo", "het", "ore", "uur",
-        "kl",
-    ];
-    let after_prep = ["a", "la", "der", "die", "das", "dem", "den", "des"];
-    let mut cur = text[..byte_offset].trim_end();
-    for _ in 0..2 {
-        let word = cur
-            .unicode_words()
-            .next_back()
-            .filter(|w| cur.ends_with(w) || cur.trim_end_matches('.').ends_with(w))?;
-        let lower = word.to_lowercase();
-        let cut = cur.rfind(word)?;
-        let before = cur[..cut].trim_end();
-        if unconditional.contains(&lower.as_str()) {
-            cur = before;
-            continue;
-        }
-        if after_prep.contains(&lower.as_str()) && !before.is_empty() {
-            let prev_ok = before.unicode_words().next_back().is_some_and(|pw| {
-                matches!(
-                    pw.to_lowercase().as_str(),
-                    "from"
-                        | "to"
-                        | "until"
-                        | "till"
-                        | "at"
-                        | "by"
-                        | "before"
-                        | "after"
-                        | "in"
-                        | "on"
-                        | "von"
-                        | "vom"
-                        | "ab"
-                        | "nach"
-                        | "zu"
-                        | "bis"
-                        | "de"
-                        | "du"
-                        | "des"
-                        | "depuis"
-                        | "dès"
-                        | "para"
-                        | "até"
-                        | "desde"
-                        | "hasta"
-                        | "da"
-                        | "fino"
-                        | "van"
-                        | "vanaf"
-                        | "tot"
-                        | "naar"
-                )
-            });
-            if prev_ok {
-                cur = before;
-                continue;
-            }
-        }
-        return Some(lower);
-    }
-    None
-}
-
-fn extract_weekday_tokens(text: &str) -> Vec<RangeToken> {
-    let mut out = Vec::new();
-    for (offset, word) in text.unicode_word_indices() {
-        if let Some(canon) = weekday_canonical(word) {
-            out.push(RangeToken {
-                key: canon.to_string(),
-                start: offset,
-                end: offset + word.len(),
-            });
-            continue;
-        }
-        if let Some(base) = word.split('-').next()
-            && let Some(canon) = weekday_canonical(base)
-        {
-            out.push(RangeToken {
-                key: canon.to_string(),
-                start: offset,
-                end: offset + word.len(),
-            });
-        }
-    }
-    if out.is_empty() {
-        for ja_day in [
-            "月曜日",
-            "火曜日",
-            "水曜日",
-            "木曜日",
-            "金曜日",
-            "土曜日",
-            "日曜日",
-            "月曜",
-            "火曜",
-            "水曜",
-            "木曜",
-            "金曜",
-            "土曜",
-            "日曜",
-        ] {
-            if let Some(pos) = text.find(ja_day)
-                && !out.iter().any(|t| pos >= t.start && pos < t.end)
-                && let Some(canon) = weekday_canonical(ja_day)
-            {
-                out.push(RangeToken {
-                    key: canon.to_string(),
-                    start: pos,
-                    end: pos + ja_day.len(),
-                });
-            }
-        }
-        out.sort_by_key(|t| t.start);
-    }
-    out
-}
-
-fn match_directional_range_pair(
-    text: &str,
-    lang: &str,
-    tokens: &[RangeToken],
-) -> Option<(String, String)> {
-    if tokens.len() != 2 || tokens[0].key == tokens[1].key {
-        return None;
-    }
-    let a = &tokens[0];
-    let b = &tokens[1];
-    let between_raw = &text[a.end..b.start];
-    if between_raw.contains(['.', '!', '?', ';', '\n']) {
-        return None;
-    }
-    let between = between_raw.trim().to_lowercase();
-    let after_b = text[b.end..].trim_start();
-    let prefix_last = preceding_word_skippable(text, a.start).unwrap_or_default();
-
-    let is_bare_dash = matches!(
-        between.as_str(),
-        "-" | "–" | "—" | "->" | "〜" | "～" | "to" | "bis" | "until" | "till"
-    );
-    let directed = if is_bare_dash {
-        true
-    } else if lang == "ja" {
-        let after_trim = after_b.trim_start_matches('頃').trim_start_matches('に');
-        between_raw.contains("から")
-            && (after_trim.starts_with("まで")
-                || after_b.starts_with("へ")
-                || after_b.starts_with("に")
-                || between_raw.contains("〜"))
-    } else {
-        let valid_start = match lang {
-            "en" => matches!(prefix_last.as_str(), "from" | "since"),
-            "de" => matches!(prefix_last.as_str(), "von" | "vom" | "ab"),
-            "fr" => matches!(prefix_last.as_str(), "de" | "du" | "dès" | "depuis"),
-            "es" => matches!(prefix_last.as_str(), "de" | "desde" | "del"),
-            "it" => matches!(prefix_last.as_str(), "da" | "dal" | "dalle" | "dall"),
-            "pt" => matches!(prefix_last.as_str(), "de" | "das" | "do" | "da" | "desde"),
-            "nl" => matches!(prefix_last.as_str(), "van" | "vanaf"),
-            _ => false,
-        };
-        let end_markers: &[&str] = match lang {
-            "en" => &["to", "until", "till", "through"],
-            "de" => &["bis", "auf", "zu", "zum", "zur"],
-            "fr" => &["à", "a", "au", "aux", "jusqu'à", "jusqu'au"],
-            "es" => &["a", "al", "hasta"],
-            "it" => &["a", "al", "alle", "all", "fino"],
-            "pt" => &["a", "ao", "à", "aos", "às", "as", "até", "para"],
-            "nl" => &["tot", "naar", "op"],
-            _ => &[],
-        };
-        let between_has_end = between
-            .unicode_words()
-            .any(|w| end_markers.contains(&w.to_lowercase().as_str()));
-        valid_start && between_has_end
-    };
-
-    directed.then(|| (a.key.clone(), b.key.clone()))
-}
-
-fn check_directional_time_or_day_range(
-    src_plain: &str,
-    tgt_plain: &str,
-    src_lang: &str,
-    tgt_lang: &str,
-) -> Option<String> {
-    let src_clocks = extract_clock_tokens(src_plain);
-    let tgt_clocks = extract_clock_tokens(tgt_plain);
-    if let (Some((sa, sb)), Some((ta, tb))) = (
-        match_directional_range_pair(src_plain, src_lang, &src_clocks),
-        match_directional_range_pair(tgt_plain, tgt_lang, &tgt_clocks),
-    ) && sa == tb
-        && sb == ta
-    {
-        return Some(
-            "Check time range bounds: start and end times swapped between source and translation."
-                .into(),
-        );
-    }
-
-    let src_days = extract_weekday_tokens(src_plain);
-    let tgt_days = extract_weekday_tokens(tgt_plain);
-    if let (Some((sa, sb)), Some((ta, tb))) = (
-        match_directional_range_pair(src_plain, src_lang, &src_days),
-        match_directional_range_pair(tgt_plain, tgt_lang, &tgt_days),
-    ) && sa == tb
-        && sb == ta
-    {
-        return Some(
-            "Check schedule bounds: original and target weekdays swapped between source and translation."
-                .into(),
-        );
-    }
-
-    let src_dates = extract_month_day_tokens(src_plain);
-    let tgt_dates = extract_month_day_tokens(tgt_plain);
-    if let (Some((sa, sb)), Some((ta, tb))) = (
-        match_directional_range_pair(src_plain, src_lang, &src_dates),
-        match_directional_range_pair(tgt_plain, tgt_lang, &tgt_dates),
-    ) && sa == tb
-        && sb == ta
-    {
-        return Some(
-            "Check schedule bounds: original and target calendar dates swapped between source and translation."
-                .into(),
-        );
-    }
-    None
-}
-
-fn classify_temporal_phase(clause: &str, lang: &str) -> Option<TemporalPhase> {
-    if lang == "ja" {
-        let origin = [
-            "出発",
-            "発車",
-            "開館",
-            "開店",
-            "開演",
-            "開始",
-            "始発",
-            "最初",
-            "当初",
-            "以前",
-            "往路",
-            "搭乗",
-            "乗車",
-            "チェックイン",
-            "朝",
-            "午前",
-            "朝食",
-        ]
-        .iter()
-        .any(|p| clause.contains(p));
-        let dest = [
-            "到着",
-            "終着",
-            "閉館",
-            "閉店",
-            "閉演",
-            "終了",
-            "終電",
-            "最後",
-            "最終",
-            "復路",
-            "帰着",
-            "着陸",
-            "降車",
-            "チェックアウト",
-            "夕方",
-            "午後",
-            "夕食",
-            "深夜",
-        ]
-        .iter()
-        .any(|p| clause.contains(p));
-        return match (origin, dest) {
-            (true, false) => Some(TemporalPhase::Origin),
-            (false, true) => Some(TemporalPhase::Destination),
-            _ => None,
-        };
-    }
-
-    let lower = clause.to_lowercase();
-    let words: Vec<&str> = lower.unicode_words().collect();
-    let has_any = |list: &[&str]| words.iter().any(|w| list.contains(w));
-
-    let origin = has_any(&[
-        "leave",
-        "leaves",
-        "left",
-        "leaving",
-        "depart",
-        "departs",
-        "departed",
-        "departure",
-        "takeoff",
-        "pickup",
-        "checkin",
-        "outbound",
-        "earliest",
-        "initial",
-        "initially",
-        "original",
-        "originally",
-        "previously",
-        "formerly",
-        "first",
-        "earlier",
-        "dawn",
-        "sunrise",
-        "breakfast",
-        "abfährt",
-        "abfahrt",
-        "abfahren",
-        "abflug",
-        "frühstück",
-        "erste",
-        "ersten",
-        "zunächst",
-        "ursprünglich",
-        "zuvor",
-        "früher",
-        "hinfahrt",
-        "hinflug",
-        "einstieg",
-        "frühestens",
-        "start",
-        "starts",
-        "started",
-        "startet",
-        "begin",
-        "begins",
-        "began",
-        "beginnt",
-        "beginn",
-        "part",
-        "partir",
-        "départ",
-        "décollage",
-        "ouverture",
-        "premier",
-        "première",
-        "initialement",
-        "auparavant",
-        "aller",
-        "sale",
-        "salida",
-        "apertura",
-        "primero",
-        "primera",
-        "inicialmente",
-        "originalmente",
-        "anteriormente",
-        "ida",
-        "madrugada",
-        "desayuno",
-        "parte",
-        "partenza",
-        "primo",
-        "prima",
-        "inizialmente",
-        "originariamente",
-        "andata",
-        "colazione",
-        "partida",
-        "saída",
-        "abertura",
-        "primeiro",
-        "primeira",
-        "início",
-        "vertrekt",
-        "vertrek",
-        "vertrok",
-        "eerste",
-        "aanvankelijk",
-        "oorspronkelijk",
-        "voorheen",
-        "opening",
-        "instappen",
-        "heenreis",
-        "ontbijt",
-        "commence",
-        "empieza",
-        "comienza",
-        "inizia",
-        "comincia",
-        "começa",
-        "begint",
-        "open",
-        "opens",
-        "opened",
-        "öffnet",
-        "ouvre",
-        "abre",
-        "apre",
-        "opent",
-        "board",
-        "boarding",
-        "embarque",
-        "embarquement",
-        "imbarco",
-        "morning",
-        "morgens",
-        "vormittags",
-        "matin",
-        "matinée",
-        "mattina",
-        "mattino",
-        "manhã",
-        "ochtend",
-        "ochtends",
-        "voormiddag",
-    ]) || (lang == "de" && has_any(&["fährt", "fuhr"]) && has_any(&["ab"]));
-
-    let dest = has_any(&[
-        "arrive",
-        "arrives",
-        "arrived",
-        "arrival",
-        "checkout",
-        "dropoff",
-        "touchdown",
-        "inbound",
-        "latest",
-        "last",
-        "second",
-        "final",
-        "finally",
-        "afterward",
-        "afterwards",
-        "dusk",
-        "sunset",
-        "midnight",
-        "dinner",
-        "supper",
-        "afternoon",
-        "tonight",
-        "night",
-        "ankommt",
-        "ankunft",
-        "rückfahrt",
-        "rückflug",
-        "rückkehr",
-        "ausstieg",
-        "spätestens",
-        "zweite",
-        "zweiten",
-        "letzte",
-        "letzten",
-        "schließlich",
-        "mitternacht",
-        "abendessen",
-        "nacht",
-        "reach",
-        "reaches",
-        "reached",
-        "arriver",
-        "arrivée",
-        "fermeture",
-        "clôture",
-        "deuxième",
-        "seconde",
-        "enfin",
-        "dernier",
-        "dernière",
-        "retour",
-        "dîner",
-        "nuit",
-        "minuit",
-        "llega",
-        "llegada",
-        "cierre",
-        "finaliza",
-        "segundo",
-        "segunda",
-        "finalmente",
-        "último",
-        "última",
-        "regreso",
-        "vuelta",
-        "cena",
-        "tarde",
-        "noche",
-        "medianoche",
-        "arriva",
-        "arrivo",
-        "chiusura",
-        "infine",
-        "ultimo",
-        "ultima",
-        "ritorno",
-        "notte",
-        "mezzanotte",
-        "chega",
-        "chegada",
-        "fechamento",
-        "encerramento",
-        "retorno",
-        "volta",
-        "jantar",
-        "noite",
-        "desembarque",
-        "aankomst",
-        "sluiting",
-        "tweede",
-        "laatste",
-        "terugkeer",
-        "terugkomst",
-        "middag",
-        "namiddag",
-        "diner",
-        "middernacht",
-        "end",
-        "ends",
-        "ended",
-        "endet",
-        "eindigt",
-        "finish",
-        "finishes",
-        "termine",
-        "termina",
-        "finisce",
-        "close",
-        "closes",
-        "closed",
-        "schließt",
-        "ferme",
-        "cierra",
-        "chiude",
-        "fecha",
-        "sluit",
-        "land",
-        "landing",
-        "landung",
-        "atterrissage",
-        "aterrizaje",
-        "atterraggio",
-        "aterrissagem",
-        "evening",
-        "abends",
-        "abend",
-        "nachmittags",
-        "nachmittag",
-        "soir",
-        "soirée",
-        "sera",
-        "serata",
-        "avond",
-        "avonds",
-    ]) || (lang == "de" && has_any(&["kommt", "kam"]) && has_any(&["an"]))
-        || (lang == "nl" && has_any(&["komt", "kwam"]) && has_any(&["aan"]));
-
-    match (origin, dest) {
-        (true, false) => Some(TemporalPhase::Origin),
-        (false, true) => Some(TemporalPhase::Destination),
-        _ => None,
-    }
+    compare_temporal_frames(src_plain, tgt_plain, src_lang, tgt_lang)
 }
 
 fn check_transfer_role_bindings(
@@ -4102,15 +2371,6 @@ fn find_directed_transfer_verb(text: &str, lang: &str) -> Option<usize> {
         }
     }
     None
-}
-
-fn preceding_word_lower(text: &str, byte_offset: usize) -> Option<String> {
-    let prefix = text[..byte_offset].trim_end();
-    prefix
-        .unicode_words()
-        .next_back()
-        .filter(|w| prefix.ends_with(w))
-        .map(str::to_lowercase)
 }
 
 fn resolve_agent_recipient(
@@ -4587,11 +2847,12 @@ mod tests {
         let cfg_de = QaConfig::new("en", "de");
 
         // Direct clock extraction across AM/PM, German dot/Uhr, French/PT h, and Japanese 半/時 (skipping durations like 9時間)
-        let parsed_clocks: Vec<String> =
-            extract_clock_tokens("9:30 AM 2 PM 08.30 Uhr 9 Uhr 45 à 9h 9時半 14時 9時間")
-                .into_iter()
-                .map(|t| t.key)
-                .collect();
+        let parsed_clocks: Vec<String> = crate::semantic_frame::extract_clock_tokens(
+            "9:30 AM 2 PM 08.30 Uhr 9 Uhr 45 à 9h 9時半 14時 9時間",
+        )
+        .into_iter()
+        .map(|t| t.key)
+        .collect();
         assert_eq!(
             parsed_clocks,
             vec![
@@ -4733,5 +2994,65 @@ mod tests {
             &QaConfig::new("en", "es"),
         );
         assert!(ev_ok_es.warnings.is_empty(), "{:?}", ev_ok_es.warnings);
+
+        let num_clock_swap = check_segment_qa(
+            &SegmentIr::plain("Gate 2 boards at 09:30 and Gate 5 boards at 14:00."),
+            &SegmentIr::plain("Porte 2 embarque à 14:00 et Porte 5 embarque à 09:30."),
+            None,
+            None,
+            &QaConfig::new("en", "fr"),
+        );
+        assert!(
+            num_clock_swap
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch),
+            "{:?}",
+            num_clock_swap.warnings
+        );
+
+        let code_clock_swap = check_segment_qa(
+            &SegmentIr::plain("Terminal A opens at 09:30 and Terminal B opens at 14:00."),
+            &SegmentIr::plain("ターミナルAは14:00に開き、ターミナルBは09:30に開きます。"),
+            None,
+            None,
+            &QaConfig::new("en", "ja"),
+        );
+        assert!(
+            code_clock_swap
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch),
+            "{:?}",
+            code_clock_swap.warnings
+        );
+
+        let ent_order_swap = check_segment_qa(
+            &SegmentIr::plain("Mara arrived before Nora."),
+            &SegmentIr::plain("Nora kam vor Mara an."),
+            None,
+            None,
+            &QaConfig::new("en", "de"),
+        );
+        assert!(
+            ent_order_swap
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch),
+            "{:?}",
+            ent_order_swap.warnings
+        );
+        let ent_order_ok = check_segment_qa(
+            &SegmentIr::plain("Mara arrived before Nora."),
+            &SegmentIr::plain("Nora kam nach Mara an."),
+            None,
+            None,
+            &QaConfig::new("en", "de"),
+        );
+        assert!(
+            ent_order_ok.warnings.is_empty(),
+            "{:?}",
+            ent_order_ok.warnings
+        );
     }
 }

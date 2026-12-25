@@ -7,6 +7,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::glossary::{Glossary, TermMatchOutcome, is_cjk_char, primary_lang};
 use crate::ir::{Locator, SegmentIr};
 use crate::receipt::{Severity, Warning, WarningCode};
+use crate::semantic_frame::{UnderSpecAlert, analyze_underspecification};
 
 #[derive(Debug, Clone, Default)]
 pub struct QaConfig {
@@ -15,6 +16,10 @@ pub struct QaConfig {
     pub allow_unit_conversion: bool,
     pub check_length_outliers: bool,
     pub check_untranslated_leakage: bool,
+    pub formality: String,
+    pub check_clusivity_underspec: bool,
+    pub check_evidential_underspec: bool,
+    pub check_honorific_underspec: bool,
 }
 
 impl QaConfig {
@@ -25,13 +30,41 @@ impl QaConfig {
             allow_unit_conversion: false,
             check_length_outliers: true,
             check_untranslated_leakage: true,
+            formality: "default".into(),
+            check_clusivity_underspec: true,
+            check_evidential_underspec: true,
+            check_honorific_underspec: false,
         }
+    }
+
+    pub fn with_formality(mut self, formality: impl Into<String>) -> Self {
+        self.formality = formality.into();
+        self
+    }
+
+    pub fn with_honorific_underspec(mut self, enabled: bool) -> Self {
+        self.check_honorific_underspec = enabled;
+        self
+    }
+
+    pub fn with_underspec_checks(
+        mut self,
+        clusivity: bool,
+        evidential: bool,
+        honorific: bool,
+    ) -> Self {
+        self.check_clusivity_underspec = clusivity;
+        self.check_evidential_underspec = evidential;
+        self.check_honorific_underspec = honorific;
+        self
     }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QaReport {
     pub warnings: Vec<Warning>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub underspec_alerts: Vec<UnderSpecAlert>,
 }
 
 impl QaReport {
@@ -39,6 +72,10 @@ impl QaReport {
         self.warnings
             .iter()
             .any(|w| w.severity == Severity::Blocking)
+    }
+
+    pub fn has_underspec_alerts(&self) -> bool {
+        !self.underspec_alerts.is_empty()
     }
 }
 
@@ -397,7 +434,31 @@ pub fn check_segment_qa(
         });
     }
 
-    QaReport { warnings }
+    let underspec_alerts = check_typological_underspec(&src_plain, cfg);
+
+    QaReport {
+        warnings,
+        underspec_alerts,
+    }
+}
+
+/// Run deterministic, non-blocking typological under-specification checks
+/// (`CLUSIVITY_AMBIGUOUS`, `EVIDENTIAL_UNSPECIFIED`, and opt-in `HONORIFIC_UNSPECIFIED`).
+pub fn check_typological_underspec(source_plain: &str, cfg: &QaConfig) -> Vec<UnderSpecAlert> {
+    let formality = if cfg.formality.trim().is_empty() {
+        None
+    } else {
+        Some(cfg.formality.as_str())
+    };
+    analyze_underspecification(
+        source_plain,
+        &cfg.source_locale,
+        &cfg.target_locale,
+        formality,
+        cfg.check_clusivity_underspec,
+        cfg.check_evidential_underspec,
+        cfg.check_honorific_underspec,
+    )
 }
 
 /// Verify an optional Polish pass did not violate any hard invariant locked on the faithful base translation.
@@ -526,7 +587,10 @@ pub fn verify_polish_invariants(
         }
     }
 
-    QaReport { warnings }
+    QaReport {
+        warnings,
+        underspec_alerts: Vec::new(),
+    }
 }
 
 fn normalize_digits(s: &str) -> String {
@@ -1627,6 +1691,10 @@ fn clause_contains_pair(text: &str, negs: &[&str], modals: &[&str], neg_first: b
     false
 }
 
+pub(crate) fn detect_modality_bucket(text: &str, locale: &str) -> ModalityBucket {
+    detect_modality(text, locale)
+}
+
 fn detect_modality(text: &str, locale: &str) -> ModalityBucket {
     let lower = text.to_lowercase();
     let words: Vec<&str> = lower.unicode_words().collect();
@@ -2644,5 +2712,109 @@ mod tests {
                 .iter()
                 .any(|w| w.code == WarningCode::PolarityShift)
         );
+    }
+
+    #[test]
+    fn typological_underspecification_is_non_blocking_and_respects_opt_in() {
+        use crate::semantic_frame::UnderSpecCode;
+
+        // 1. Clusivity ambiguity into id/ms/tl/qu/haw without blocking warnings
+        for tgt_lang in ["id", "ms", "tl", "qu", "haw"] {
+            let rep = check_segment_qa(
+                &SegmentIr::plain("We will confirm the schedule."),
+                &SegmentIr::plain("Kami akan mengonfirmasi jadwalnya."),
+                None,
+                None,
+                &QaConfig::new("en", tgt_lang),
+            );
+            assert!(!rep.has_blocking());
+            assert!(
+                rep.underspec_alerts
+                    .iter()
+                    .any(|a| a.code == UnderSpecCode::ClusivityAmbiguous
+                        && a.severity == Severity::Info),
+                "expected CLUSIVITY_AMBIGUOUS for {tgt_lang}"
+            );
+        }
+
+        // Disambiguated inclusive 'we' stays quiet
+        let clus_clear = check_segment_qa(
+            &SegmentIr::plain("You and I will confirm the schedule."),
+            &SegmentIr::plain("Kita akan mengonfirmasi jadwalnya."),
+            None,
+            None,
+            &QaConfig::new("en", "id"),
+        );
+        assert!(clus_clear.underspec_alerts.is_empty());
+
+        // 2. Evidential unspecified on English/European past assertions into tr/qu
+        for tgt_lang in ["tr", "qu"] {
+            let rep = check_segment_qa(
+                &SegmentIr::plain("Mara signed the form yesterday."),
+                &SegmentIr::plain("Mara dün formu imzaladı."),
+                None,
+                None,
+                &QaConfig::new("en", tgt_lang),
+            );
+            assert!(!rep.has_blocking());
+            assert!(
+                rep.underspec_alerts
+                    .iter()
+                    .any(|a| a.code == UnderSpecCode::EvidentialUnspecified
+                        && a.severity == Severity::Info),
+                "expected EVIDENTIAL_UNSPECIFIED for {tgt_lang}"
+            );
+        }
+
+        let evid_marked = check_segment_qa(
+            &SegmentIr::plain("Reportedly, Mara signed the form yesterday."),
+            &SegmentIr::plain("Söylentiye göre Mara dün formu imzalamış."),
+            None,
+            None,
+            &QaConfig::new("en", "tr"),
+        );
+        assert!(evid_marked.underspec_alerts.is_empty());
+
+        // 3. Honorific unspecified requires explicit opt-in and default formality
+        let default_benign = check_segment_qa(
+            &SegmentIr::plain("Please check your schedule."),
+            &SegmentIr::plain("Bitte überprüfen Sie Ihren Zeitplan."),
+            None,
+            None,
+            &QaConfig::new("en", "de"),
+        );
+        assert!(default_benign.warnings.is_empty());
+        assert!(default_benign.underspec_alerts.is_empty());
+
+        for tgt_lang in ["ja", "ko", "de", "fr"] {
+            let opt_in = check_segment_qa(
+                &SegmentIr::plain("Please check your schedule."),
+                &SegmentIr::plain("Bitte überprüfen Sie Ihren Zeitplan."),
+                None,
+                None,
+                &QaConfig::new("en", tgt_lang).with_honorific_underspec(true),
+            );
+            assert!(opt_in.warnings.is_empty());
+            assert!(!opt_in.has_blocking());
+            assert!(
+                opt_in
+                    .underspec_alerts
+                    .iter()
+                    .any(|a| a.code == UnderSpecCode::HonorificUnspecified
+                        && a.severity == Severity::Info),
+                "expected HONORIFIC_UNSPECIFIED for {tgt_lang}"
+            );
+        }
+
+        let formal_explicit = check_segment_qa(
+            &SegmentIr::plain("Please check your schedule."),
+            &SegmentIr::plain("Bitte überprüfen Sie Ihren Zeitplan."),
+            None,
+            None,
+            &QaConfig::new("en", "de")
+                .with_formality("formal")
+                .with_honorific_underspec(true),
+        );
+        assert!(formal_explicit.underspec_alerts.is_empty());
     }
 }
