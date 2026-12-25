@@ -281,6 +281,124 @@ pub fn check_discourse_coherence(
     out
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedTermEntry {
+    pub source_term: String,
+    pub target_term: String,
+    pub segment_index: usize,
+    /// Always `"observed"`; entries stay provisional and never promote into confirmed TKG facts.
+    pub status: String,
+}
+
+/// Provisional per-job ledger recording surface source->target pairs seen across segments.
+#[derive(Debug, Default, Clone)]
+pub struct ObservedTermLedger {
+    entries: Vec<ObservedTermEntry>,
+    by_source: BTreeMap<String, Vec<String>>,
+}
+
+impl ObservedTermLedger {
+    /// Record an observed surface rendering with `status` fixed to `"observed"`.
+    pub fn record(&mut self, segment_index: usize, source_term: &str, target_term: &str) {
+        let src = source_term.trim();
+        let tgt = target_term.trim();
+        if src.is_empty() || tgt.is_empty() {
+            return;
+        }
+        let key = src.to_lowercase();
+        self.by_source.entry(key).or_default().push(tgt.to_string());
+        self.entries.push(ObservedTermEntry {
+            source_term: src.to_string(),
+            target_term: tgt.to_string(),
+            segment_index,
+            status: "observed".to_string(),
+        });
+    }
+
+    pub fn entries(&self) -> &[ObservedTermEntry] {
+        &self.entries
+    }
+
+    /// Return normalized source terms observed more than once across the document.
+    pub fn repeated_source_terms(&self) -> std::collections::BTreeSet<String> {
+        self.by_source
+            .iter()
+            .filter(|(_, renderings)| renderings.len() > 1)
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    /// Return `true` when `source_term` has drifted across distinct target renderings.
+    pub fn has_conflict(&self, source_term: &str) -> bool {
+        let key = source_term.trim().to_lowercase();
+        let Some(renderings) = self.by_source.get(&key) else {
+            return false;
+        };
+        let distinct: std::collections::BTreeSet<String> =
+            renderings.iter().map(|r| r.to_lowercase()).collect();
+        distinct.len() > 1
+    }
+}
+
+/// Score `0..=100` indicating how strongly `source` depends on surrounding context, combining
+/// `ut_core::prompt::discourse_dependency_score` with connective cues and repeated ledger terms.
+pub fn score_context_dependency(
+    source: &str,
+    repeated_terms: &std::collections::BTreeSet<String>,
+) -> u8 {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let mut score = u16::from(ut_core::prompt::discourse_dependency_score(trimmed));
+    let lower = trimmed.to_ascii_lowercase();
+    let has_connective = trimmed.split_whitespace().any(|w| {
+        let norm = w
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_ascii_lowercase();
+        matches!(
+            norm.as_str(),
+            "however"
+                | "therefore"
+                | "moreover"
+                | "furthermore"
+                | "nevertheless"
+                | "consequently"
+                | "instead"
+                | "meanwhile"
+                | "otherwise"
+                | "thus"
+                | "jedoch"
+                | "deshalb"
+                | "trotzdem"
+                | "cependant"
+                | "toutefois"
+                | "tuttavia"
+                | "todavia"
+        )
+    }) || lower.starts_with("sin embargo")
+        || lower.starts_with("por lo tanto");
+    if has_connective {
+        score += 20;
+    }
+
+    if trimmed.starts_with("...")
+        || trimmed.starts_with('…')
+        || trimmed.chars().next().is_some_and(|c| c.is_lowercase())
+    {
+        score += 15;
+    }
+
+    let term_hits = repeated_terms
+        .iter()
+        .filter(|term| !term.is_empty() && lower.contains(&term.to_lowercase()))
+        .count()
+        .min(2);
+    score += (term_hits as u16) * 15;
+
+    score.min(100) as u8
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,5 +488,47 @@ mod tests {
         let ent_warnings = check_discourse_coherence(&ent_drift, "en", "de", &[]);
         assert_eq!(ent_warnings.len(), 1);
         assert_eq!(ent_warnings[0].source_term, "Klara");
+    }
+
+    #[test]
+    fn observed_term_ledger_stays_provisional_and_flags_conflicts() {
+        let mut ledger = ObservedTermLedger::default();
+        ledger.record(0, "Platform", "Gleis");
+        ledger.record(1, "Gateway", "Portal");
+        ledger.record(2, "platform", "Bahnsteig");
+        ledger.record(3, "gateway", "Portal");
+
+        assert_eq!(ledger.entries().len(), 4);
+        assert!(
+            ledger.entries().iter().all(|e| e.status == "observed"),
+            "observed entries must never auto-promote: {:?}",
+            ledger.entries()
+        );
+        let repeated = ledger.repeated_source_terms();
+        assert!(repeated.contains("platform"));
+        assert!(repeated.contains("gateway"));
+        assert!(ledger.has_conflict("Platform"));
+        assert!(!ledger.has_conflict("Gateway"));
+        assert!(!ledger.has_conflict("Unknown"));
+    }
+
+    #[test]
+    fn context_dependency_scorer_combines_discourse_and_repeated_terms() {
+        let empty = std::collections::BTreeSet::new();
+        let isolated = "The quarterly report covers twelve regional warehouses.";
+        let dependent = "However, he updated it after the review.";
+        assert!(
+            score_context_dependency(dependent, &empty)
+                > score_context_dependency(isolated, &empty)
+        );
+
+        let mut repeated = std::collections::BTreeSet::new();
+        repeated.insert("platform".to_string());
+        let with_term = "Check the platform schedule.";
+        assert!(
+            score_context_dependency(with_term, &repeated)
+                > score_context_dependency(with_term, &empty)
+        );
+        assert!(score_context_dependency("... it?", &repeated) <= 100);
     }
 }

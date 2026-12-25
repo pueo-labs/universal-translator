@@ -335,3 +335,98 @@ fn ephemeral_mode_writes_zero_files_to_disk() {
 
     let _ = fs::remove_dir_all(&empty_dir);
 }
+
+#[test]
+fn agent_rpc_camel_blocks_allowlisted_lookup_after_pdf_inspection() {
+    let dir = std::env::temp_dir().join(format!("ut-agent-camel-{}", ut_core::JobId::new()));
+    let home = dir.join("isolated-home");
+    fs::create_dir_all(&home).expect("mkdir");
+    let db = dir.join("camel.utdb");
+    let pdf_path = dir.join("brief.pdf");
+    let pdf_bytes = b"%PDF-1.7\n1 0 obj << /Type /Pages /Count 1 /Kids [2 0 R] >> endobj\n\
+        2 0 obj << /Type /Page /Parent 1 0 R /MediaBox [0 0 612 792] /Contents 3 0 R >> endobj\n\
+        3 0 obj << /Length 48 >>\nstream\nBT\n/F1 12 Tf\n1 0 0 1 72 700 Tm (Sample brief.) Tj\nET\nendstream\nendobj\n";
+    fs::write(&pdf_path, pdf_bytes).expect("write pdf");
+
+    let mut child = Command::new(translator_bin())
+        .args([
+            "agent",
+            "--rpc",
+            "--allow-online",
+            "allowlist",
+            "--backend",
+            "fake",
+            "--from",
+            "en",
+            "--to",
+            "de",
+            "--db",
+            db.to_str().expect("db"),
+        ])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("LOCALAPPDATA", &home)
+        .env("APPDATA", &home)
+        .env("XDG_DATA_HOME", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn camel rpc");
+
+    let reqs = format!(
+        "{}\n{}\n{}\n{}\n",
+        serde_json::json!({"method": "submit", "text": "/lookup https://en.wiktionary.org/wiki/slang"}),
+        serde_json::json!({"method": "submit", "text": format!("/pdf {}", pdf_path.display())}),
+        serde_json::json!({"method": "submit", "text": "/lookup https://en.wiktionary.org/wiki/slang"}),
+        serde_json::json!({"method": "quit"})
+    );
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(reqs.as_bytes())
+        .expect("write rpc");
+
+    let out = child.wait_with_output().expect("wait rpc");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).expect("utf8");
+    let lines: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("parse rpc json line"))
+        .collect();
+    assert_eq!(lines.len(), 4, "{stdout}");
+
+    // 1. Clean allowlisted lookup before /pdf runs without PendingApproval.
+    assert_eq!(lines[0]["ok"], true, "{}", lines[0]);
+    assert!(
+        lines[0]["result"]["pending_approval"].is_null(),
+        "allowlisted domain before document taint should not require approval: {}",
+        lines[0]
+    );
+
+    // 2. /pdf inspection succeeds and marks session document_tainted.
+    assert_eq!(lines[1]["ok"], true, "{}", lines[1]);
+
+    // 3. Same allowlisted lookup after /pdf must demand explicit confirmation via CaMeL gate.
+    assert_eq!(lines[2]["ok"], true, "{}", lines[2]);
+    let approval = &lines[2]["result"]["pending_approval"];
+    assert!(
+        approval.is_object(),
+        "CaMeL taint gate must require explicit approval after /pdf: {}",
+        lines[2]
+    );
+    let reason = approval["reason"].as_str().unwrap_or("");
+    assert!(
+        reason.contains("attached or inspected document")
+            && reason.contains("explicit confirmation"),
+        "unexpected CaMeL approval reason: {approval}"
+    );
+    assert_eq!(lines[3]["quit"], true);
+
+    let _ = fs::remove_dir_all(&dir);
+}

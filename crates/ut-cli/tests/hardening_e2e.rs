@@ -1083,3 +1083,25 @@ fn translate_many_preserves_order_speeds_up_slow_worker_and_cli_concurrency_work
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn macos_worker_entitlements_enforce_app_sandbox_and_zero_network() {
+    let plist_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/desktop/entitlements-worker.plist");
+    assert!(
+        plist_path.is_file(),
+        "missing worker entitlements plist at {}",
+        plist_path.display()
+    );
+    let body = fs::read_to_string(&plist_path).expect("read entitlements-worker.plist");
+    assert!(
+        body.contains("<key>com.apple.security.app-sandbox</key>"),
+        "{body}"
+    );
+    assert!(body.contains("<true/>"), "{body}");
+    assert!(
+        !body.contains("com.apple.security.network.client")
+            && !body.contains("com.apple.security.network.server"),
+        "isolated worker plist must grant zero network entitlements:\n{body}"
+    );
+}
