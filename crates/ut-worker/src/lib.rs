@@ -1,5 +1,7 @@
 mod assistant;
+pub mod gbnf;
 mod specialist;
+pub use gbnf::{SegmentUncertainty, compile_segment_gbnf};
 use specialist::{Specialist, clean_translation, hy_prompt};
 use std::io::{self, BufRead, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -963,6 +965,10 @@ pub struct LlamaServerLoopbackBackend {
     port: u16,
     model_id: String,
     api_key: Option<String>,
+    last_uncertainty: std::sync::Mutex<Option<SegmentUncertainty>>,
+    gbnf_override: Option<bool>,
+    gbnf_on_retry_override: Option<bool>,
+    logprobs_override: Option<bool>,
 }
 
 impl LlamaServerLoopbackBackend {
@@ -979,7 +985,59 @@ impl LlamaServerLoopbackBackend {
             port,
             model_id: format!("llama-server:127.0.0.1:{port}"),
             api_key: None,
+            last_uncertainty: std::sync::Mutex::new(None),
+            gbnf_override: None,
+            gbnf_on_retry_override: None,
+            logprobs_override: None,
         })
+    }
+
+    pub fn set_decoding_options(
+        &mut self,
+        gbnf: Option<bool>,
+        gbnf_on_retry: Option<bool>,
+        logprobs: Option<bool>,
+    ) {
+        self.gbnf_override = gbnf;
+        self.gbnf_on_retry_override = gbnf_on_retry;
+        self.logprobs_override = logprobs;
+    }
+
+    pub fn with_decoding_options(
+        mut self,
+        gbnf: Option<bool>,
+        gbnf_on_retry: Option<bool>,
+        logprobs: Option<bool>,
+    ) -> Self {
+        self.set_decoding_options(gbnf, gbnf_on_retry, logprobs);
+        self
+    }
+
+    pub fn last_uncertainty(&self) -> Option<SegmentUncertainty> {
+        self.last_uncertainty.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub(crate) fn set_last_uncertainty(&self, uncertainty: Option<SegmentUncertainty>) {
+        if let Ok(mut guard) = self.last_uncertainty.lock() {
+            *guard = uncertainty;
+        }
+    }
+
+    pub(crate) fn effective_gbnf_for(&self, req: &TranslationRequest) -> Option<String> {
+        let g = self.gbnf_override.unwrap_or_else(gbnf::gbnf_env_enabled);
+        let r = self
+            .gbnf_on_retry_override
+            .unwrap_or_else(gbnf::gbnf_on_retry_env_enabled);
+        if gbnf::should_use_gbnf_with(g, r, req) {
+            gbnf::compile_segment_gbnf(req, gbnf::recommended_max_chars(req))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn effective_logprobs(&self) -> bool {
+        self.logprobs_override
+            .unwrap_or_else(gbnf::logprobs_enabled)
     }
 }
 
@@ -994,6 +1052,11 @@ impl WorkerBackend for LlamaServerLoopbackBackend {
 
     fn execution_mode(&self) -> &str {
         "local_isolated_worker"
+    }
+
+    fn flush_state(&mut self) -> UtResult<()> {
+        self.set_last_uncertainty(None);
+        Ok(())
     }
 
     fn translate(
@@ -1037,14 +1100,21 @@ impl LlamaServerLoopbackBackend {
         prompt_cfg: &PromptConfig,
     ) -> UtResult<(String, String)> {
         let (prompt, env, hash) = PromptBuilder::build(req, prompt_cfg);
-        let payload = serde_json::json!({
+        let mut payload_obj = serde_json::json!({
             "prompt": prompt,
             "temperature": 0.0,
             "n_predict": 1024,
             "cache_prompt": false,
             "stop": [env.tgt_close()]
-        })
-        .to_string();
+        });
+        if let Some(inner_grammar) = self.effective_gbnf_for(req) {
+            payload_obj["grammar"] =
+                serde_json::Value::String(gbnf::wrap_grammar_with_fath(&inner_grammar, &env));
+        }
+        if self.effective_logprobs() {
+            payload_obj["n_probs"] = serde_json::json!(4);
+        }
+        let payload = payload_obj.to_string();
         let (code, body) = loopback_http_json(
             self.port,
             "POST",
@@ -1060,6 +1130,7 @@ impl LlamaServerLoopbackBackend {
             )));
         }
         let parsed: serde_json::Value = serde_json::from_str(&body)?;
+        self.set_last_uncertainty(gbnf::parse_segment_uncertainty(&parsed));
         let raw = strip_ansi_and_thinking(
             parsed
                 .get("content")
@@ -1252,6 +1323,10 @@ impl ManagedLlamaServerGgufBackend {
                         port,
                         model_id: model_id.clone(),
                         api_key: Some(api_key),
+                        last_uncertainty: std::sync::Mutex::new(None),
+                        gbnf_override: None,
+                        gbnf_on_retry_override: None,
+                        logprobs_override: None,
                     },
                     model_id,
                 });
@@ -1302,13 +1377,35 @@ impl WorkerBackend for ManagedLlamaServerGgufBackend {
         })
     }
 
+    fn flush_state(&mut self) -> UtResult<()> {
+        self.inner.flush_state()
+    }
+
     fn image(&mut self, png: &str, from: &str, to: &str) -> UtResult<String> {
         let prompt = ut_core::index::image_prompt(from, to)?;
-        self.specialist_chat(serde_json::json!([{"type":"text","text":prompt},{"type":"image_url","image_url":{"url":format!("data:image/png;base64,{png}")}}]))
+        self.specialist_chat(
+            serde_json::json!([{"type":"text","text":prompt},{"type":"image_url","image_url":{"url":format!("data:image/png;base64,{png}")}}]),
+            None,
+        )
     }
 }
 
 impl ManagedLlamaServerGgufBackend {
+    pub fn last_uncertainty(&self) -> Option<SegmentUncertainty> {
+        self.inner.last_uncertainty()
+    }
+
+    pub fn with_decoding_options(
+        mut self,
+        gbnf: Option<bool>,
+        gbnf_on_retry: Option<bool>,
+        logprobs: Option<bool>,
+    ) -> Self {
+        self.inner
+            .set_decoding_options(gbnf, gbnf_on_retry, logprobs);
+        self
+    }
+
     fn translate_shared(
         &self,
         req: &TranslationRequest,
@@ -1319,9 +1416,10 @@ impl ManagedLlamaServerGgufBackend {
             Some(Specialist::Index) => ut_core::index::text_prompt(req)?,
             Some(Specialist::Hy) => hy_prompt(req)?,
         };
+        let grammar = self.inner.effective_gbnf_for(req);
         let hash = ut_core::sha256_str(&prompt).0;
         Ok((
-            self.specialist_chat(serde_json::Value::String(prompt))?,
+            self.specialist_chat(serde_json::Value::String(prompt), grammar.as_deref())?,
             hash,
         ))
     }
@@ -1760,5 +1858,253 @@ mod tests {
             ))
             .is_none()
         );
+    }
+
+    #[test]
+    fn loopback_llama_server_sends_gbnf_and_logprobs_and_captures_uncertainty() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let captured_srv = std::sync::Arc::clone(&captured);
+
+        let srv = std::thread::spawn(move || {
+            for stream in listener.incoming().take(3) {
+                let Ok(mut stream) = stream else { break };
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut req_line = String::new();
+                let _ = reader.read_line(&mut req_line);
+                let mut content_len = 0usize;
+                loop {
+                    let mut h = String::new();
+                    let n = reader.read_line(&mut h).unwrap_or(0);
+                    if n == 0 || h == "\r\n" || h == "\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = h.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body_buf = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body_buf);
+                }
+
+                let (status, resp_json) = if req_line.starts_with("GET /health") {
+                    ("200 OK", serde_json::json!({"status": "ok"}))
+                } else {
+                    let payload: serde_json::Value =
+                        serde_json::from_slice(&body_buf).expect("json body");
+                    captured_srv.lock().expect("lock").push(payload.clone());
+                    let stop = payload["stop"][0].as_str().unwrap_or("");
+                    let open = stop.replace("</tgt_", "<tgt_");
+                    let content = format!("{open}Status");
+                    (
+                        "200 OK",
+                        serde_json::json!({
+                            "content": content,
+                            "stopping_word": stop,
+                            "completion_probabilities": [
+                                {
+                                    "token": "Status",
+                                    "logprob": -0.05,
+                                    "top_logprobs": [
+                                        {"token": "Status", "logprob": -0.05},
+                                        {"token": "Zustand", "logprob": -3.1}
+                                    ]
+                                }
+                            ]
+                        }),
+                    )
+                };
+                let body_str = resp_json.to_string();
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body_str}",
+                    body_str.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let mut backend = LlamaServerLoopbackBackend::new(port)
+            .expect("connect")
+            .with_decoding_options(Some(false), Some(true), Some(true));
+        let mut req = TranslationRequest {
+            job_id: ut_core::JobId::new(),
+            segment_id: "s-cell".into(),
+            source_lang: "en".into(),
+            target_lang: "de".into(),
+            source_wire: "Status".into(),
+            matched_terms: vec![],
+            style: ut_core::StyleProfile::default_for("de"),
+            past_context: vec![],
+            fuzzy_examples: vec![],
+            retry_feedback: None,
+            section_heading: None,
+            next_source: None,
+            translator_notes: vec![],
+        };
+
+        // 1. First attempt (no retry_feedback, gbnf=false, on_retry=true): grammar omitted, n_probs=4 sent
+        let (out1, _) = backend
+            .translate(&req, &PromptConfig::default())
+            .expect("translate 1");
+        assert_eq!(out1, "Status");
+        let u1 = backend.last_uncertainty().expect("uncertainty 1");
+        assert_eq!(u1.token_count, 1);
+        assert!(!u1.entropy_flag);
+
+        // 2. Retry attempt (retry_feedback=Some, on_retry=true): grammar attached automatically!
+        req.retry_feedback = Some("Truncated or spillover".into());
+        let (out2, _) = backend
+            .translate(&req, &PromptConfig::default())
+            .expect("translate 2");
+        assert_eq!(out2, "Status");
+
+        let reqs = captured.lock().expect("reqs");
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs[0].get("grammar").is_none());
+        assert_eq!(reqs[0]["n_probs"], 4);
+        let g = reqs[1]["grammar"].as_str().expect("retry grammar attached");
+        assert!(g.contains("root ::= \"<tgt_"));
+        assert!(g.contains("prose-unit{0,39}"));
+        assert_eq!(reqs[1]["n_probs"], 4);
+
+        let _ = srv.join();
+    }
+
+    #[test]
+    #[ignore = "requires local RTX 4090 / llama-server and GGUF model weights"]
+    fn live_llama_server_gbnf_and_logprobs_verification() {
+        let cases = [
+            (
+                "tagged",
+                "Review the <g1>important budget</g1> ($1,250.50).",
+            ),
+            ("cell-status", "Status"),
+            ("cell-check", "Check"),
+        ];
+
+        for spec in ["hy-mt3:7b", "index:q4"] {
+            let (model_path, sha, specialist) = if spec == "hy-mt3:7b" {
+                let dir = ut_core::index::hy_folder().expect("UT_HY_DIR");
+                (
+                    dir.join(ut_core::index::HY_FILE),
+                    ut_core::index::HY_SHA.to_string(),
+                    Specialist::Hy,
+                )
+            } else {
+                let (file, hash) = ut_core::index::weights("q4").expect("q4");
+                let dir = ut_core::index::folder().expect("UT_INDEX_DIR");
+                (dir.join(file), hash.to_string(), Specialist::Index)
+            };
+
+            let mut managed = ManagedLlamaServerGgufBackend::launch(
+                model_path,
+                Some(sha),
+                Some(specialist),
+                None,
+            )
+            .expect("launch managed llama-server")
+            .with_decoding_options(Some(true), Some(true), Some(true));
+
+            for (label, wire) in cases {
+                let req = TranslationRequest {
+                    job_id: ut_core::JobId::new(),
+                    segment_id: format!("{spec}-{label}"),
+                    source_lang: "en".into(),
+                    target_lang: "de".into(),
+                    source_wire: wire.into(),
+                    matched_terms: vec![],
+                    style: ut_core::StyleProfile::default_for("de"),
+                    past_context: vec![],
+                    fuzzy_examples: vec![],
+                    retry_feedback: None,
+                    section_heading: None,
+                    next_source: None,
+                    translator_notes: vec![],
+                };
+                let (out, _hash) = managed
+                    .translate(&req, &PromptConfig::default())
+                    .unwrap_or_else(|e| panic!("{spec} {label} failed: {e}"));
+                let u = managed
+                    .last_uncertainty()
+                    .unwrap_or_else(|| panic!("{spec} {label} missing SegmentUncertainty"));
+                println!("[{spec}] {label}: src={wire:?} -> out={out:?} | uncertainty={u:?}");
+                assert!(!out.trim().is_empty());
+                if label == "tagged" {
+                    let src_ir = ut_core::SegmentIr::from_wire_input(wire).expect("src ir");
+                    let tgt_ir = src_ir
+                        .parse_wire_output(&out)
+                        .expect("valid tags in output");
+                    assert!(
+                        tgt_ir.plain_text().contains("1,250.50")
+                            || tgt_ir.plain_text().contains("1.250,50")
+                            || tgt_ir.plain_text().contains("1250"),
+                        "expected preserved budget figure in {out:?}"
+                    );
+                } else {
+                    assert!(
+                        !out.contains('\n') && out.chars().count() <= 40,
+                        "expected concise single-line cell output, got {out:?}"
+                    );
+                }
+                assert!(u.token_count > 0);
+                assert!(u.mean_logprob.is_finite() && u.min_logprob.is_finite());
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires local RTX 4090 / llama-server and Hy-MT3 GGUF weights"]
+    fn live_llama_server_fath_completion_gbnf_verification() {
+        let dir = ut_core::index::hy_folder().expect("UT_HY_DIR");
+        let mut managed = ManagedLlamaServerGgufBackend::launch(
+            dir.join(ut_core::index::HY_FILE),
+            Some(ut_core::index::HY_SHA.to_string()),
+            None,
+            None,
+        )
+        .expect("launch raw completion llama-server")
+        .with_decoding_options(Some(true), Some(true), Some(true));
+
+        let req = TranslationRequest {
+            job_id: ut_core::JobId::new(),
+            segment_id: "fath-comp-1".into(),
+            source_lang: "en".into(),
+            target_lang: "de".into(),
+            source_wire: "Review the <g1>important budget</g1> ($1,250.50).".into(),
+            matched_terms: vec![],
+            style: ut_core::StyleProfile::default_for("de"),
+            past_context: vec![],
+            fuzzy_examples: vec![],
+            retry_feedback: None,
+            section_heading: None,
+            next_source: None,
+            translator_notes: vec![],
+        };
+        let (out, _hash) = managed
+            .translate(&req, &PromptConfig::default())
+            .expect("completion translate");
+        let u = managed
+            .last_uncertainty()
+            .expect("completion SegmentUncertainty");
+        println!("[fath:/completion] out={out:?} | uncertainty={u:?}");
+        let src_ir = ut_core::SegmentIr::from_wire_input(&req.source_wire).expect("src ir");
+        let tgt_ir = src_ir.parse_wire_output(&out).expect("valid tags");
+        assert!(
+            tgt_ir.plain_text().contains("1,250.50")
+                || tgt_ir.plain_text().contains("1.250,50")
+                || tgt_ir.plain_text().contains("1250"),
+            "expected preserved budget figure in {out:?}"
+        );
+        assert!(u.token_count > 0);
+        assert!(u.mean_logprob.is_finite() && u.min_logprob.is_finite());
     }
 }

@@ -104,9 +104,39 @@ pub(super) fn hy_prompt(r: &TranslationRequest) -> UtResult<String> {
     ))
 }
 
+pub(super) fn build_specialist_chat_payload(
+    content: serde_json::Value,
+    grammar: Option<&str>,
+    want_logprobs: bool,
+) -> serde_json::Value {
+    let mut payload = serde_json::json!({
+        "model": "local",
+        "messages": [{"role": "user", "content": content}],
+        "temperature": 0.0,
+        "max_tokens": 1024,
+        "stream": false,
+        "cache_prompt": false,
+        "chat_template_kwargs": {"enable_thinking": false}
+    });
+    if let Some(g) = grammar {
+        payload["grammar"] = serde_json::Value::String(g.to_string());
+    }
+    if want_logprobs {
+        payload["n_probs"] = serde_json::json!(4);
+        payload["logprobs"] = serde_json::json!(true);
+        payload["top_logprobs"] = serde_json::json!(4);
+    }
+    payload
+}
+
 impl ManagedLlamaServerGgufBackend {
-    pub(super) fn specialist_chat(&self, content: serde_json::Value) -> UtResult<String> {
-        let payload = serde_json::json!({"model":"local","messages":[{"role":"user","content":content}],"temperature":0.0,"max_tokens":1024,"stream":false,"cache_prompt":false,"chat_template_kwargs":{"enable_thinking":false}});
+    pub(super) fn specialist_chat(
+        &self,
+        content: serde_json::Value,
+        grammar: Option<&str>,
+    ) -> UtResult<String> {
+        let payload =
+            build_specialist_chat_payload(content, grammar, self.inner.effective_logprobs());
         let (status, body) = loopback_http_json(
             self.inner.port,
             "POST",
@@ -121,6 +151,8 @@ impl ManagedLlamaServerGgufBackend {
             )));
         }
         let json: serde_json::Value = serde_json::from_str(&body)?;
+        self.inner
+            .set_last_uncertainty(gbnf::parse_segment_uncertainty(&json));
         let choice = &json["choices"][0];
         if choice["finish_reason"] != "stop" {
             return Err(UtError::Worker(
@@ -143,6 +175,21 @@ mod tests {
             clean_translation(&serde_json::json!("  Hallo  ")).expect("value"),
             "Hallo"
         );
+    }
+
+    #[test]
+    fn specialist_payload_attaches_optional_grammar_and_logprobs() {
+        let plain = build_specialist_chat_payload(serde_json::json!("hi"), None, false);
+        assert!(plain.get("grammar").is_none());
+        assert!(plain.get("n_probs").is_none());
+        assert!(plain.get("logprobs").is_none());
+
+        let with_opts =
+            build_specialist_chat_payload(serde_json::json!("hi"), Some("root ::= \"a\""), true);
+        assert_eq!(with_opts["grammar"], "root ::= \"a\"");
+        assert_eq!(with_opts["n_probs"], 4);
+        assert_eq!(with_opts["logprobs"], true);
+        assert_eq!(with_opts["top_logprobs"], 4);
     }
 
     #[test]
