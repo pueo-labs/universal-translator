@@ -117,6 +117,12 @@ pub struct ComedyDiffReport {
     pub before_estimated_ms: u64,
     pub after_estimated_ms: u64,
     pub estimated_delta_ms: i64,
+    #[serde(default)]
+    pub before_pause_ratio_pct: u32,
+    #[serde(default)]
+    pub after_pause_ratio_pct: u32,
+    #[serde(default)]
+    pub pace_summary: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callback_warning: Option<ComedyWarning>,
     pub after_warnings: Vec<ComedyWarning>,
@@ -371,7 +377,7 @@ fn contains_stage_direction(display: &str) -> bool {
     .any(|pat| lower.contains(pat))
 }
 
-const READING_TRAPS: [(&str, &str); 16] = [
+const READING_TRAPS: [(&str, &str); 36] = [
     (
         "十分",
         "Check '十分' reading: add {十分|じゅっぷん} for ten minutes or {十分|じゅうぶん} for enough.",
@@ -433,6 +439,80 @@ const READING_TRAPS: [(&str, &str); 16] = [
         "Check '開く' reading: add {開く|あく} or {開く|ひらく}.",
     ),
     ("行う", "Check '行う' reading: add {行う|おこなう}."),
+    (
+        "空く",
+        "Check '空く' reading: add {空く|あく} (open/empty) or {空く|すく} (uncrowded/hungry).",
+    ),
+    (
+        "市場",
+        "Check '市場' reading: add {市場|いちば} (marketplace) or {市場|しじょう} (market/economy).",
+    ),
+    ("大人", "Check '大人' reading: add {大人|おとな} (adult)."),
+    (
+        "角",
+        "Check '角' reading: add {角|かど} (corner) or {角|つの} (horn).",
+    ),
+    (
+        "間",
+        "Check '間' reading: add {間|ま} (pause/interval) or {間|あいだ} (between).",
+    ),
+    (
+        "表",
+        "Check '表' reading: add {表|おもて} (front/surface) or {表|ひょう} (table/chart).",
+    ),
+    (
+        "裏",
+        "Check '裏' reading: add {裏|うら} (back/inside) or {裏|り} (within).",
+    ),
+    (
+        "風",
+        "Check '風' reading: add {風|かぜ} (wind) or {風|ふう} (style/manner).",
+    ),
+    (
+        "額",
+        "Check '額' reading: add {額|ひたい} (forehead) or {額|がく} (amount/frame).",
+    ),
+    (
+        "橋",
+        "Check '橋' reading: add {橋|はし} (bridge) so TTS pitch matches.",
+    ),
+    (
+        "雨",
+        "Check '雨' reading: add {雨|あめ} or {雨|さめ} in compounds.",
+    ),
+    (
+        "仮名",
+        "Check '仮名' reading: add {仮名|かな} (kana) or {仮名|かめい} (pseudonym).",
+    ),
+    (
+        "二人",
+        "Check '二人' reading: add {二人|ふたり} unless part of a compound.",
+    ),
+    ("重箱", "Check '重箱' reading: add {重箱|じゅうばこ}."),
+    (
+        "御手洗",
+        "Check '御手洗' reading: add {御手洗|みたらい} or {御手洗|おてあらい}.",
+    ),
+    (
+        "一時",
+        "Check '一時' reading: add {一時|いちじ} (one o'clock/temporarily) or {一時|ひととき} (moment).",
+    ),
+    (
+        "大事",
+        "Check '大事' reading: add {大事|だいじ} (important) or {大事|おおごと} (serious matter).",
+    ),
+    (
+        "工夫",
+        "Check '工夫' reading: add {工夫|くふう} (ingenuity) or {工夫|こうふ} (laborer).",
+    ),
+    (
+        "心中",
+        "Check '心中' reading: add {心中|しんじゅう} (double suicide) or {心中|しんちゅう} (in one's heart).",
+    ),
+    (
+        "気質",
+        "Check '気質' reading: add {気質|きしつ} (temperament) or {気質|かたぎ} (character type).",
+    ),
 ];
 
 fn script_contains_phrase(script: &str, beats: &[ComedyBeat], phrase: &str) -> bool {
@@ -578,6 +658,41 @@ pub fn check_script(script: &str, opts: &ComedyCheckOptions) -> UtResult<ComedyS
                 ),
             });
         }
+    }
+
+    if beats.len() >= 3 {
+        let setup_needle = opts
+            .setup
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        for i in 1..beats.len() {
+            let is_closer_or_callback =
+                i + 1 == beats.len() || setup_needle.is_some_and(|s| beats[i].display.contains(s));
+            if beats[i].pause_ms == 0 && beats[i - 1].mora_count >= 25 && is_closer_or_callback {
+                warnings.push(ComedyWarning {
+                    code: "MISSING_PRE_PUNCHLINE_PAUSE".into(),
+                    beat_index: Some(beats[i].index),
+                    message: format!(
+                        "Beat {} follows a dense setup ({} moras) with 0 ms pause before the punchline; insert [300]-[500] for Ma timing.",
+                        beats[i].index, beats[i - 1].mora_count
+                    ),
+                });
+            }
+        }
+    }
+
+    if let Some(window) = beats.windows(3).find(|w| {
+        w.iter().all(|b| b.moras_per_second_x10 > 80) && w[1].pause_ms < 300 && w[2].pause_ms < 300
+    }) {
+        warnings.push(ComedyWarning {
+            code: "CUMULATIVE_BREATH_OVERLOAD".into(),
+            beat_index: Some(window[2].index),
+            message: format!(
+                "Beats {}-{} sustain high mora rate without a >= 300 ms recovery pause; add a breath cue for delivery.",
+                window[0].index, window[2].index
+            ),
+        });
     }
 
     let dialogue_present = role_a_count > 0 || role_b_count > 0;
@@ -745,7 +860,9 @@ pub fn diff_scripts(
 
     let mut before_audio_pool: HashMap<(String, String), usize> = HashMap::new();
     let mut before_estimated_ms = 0u64;
+    let mut before_pause_ms = 0u64;
     for beat in &before_beats {
+        before_pause_ms = before_pause_ms.saturating_add(u64::from(beat.pause_ms));
         before_estimated_ms = before_estimated_ms
             .saturating_add(beat.estimated_speech_ms)
             .saturating_add(u64::from(beat.pause_ms));
@@ -839,6 +956,24 @@ pub fn diff_scripts(
     let estimated_delta_ms = i64::try_from(after_report.estimated_total_ms)
         .unwrap_or(i64::MAX)
         .saturating_sub(i64::try_from(before_estimated_ms).unwrap_or(i64::MAX));
+    let pause_ratio = |pause_ms: u64, total_ms: u64| -> u32 {
+        let pct = pause_ms.saturating_mul(100) / total_ms.max(1);
+        u32::try_from(pct).unwrap_or(100)
+    };
+    let before_pause_ratio_pct = pause_ratio(before_pause_ms, before_estimated_ms);
+    let after_pause_ratio_pct =
+        pause_ratio(after_report.total_pause_ms, after_report.estimated_total_ms);
+    let pace_summary = if estimated_delta_ms < 0 {
+        format!(
+            "tighter ({estimated_delta_ms}ms); pause ratio {before_pause_ratio_pct}% -> {after_pause_ratio_pct}%"
+        )
+    } else if estimated_delta_ms > 0 {
+        format!(
+            "roomier (+{estimated_delta_ms}ms); pause ratio {before_pause_ratio_pct}% -> {after_pause_ratio_pct}%"
+        )
+    } else {
+        format!("steady (0ms); pause ratio {before_pause_ratio_pct}%")
+    };
 
     Ok(ComedyDiffReport {
         schema_version: SCHEMA_VERSION,
@@ -854,6 +989,9 @@ pub fn diff_scripts(
         before_estimated_ms,
         after_estimated_ms: after_report.estimated_total_ms,
         estimated_delta_ms,
+        before_pause_ratio_pct,
+        after_pause_ratio_pct,
+        pace_summary,
         callback_warning,
         after_warnings: after_report.warnings,
         changes,
@@ -1060,5 +1198,110 @@ mod tests {
         let codes: Vec<_> = warn.warnings.iter().map(|w| w.code.as_str()).collect();
         assert!(codes.contains(&"READING_TRAP"), "{codes:?}");
         assert!(codes.contains(&"BREATHLESS_BEAT"), "{codes:?}");
+    }
+
+    #[test]
+    fn expands_homograph_traps_with_furigana_suppression() {
+        let bare =
+            check_script("市場の大人に間を聞いた。", &ComedyCheckOptions::default()).expect("ok");
+        let trap_count = bare
+            .warnings
+            .iter()
+            .filter(|w| w.code == "READING_TRAP")
+            .count();
+        assert!(trap_count >= 3, "{:?}", bare.warnings);
+
+        let annotated = check_script(
+            "{市場|いちば}の{大人|おとな}に{間|ま}を聞いた。",
+            &ComedyCheckOptions::default(),
+        )
+        .expect("annotated");
+        assert!(
+            !annotated.warnings.iter().any(|w| w.code == "READING_TRAP"),
+            "{:?}",
+            annotated.warnings
+        );
+    }
+
+    #[test]
+    fn warns_on_missing_pre_punchline_pause_and_cumulative_breath_overload() {
+        let no_pause = concat!(
+            "A: きのうはとても長い説明をした。\n",
+            "B: 駅前のパン屋さんが朝からずっと並んでいるんだよ。\n",
+            "[0] A: それパンだね。",
+        );
+        let flagged = check_script(no_pause, &ComedyCheckOptions::default()).expect("flagged");
+        assert!(
+            flagged
+                .warnings
+                .iter()
+                .any(|w| w.code == "MISSING_PRE_PUNCHLINE_PAUSE" && w.beat_index == Some(3)),
+            "{:?}",
+            flagged.warnings
+        );
+
+        let with_pause = concat!(
+            "A: きのうはとても長い説明をした。\n",
+            "B: 駅前のパン屋さんが朝からずっと並んでいるんだよ。\n",
+            "[350] A: それパンだね。",
+        );
+        let cleared = check_script(with_pause, &ComedyCheckOptions::default()).expect("cleared");
+        assert!(
+            !cleared
+                .warnings
+                .iter()
+                .any(|w| w.code == "MISSING_PRE_PUNCHLINE_PAUSE"),
+            "{:?}",
+            cleared.warnings
+        );
+
+        // Dense kanji/fast beats drive moras_per_second_x10 > 80 (8.6+ moras/sec).
+        let dense = concat!(
+            "A: 東京大阪京都名古屋福岡札幌仙台横浜神戸。\n",
+            "[100] B: 新幹線乗車券特急券自由席指定席。\n",
+            "[100] A: 会社員駅前商店街駐車場営業時間。",
+        );
+        let overload = check_script(dense, &ComedyCheckOptions::default()).expect("overload");
+        assert!(
+            overload
+                .warnings
+                .iter()
+                .any(|w| w.code == "CUMULATIVE_BREATH_OVERLOAD" && w.beat_index == Some(3)),
+            "{:?}",
+            overload.warnings
+        );
+
+        let spaced = concat!(
+            "A: 東京大阪京都名古屋福岡札幌仙台横浜神戸。\n",
+            "[400] B: 新幹線乗車券特急券自由席指定席。\n",
+            "[400] A: 会社員駅前商店街駐車場営業時間。",
+        );
+        let relaxed = check_script(spaced, &ComedyCheckOptions::default()).expect("relaxed");
+        assert!(
+            !relaxed
+                .warnings
+                .iter()
+                .any(|w| w.code == "CUMULATIVE_BREATH_OVERLOAD"),
+            "{:?}",
+            relaxed.warnings
+        );
+    }
+
+    #[test]
+    fn diff_scripts_computes_pause_ratios_and_pace_summary() {
+        let before = "A: 手を振る。\n[500] B: なんで？";
+        let after = "A: 手を振る。\n[100] B: なんで？";
+        let diff = diff_scripts(before, after, &ComedyCheckOptions::default()).expect("diff");
+        assert!(diff.before_pause_ratio_pct > diff.after_pause_ratio_pct);
+        assert!(
+            diff.pace_summary.contains("tighter"),
+            "{}",
+            diff.pace_summary
+        );
+        assert!(
+            diff.pace_summary.contains("pause ratio"),
+            "{}",
+            diff.pace_summary
+        );
     }
 }

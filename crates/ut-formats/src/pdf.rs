@@ -12,6 +12,8 @@ const MAX_CUMULATIVE_DECODED_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PDF_SPANS: usize = 20_000;
 const MAX_CMAP_ENTRIES: usize = 8_192;
 const MAX_PAGE_FONTS: usize = 32;
+const MAX_FORM_XOBJECT_DEPTH: usize = 4;
+const IDENTITY_CTM: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 /// Pure-Rust structural inspection summary for PDF files (separate reading/OCR fidelity tier).
 /// Intentionally does NOT claim editable-OOXML round-trip parity.
@@ -878,17 +880,50 @@ fn as_num(tok: &ContentToken) -> Option<f64> {
     }
 }
 
-fn extract_runs_from_stream(
+fn multiply_ctm(m: &[f64; 6], cur: &[f64; 6]) -> [f64; 6] {
+    [
+        m[0] * cur[0] + m[1] * cur[2],
+        m[0] * cur[1] + m[1] * cur[3],
+        m[2] * cur[0] + m[3] * cur[2],
+        m[2] * cur[1] + m[3] * cur[3],
+        m[4] * cur[0] + m[5] * cur[2] + cur[4],
+        m[4] * cur[1] + m[5] * cur[3] + cur[5],
+    ]
+}
+
+fn parse_form_matrix(dict: &[u8]) -> [f64; 6] {
+    if let Some(slice) = find_dict_value_slice(dict, b"/Matrix") {
+        let s = String::from_utf8_lossy(slice);
+        let nums: Vec<f64> = s
+            .trim_matches(|c| matches!(c, '[' | ']' | ' '))
+            .split_whitespace()
+            .filter_map(|t| t.parse::<f64>().ok().filter(|v| v.is_finite()))
+            .collect();
+        if nums.len() == 6 {
+            return [nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]];
+        }
+    }
+    IDENTITY_CTM
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_runs_from_stream_with_forms(
     stream: &[u8],
+    initial_ctm: [f64; 6],
     font_cmaps: &BTreeMap<String, PdfToUnicodeMap>,
-) -> Vec<RawPdfRun> {
+    xobjects: &BTreeMap<String, (u32, u16)>,
+    objects: &BTreeMap<(u32, u16), PdfIndirectObj<'_>>,
+    total_decoded: &mut usize,
+    depth: usize,
+    active_forms: &mut HashSet<(u32, u16)>,
+) -> UtResult<Vec<RawPdfRun>> {
     let tokens = tokenize_content_stream(stream);
     let mut runs = Vec::new();
     let mut ops: Vec<ContentToken> = Vec::new();
 
     let mut in_text = false;
-    let mut ctm_stack: Vec<[f64; 6]> = vec![[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]];
-    let mut tm = [1.0f64, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let mut ctm_stack: Vec<[f64; 6]> = vec![initial_ctm];
+    let mut tm = IDENTITY_CTM;
     let mut tlm = tm;
     let mut leading = 0.0f64;
     let mut font_size = 12.0f64;
@@ -922,7 +957,7 @@ fn extract_runs_from_stream(
 
         match op {
             "q" => {
-                let top = *ctm_stack.last().unwrap_or(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+                let top = *ctm_stack.last().unwrap_or(&IDENTITY_CTM);
                 ctm_stack.push(top);
             }
             "Q" => {
@@ -941,20 +976,47 @@ fn extract_runs_from_stream(
                     as_num(&ops[n - 1]),
                 ) && let Some(cur) = ctm_stack.last_mut()
                 {
-                    let next = [
-                        a * cur[0] + b * cur[2],
-                        a * cur[1] + b * cur[3],
-                        c * cur[0] + d * cur[2],
-                        c * cur[1] + d * cur[3],
-                        e * cur[0] + f * cur[2] + cur[4],
-                        e * cur[1] + f * cur[3] + cur[5],
-                    ];
-                    *cur = next;
+                    *cur = multiply_ctm(&[a, b, c, d, e, f], cur);
+                }
+            }
+            "Do" if !ops.is_empty() && depth < MAX_FORM_XOBJECT_DEPTH => {
+                if let Some(ContentToken::Word(xname)) = ops.last()
+                    && let Some(&x_ref) = xobjects.get(xname)
+                    && let Some(xobj) = objects.get(&x_ref)
+                    && find_dict_value_slice(xobj.dict, b"/Subtype")
+                        .is_some_and(|s| contains_pdf_name(s, b"/Form"))
+                    && xobj.stream.is_some()
+                    && active_forms.insert(x_ref)
+                {
+                    let decoded = decode_pdf_stream(xobj, total_decoded)?;
+                    let mut nested_cmaps = font_cmaps.clone();
+                    nested_cmaps.extend(extract_page_font_cmaps(
+                        xobj.dict,
+                        objects,
+                        total_decoded,
+                    )?);
+                    let mut nested_xobjs = xobjects.clone();
+                    nested_xobjs.extend(extract_page_xobjects(xobj.dict, objects));
+                    let form_matrix = parse_form_matrix(xobj.dict);
+                    let cur_ctm = *ctm_stack.last().unwrap_or(&IDENTITY_CTM);
+                    let next_ctm = multiply_ctm(&form_matrix, &cur_ctm);
+                    let nested_runs = extract_runs_from_stream_with_forms(
+                        &decoded,
+                        next_ctm,
+                        &nested_cmaps,
+                        &nested_xobjs,
+                        objects,
+                        total_decoded,
+                        depth + 1,
+                        active_forms,
+                    )?;
+                    active_forms.remove(&x_ref);
+                    runs.extend(nested_runs);
                 }
             }
             "BT" => {
                 in_text = true;
-                tm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+                tm = IDENTITY_CTM;
                 tlm = tm;
             }
             "ET" => {
@@ -1075,7 +1137,31 @@ fn extract_runs_from_stream(
         }
         ops.clear();
     }
-    runs
+    Ok(runs)
+}
+
+fn append_wrapped_line(dest: &mut String, next_line: &str) {
+    if dest.ends_with('-') {
+        let without_hyphen = &dest[..dest.len() - 1];
+        let trailing_word_len = without_hyphen
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .count();
+        let next_starts_ascii_alpha = next_line
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic());
+        if trailing_word_len >= 3 && next_starts_ascii_alpha {
+            dest.pop();
+            dest.push_str(next_line);
+            return;
+        }
+    }
+    if !dest.ends_with(' ') && !dest.is_empty() {
+        dest.push(' ');
+    }
+    dest.push_str(next_line);
 }
 
 fn classify_pdf_span(text: &str, font_size: f64, median_fs: f64) -> (PdfSpanKind, bool) {
@@ -1176,28 +1262,72 @@ fn merge_and_order_page_runs(
             .then_with(|| a.x.total_cmp(&b.x))
     });
 
-    with_col
+    struct ClassifiedLine {
+        col: usize,
+        x: f64,
+        first_y: f64,
+        last_y: f64,
+        font_size: f64,
+        kind: PdfSpanKind,
+        protected: bool,
+        text: String,
+    }
+
+    let mut paragraphs: Vec<ClassifiedLine> = Vec::with_capacity(with_col.len());
+    for (col, r) in with_col {
+        let (kind, protected) = classify_pdf_span(&r.text, r.font_size, median_fs);
+        if let Some(prev) = paragraphs.last_mut()
+            && prev.col == col
+            && !prev.protected
+            && !protected
+            && prev.kind == PdfSpanKind::Prose
+            && kind == PdfSpanKind::Prose
+            && (prev.font_size - r.font_size).abs() <= prev.font_size.max(r.font_size) * 0.10
+            && (prev.x - r.x).abs() <= 18.0
+        {
+            let fs = prev.font_size.max(r.font_size);
+            let dy = prev.last_y - r.y;
+            if dy >= fs * 0.3 && dy <= fs * 1.65 {
+                append_wrapped_line(&mut prev.text, &r.text);
+                prev.last_y = r.y;
+                prev.font_size = fs;
+                continue;
+            }
+        }
+        paragraphs.push(ClassifiedLine {
+            col,
+            x: r.x,
+            first_y: r.y,
+            last_y: r.y,
+            font_size: r.font_size,
+            kind,
+            protected,
+            text: r.text,
+        });
+    }
+
+    paragraphs
         .into_iter()
         .enumerate()
-        .map(|(order, (col, r))| {
-            let (kind, protected) = classify_pdf_span(&r.text, r.font_size, median_fs);
-            let approx_w = (r.text.chars().count() as f64 * r.font_size * 0.52)
-                .clamp(r.font_size, page_w * 0.9);
+        .map(|(order, p)| {
+            let approx_w = (p.text.chars().count() as f64 * p.font_size * 0.52)
+                .clamp(p.font_size, page_w * 0.9);
+            let span_height = (p.first_y - p.last_y).max(0.0) + p.font_size * 1.2;
             PdfTextSpan {
                 span_id: format!("p{page_num}-s{:04}", order + 1),
                 page: page_num,
                 reading_order: order,
-                column: col,
+                column: p.col,
                 bbox: PdfBBox {
-                    x: (r.x * 100.0).round() / 100.0,
-                    y: (r.y * 100.0).round() / 100.0,
+                    x: (p.x * 100.0).round() / 100.0,
+                    y: (p.first_y * 100.0).round() / 100.0,
                     width: (approx_w * 100.0).round() / 100.0,
-                    height: ((r.font_size * 1.2) * 100.0).round() / 100.0,
+                    height: (span_height * 100.0).round() / 100.0,
                 },
-                font_size: (r.font_size * 100.0).round() / 100.0,
-                kind,
-                text: r.text,
-                protected,
+                font_size: (p.font_size * 100.0).round() / 100.0,
+                kind: p.kind,
+                text: p.text,
+                protected: p.protected,
             }
         })
         .collect()
@@ -1218,6 +1348,50 @@ fn resolve_dict_slice<'a>(
     Some(val)
 }
 
+fn parse_resource_ref_entries(sub_dict: &[u8], limit: usize) -> Vec<(String, (u32, u16))> {
+    let text = String::from_utf8_lossy(sub_dict);
+    let tokens: Vec<String> = text
+        .replace("<<", " ")
+        .replace(">>", " ")
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let mut entries = Vec::new();
+    let mut idx = 0usize;
+    while idx + 3 < tokens.len() && entries.len() < limit {
+        if tokens[idx].starts_with('/')
+            && tokens[idx + 3] == "R"
+            && let (Ok(n), Ok(g)) = (
+                tokens[idx + 1].parse::<u32>(),
+                tokens[idx + 2].parse::<u16>(),
+            )
+        {
+            entries.push((tokens[idx].clone(), (n, g)));
+            idx += 4;
+            continue;
+        }
+        idx += 1;
+    }
+    entries
+}
+
+fn extract_page_xobjects(
+    dict: &[u8],
+    objects: &BTreeMap<(u32, u16), PdfIndirectObj<'_>>,
+) -> BTreeMap<String, (u32, u16)> {
+    let mut out = BTreeMap::new();
+    let Some(res_dict) = resolve_dict_slice(dict, b"/Resources", objects) else {
+        return out;
+    };
+    let Some(xobj_dict) = resolve_dict_slice(res_dict, b"/XObject", objects) else {
+        return out;
+    };
+    for (name, target) in parse_resource_ref_entries(xobj_dict, MAX_PAGE_FONTS) {
+        out.insert(name, target);
+    }
+    out
+}
+
 fn extract_page_font_cmaps(
     page_dict: &[u8],
     objects: &BTreeMap<(u32, u16), PdfIndirectObj<'_>>,
@@ -1231,43 +1405,23 @@ fn extract_page_font_cmaps(
     let Some(font_dict) = resolve_dict_slice(res_dict, b"/Font", objects) else {
         return Ok(cmaps);
     };
-    let text = String::from_utf8_lossy(font_dict);
-    let tokens: Vec<String> = text
-        .replace("<<", " ")
-        .replace(">>", " ")
-        .split_whitespace()
-        .map(str::to_string)
-        .collect();
-    let mut idx = 0usize;
-    while idx + 3 < tokens.len() && cmaps.len() < MAX_PAGE_FONTS {
-        if tokens[idx].starts_with('/')
-            && tokens[idx + 3] == "R"
-            && let (Ok(n), Ok(g)) = (
-                tokens[idx + 1].parse::<u32>(),
-                tokens[idx + 2].parse::<u16>(),
-            )
+    for (fname, font_ref) in parse_resource_ref_entries(font_dict, MAX_PAGE_FONTS) {
+        if let Some(font_obj) = objects.get(&font_ref)
+            && let Some(tu_slice) = find_dict_value_slice(font_obj.dict, b"/ToUnicode")
+            && let Some(&tu_ref) = parse_pdf_refs(tu_slice).first()
+            && let Some(tu_obj) = objects.get(&tu_ref)
+            && tu_obj.stream.is_some()
         {
-            let fname = tokens[idx].clone();
-            if let Some(font_obj) = objects.get(&(n, g))
-                && let Some(tu_slice) = find_dict_value_slice(font_obj.dict, b"/ToUnicode")
-                && let Some(&tu_ref) = parse_pdf_refs(tu_slice).first()
-                && let Some(tu_obj) = objects.get(&tu_ref)
-                && tu_obj.stream.is_some()
-            {
-                let parsed = if let Some(cached) = visited_cmaps.get(&tu_ref) {
-                    cached.clone()
-                } else {
-                    let decoded = decode_pdf_stream(tu_obj, total_decoded)?;
-                    let m = parse_tounicode_cmap(&decoded);
-                    visited_cmaps.insert(tu_ref, m.clone());
-                    m
-                };
-                cmaps.insert(fname, parsed);
-            }
-            idx += 4;
-            continue;
+            let parsed = if let Some(cached) = visited_cmaps.get(&tu_ref) {
+                cached.clone()
+            } else {
+                let decoded = decode_pdf_stream(tu_obj, total_decoded)?;
+                let m = parse_tounicode_cmap(&decoded);
+                visited_cmaps.insert(tu_ref, m.clone());
+                m
+            };
+            cmaps.insert(fname, parsed);
         }
-        idx += 1;
     }
     Ok(cmaps)
 }
@@ -1317,11 +1471,22 @@ pub fn extract_pdf_ir(bytes: &[u8]) -> UtResult<PdfDocumentIr> {
     if page_entries.is_empty() {
         // Fallback for synthetic single-stream PDFs lacking an indirect `/Type /Page` wrapper.
         let empty_cmaps = BTreeMap::new();
+        let empty_xobjs = BTreeMap::new();
         let mut all_runs = Vec::new();
         for obj in objects.values() {
             if obj.stream.is_some() {
                 let decoded = decode_pdf_stream(obj, &mut total_decoded)?;
-                all_runs.extend(extract_runs_from_stream(&decoded, &empty_cmaps));
+                let mut active_forms = HashSet::new();
+                all_runs.extend(extract_runs_from_stream_with_forms(
+                    &decoded,
+                    IDENTITY_CTM,
+                    &empty_cmaps,
+                    &empty_xobjs,
+                    &objects,
+                    &mut total_decoded,
+                    0,
+                    &mut active_forms,
+                )?);
             }
         }
         let media = [0.0, 0.0, 612.0, 792.0];
@@ -1363,6 +1528,7 @@ pub fn extract_pdf_ir(bytes: &[u8]) -> UtResult<PdfDocumentIr> {
             }
 
             let font_cmaps = extract_page_font_cmaps(page_obj.dict, &objects, &mut total_decoded)?;
+            let page_xobjects = extract_page_xobjects(page_obj.dict, &objects);
             let content_refs: Vec<(u32, u16)> = find_dict_value_slice(page_obj.dict, b"/Contents")
                 .map(parse_pdf_refs)
                 .unwrap_or_default();
@@ -1374,7 +1540,17 @@ pub fn extract_pdf_ir(bytes: &[u8]) -> UtResult<PdfDocumentIr> {
                 }
                 if let Some(cobj) = objects.get(&cref) {
                     let decoded = decode_pdf_stream(cobj, &mut total_decoded)?;
-                    runs.extend(extract_runs_from_stream(&decoded, &font_cmaps));
+                    let mut active_forms = HashSet::new();
+                    runs.extend(extract_runs_from_stream_with_forms(
+                        &decoded,
+                        IDENTITY_CTM,
+                        &font_cmaps,
+                        &page_xobjects,
+                        &objects,
+                        &mut total_decoded,
+                        0,
+                        &mut active_forms,
+                    )?);
                 }
             }
 
@@ -1440,10 +1616,28 @@ pub fn render_bilingual_overlay_html(
     source_lang: &str,
     target_lang: &str,
 ) -> String {
+    render_bilingual_overlay_html_with_warnings(
+        ir,
+        translations,
+        &BTreeMap::new(),
+        source_lang,
+        target_lang,
+    )
+}
+
+/// Render a self-contained, zero-script bilingual review overlay HTML with per-span QA/repair
+/// warnings, page navigation anchors, and print styling.
+pub fn render_bilingual_overlay_html_with_warnings(
+    ir: &PdfDocumentIr,
+    translations: &BTreeMap<String, String>,
+    span_warnings: &BTreeMap<String, Vec<String>>,
+    source_lang: &str,
+    target_lang: &str,
+) -> String {
     let mut html = String::with_capacity(8192);
     html.push_str("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">");
     html.push_str("<title>Universal Translator PDF Bilingual Overlay</title>");
-    html.push_str("<style>body{font-family:system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem;color:#111;background:#fafafa}header{border-bottom:1px solid #d4d4d8;padding-bottom:1rem;margin-bottom:1.5rem}.warn{background:#fef3c7;border:1px solid #f59e0b;padding:.75rem 1rem;border-radius:6px;margin:.75rem 0}section{margin-bottom:2rem;background:#fff;border:1px solid #e4e4e7;border-radius:8px;padding:1rem}table{width:100%;border-collapse:collapse}th,td{text-align:left;vertical-align:top;padding:.5rem .75rem;border-top:1px solid #f4f4f5}.meta{font-family:monospace;font-size:.82rem;color:#52525b;white-space:nowrap}.badge{display:inline-block;padding:.1rem .4rem;border-radius:4px;font-size:.75rem;background:#e0f2fe;color:#0369a1}.prot{background:#f3e8ff;color:#6b21a8}</style>");
+    html.push_str("<style>body{font-family:system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem;color:#111;background:#fafafa}header{border-bottom:1px solid #d4d4d8;padding-bottom:1rem;margin-bottom:1.5rem}.nav{display:flex;flex-wrap:wrap;gap:.4rem;margin:.75rem 0 0}.nav a{display:inline-block;padding:.2rem .55rem;border:1px solid #d4d4d8;border-radius:4px;font-size:.82rem;color:#111;text-decoration:none;background:#f4f4f5}.warn{background:#fef3c7;border:1px solid #f59e0b;padding:.75rem 1rem;border-radius:6px;margin:.75rem 0}.span-warn{background:#fef3c7;border-left:3px solid #f59e0b;color:#78350f;padding:.25rem .5rem;margin-top:.35rem;font-size:.82rem;border-radius:3px}section{margin-bottom:2rem;background:#fff;border:1px solid #e4e4e7;border-radius:8px;padding:1rem}table{width:100%;border-collapse:collapse}th,td{text-align:left;vertical-align:top;padding:.5rem .75rem;border-top:1px solid #f4f4f5}.meta{font-family:monospace;font-size:.82rem;color:#52525b;white-space:nowrap}.badge{display:inline-block;padding:.1rem .4rem;border-radius:4px;font-size:.75rem;background:#e0f2fe;color:#0369a1}.prot{background:#f3e8ff;color:#6b21a8}@media print{body{background:#fff;max-width:none;margin:0}.nav{display:none}section{border-color:#d4d4d8;break-inside:avoid}}</style>");
     html.push_str("</head><body><header><h1>PDF Bilingual Review Overlay</h1>");
     html.push_str(&format!(
         "<p class=\"meta\">PDF {} &middot; {} &rarr; {} &middot; SHA-256 <code>{}</code> &middot; {} page(s), {} spans</p>",
@@ -1454,6 +1648,13 @@ pub fn render_bilingual_overlay_html(
         ir.pages.len(),
         ir.spans.len()
     ));
+    if !ir.pages.is_empty() {
+        html.push_str("<nav class=\"nav\" aria-label=\"Pages\">");
+        for p in &ir.pages {
+            html.push_str(&format!("<a href=\"#page-{}\">Page {}</a>", p.page, p.page));
+        }
+        html.push_str("</nav>");
+    }
     for w in &ir.warnings {
         html.push_str(&format!("<div class=\"warn\">{}</div>", escape_html(w)));
     }
@@ -1461,8 +1662,8 @@ pub fn render_bilingual_overlay_html(
 
     for page in &ir.pages {
         html.push_str(&format!(
-            "<section><h2>Page {} ({:.0}&times;{:.0})</h2>",
-            page.page, page.width, page.height
+            "<section id=\"page-{}\"><h2>Page {} ({:.0}&times;{:.0})</h2>",
+            page.page, page.page, page.width, page.height
         ));
         if page.requires_ocr {
             html.push_str("<div class=\"warn\">Scanned or image-only page: no selectable text extracted. Inspect rendered page image locally with a VLM/OCR pass.</div>");
@@ -1489,7 +1690,7 @@ pub fn render_bilingual_overlay_html(
                     .unwrap_or(span.text.as_str())
             };
             html.push_str(&format!(
-                "<tr><td class=\"meta\">{} {}<br>col {} ({:.1}, {:.1})</td><td>{}</td><td>{}</td></tr>",
+                "<tr><td class=\"meta\">{} {}<br>col {} ({:.1}, {:.1})</td><td>{}</td><td>{}",
                 escape_html(&span.span_id),
                 kind_badge,
                 span.column,
@@ -1498,6 +1699,15 @@ pub fn render_bilingual_overlay_html(
                 escape_html(&span.text),
                 escape_html(tgt)
             ));
+            if let Some(warns) = span_warnings.get(&span.span_id) {
+                for w in warns {
+                    html.push_str(&format!(
+                        "<div class=\"span-warn\">{}</div>",
+                        escape_html(w)
+                    ));
+                }
+            }
+            html.push_str("</td></tr>");
         }
         html.push_str("</tbody></table></section>");
     }
@@ -1703,5 +1913,58 @@ mod tests {
         assert_eq!(manifest.slots.len(), 1);
         assert_eq!(manifest.slots[0].page, 2);
         assert_eq!(manifest.slots[0].recommended_action, "vision_ocr");
+    }
+
+    #[test]
+    fn extracts_form_xobjects_with_cycle_guard_and_merges_wrapped_prose() {
+        let pdf = b"%PDF-1.7\n\
+            1 0 obj << /Type /Pages /Count 1 /Kids [2 0 R] >> endobj\n\
+            2 0 obj << /Type /Page /Parent 1 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Fm0 3 0 R /FmSelf 4 0 R >> >> /Contents 5 0 R >> endobj\n\
+            3 0 obj << /Subtype /Form /Matrix [1 0 0 1 72 600] /Length 48 >>\nstream\nBT\n/F1 11 Tf\n1 0 0 1 0 0 Tm (Embedded form text.) Tj\nET\nendstream\nendobj\n\
+            4 0 obj << /Subtype /Form /Resources << /XObject << /FmSelf 4 0 R >> >> /Length 50 >>\nstream\n/FmSelf Do\nBT\n/F1 11 Tf\n1 0 0 1 72 560 Tm (Self loop safe.) Tj\nET\nendstream\nendobj\n\
+            5 0 obj << /Length 168 >>\nstream\n\
+            BT\n/F1 18 Tf\n1 0 0 1 72 740 Tm (Annual Report) Tj\n\
+            /F1 11 Tf\n1 0 0 1 72 710 Tm (International standards make inter-) Tj\n\
+            1 0 0 1 72 696 Tm (national cooperation fast.) Tj\n\
+            ET\n/Fm0 Do\n/FmSelf Do\n\
+            endstream\nendobj\n";
+
+        let ir = extract_pdf_ir(pdf).expect("extract form pdf");
+        assert_eq!(ir.pages.len(), 1);
+        assert!(!ir.pages[0].requires_ocr);
+        assert!(
+            ir.spans
+                .iter()
+                .any(|s| s.text == "International standards make international cooperation fast."),
+            "{:?}",
+            ir.spans
+        );
+        assert!(
+            ir.spans.iter().any(|s| s.text == "Embedded form text."),
+            "{:?}",
+            ir.spans
+        );
+        assert!(
+            ir.spans.iter().any(|s| s.text == "Self loop safe."),
+            "{:?}",
+            ir.spans
+        );
+        assert_eq!(ir.spans[0].kind, PdfSpanKind::Heading);
+
+        let mut trans = BTreeMap::new();
+        trans.insert("p1-s0002".into(), "Translated line".into());
+        let mut span_warnings = BTreeMap::new();
+        span_warnings.insert(
+            "p1-s0002".into(),
+            vec!["[NumberMismatch] <script>alert(1)</script> dropped 2026".into()],
+        );
+        let html =
+            render_bilingual_overlay_html_with_warnings(&ir, &trans, &span_warnings, "en", "de");
+        assert!(html.contains("<nav class=\"nav\""), "{html}");
+        assert!(html.contains("href=\"#page-1\""));
+        assert!(html.contains("id=\"page-1\""));
+        assert!(html.contains("@media print"));
+        assert!(html.contains("<div class=\"span-warn\">[NumberMismatch] &lt;script&gt;alert(1)&lt;/script&gt; dropped 2026</div>"));
+        assert!(!html.contains("<script>"));
     }
 }

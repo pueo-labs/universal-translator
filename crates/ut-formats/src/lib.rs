@@ -17,6 +17,6 @@ pub use markdown::{translate_markdown_surgical, translate_markdown_surgical_chec
 pub use pdf::{
     PdfBBox, PdfDocumentIr, PdfInspection, PdfOcrPageSlot, PdfOcrTrackManifest, PdfPageSummary,
     PdfSpanKind, PdfTextSpan, export_pdf_ocr_track_manifest, extract_pdf_ir, inspect_pdf_bytes,
-    render_bilingual_overlay_html,
+    render_bilingual_overlay_html, render_bilingual_overlay_html_with_warnings,
 };
 pub use segmenter::{segment_sentences_srx, srx_rules_hash};

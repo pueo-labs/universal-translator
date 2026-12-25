@@ -781,9 +781,42 @@ fn pdf_extract_overlay_and_syntax_compare_e2e() {
     let html = fs::read_to_string(&overlay_path).expect("read overlay html");
     assert!(!html.contains("<script>"));
     assert!(html.contains("&lt;script&gt;"));
+    assert!(html.contains("href=\"#page-1\""));
+    assert!(html.contains("id=\"page-1\""));
     assert!(html.contains("E = mc^2"));
     assert!(html.contains("[de] Budget Summary"));
     assert!(!html.contains("[de] E = mc^2"));
+
+    // Warning-rich overlay on drifted translation renders per-span warning pills safely without scripts
+    let drifted_overlay_path = dir.join("overlay-warn.html");
+    let drifted_out = Command::new(translator_bin())
+        .args([
+            "pdf",
+            "overlay",
+            pdf_path.to_str().expect("pdf"),
+            "--from",
+            "en",
+            "--to",
+            "de",
+            "--backend",
+            "fake:polish-drift",
+            "--out",
+            drifted_overlay_path.to_str().expect("drifted overlay"),
+            "--json",
+        ])
+        .output()
+        .expect("drifted overlay");
+    assert!(
+        drifted_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&drifted_out.stderr)
+    );
+    let drifted_html = fs::read_to_string(&drifted_overlay_path).expect("read drifted overlay");
+    assert!(
+        drifted_html.contains("class=\"span-warn\""),
+        "{drifted_html}"
+    );
+    assert!(!drifted_html.contains("<script>"));
 
     // Same-path overwrite refusal protects original PDF even with --collision overwrite
     let same_path_err = Command::new(translator_bin())

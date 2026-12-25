@@ -574,6 +574,8 @@ fn cmd_pdf(args: &[String], json_mode: bool) -> UtResult<()> {
             let ir = ut_formats::extract_pdf_ir(&bytes)?;
 
             let mut translations = std::collections::BTreeMap::new();
+            let mut span_warnings: std::collections::BTreeMap<String, Vec<String>> =
+                std::collections::BTreeMap::new();
             let mut all_warnings: Vec<ut_core::Warning> = ir
                 .warnings
                 .iter()
@@ -650,14 +652,25 @@ fn cmd_pdf(args: &[String], json_mode: bool) -> UtResult<()> {
                     } else {
                         unchanged_spans += 1;
                     }
+                    let span_id = ir.spans[orig_idx].span_id.clone();
+                    if !span_warns.is_empty() {
+                        span_warnings.insert(
+                            span_id.clone(),
+                            span_warns
+                                .iter()
+                                .map(|w| format!("[{:?}] {}", w.code, w.message))
+                                .collect(),
+                        );
+                    }
                     all_warnings.extend(span_warns);
-                    translations.insert(ir.spans[orig_idx].span_id.clone(), final_text);
+                    translations.insert(span_id, final_text);
                 }
             }
 
-            let html = ut_formats::render_bilingual_overlay_html(
+            let html = ut_formats::render_bilingual_overlay_html_with_warnings(
                 &ir,
                 &translations,
+                &span_warnings,
                 &source_lang,
                 &target_lang,
             );
