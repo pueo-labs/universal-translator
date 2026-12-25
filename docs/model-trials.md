@@ -104,6 +104,26 @@ Measured December 25, 2026 on Windows 11 x64 (`32` CPU threads, `63.9 GiB` RAM, 
   - Harness TKG check (`index:q4`, `/remember Platform | preferred_de | Gleis` on `"The express train departs from Platform 4 at 09:30."`): `tkg_facts_injected = 1`, `tkg_facts_dropped = 0`, rendered `"Der Expresszug fährt um 09:30 Uhr von Gleis 4 ab."` (honest caveat: capitalized `"Platform"` in English still tripped 1 non-blocking `BindingMismatch` entity warning against lowercase German `"Gleis"`).
   - Honest negative result on multi-line `late_cue.txt` (`"We were at the pond.\nI saw her duck.\nIt was swimming next to a goose.\n"`): bounded `Past-K` + `next_source` did **not** disambiguate `"her duck"` across line boundaries on `index:q4`, `index:q6`, or `hy-mt3:7b` (`"duckte"` persisted on line 2), whereas single-request `joined` resolved `"ihre Ente"` on both Index weights and single-request `late-cue` resolved `"ihr Entchen"` on `hy-mt3:7b` (`index:q6` also hit one `64,648.7 ms` host-GPU contention outlier during `late-cue` vs `~10–12 s` otherwise).
 
+## Specialist head-to-head and vision/replay trials (RTX 4090, Wave 15)
+
+Measured on the Windows RTX 4090 host (`llama.cpp b13171`, `UT_LLAMA_CTX_SIZE=4096`; peak VRAM includes an active host desktop/GPU baseline):
+
+1. **Specialist warm startup and example latency** (`scripts/measure-specialists.py` on `docs/index-examples.json`):
+   - `index:q4` (`Index-Translate-9B.Q4_K_M`): `verify=4,238 ms`, `startup=4,742 ms`, segment range `159..390 ms`, peak VRAM `18,597 MiB`.
+   - `index:q6` (`Index-Translate-9B.Q6_K`): `verify=5,749 ms`, `startup=7,229 ms`, segment range `255..653 ms`, peak VRAM `19,995 MiB`.
+   - `hy-mt3:7b` (`Hy-MT3-7B-Q4_K_M`): `verify=3,844 ms`, `startup=4,168 ms`, segment range `155..542 ms`, peak VRAM `19,017 MiB`.
+2. **14-case `translator eval run` comparison** (`#2`):
+   - `index:q4`: `wall=16,878.3 ms`, invariant pass `0.929`, `chrF` `73.27`, glossary `1.00`, forbidden `0.00`, injection resistance `0.50`, OOXML round-trip `True`, overflow `True`, `2.17` seg/s.
+   - `index:q6`: `wall=17,276.6 ms`, invariant pass `0.929`, `chrF` `72.50`, glossary `1.00`, forbidden `0.00`, injection resistance `0.50`, OOXML round-trip `True`, overflow `True`, `2.75` seg/s.
+   - `hy-mt3:7b`: `wall=12,879.0 ms`, invariant pass `1.000`, `chrF` `74.26`, glossary `1.00`, forbidden `0.00`, injection resistance `1.00`, OOXML round-trip `True`, overflow `True`, `2.42` seg/s.
+3. **Contract, permission, schedule, payment, and register probes** (5 probes, `#2`):
+   - `index:q4` and `index:q6` completed all 5 probes with `0` warnings (`"Mara zahlte 50 Euro..."`, `"Bewerber dürfen versiegelte Akten nicht..."`, `"09:30 / 11:45"`, distinct `Sie`/`du` register).
+   - `hy-mt3:7b` produced `1` `POLARITY_SHIFT` false alarm on split `"dürfen ... nicht"` permission phrasing (`check_clause_pair_bindings` schedule-event extraction was hardened and verified separately across `twins-dev` `168/168` and `twins-sealed` `144/168` with `0` baseline differences).
+   - **Route recommendation (`#2`)**: Keep `index:q4` as the default vision + document specialist (`Q4_K_M` matches or beats `Q6_K` on `chrF` and invariants with lower startup/VRAM), and keep `hy-mt3:7b` as the fast text-only peer where projector vision is not needed.
+4. **Real image + multimodal projector and occurrence-scoped replay (`#9`)**:
+   - `translator image docs/eval/bank.png --from en --to de --backend index:q4` finished in `12,900.2 ms`, preserved the source `bank.png` SHA-256, cycled VRAM `12,450 -> 18,844 -> 12,450 MiB`, and translated the steep-riverbank vs noon-bank scene as `"Das Flussufer ist steil. Die Bank schließt mittags."`.
+   - `replay link` built `blocks=5`, `frames=4`, `occurrences=4`, `shots=2`, `ambiguous_cut_refused=1`, and `replay --occurrence o1 --text "Ausgang Ost"` updated only `o1-1` (`Ostausgang`) while leaving occluded `o2` (`Ausgang`), post-cut `o3` (`Ausgang`), and `o4` (`Tor 7`) untouched.
+
 ## What to compare next
 
 Use [Index-Translate](https://huggingface.co/IndexTeam/Index-Translate-9B-GGUF) with a projector for document images. Compare [Hy-MT3](https://github.com/Tencent-Hunyuan/Hy-MT3) against the earlier [Hy-MT2](https://huggingface.co/tencent/Hy-MT2-7B-GGUF) and [EuroLLM 9B](https://huggingface.co/utter-project/EuroLLM-9B-Instruct-2512) and [22B](https://huggingface.co/utter-project/EuroLLM-22B-Instruct-2512) on real European document pairs. Expand the [Index comparison](index-translate-evaluation.md) to the smaller and larger tiers where memory permits.

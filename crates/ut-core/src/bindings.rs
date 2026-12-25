@@ -784,9 +784,10 @@ fn split_clauses(text: &str, lang: &str) -> Vec<String> {
     out
 }
 
-fn collect_clause_pairs<FA, FV>(
+fn collect_clause_pairs_with_splitter<FA, FV>(
     text: &str,
     lang: &str,
+    temporal_split: bool,
     mut extract_anchor: FA,
     mut extract_value: FV,
 ) -> Option<BTreeSet<(String, String)>>
@@ -794,10 +795,15 @@ where
     FA: FnMut(&str, &str) -> Option<Vec<String>>,
     FV: FnMut(&str, &str) -> Option<Vec<String>>,
 {
+    let clauses = if temporal_split {
+        split_temporal_clauses(text, lang)
+    } else {
+        split_clauses(text, lang)
+    };
     let mut pairs = BTreeSet::new();
     let mut seen_anchors = BTreeSet::new();
     let mut seen_values = BTreeSet::new();
-    for clause in split_clauses(text, lang) {
+    for clause in clauses {
         let anchors = extract_anchor(&clause, lang)?;
         let values = extract_value(&clause, lang)?;
         if anchors.is_empty() && values.is_empty() {
@@ -816,11 +822,25 @@ where
         .then_some(pairs)
 }
 
-fn check_clause_pair_bindings<FA, FV>(
+fn collect_clause_pairs<FA, FV>(
+    text: &str,
+    lang: &str,
+    extract_anchor: FA,
+    extract_value: FV,
+) -> Option<BTreeSet<(String, String)>>
+where
+    FA: FnMut(&str, &str) -> Option<Vec<String>>,
+    FV: FnMut(&str, &str) -> Option<Vec<String>>,
+{
+    collect_clause_pairs_with_splitter(text, lang, false, extract_anchor, extract_value)
+}
+
+fn check_clause_pair_bindings_with_splitter<FA, FV>(
     src_plain: &str,
     tgt_plain: &str,
     src_lang: &str,
     tgt_lang: &str,
+    temporal_split: bool,
     mut extract_anchor: FA,
     mut extract_value: FV,
 ) -> bool
@@ -828,14 +848,22 @@ where
     FA: FnMut(&str, &str) -> Option<Vec<String>>,
     FV: FnMut(&str, &str) -> Option<Vec<String>>,
 {
-    let Some(src_pairs) =
-        collect_clause_pairs(src_plain, src_lang, &mut extract_anchor, &mut extract_value)
-    else {
+    let Some(src_pairs) = collect_clause_pairs_with_splitter(
+        src_plain,
+        src_lang,
+        temporal_split,
+        &mut extract_anchor,
+        &mut extract_value,
+    ) else {
         return false;
     };
-    let Some(tgt_pairs) =
-        collect_clause_pairs(tgt_plain, tgt_lang, &mut extract_anchor, &mut extract_value)
-    else {
+    let Some(tgt_pairs) = collect_clause_pairs_with_splitter(
+        tgt_plain,
+        tgt_lang,
+        temporal_split,
+        &mut extract_anchor,
+        &mut extract_value,
+    ) else {
         return false;
     };
     let src_anchors: BTreeSet<&str> = src_pairs.iter().map(|p| p.0.as_str()).collect();
@@ -846,6 +874,29 @@ where
         && src_anchors == tgt_anchors
         && src_vals == tgt_vals
         && src_pairs != tgt_pairs
+}
+
+fn check_clause_pair_bindings<FA, FV>(
+    src_plain: &str,
+    tgt_plain: &str,
+    src_lang: &str,
+    tgt_lang: &str,
+    extract_anchor: FA,
+    extract_value: FV,
+) -> bool
+where
+    FA: FnMut(&str, &str) -> Option<Vec<String>>,
+    FV: FnMut(&str, &str) -> Option<Vec<String>>,
+{
+    check_clause_pair_bindings_with_splitter(
+        src_plain,
+        tgt_plain,
+        src_lang,
+        tgt_lang,
+        false,
+        extract_anchor,
+        extract_value,
+    )
 }
 
 fn extract_entity_keys_in_clause(
@@ -989,6 +1040,416 @@ fn check_entity_temporal_bindings(
     None
 }
 
+fn extract_schedule_event_keys(clause: &str, lang: &str) -> Option<Vec<String>> {
+    const TABLE: &[(&str, &[&str])] = &[
+        (
+            "ev:breakfast",
+            &[
+                "breakfast",
+                "frühstück",
+                "petit-déjeuner",
+                "desayuno",
+                "colazione",
+                "pequeno-almoço",
+                "desjejum",
+                "ontbijt",
+                "朝食",
+                "朝ごはん",
+            ],
+        ),
+        (
+            "ev:lunch",
+            &[
+                "lunch",
+                "mittagessen",
+                "déjeuner",
+                "almuerzo",
+                "pranzo",
+                "almoço",
+                "昼食",
+                "ランチ",
+            ],
+        ),
+        (
+            "ev:dinner",
+            &[
+                "dinner",
+                "abendessen",
+                "dîner",
+                "cena",
+                "jantar",
+                "diner",
+                "夕食",
+                "ディナー",
+            ],
+        ),
+        (
+            "ev:meeting",
+            &[
+                "meeting",
+                "besprechung",
+                "sitzung",
+                "konferenz",
+                "réunion",
+                "reunión",
+                "riunione",
+                "reunião",
+                "vergadering",
+                "overleg",
+                "会議",
+                "ミーティング",
+            ],
+        ),
+        (
+            "ev:call",
+            &[
+                "call",
+                "telefonat",
+                "anruf",
+                "appel",
+                "llamada",
+                "chiamata",
+                "chamada",
+                "ligação",
+                "telefoongesprek",
+                "通話",
+                "電話",
+            ],
+        ),
+        (
+            "ev:tour",
+            &[
+                "tour",
+                "führung",
+                "visite",
+                "recorrido",
+                "visita",
+                "passeio",
+                "rondleiding",
+                "ツアー",
+                "見学",
+            ],
+        ),
+        (
+            "ev:train",
+            &[
+                "train",
+                "zug",
+                "expresszug",
+                "trén",
+                "tren",
+                "treno",
+                "trem",
+                "comboio",
+                "trein",
+                "列車",
+                "電車",
+            ],
+        ),
+        (
+            "ev:flight",
+            &[
+                "flight",
+                "flug",
+                "vol",
+                "vuelo",
+                "volo",
+                "voo",
+                "vlucht",
+                "フライト",
+                "航空便",
+                "飛行機",
+            ],
+        ),
+        (
+            "ev:bus",
+            &[
+                "bus",
+                "shuttle",
+                "autobus",
+                "autobús",
+                "autocarro",
+                "ônibus",
+                "バス",
+                "シャトル",
+            ],
+        ),
+        (
+            "ev:ferry",
+            &[
+                "ferry",
+                "fähre",
+                "ferri",
+                "traghetto",
+                "balsa",
+                "veerboot",
+                "フェリー",
+            ],
+        ),
+        (
+            "ev:clinic",
+            &[
+                "clinic",
+                "klinik",
+                "praxis",
+                "clinique",
+                "clínica",
+                "clinica",
+                "kliniek",
+                "クリニック",
+                "診療所",
+            ],
+        ),
+        (
+            "ev:office",
+            &[
+                "office",
+                "büro",
+                "bureau",
+                "oficina",
+                "ufficio",
+                "escritório",
+                "kantoor",
+                "オフィス",
+                "事務所",
+            ],
+        ),
+        (
+            "ev:library",
+            &[
+                "library",
+                "bibliothek",
+                "bibliothèque",
+                "biblioteca",
+                "bibliotheek",
+                "図書館",
+            ],
+        ),
+        (
+            "ev:museum",
+            &["museum", "musée", "museo", "museu", "博物館", "美術館"],
+        ),
+        (
+            "ev:pharmacy",
+            &[
+                "pharmacy",
+                "apotheke",
+                "pharmacie",
+                "farmacia",
+                "farmácia",
+                "apotheek",
+                "薬局",
+            ],
+        ),
+        (
+            "ev:exam",
+            &[
+                "exam", "prüfung", "klausur", "examen", "esame", "exame", "tentamen", "試験",
+            ],
+        ),
+        (
+            "ev:class",
+            &[
+                "class",
+                "lecture",
+                "vorlesung",
+                "unterricht",
+                "cours",
+                "clase",
+                "lezione",
+                "aula",
+                "les",
+                "授業",
+                "講義",
+            ],
+        ),
+        (
+            "ev:shift",
+            &[
+                "shift",
+                "schicht",
+                "équipe",
+                "turno",
+                "dienst",
+                "シフト",
+                "勤務",
+            ],
+        ),
+        (
+            "ev:delivery",
+            &[
+                "delivery",
+                "lieferung",
+                "zustellung",
+                "livraison",
+                "entrega",
+                "consegna",
+                "levering",
+                "bezorging",
+                "配達",
+                "配送",
+            ],
+        ),
+        (
+            "ev:pickup",
+            &[
+                "pickup",
+                "abholung",
+                "retrait",
+                "recogida",
+                "ritiro",
+                "recolha",
+                "retirada",
+                "ophalen",
+                "afhalen",
+                "受け取り",
+                "受取",
+            ],
+        ),
+        (
+            "ev:inspection",
+            &[
+                "inspection",
+                "inspektion",
+                "contrôle",
+                "inspección",
+                "ispezione",
+                "inspeção",
+                "inspectie",
+                "点検",
+                "検査",
+            ],
+        ),
+        (
+            "ev:rehearsal",
+            &[
+                "rehearsal",
+                "probe",
+                "répétition",
+                "ensayo",
+                "ensaio",
+                "repetitie",
+                "リハーサル",
+                "稽古",
+            ],
+        ),
+        (
+            "ev:concert",
+            &["concert", "konzert", "concierto", "concerto", "コンサート"],
+        ),
+        (
+            "ev:ceremony",
+            &[
+                "ceremony",
+                "zeremonie",
+                "cérémonie",
+                "ceremonia",
+                "cerimonia",
+                "cerimônia",
+                "ceremonie",
+                "式典",
+            ],
+        ),
+        (
+            "ev:interview",
+            &[
+                "interview",
+                "vorstellungsgespräch",
+                "entretien",
+                "entrevista",
+                "colloquio",
+                "sollicitatiegesprek",
+                "面接",
+            ],
+        ),
+        (
+            "ev:deadline",
+            &[
+                "deadline",
+                "frist",
+                "échéance",
+                "plazo",
+                "scadenza",
+                "prazo",
+                "締切",
+                "期限",
+            ],
+        ),
+        (
+            "ev:registration",
+            &[
+                "registration",
+                "anmeldung",
+                "registrierung",
+                "inscription",
+                "inscripción",
+                "iscrizione",
+                "inscrição",
+                "inschrijving",
+                "受付",
+                "登録",
+            ],
+        ),
+        (
+            "ev:workshop",
+            &[
+                "workshop",
+                "atelier",
+                "taller",
+                "laboratorio",
+                "ワークショップ",
+            ],
+        ),
+        (
+            "ev:checkin",
+            &[
+                "checkin",
+                "check-in",
+                "einchecken",
+                "enregistrement",
+                "facturación",
+                "inchecken",
+                "チェックイン",
+            ],
+        ),
+        (
+            "ev:checkout",
+            &[
+                "checkout",
+                "check-out",
+                "auschecken",
+                "uitchecken",
+                "チェックアウト",
+            ],
+        ),
+    ];
+
+    let mut found = Vec::new();
+    if lang == "ja" {
+        for &(key, aliases) in TABLE {
+            if aliases.iter().any(|a| clause.contains(a)) {
+                found.push(key.to_string());
+            }
+        }
+        return Some(found);
+    }
+
+    let lower = clause.to_lowercase();
+    let words: Vec<&str> = lower.unicode_words().collect();
+    for &(key, aliases) in TABLE {
+        if aliases.iter().any(|alias| {
+            if alias.contains('-') {
+                lower.contains(alias)
+            } else {
+                words.contains(alias)
+            }
+        }) {
+            found.push(key.to_string());
+        }
+    }
+    Some(found)
+}
+
 fn check_schedule_pair_bindings(
     src_plain: &str,
     tgt_plain: &str,
@@ -997,6 +1458,20 @@ fn check_schedule_pair_bindings(
     src_lang: &str,
     tgt_lang: &str,
 ) -> Option<String> {
+    if check_clause_pair_bindings_with_splitter(
+        src_plain,
+        tgt_plain,
+        src_lang,
+        tgt_lang,
+        true,
+        extract_schedule_event_keys,
+        extract_clock_keys,
+    ) {
+        return Some(
+            "Check schedule bindings: scheduled event clock times swapped between source and translation."
+                .into(),
+        );
+    }
     if check_clause_pair_bindings(
         src_plain,
         tgt_plain,
@@ -4228,5 +4703,35 @@ mod tests {
             &cfg_pt,
         );
         assert!(doc_res.warnings.is_empty(), "{:?}", doc_res.warnings);
+
+        // General multilingual schedule event-to-clock swaps across non-opposite events
+        let ev_swap_de = check_segment_qa(
+            &SegmentIr::plain("Breakfast is served at 07:30 and the tour starts at 10:00."),
+            &SegmentIr::plain(
+                "Das Frühstück wird um 10:00 Uhr serviert und die Führung beginnt um 07:30 Uhr.",
+            ),
+            None,
+            None,
+            &cfg_de,
+        );
+        assert!(
+            ev_swap_de
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch),
+            "{:?}",
+            ev_swap_de.warnings
+        );
+
+        let ev_ok_es = check_segment_qa(
+            &SegmentIr::plain("Breakfast is served at 07:30 and lunch starts at 12:30."),
+            &SegmentIr::plain(
+                "El almuerzo empieza a las 12:30 y el desayuno se sirve a las 07:30.",
+            ),
+            None,
+            None,
+            &QaConfig::new("en", "es"),
+        );
+        assert!(ev_ok_es.warnings.is_empty(), "{:?}", ev_ok_es.warnings);
     }
 }
