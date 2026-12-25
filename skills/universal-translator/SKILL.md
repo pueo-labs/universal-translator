@@ -87,12 +87,17 @@ translator translate interview.ut-transcript.json --from en --to ja --backend <s
 ```
 Pure-Rust decoding handles `.wav`, `.flac`, `.mp3`, `.m4a`, and OGG Vorbis with zero external tools. Only pass `--allow-ffmpeg` if the user explicitly opts in for OGG Opus, HE-AAC, or video containers (`.mp4`/`.mkv`/`.webm`).
 
-### 6. Offline Evaluation, Batch, Incremental Revision, Completions & Confined MCP
+### 6. Offline Evaluation, Batch, Incremental Revision, PDF Overlay, Comedy, Completions & Confined MCP
 ```bash
 translator eval run --backend <spec_a> --compare <spec_b> --cesa-out blind-eval.jsonl --json
 translator detect report.docx --json
-translator translate deck-v2.pptx --from auto --to de --revise-from rev:<v1_job_id> --glossary terms-v2.tbx --json
-translator batch ./docs-in --to de --out-dir ./docs-out --recursive --json
+translator translate deck-v2.pptx --from auto --to de --revise-from rev:<v1_job_id> --glossary terms-v2.tbx --concurrency 4 --json
+translator batch ./docs-in --to de --out-dir ./docs-out --recursive --concurrency 4 --json
+translator pdf extract paper.pdf --json
+translator pdf overlay paper.pdf --from en --to de --backend <spec> --concurrency 4 --out paper.overlay.html --json
+translator pdf ocr-track paper.pdf --out paper.ocr-track.json --json
+translator comedy check docs/examples/office-lights.utset --json
+translator comedy diff before.txt after.txt --setup "手を振る" --dialogue --json
 translator completions bash   # or zsh | fish | powershell
 translator mcp-serve --allow-root ./allowed-workspace --backend <spec>
 ```

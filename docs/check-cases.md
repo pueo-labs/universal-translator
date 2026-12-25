@@ -80,6 +80,10 @@ Wave 1 adds structural cross-lingual propositional bindings in [bindings.rs](../
 | Two places swapped | 21 | 0 | 0 |
 | Prohibition softened | 21 | 21 | 0 |
 
+## Wave 5 results, December 25, 2026
+
+Wave 5 (`#15`, `#2`, `#19`) unifies `check_clause_pair_bindings` in [bindings.rs](../crates/ut-core/src/bindings.rs) (entity/schedule-to-clock/weekday/month pairings, localized clock and month-day ranges, diacritic-folded/exonym/kanji entity links, directional place preservation, expanded Dutch/English transfer verbs) and fixes Spanish negation/restriction scope counting in [qa.rs](../crates/ut-core/src/qa.rs). Evaluated blindly once against `docs/eval/twins-sealed.json` without opening or tuning on the sealed split, caught harmful cases rose from `123` to **`141 / 168`** (`role`: `18 -> 21 / 21`, `entity`: `0 -> 15 / 21`; `27` remaining missed), while preserving `0` false alarms on correct translations and `3` on harmless rewordings (`twins-dev.json` remains `168 / 168`, `0` false alarms).
+
 ## Limits
 
 The sentences were written for this project and have not been reviewed by native speakers. They are short, use one sentence frame per kind and cover seven target languages from English. A check that passes here can still fail on longer text, other languages and real model output. Treat the counts as a regression gate and a way to compare two checkers on the same cases.

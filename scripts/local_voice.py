@@ -484,7 +484,8 @@ if __name__ == "__main__":
             report = diff_bundles(args.diff[0], args.diff[1])
         except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError) as error:
             p.error(str(error))
-        print(json.dumps(report, ensure_ascii=False))
+        sys.stdout.buffer.write((json.dumps(report, ensure_ascii=False) + "\n").encode("utf-8"))
+        sys.stdout.buffer.flush()
         raise SystemExit(0)
     if not args.models:
         p.error("--models is required.")

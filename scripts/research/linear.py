@@ -53,7 +53,10 @@ def trial(out, expected):
             raise ValueError(report)
     if report.keys() != expected.keys():
         raise ValueError("Missing results")
-    print(out, json.dumps(report, ensure_ascii=False))
+    sys.stdout.buffer.write(
+        f"{out} {json.dumps(report, ensure_ascii=False)}\n".encode("utf-8")
+    )
+    sys.stdout.buffer.flush()
     return report
 
 

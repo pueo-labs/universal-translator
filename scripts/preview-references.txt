@@ -25,3 +25,13 @@ crates/ut-engine/src/repair.rs
 crates/ut-formats/src/pdf.rs
 crates/ut-engine/src/live_captions.rs
 crates/ut-model-ipc/src/sandbox.rs
+crates/ut-engine/src/lib.rs
+crates/ut-engine/src/quick.rs
+crates/ut-formats/src/localization.rs
+crates/ut-formats/src/markdown.rs
+crates/ut-formats/src/html.rs
+crates/ut-core/src/index.rs
+crates/ut-worker/src/specialist.rs
+crates/ut-cli/tests/format_checks_e2e.rs
+crates/ut-cli/tests/hardening_e2e.rs
+crates/ut-cli/tests/mcp_e2e.rs
