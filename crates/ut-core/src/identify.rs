@@ -1,6 +1,9 @@
 //! A bounded, non-executing preview. Byte ranges refer to the exact UTF-8 sample,
 //! never to the bytes of a compressed archive. Script evidence is not a probability.
-use crate::{DetectedLanguage, UtError, UtResult, detect_language, lang_detect::latin_scores};
+use crate::{
+    DetectedLanguage, UtError, UtResult, detect_language,
+    lang_detect::{conformal_predict, detect_romanization, segment_code_switches},
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Serialize;
 use unicode_script::{Script, UnicodeScript};
@@ -111,6 +114,51 @@ pub fn identify_text(input: &str) -> Identification {
             break;
         }
     }
+    // Sub-sentence Viterbi code-switch expansion for Latin spans without hard sentence breaks.
+    let mut expanded_spans = Vec::with_capacity(spans.len());
+    for span in spans {
+        if span.script == "Latin" && span.letters >= 12 {
+            let sample = &text[span.start..span.end];
+            if detect_romanization(sample).is_none() {
+                let cs = segment_code_switches(sample);
+                if cs.len() > 1 && has_substantial_code_switch(&cs, sample, span.letters) {
+                    for sub in cs {
+                        if expanded_spans.len() >= 128 {
+                            truncated = true;
+                            break;
+                        }
+                        let s_start = span.start + sub.start;
+                        let s_end = span.start + sub.end;
+                        let sub_slice = &text[s_start..s_end];
+                        let sub_letters = sub_slice.chars().filter(|c| c.is_alphabetic()).count();
+                        if sub_letters == 0 {
+                            continue;
+                        }
+                        let cand = if sub_letters >= 4 && sub.confidence >= 0.45 {
+                            Some(sub.lang)
+                        } else {
+                            None
+                        };
+                        expanded_spans.push(ScriptSpan {
+                            start: s_start,
+                            end: s_end,
+                            script: "Latin",
+                            letters: sub_letters,
+                            candidate: cand,
+                        });
+                    }
+                    continue;
+                }
+            }
+        }
+        if expanded_spans.len() >= 128 {
+            truncated = true;
+            break;
+        }
+        expanded_spans.push(span);
+    }
+    spans = expanded_spans;
+
     let mut detection = detect_language(text);
     let primary = counts
         .iter()
@@ -122,16 +170,23 @@ pub fn identify_text(input: &str) -> Identification {
         .filter(|n| **n >= 4 && **n * 10 >= letters)
         .count()
         > 1;
+    let romanized = if primary == "Latin" {
+        detect_romanization(text)
+    } else {
+        None
+    };
+
     let mut candidates = Vec::new();
+    let mut conformal_ood = false;
     if primary == "Latin" {
-        let scores = latin_scores(text);
-        let peak = scores[0].1;
-        candidates.extend(
-            scores
-                .iter()
-                .filter(|(_, v)| *v >= 2.5 && *v >= 0.8 * peak)
-                .map(|(lang, _)| lang.to_string()),
-        );
+        if romanized.is_none() {
+            let conformal = conformal_predict(text);
+            if conformal.is_ood {
+                conformal_ood = true;
+            } else {
+                candidates = conformal.prediction_set;
+            }
+        }
     } else if matches!(
         primary,
         "Arabic" | "Cyrillic" | "Hebrew" | "Greek" | "Thai" | "Devanagari" | "East Asian"
@@ -143,12 +198,20 @@ pub fn identify_text(input: &str) -> Identification {
             candidates = vec!["zh".into(), "ja".into()];
         }
     }
+
     let mut local_labels = std::collections::BTreeSet::new();
     for span in &mut spans {
+        if let Some(existing) = span.candidate.clone() {
+            local_labels.insert(existing);
+            continue;
+        }
         if span.letters < 6 {
             continue;
         }
         let sample = &text[span.start..span.end];
+        if span.script == "Latin" && detect_romanization(sample).is_some() {
+            continue;
+        }
         let local = detect_language(sample);
         if !local.low_confidence
             && local.script != "unknown"
@@ -157,8 +220,8 @@ pub fn identify_text(input: &str) -> Identification {
         {
             // Distinct strong sentences can switch language without switching script.
             if span.script == "Latin" && span.letters >= 12 {
-                let scores = latin_scores(sample);
-                if scores[0].1 >= 6. && scores[0].1 - scores[1].1 >= 3. {
+                let cp = conformal_predict(sample);
+                if !cp.is_ood && cp.prediction_set.len() == 1 && cp.nonconformity_gap >= 0.25 {
                     local_labels.insert(local.lang.clone());
                 }
             }
@@ -179,7 +242,7 @@ pub fn identify_text(input: &str) -> Identification {
             && text.contains([
                 'ј', 'љ', 'њ', 'ђ', 'ћ', 'џ', 'ў', 'қ', 'ғ', 'ә', 'ң', 'ү', 'ө',
             ]));
-    if unsupported {
+    if unsupported || (!mixed && (conformal_ood || romanized.is_some())) {
         candidates.clear();
         for span in &mut spans {
             span.candidate = None;
@@ -205,6 +268,12 @@ pub fn identify_text(input: &str) -> Identification {
                 "Multiple writing systems occur in the sample."
             },
             "Review the spans and choose a source for this job.",
+        )
+    } else if romanized.is_some() {
+        (
+            Unknown,
+            "The sample uses non-Latin transliteration rather than a supported Latin-script language.",
+            "Choose the source language or provide text in its native script.",
         )
     } else if candidates.is_empty() {
         (
@@ -245,11 +314,16 @@ pub fn identify_text(input: &str) -> Identification {
         candidates,
         spans,
         truncated,
-        evidence: match outside_offer {
-            Some(name) => {
+        evidence: match (outside_offer, romanized) {
+            (Some(name), _) => {
                 format!("The sample resembles {name}, which is outside the offered list.")
             }
-            None => evidence.into(),
+            (None, Some(rom)) if status == Unknown => {
+                format!(
+                    "The sample appears to use {rom} romanization rather than a supported Latin-script language."
+                )
+            }
+            _ => evidence.into(),
         },
         action: action.into(),
         target: None,
@@ -257,6 +331,52 @@ pub fn identify_text(input: &str) -> Identification {
         operation: "translate_text",
         container_evidence: Vec::new(),
     }
+}
+
+fn has_substantial_code_switch(
+    cs: &[crate::lang_detect::CodeSwitchSpan],
+    sample: &str,
+    total_letters: usize,
+) -> bool {
+    let mut lang_evidence = std::collections::BTreeMap::<&str, (usize, usize, f64)>::new();
+    for sub in cs {
+        let sub_slice = &sample[sub.start..sub.end];
+        let letters = sub_slice.chars().filter(|c| c.is_alphabetic()).count();
+        let entry = lang_evidence
+            .entry(sub.lang.as_str())
+            .or_insert((0, 0, 0.0));
+        entry.0 += letters;
+        entry.1 += sub.token_count;
+        entry.2 = entry.2.max(sub.confidence);
+    }
+
+    // At least >= 2 distinct languages must exhibit real non-OOD / lexical support
+    // (rejects OOD languages like Welsh/Basque where Viterbi hops between weak negative states).
+    let mut supported_langs = std::collections::BTreeSet::new();
+    for sub in cs {
+        let sub_slice = &sample[sub.start..sub.end];
+        let letters = sub_slice.chars().filter(|c| c.is_alphabetic()).count();
+        if letters >= 4
+            && sub.confidence >= 0.72
+            && crate::lang_detect::conformal_id::span_has_lexical_support(sub_slice)
+        {
+            supported_langs.insert(sub.lang.as_str());
+        }
+    }
+    if supported_langs.len() < 2 {
+        return false;
+    }
+
+    let active = lang_evidence
+        .values()
+        .filter(|&&(letters, tokens, max_conf)| {
+            letters >= 4
+                && max_conf >= 0.72
+                && letters * 10 >= total_letters
+                && (letters >= 6 || tokens >= 1)
+        })
+        .count();
+    active > 1
 }
 
 /// Names a profiled language that has no entry in the offered list.
@@ -506,6 +626,71 @@ mod tests {
         );
         assert_eq!(mixed.status, IdentificationStatus::Mixed, "{mixed:?}");
         assert_eq!(mixed.detection.lang, "und");
+    }
+
+    #[test]
+    fn conformal_ood_codeswitch_and_romanization_integrate_end_to_end() {
+        // 1. Sub-sentence intra-clause code-switching without `.!?` boundaries.
+        for text in [
+            "Vamos al meeting en München mañana",
+            "Das Projekt ist ready for deployment",
+            "C'est un bon projet but we need more time today",
+        ] {
+            let r = identify_text(text);
+            assert_eq!(r.status, IdentificationStatus::Mixed, "{text}: {r:?}");
+            assert_eq!(r.detection.lang, "und", "{text}");
+            assert!(r.source().is_err(), "{text}");
+            assert!(r.spans.len() >= 2, "{text}: {r:?}");
+            let mut prev_end = 0usize;
+            for sp in &r.spans {
+                assert!(prev_end <= sp.start && sp.start < sp.end && sp.end <= text.len());
+                assert!(text.is_char_boundary(sp.start) && text.is_char_boundary(sp.end));
+                prev_end = sp.end;
+            }
+        }
+
+        // 2. Romanized non-Latin text must be honestly withheld as Unknown, never labeled European.
+        for (text, expected_system) in [
+            ("mar7aba ya 7abibi keef 7alak", "Arabizi"),
+            ("nǐ hǎo, zhōngguó běijīng", "Pinyin"),
+            ("Watashi wa nihongo wo benkyou shite imasu.", "Romaji"),
+            (
+                "Aaj mausam bahut accha hai, chalo ghar chalte hain.",
+                "Hinglish",
+            ),
+        ] {
+            let r = identify_text(text);
+            assert_eq!(r.status, IdentificationStatus::Unknown, "{text}: {r:?}");
+            assert_eq!(r.detection.lang, "und", "{text}");
+            assert!(r.candidates.is_empty(), "{text}: {:?}", r.candidates);
+            assert!(
+                r.evidence.contains(expected_system),
+                "expected {expected_system} in {:?}",
+                r.evidence
+            );
+            assert!(r.source().is_err());
+        }
+
+        // 3. Open-set OOD rejection (unseen languages & gibberish).
+        for ood in [
+            "xkqz wjtp mnbv rtyf ghjk pqzm",
+            "Mae'r rhaglen hon yn helpu pobl i ddysgu Cymraeg bob dydd",
+            "Kaixo mundua gaur egun oso polita da eta euskara ikasten ari gara",
+            "Mi ŝatas lerni novajn lingvojn ĉar ĝi estas tre interesa",
+        ] {
+            let r = identify_text(ood);
+            assert_eq!(r.status, IdentificationStatus::Unknown, "{ood}: {r:?}");
+            assert_eq!(r.detection.lang, "und", "{ood}");
+            assert!(r.candidates.is_empty(), "{ood}: {:?}", r.candidates);
+        }
+
+        // 4. Shared da/no clause outputs calibrated 2-element Ambiguous candidate set.
+        let shared = identify_text("Det er ikke en god dag for os i dag.");
+        assert_eq!(shared.status, IdentificationStatus::Ambiguous, "{shared:?}");
+        assert_eq!(shared.detection.lang, "und");
+        assert_eq!(shared.candidates.len(), 2, "{:?}", shared.candidates);
+        assert!(shared.candidates.contains(&"da".to_string()));
+        assert!(shared.candidates.contains(&"no".to_string()));
     }
 
     #[test]
