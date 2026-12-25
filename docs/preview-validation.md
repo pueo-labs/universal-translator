@@ -135,3 +135,27 @@ translator first-contact confirm session.json --event 1 --signal lu --meaning cu
 translator first-contact observe session.json --signal "ka lu" --action give --object tray --correct-event 1
 translator first-contact summary session.json --json
 ```
+
+## Wave 16: Real Office 16 COM (#1) and Preview 25 Linux containers (#14)
+
+### Microsoft Office 16 COM and `index:q4` round-trips (`#1`)
+
+Measured on Windows 11 with Microsoft Office `16.0` (Word build `16.0.20625`, PowerPoint/Excel build `20625`) and `index:q4` (`Index-Translate-9B.Q4_K_M.gguf`) after confirming no active user Word/PowerPoint/Excel processes:
+
+- **Format coverage and untouched OOXML parts**:
+  - `quarterly-plan.docx`: `18,147 ms` (`partial`, `7/7` translated, `1` locked content control skipped, `5/6` ZIP parts byte-identical, only `word/document.xml` changed; inline `<g1>`/`<g2>`/`<x1/>`/`<x2/>` preserved).
+  - `torture-bookmarks.docx`: `12,765 ms` (`completed`, `3/3` translated, `0` warnings, `2/3` ZIP parts identical); Word `16.0` reopened `7` paragraphs and `1` bookmark cleanly.
+  - `product-deck.pptx`: `19,438 ms` default (`partial`, `10/10` translated, `13/16` ZIP parts identical; surfaced `OVERFLOW_RISK` and `3` `NUMBER_MISMATCH` warnings on short table cells), `15,951 ms` with `--translate-master-text`. On a synthetic deck containing a static text box (`"Confidential internal draft"`) on `ppt/slideMasters/slideMaster1.xml`, default translation skipped the master (`10` segments, `MASTER_LAYOUT_SKIPPED`) while `--translate-master-text` translated it (`11` segments, `"Vertraulicher interner Entwurf"`, `12/16` ZIP parts identical); PowerPoint `16.0` opened, edited, saved (`SaveCopyAs`), and reopened the deck cleanly.
+  - `sales-q1.xlsx` (`12,310 ms`, `4/6` ZIP parts identical) and `summary-multisheet.xlsx` (`14,545 ms`, `4/7` ZIP parts identical): all XML `<f>` formulas (`SUM(B2:B2)`, `IF(B3>50,"OK","LOW")`, `SUM('Sales Q1'!B2:B2)`) matched the source byte-for-byte. Excel `16.0` `CalculateFull()` evaluated `B2=100`, `B3=100` (`=SUM(B2:B2)`), `C3=OK` (`=IF(B3>50,"OK","LOW")`), and cross-sheet `Summary!B1=250` (`=SUM('Sales Q1'!B2:B2)`).
+- **Review approval, file-lock recovery, and Office COM layout (`scripts/test-office.ps1`)**:
+  - Approving `word/document.xml:p:0` (`"Quartalsplan 2026"`), `ppt/slides/slide1.xml:sp:2:p:0` (`"<g1>Status</g1>"`; omitting `<g1>` exited with code `2`), and `slide:2/shape:tbl0_c1/p:0` (`"Status"`) exported reviewed DOCX (`5/6` identical ZIP parts) and PPTX (`13/16` identical ZIP parts), while source fixture SHA-256 digests stayed intact.
+  - Holding an exclusive Win32 write lock (`CreateFileW` with `dwShareMode=0`) on `locked-target.docx` caused `translate --collision overwrite` to exit `5` (`awaiting_output_commit`, locked target SHA-256 unchanged), and `jobs retry-save <job_id> --collision next-available --json` wrote `locked-target (2).docx` (`3,001` bytes).
+  - `scripts/test-office.ps1` passed on Word `16.0` (`paragraphs 9`, `title Quartalsplan 2026`, `reviewed-word.pdf` `54,039` bytes, `roundtrip.docx` `13,736` bytes, saved edit reopened) and PowerPoint `16.0` (`slides 2`, heading height shrank from `64.8` pt [`exceeds_inner_height: true` for `"Kurze status-Zusammenfassungsschachtel"`] to `21.6` pt within `24.75` pt [`exceeds_inner_height: false` for `"Status"`], `before-review.png` `6,076` bytes, `rendered-1.png` `4,007` bytes, `rendered-2.png` `51,154` bytes, `roundtrip.pptx` `15,622` bytes, saved edit reopened).
+
+### Offline Preview 25 Linux containers (`#14`)
+
+Verified the published `v0.1.0-preview.25` tarball (`universal-translator-v0.1.0-preview.25-linux-x86_64.tar.gz`, SHA-256 `6580808d36a1c0786efb13ca0773df7ff31955b764a92895bc89530dc5e28bdb`) inside clean `--network none` `Ubuntu 24.04.5 LTS` (`glibc 2.39`) and `Debian GNU/Linux 13 (trixie)` (`glibc 2.41`) Docker containers with zero compilers/build tools (`gcc`, `g++`, `clang`, `rustc`, `cargo` absent):
+
+- **ABI & dependencies**: `scripts/check-glibc.sh 2.39` passed (`translator`, `ut-desktop`, `libut_ffi.so` all need `glibc 2.39, libstdc++ none, CXXABI none`; a `2.35` ceiling exits `1`). `ldd` reported `0` missing shared libraries (`libgcc_s.so.1`, `libm.so.6`, `libc.so.6`, `/lib64/ld-linux-x86-64.so.2`).
+- **Offline runtime checks**: After installing minimal runtime packages (`fonts-dejavu-core`, `fontconfig`, `python3`, `binutils`), both distros passed Python `ctypes.CDLL` against `lib/libut_ffi.so` (`ut_version_json` `0.1.0-preview.25` / `network_egress=denied`, `ut_doctor_json(0)`, `ut_detect_language_json`), `./bin/translator doctor --json`, software-rendered `SLINT_BACKEND=software ./bin/ut-desktop --render-screenshot` (`1710x1140` PNG, `103,601` bytes), and synthetic `translator replay --block one --text "Maria pays 12 euros." --out captions.vtt` WebVTT export.
+- **Minimal-image font caveat**: Running `ut-desktop --render-screenshot` in a stripped `ubuntu:24.04` image *without* `fonts-dejavu-core`/`fontconfig` panicked in `i-slint-renderer-software-1.19.1/fonts/systemfonts.rs:71:54` (`unwrap` on missing system font). Packaging or launch notes should keep system fonts + `fontconfig` listed as a desktop runtime prerequisite.
