@@ -4,11 +4,8 @@
   "cases": 168,
   "missed": [
     "sea-entity-1-ja",
-    "sea-entity-1-pt",
     "sea-entity-2-ja",
-    "sea-entity-2-pt",
     "sea-entity-3-ja",
-    "sea-entity-3-pt",
     "sea-time_swap-1-de",
     "sea-time_swap-1-es",
     "sea-time_swap-1-fr",
