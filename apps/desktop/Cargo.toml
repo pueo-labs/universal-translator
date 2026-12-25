@@ -50,7 +50,7 @@ windows = { version = "0.62", features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-fontique = { version = "0.12", features = ["fontconfig-dlopen"] }
+fontique = { version = "0.14", features = ["fontconfig-dlopen"] }
 
 [dev-dependencies]
 # Headless window for label and keyboard tests. Must match the slint version.
