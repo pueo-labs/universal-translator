@@ -85,6 +85,34 @@ impl ExecutableRule {
         };
         rule.apply(stem)
     }
+
+    /// Convert this induced rule into a weighted `MorphRule` for FST compilation.
+    pub fn to_morph_rule(
+        &self,
+        id: impl Into<String>,
+        gloss: impl Into<String>,
+    ) -> crate::morphology_fst::MorphRule {
+        let spec = match self.edge {
+            Edge::Prefix => crate::morphology_fst::MorphRuleKind::Prefix {
+                prefix: self.insert.clone(),
+                condition_prefix: self.condition_affix.clone(),
+                remove_prefix: self.remove.clone(),
+            },
+            Edge::Suffix => crate::morphology_fst::MorphRuleKind::Suffix {
+                suffix: self.insert.clone(),
+                condition_suffix: self.condition_affix.clone(),
+                remove_suffix: self.remove.clone(),
+                stem_alternations: Vec::new(),
+            },
+        };
+        crate::morphology_fst::MorphRule {
+            id: id.into(),
+            gloss: gloss.into(),
+            paradigm_class: None,
+            weight: 0.0,
+            spec,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -150,6 +178,158 @@ pub fn verify_rules(rules: &[ExecutableRule], pairs: &[(&str, &str)]) -> RuleVer
         counterexamples,
         abstained,
     }
+}
+
+/// Convert all general, conditioned-split, and weighted fallback rules in a `Report` into `MorphRule`s.
+pub fn compile_fst_rules(report: &Report) -> Vec<crate::morphology_fst::MorphRule> {
+    let mut out: Vec<crate::morphology_fst::MorphRule> = compile_executable_rules(report)
+        .into_iter()
+        .enumerate()
+        .map(|(idx, rule)| {
+            let gloss = rule
+                .condition_affix
+                .as_ref()
+                .map(|c| format!("PAT:{c}"))
+                .unwrap_or_else(|| "INFLECT".into());
+            rule.to_morph_rule(format!("pattern-{idx}"), gloss)
+        })
+        .collect();
+    for (s_idx, split) in report.splits.iter().enumerate() {
+        for (r_idx, r) in split.otherwise.rules.iter().enumerate() {
+            let exec = ExecutableRule {
+                edge: r.edge,
+                condition_affix: None,
+                remove: r.remove.clone(),
+                insert: r.insert.clone(),
+                support_lines: split.otherwise.lines.clone(),
+            };
+            let mut mr = exec.to_morph_rule(
+                format!("pattern-otherwise-{s_idx}-{r_idx}"),
+                "INFLECT.ELSEWHERE",
+            );
+            mr.weight = 1.0;
+            out.push(mr);
+        }
+    }
+    out
+}
+
+/// Compile a `patterns::Report` directly into a bidirectional `MorphFst` transducer.
+pub fn compile_fst_transducer(report: &Report) -> UtResult<crate::morphology_fst::MorphFst> {
+    let rules = compile_fst_rules(report);
+    crate::morphology_fst::MorphFst::compile_grammar(&rules)
+}
+
+/// Induce non-concatenative rules (circumfix, infix, or reduplication) that explain all
+/// observed `(source, target)` contrast pairs without conflicts.
+pub fn discover_nonconcatenative_rules(
+    pairs: &[(&str, &str)],
+) -> Vec<crate::morphology_fst::MorphRule> {
+    use crate::morphology_fst::{InfixAnchor, MorphAnalyzer, MorphRule, ReduplicationMode};
+
+    let mut clean: Vec<(&str, &str)> = Vec::new();
+    let mut seen = BTreeMap::<&str, &str>::new();
+    for &(src, tgt) in pairs {
+        if src.is_empty() || tgt.is_empty() || damaged(src) || damaged(tgt) {
+            return Vec::new();
+        }
+        if let Some(&old) = seen.get(src) {
+            if old != tgt {
+                return Vec::new();
+            }
+            continue;
+        }
+        seen.insert(src, tgt);
+        clean.push((src, tgt));
+    }
+    if clean.len() < 2 {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let (s0, t0) = clean[0];
+
+    // 1. Check reduplication hypotheses (full, hyphenated full, partial CV/CVC).
+    for (idx, (mode, sep, label)) in [
+        (ReduplicationMode::Full, "", "REDUP.FULL"),
+        (ReduplicationMode::Full, "-", "REDUP.FULL"),
+        (ReduplicationMode::PartialCv, "", "REDUP.CV"),
+        (ReduplicationMode::PartialCvc, "", "REDUP.CVC"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let cand = MorphRule::reduplication(format!("induced-redup-{idx}"), mode, sep, label);
+        if let Ok(ana) = MorphAnalyzer::compile(std::slice::from_ref(&cand))
+            && clean
+                .iter()
+                .all(|&(s, t)| ana.synthesize(s).iter().any(|out| out.surface == t))
+        {
+            out.push(cand);
+        }
+    }
+
+    // 2. Check circumfix hypotheses (`prefix + s0 + suffix == t0` with non-empty prefix and suffix).
+    if let Some(stem_byte) = t0.find(s0) {
+        let pref = &t0[..stem_byte];
+        let suf = &t0[stem_byte + s0.len()..];
+        if !pref.is_empty()
+            && !suf.is_empty()
+            && pref.graphemes(true).count() <= 6
+            && suf.graphemes(true).count() <= 6
+        {
+            let cand = MorphRule::circumfix("induced-circumfix", pref, suf, "CIRCUMFIX");
+            if let Ok(ana) = MorphAnalyzer::compile(std::slice::from_ref(&cand))
+                && clean
+                    .iter()
+                    .all(|&(s, t)| ana.synthesize(s).iter().any(|out| out.surface == t))
+            {
+                out.push(cand);
+            }
+        }
+    }
+
+    // 3. Check infix hypotheses over `AfterInitialOnset`, `AfterFirstConsonant`, `AfterFirstVowel`.
+    let t0_gs: Vec<&str> = t0.graphemes(true).collect();
+    let s0_gs: Vec<&str> = s0.graphemes(true).collect();
+    if t0_gs.len() > s0_gs.len() {
+        let infix_len = t0_gs.len() - s0_gs.len();
+        if infix_len <= 4 {
+            for pos in 0..=s0_gs.len() {
+                if pos + infix_len <= t0_gs.len()
+                    && t0_gs[..pos] == s0_gs[..pos]
+                    && t0_gs[pos + infix_len..] == s0_gs[pos..]
+                {
+                    let inf: String = t0_gs[pos..pos + infix_len].concat();
+                    for (a_idx, anchor) in [
+                        InfixAnchor::AfterInitialOnset,
+                        InfixAnchor::AfterFirstConsonant,
+                        InfixAnchor::AfterFirstVowel,
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let cand = MorphRule::infix(
+                            format!("induced-infix-{a_idx}"),
+                            inf.clone(),
+                            anchor,
+                            "INFIX",
+                        );
+                        if let Ok(ana) = MorphAnalyzer::compile(std::slice::from_ref(&cand))
+                            && clean
+                                .iter()
+                                .all(|&(s, t)| ana.synthesize(s).iter().any(|out| out.surface == t))
+                        {
+                            out.push(cand);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    out
 }
 
 /// Propose up to 6 novel contrastive probe stems not yet in `observed` to falsify compiled rules.
@@ -872,5 +1052,51 @@ mod tests {
         assert!(!split_rules.is_empty());
         let probes = propose_falsification_stems(&split_rules, &["mwalimu"]);
         assert!(!probes.is_empty());
+    }
+
+    #[test]
+    fn compiles_pattern_report_to_fst_and_discovers_nonconcatenative_rules() {
+        let split = Study::example(2).evaluate().expect("split study");
+        let fst = compile_fst_transducer(&split).expect("compile split to fst");
+        assert!(fst.stats().state_count >= 4);
+        assert!(fst.synthesize("mtu").iter().any(|s| s.surface == "watu"));
+        assert!(fst.analyze("watu").iter().any(|a| a.stem_or_root == "mtu"));
+        assert_eq!(
+            fst.synthesize("mwalimu")
+                .first()
+                .map(|s| s.surface.as_str()),
+            Some("walimu")
+        );
+
+        let circumfix_rules =
+            discover_nonconcatenative_rules(&[("mach", "gemacht"), ("kauf", "gekauft")]);
+        assert!(circumfix_rules.iter().any(|r| {
+            matches!(
+                &r.spec,
+                crate::morphology_fst::MorphRuleKind::Circumfix { prefix, suffix, .. }
+                    if prefix == "ge" && suffix == "t"
+            )
+        }));
+
+        let infix_rules =
+            discover_nonconcatenative_rules(&[("sulat", "sumulat"), ("basa", "bumasa")]);
+        assert!(infix_rules.iter().any(|r| {
+            matches!(
+                &r.spec,
+                crate::morphology_fst::MorphRuleKind::Infix { infix, .. } if infix == "um"
+            )
+        }));
+
+        let redup_rules =
+            discover_nonconcatenative_rules(&[("basa", "babasa"), ("sulat", "susulat")]);
+        assert!(redup_rules.iter().any(|r| {
+            matches!(
+                &r.spec,
+                crate::morphology_fst::MorphRuleKind::Reduplication {
+                    mode: crate::morphology_fst::ReduplicationMode::PartialCv,
+                    ..
+                }
+            )
+        }));
     }
 }
