@@ -72,6 +72,14 @@ impl Identification {
     }
 }
 
+struct SpanEvidence {
+    lang: String,
+    letters: usize,
+    gap: f64,
+    from_subspan: bool,
+    scores: Vec<(&'static str, f64)>,
+}
+
 pub fn identify_text(input: &str) -> Identification {
     use IdentificationStatus::*;
     let end = input
@@ -114,14 +122,21 @@ pub fn identify_text(input: &str) -> Identification {
             break;
         }
     }
+    let primary = counts
+        .iter()
+        .max_by_key(|(_, n)| **n)
+        .map_or("unknown", |(s, _)| *s);
+    let letters = counts.values().sum::<usize>();
+    let total_latin_letters = *counts.get("Latin").unwrap_or(&0);
     // Sub-sentence Viterbi code-switch expansion for Latin spans without hard sentence breaks.
     let mut expanded_spans = Vec::with_capacity(spans.len());
+    let mut sub_switch_spans = Vec::new();
     for span in spans {
         if span.script == "Latin" && span.letters >= 12 {
             let sample = &text[span.start..span.end];
             if detect_romanization(sample).is_none() {
                 let cs = segment_code_switches(sample);
-                if cs.len() > 1 && has_substantial_code_switch(&cs, sample, span.letters) {
+                if cs.len() > 1 && has_substantial_code_switch(&cs, sample, total_latin_letters) {
                     for sub in cs {
                         if expanded_spans.len() >= 128 {
                             truncated = true;
@@ -134,11 +149,12 @@ pub fn identify_text(input: &str) -> Identification {
                         if sub_letters == 0 {
                             continue;
                         }
-                        let cand = if sub_letters >= 4 && sub.confidence >= 0.45 {
+                        let cand = if sub_letters >= 4 && sub.confidence >= 0.65 {
                             Some(sub.lang)
                         } else {
                             None
                         };
+                        sub_switch_spans.push(expanded_spans.len());
                         expanded_spans.push(ScriptSpan {
                             start: s_start,
                             end: s_end,
@@ -160,11 +176,6 @@ pub fn identify_text(input: &str) -> Identification {
     spans = expanded_spans;
 
     let mut detection = detect_language(text);
-    let primary = counts
-        .iter()
-        .max_by_key(|(_, n)| **n)
-        .map_or("unknown", |(s, _)| *s);
-    let letters = counts.values().sum::<usize>();
     let mut mixed = counts
         .values()
         .filter(|n| **n >= 4 && **n * 10 >= letters)
@@ -199,10 +210,19 @@ pub fn identify_text(input: &str) -> Identification {
         }
     }
 
-    let mut local_labels = std::collections::BTreeSet::new();
-    for span in &mut spans {
+    let mut confident_spans: Vec<SpanEvidence> = Vec::new();
+    for (idx, span) in spans.iter_mut().enumerate() {
+        let is_subspan = sub_switch_spans.contains(&idx);
         if let Some(existing) = span.candidate.clone() {
-            local_labels.insert(existing);
+            let sample = &text[span.start..span.end];
+            let scores = crate::lang_detect::latin_scores(sample);
+            confident_spans.push(SpanEvidence {
+                lang: existing,
+                letters: span.letters,
+                gap: 0.5,
+                from_subspan: is_subspan,
+                scores,
+            });
             continue;
         }
         if span.letters < 6 {
@@ -221,14 +241,22 @@ pub fn identify_text(input: &str) -> Identification {
             // Distinct strong sentences can switch language without switching script.
             if span.script == "Latin" && span.letters >= 12 {
                 let cp = conformal_predict(sample);
-                if !cp.is_ood && cp.prediction_set.len() == 1 && cp.nonconformity_gap >= 0.25 {
-                    local_labels.insert(local.lang.clone());
+                if !cp.is_ood && cp.prediction_set.len() == 1 && cp.nonconformity_gap >= 0.30 {
+                    let scores = crate::lang_detect::latin_scores(sample);
+                    confident_spans.push(SpanEvidence {
+                        lang: local.lang.clone(),
+                        letters: span.letters,
+                        gap: cp.nonconformity_gap,
+                        from_subspan: false,
+                        scores,
+                    });
                 }
             }
             span.candidate = Some(local.lang);
         }
     }
-    let switched = local_labels.len() > 1;
+
+    let switched = has_genuine_language_switch(&confident_spans, total_latin_letters);
     mixed |= switched;
     if mixed {
         for label in spans.iter().filter_map(|span| span.candidate.as_ref()) {
@@ -333,10 +361,73 @@ pub fn identify_text(input: &str) -> Identification {
     }
 }
 
+fn has_genuine_language_switch(
+    confident_spans: &[SpanEvidence],
+    total_latin_letters: usize,
+) -> bool {
+    if total_latin_letters == 0 {
+        return false;
+    }
+    let mut by_lang = std::collections::BTreeMap::<&str, (usize, bool)>::new();
+    for ev in confident_spans {
+        let entry = by_lang.entry(ev.lang.as_str()).or_insert((0, false));
+        entry.0 += ev.letters;
+        entry.1 |= ev.from_subspan;
+    }
+    if by_lang.len() < 2 {
+        return false;
+    }
+    let (&dom_lang, &(dom_letters, _)) = match by_lang.iter().max_by_key(|(_, (l, _))| *l) {
+        Some(pair) => pair,
+        None => return false,
+    };
+    let score_for = |scores: &[(&'static str, f64)], lang: &str| -> f64 {
+        scores
+            .iter()
+            .find(|(code, _)| *code == lang)
+            .map_or(0.0, |(_, s)| *s)
+    };
+
+    for (&other_lang, &(other_letters, has_subspan)) in &by_lang {
+        if other_lang == dom_lang {
+            continue;
+        }
+        let sister = crate::lang_detect::conformal_id::are_close_sisters(dom_lang, other_lang);
+        if sister {
+            if other_letters < 25 || other_letters * 100 < total_latin_letters * 25 {
+                continue;
+            }
+            let other_strong = confident_spans.iter().any(|ev| {
+                ev.lang == other_lang
+                    && ev.gap >= 0.45
+                    && score_for(&ev.scores, other_lang) - score_for(&ev.scores, dom_lang) >= 2.0
+            });
+            let dom_strong = confident_spans.iter().any(|ev| {
+                ev.lang == dom_lang
+                    && ev.gap >= 0.45
+                    && score_for(&ev.scores, dom_lang) - score_for(&ev.scores, other_lang) >= 1.8
+            });
+            if other_strong && dom_strong && dom_letters >= 25 {
+                return true;
+            }
+        } else {
+            let short_sub_ok = has_subspan
+                && total_latin_letters <= 75
+                && other_letters >= 6
+                && other_letters * 100 >= total_latin_letters * 15;
+            let std_ok = other_letters >= 12 && other_letters * 100 >= total_latin_letters * 15;
+            if short_sub_ok || std_ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn has_substantial_code_switch(
     cs: &[crate::lang_detect::CodeSwitchSpan],
     sample: &str,
-    total_letters: usize,
+    total_latin_letters: usize,
 ) -> bool {
     let mut lang_evidence = std::collections::BTreeMap::<&str, (usize, usize, f64)>::new();
     for sub in cs {
@@ -350,14 +441,20 @@ fn has_substantial_code_switch(
         entry.2 = entry.2.max(sub.confidence);
     }
 
+    let (&dom_lang, _) = match lang_evidence.iter().max_by_key(|(_, (l, _, _))| *l) {
+        Some(pair) => pair,
+        None => return false,
+    };
+
     // At least >= 2 distinct languages must exhibit real non-OOD / lexical support
-    // (rejects OOD languages like Welsh/Basque where Viterbi hops between weak negative states).
+    // and non-trivial share of the document (suppressing OOD hopping and tiny loan phrases
+    // inside long passages).
     let mut supported_langs = std::collections::BTreeSet::new();
     for sub in cs {
         let sub_slice = &sample[sub.start..sub.end];
         let letters = sub_slice.chars().filter(|c| c.is_alphabetic()).count();
         if letters >= 4
-            && sub.confidence >= 0.72
+            && sub.confidence >= 0.68
             && crate::lang_detect::conformal_id::span_has_lexical_support(sub_slice)
         {
             supported_langs.insert(sub.lang.as_str());
@@ -368,11 +465,14 @@ fn has_substantial_code_switch(
     }
 
     let active = lang_evidence
-        .values()
-        .filter(|&&(letters, tokens, max_conf)| {
-            letters >= 4
-                && max_conf >= 0.72
-                && letters * 10 >= total_letters
+        .iter()
+        .filter(|&(&lang, &(letters, tokens, max_conf))| {
+            let sister = lang != dom_lang
+                && crate::lang_detect::conformal_id::are_close_sisters(dom_lang, lang);
+            let share_pct = if sister { 25 } else { 15 };
+            letters >= 6
+                && max_conf >= 0.68
+                && letters * 100 >= total_latin_letters.max(1) * share_pct
                 && (letters >= 6 || tokens >= 1)
         })
         .count();
@@ -706,5 +806,129 @@ mod tests {
         ] {
             assert!(preview_base64(raw).is_err());
         }
+    }
+
+    #[test]
+    fn homogeneous_passages_and_inflected_sentences_do_not_over_withhold_as_mixed_or_ood() {
+        // Multi-sentence homogeneous passages containing proper nouns, abbreviations,
+        // and short sister-neighbor-compatible clauses must stay Identified (not Mixed).
+        for (passage, expected) in [
+            (
+                "O governo afirmou ontem que o novo plano económico apoiará empresas locais. \
+                 Em conclusão, será de natureza privada a entidade responsável pela gestão. \
+                 As equipas trabalham juntas no projeto para melhorar os serviços públicos em todo o país.",
+                "pt",
+            ),
+            (
+                "El gobierno explicó ayer el nuevo informe sobre vivienda y transporte público. \
+                 El proyecto dirigido por científicos del Observatorio Astrofísico Smithsonian continúa. \
+                 Los equipos esperan alcanzar un progreso significativo antes de la reunión anual.",
+                "es",
+            ),
+            (
+                "La diputada ha avançat que l'objectiu de les proposicions és forçar el govern. \
+                 És al centre històric de la ciutat; a l'arqueologia real del barri antic. \
+                 El projecte millorarà els serveis públics per a tots els veïns durant els propers mesos.",
+                "ca",
+            ),
+            (
+                "Det danske samfund har meget arbejde tilbage efter at Folketinget blev enig om en plan. \
+                 Hvis regeringen har et nyt forslag til at løse storbyernes problemer, fremlægger den det i morgen. \
+                 Vi skal kontrollere disse lokale dokumenter inden mødet i København.",
+                "da",
+            ),
+            (
+                "Det norske samfunn har mye arbeid tilbake etter at regjeringen ble enig i Oslo. \
+                 Vi må kontrollere disse lokale dokumentene før møtet i morgen. \
+                 Det nye forslaget forbedrer arbeidet og samarbeidet mellom alle partier.",
+                "no",
+            ),
+            (
+                "Vlada je danas usvojila prijedlog zakona koji će poboljšati pristup zdravstvenoj skrbi. \
+                 Istraživanje je pokazalo da je sudionicima bilo draže koristiti lokalne alate. \
+                 Možemo zajedno pregledati izvješće prije važnog sastanka u gradu.",
+                "hr",
+            ),
+        ] {
+            let report = identify_text(passage);
+            assert_eq!(
+                report.status,
+                IdentificationStatus::Identified,
+                "expected Identified for {expected}, got {report:?}"
+            );
+            assert_eq!(report.detection.lang, expected, "{report:?}");
+        }
+
+        // Inflected / agglutinative single sentences should not be falsely rejected as OOD.
+        for (sentence, expected) in [
+            (
+                "Görüntümüz ve belgelerimiz arkadaşlarımızın hoşuna gitmedi.",
+                "tr",
+            ),
+            (
+                "Neskôr prepracovali všetky dôležité dokumenty pred začiatkom leta.",
+                "sk",
+            ),
+            (
+                "Turvallisuusratkaisumme suojaa paikalliset tiedostot tehokkaasti.",
+                "fi",
+            ),
+        ] {
+            let report = identify_text(sentence);
+            assert_eq!(
+                report.status,
+                IdentificationStatus::Identified,
+                "{sentence}: {report:?}"
+            );
+            assert_eq!(report.detection.lang, expected, "{sentence}: {report:?}");
+        }
+
+        // Multi-sentence out-of-offer passages (Galician, Afrikaans, Icelandic) must withhold
+        // as Unknown with their explicit language name, never Mixed or mislabeled as neighbors.
+        for (passage, expected_name) in [
+            (
+                "A Xunta presentou hoxe un novo proxecto coa colaboración das entidades locais. \
+                 Temos que revisar estes documentos locais antes de mañá mesmo. \
+                 O novo proxecto mellorará os servizos públicos coa axuda de todos os concellos.",
+                "Galician",
+            ),
+            (
+                "Die regering het vandag die wetsontwerp goedgekeur en hulle sal dit ondersteun. \
+                 Ons moet hierdie plaaslike dokumente voor môre noukeurig nagaan. \
+                 Hulle het vandag gesê dat die verslag vir die hele samelewing belangrik is.",
+                "Afrikaans",
+            ),
+            (
+                "Ríkisstjórnin samþykkti í dag frumvarpið sem á að bæta þjónustu við íbúa. \
+                 Við þurfum að skoða þessi staðbundnu skjöl fyrir morgundaginn í bænum. \
+                 Þeir sögðu í dag að þetta væri mjög mikilvægt mál fyrir allt landið.",
+                "Icelandic",
+            ),
+        ] {
+            let report = identify_text(passage);
+            assert_eq!(
+                report.status,
+                IdentificationStatus::Unknown,
+                "{expected_name}: {report:?}"
+            );
+            assert_eq!(report.detection.lang, "und", "{report:?}");
+            assert!(
+                report.evidence.contains(expected_name),
+                "expected {expected_name} in {:?}",
+                report.evidence
+            );
+        }
+
+        // Genuine multi-sentence mixed passage across distinct languages remains Mixed.
+        let genuine_mixed = identify_text(
+            "Der neue Bericht erklärt alle wichtigen Zahlen für das nächste Quartal. \
+             Please check the local document carefully before sharing it with the team.",
+        );
+        assert_eq!(
+            genuine_mixed.status,
+            IdentificationStatus::Mixed,
+            "{genuine_mixed:?}"
+        );
+        assert_eq!(genuine_mixed.detection.lang, "und");
     }
 }

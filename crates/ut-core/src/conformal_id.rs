@@ -13,9 +13,8 @@ use unicode_segmentation::UnicodeSegmentation;
 pub const DEFAULT_CONFORMAL_ALPHA: f64 = 0.10;
 
 const N_LANGS: usize = 28;
-const SOFTMAX_TEMP: f64 = 2.25;
+const SOFTMAX_TEMP: f64 = 2.85;
 const ENERGY_TEMP: f64 = 1.0;
-const OOD_ENERGY_THRESHOLD: f64 = -0.85;
 const MIN_LATIN_CHARS: usize = 4;
 
 /// Result of split-conformal open-set prediction over Latin-script profiles.
@@ -60,198 +59,198 @@ const PROFILES: &[ProfileDef] = &[
     ProfileDef {
         code: "en",
         allowed_non_ascii: "",
-        function_words: "the and of to in is for that with this are from your not be have will local files without review welcome hello translate budget at on as was it he she they has his her their were there which by you we can please our my but when what all translator translation guide must may new if would could should where how why only wait an or do did does been being into over after before between through during about against such very more most much some any each other these those here then than so because while though although since until unless whether",
-        lexicon: "quarterly report meeting deployment ready project system service support public housing proposal plan people work time year day week book water school family country question answer problem number letter information security privacy office manager team client process check status release build update change result document documents",
-        core_ngrams: "_the the_ _and and_ tion ion_ _tha that _for _wit with _you _thi this _not _are _hav have _fro from _wil will ally_ _rev _bud _loc eady ment_ _dep eplo _mee eeti ting",
+        function_words: "the and of to in is for that with this are from your not be have will local files without review welcome hello translate budget at on as was it he she they has his her their were there which by you we can please our my but when what all translator translation guide must may new if would could should where how why only wait an or do did does been being into over after before between through during about against such very more most much some any each other these those here then than so because while though although since until unless whether i me mine us ours yours him them its theirs am get got make made go went gone take took come came see saw know knew think thought say said use used find found give gave tell told need want first second last next good better best old great high small large right well own just even still already yet also too never always often sometimes now then above across along among around behind below beyond down inside near off out outside toward under up upon both few several another same",
+        lexicon: "quarterly report meeting deployment ready project system service support public housing proposal plan people work time year day week book water school family country question answer problem number letter information security privacy office manager team client process check status release build update change result document documents measure weight volume fluid",
+        core_ngrams: "_the the_ _and and_ tion ion_ _tha that _for _wit with _you _thi this _not _are _hav have _fro from _wil will ally_ _rev _bud _loc eady ment_ _dep eplo _mee eeti ting ing_ ed_ ness_ able_ ible_ ful_ less_ ous_ ive_ eigh_ ough_ ight_ _wh",
     },
     ProfileDef {
         code: "de",
         allowed_non_ascii: "äöüß",
-        function_words: "der die das und ist ein eine für mit nicht sie auf von den des zu im dem werden oder alle sind war hat wird ich auch als an sich aus noch aber bei er zum zur dass nach sowie einer einem einen bitte um am hier unter wenn doch vom über dabei vor durch wie seit in es wir man nur kann sehr diese dieser haben wurde bereits immer wieder zwischen gegen ohne weil obwohl während",
+        function_words: "der die das und ist ein eine für mit nicht sie auf von den des zu im dem werden oder alle sind war hat wird ich auch als an sich aus noch aber bei er zum zur dass nach sowie einer einem einen bitte um am hier unter wenn doch vom über dabei vor durch wie seit in es wir man nur kann sehr diese dieser haben wurde bereits immer wieder zwischen gegen ohne weil obwohl während eines einem eines ihrer ihre ihres ihres meines meiner uns unser euch ihr deren dessen wer was wo wann warum wieviel viel mehr meist wenig andere anderes kein keine keinen keiner jedes jede jeden alles etwas nichts manch manche selbst sogar schon erst nun jetzt heute gestern morgen bald dort dann also denn sondern ob als ob",
         lexicon: "projekt quartalsbericht zahlen kontrolle prüfen wichtig dokument dokumente regierung vorschlag gesetz arbeit gesellschaft stadt jahr tage woche buch wasser schule familie frage antwort lösung sicherheit lokal speicher vertrag besprechung ergebnis zeit",
-        core_ngrams: "sch_ _sch ung_ ung ein_ ich_ _der _die _das cht_ _ist _ein _mit _nicht _für _von _auf _und jekt_ _pro pro_ chen_ mün_ ünch",
+        core_ngrams: "sch_ _sch ung_ ung ein_ ich_ _der _die _das cht_ _ist _ein _mit _nicht _für _von _auf _und jekt_ _pro pro_ chen_ mün_ ünch keit_ heit_ lich_ isch_ ig_ ß_ ä_ ö_ ü_",
     },
     ProfileDef {
         code: "fr",
         allowed_non_ascii: "àâæçéèêëîïôœùûüÿ",
-        function_words: "le la les de des du et est pour dans une un avec pas que qui sur vous nous par aux ce ne son cette plus il elle au sont aujourd'hui mais tout leur comme fait entre sans aussi très bien encore toujours après avant chez sous contre donc quand pendant parce alors où même autre autres ces ses leurs tous toute toutes mon ma mes ton ta tes notre nos votre vos quoi dont lequel laquelle lesquels lesquelles depuis jusqu'à vers voici voilà oui non jamais rien personne chaque plusieurs quelque quelques peu beaucoup trop moins autant",
+        function_words: "le la les de des du et est pour dans une un avec pas que qui sur vous nous par aux ce ne son cette plus il elle au sont aujourd'hui mais tout leur comme fait entre sans aussi très bien encore toujours après avant chez sous contre donc quand pendant parce alors où même autre autres ces ses leurs tous toute toutes mon ma mes ton ta tes notre nos votre vos quoi dont lequel laquelle lesquels lesquelles depuis jusqu'à vers voici voilà oui non jamais rien personne chaque plusieurs quelque quelques peu beaucoup trop moins autant l d s n m c j qu y en ont avait étaient sera seront être avoir faire dit fait peut peuvent doit doivent veut veulent savoir voir aller vient viennent",
         lexicon: "veuillez vérifier documents confidentiels espace local gouvernement projet proposition loi travail société ville année jour semaine livre eau école famille question réponse sécurité traduction fichier rapport réunion budget temps système service",
-        core_ngrams: "_les les_ _des des_ ent_ ion_ _que que_ ous_ eur_ _pou pour _dan dans _ave avec _est _une _pas _par _vou _nou",
+        core_ngrams: "_les les_ _des des_ ent_ ion_ _que que_ ous_ eur_ _pou pour _dan dans _ave avec _est _une _pas _par _vou _nou aux_ ment_ tion_ aison_ _cette _dans _avec _pour _tout",
     },
     ProfileDef {
         code: "es",
         allowed_non_ascii: "áéíóúüñ",
-        function_words: "el la los las de del y en que es para con por una un uno unos unas no se su sus al como más está están pero lo esta este esto estos ese esa esos esas fue ha han había fueron son ser hay desde dos cuando sin todo muy años año días hoy ahora después hasta hacia según además aunque mientras siempre donde quien cual solo ya tiene tienen puede pueden hacer hace hizo dijo otro otra otros otras mismo misma mayor primer primera nuevo nueva estaba vamos voy vas va van sobre entre durante contra antes",
+        function_words: "el la los las de del y e o u en que es para con por una un uno unos unas no sí se su sus al como más está están pero lo esta este esto estos ese esa esos esas fue ha han había fueron son ser hay desde dos cuando sin todo toda todos todas muy años año días hoy ahora después hasta hacia según además aunque mientras siempre nunca jamás donde quien quienes cual cuales solo ya tiene tienen puede pueden hacer hace hizo dijo otro otra otros otras mismo misma mismos mismas mayor menor primer primera nuevo nueva estaba vamos voy vas va van sobre entre durante contra ante bajo tras mediante le les me te nos os mi mis tu tus nuestro nuestra nuestros nuestras algún alguna algunos algunas ningún ninguna algo nada alguien nadie aquí allí ahí así bien mal",
         lexicon: "gobierno ciudad proyecto vivienda recursos votación reunión anual documentos confidenciales revise por favor apoyo acuerdo trabajo sociedad libro agua escuela familia pregunta respuesta tiempo semana mañana tarde noche país personas problema servicio público explicó informe mejorar",
-        core_ngrams: "_que que_ _los los_ _las las_ ción sión idad ent_ _est _con ado_ iendo _par para _por _del del_ _una _más _vam amos _mañ aña_ ñana",
+        core_ngrams: "_que que_ _los los_ _las las_ ción sión idad ent_ _est _con ado_ iendo _par para _por _del del_ _una _más _vam amos _mañ aña_ ñana _y_ _el_ _es_ _hay hay_ _muy muy_ _sin sin_",
     },
     ProfileDef {
         code: "it",
         allowed_non_ascii: "àèéìíîòóùú",
-        function_words: "il lo la gli le di del della che è per con una un non sono nel nella anche suo questo dei degli si delle come dell più tra ma sulla questa dalla alla stato hanno dal quello nello così sempre dopo prima senza contro dove quando perché mentre molto tutto tutti questa questi queste ogni tutta tutte deve devono può possono entro fino dalla dalle dal dai dagli nella nelle nel nei negli sulla sulle sul sui sugli alla alle al ai agli delle dei questo quella quelli quelle molta molti molte poco alcuni alcune altro altra altri altre stesso nuova nuovo nuovi nuove oggi ieri domani ora adesso ancora già mai qui lì allora quindi infatti inoltre cioè oppure né o e ed si ci vi ne mi ti li lui lei io noi voi era erano sarà fare fa fatto",
+        function_words: "il lo la gli le di del della dello delle dei degli al allo alla alle ai agli dal dallo dalla dalle dai dagli nel nello nella nelle nei negli sul sullo sulla sulle sui sugli che è per con una un uno non sono anche suo sua suoi sue questo questa questi queste quello quella quelli quelle si come più tra fra ma stato stata stati state hanno aveva avevano ha ho hai abbiamo avete sarà saranno essere fare fa fatto deve devono può possono voglio vuole entro fino così sempre dopo prima senza contro dove quando perché mentre molto tutto tutti tutta tutte ogni qualche alcuni alcune altro altra altri altre stesso stessa oggi ieri domani ora adesso ancora già mai qui lì allora quindi infatti inoltre cioè oppure né o e ed ci vi ne mi ti li lui lei io noi voi loro nostro nostra nostri vostre mio mia miei mie tuo tua",
         lexicon: "governo progetto legge lavoro società città anno giorno settimana libro acqua scuola famiglia domanda risposta tempo paese persone servizio pubblico riunione documenti riservati verifica locale regole sicurezza controllare membro venerdì squadra sistema",
-        core_ngrams: "_che che_ ell_ zio_ _per per_ _gli gli_ ent_ ato_ ella_ _nel _del _non _con _una _son sono ezza_ mento _ogn ogni_ _dev deve_",
+        core_ngrams: "_che che_ ell_ zio_ _per per_ _gli gli_ ent_ ato_ ella_ _nel _del _non _con _una _son sono ezza_ mento _ogn ogni_ _dev deve_ zione_ menti_ _deg degli _all alla",
     },
     ProfileDef {
         code: "pt",
         allowed_non_ascii: "áâãàçéêíóôõú",
-        function_words: "o a os as de do da dos das e em que para com não uma um por seu sua como mais na nos ao foi também são pela pelo quando tem pode entre aos muito mas ele esta ser até já ainda depois antes sem sobre onde porque embora hoje ontem amanhã agora todo toda todos todas este esta estes estas esse essa esses essas isto isso aquilo cada sempre nunca apenas ou nem bem bom boa pelos pelas num numa deste desta neste nesta eles elas nós você vocês meu minha nosso nossa deles delas há havia houve sido está estão estava foram será vai vão têm tinha devem deve fazer faz fez medidas novas novo nova",
+        function_words: "o a os as de do da dos das e em que para com não sim uma um uns umas por seu sua seus suas como mais menos na no nas nos ao aos à às foi foram era eram será serão também são pela pelo pelas pelos quando quanto tem têm tinha teve terá pode podem podia deve devem entre muito muita muitos muitas pouco pouca mas ele ela eles elas nós você vocês meu minha meus minhas teu tua nosso nossa nossos nossas deles delas esta este isto esse essa isso aquele aquela aquilo estas estes esses essas aquelas aqueles ser estar está estão estava estavam até já ainda depois antes durante através além contra desde sem sobre sob onde porque porquê embora contudo porém todavia entretanto portanto assim hoje ontem amanhã agora aqui ali lá cá cada todo toda todos todas tudo nada ninguém alguém algum alguma alguns algumas nenhum nenhuma apenas ou nem bem bom boa melhor pior maior menor num numa nuns numas dum duma deste desta neste nesta lhe lhes me te nos há havia houve sido fazer faz fez dizer diz vai vão ia iam novo nova novos novas outro outra outros outras mesmo mesma próprios própria problema história",
         lexicon: "governo afirmou alteração metas económicas final ano trabalho sociedade cidade dia semana livro água escola família pergunta resposta tempo país pessoas serviço público projeto reunião documentos locais ministério anunciou apoiar empresas equipa ficheiros dispositivo segurança",
-        core_ngrams: "ção_ ões_ _não não_ _que que_ _dos dos_ _das das_ ent_ _com _par para _uma _est _por _pel _mai _hoj hoje_ _apo apoi _med medi _emp empr",
+        core_ngrams: "ção_ ões_ _não não_ _que que_ _dos dos_ _das das_ _nos nos_ _nas nas_ _aos aos_ ent_ _com _par para _uma _est _por _pel pela pelo _mai _hoj hoje_ _apo apoi _med medi _emp empr _tam tamb _ain aind _sem semp _lhe lhe_ nho_ nha_ lho_ lha_ _é_ _são são_ _foi foi_ _tem tem_ _têm têm_",
     },
     ProfileDef {
         code: "nl",
         allowed_non_ascii: "áäéëíïóöúü",
-        function_words: "de het een van en in is op te voor met niet dat die aan zijn ook maar om bij als hij werd wordt tot zich uit hun heeft naar deze door wat geen meer onder omdat toen waar wanneer terwijl zonder tegen over elk elke alle heel veel weinig sommige andere zelfde nieuw nieuwe vandaag gisteren morgen nu nog al nooit altijd hier daar dus want zodat hoewel tijdens tussen naast binnen buiten wij zij jullie mij ons uw haar hem hun dit iets niets iemand niemand moeten moet kan kunnen zullen zal willen wil",
+        function_words: "de het een van en in is op te voor met niet dat die aan zijn was waren ook maar om bij als hij werd worden wordt tot zich uit hun heeft hebben had hadden naar deze dit door wat wie waar wanneer waarom hoe welke welk geen meer minder meest onder boven omdat toen terwijl zonder tegen over elk elke alle alles iets niets iemand niemand veel weinig sommige andere zelfde nieuw nieuwe oude grote kleine goede eerste tweede laatste vandaag gisteren morgen nu nog al nooit altijd hier daar dus want zodat hoewel tijdens tussen naast binnen buiten wij we zij ze jullie mij me ons uw haar hem hun moeten moet moest kan kon kunnen zullen zal zou willen wil wou",
         lexicon: "regering voorstel wet werk samenleving stad jaar dag week boek water school familie vraag antwoord tijd land mensen dienst publiek vergadering lokaal bestand bestanden rapport begroting controle lijst apparaat proces",
-        core_ngrams: "_een een_ _van van_ _het het_ ing_ ijk_ oor_ aan_ _met _dat _die _zij zijn _voo voor _nie niet _wij",
+        core_ngrams: "_een een_ _van van_ _het het_ ing_ ijk_ oor_ aan_ _met _dat _die _zij zijn _voo voor _nie niet _wij ijk_ lijk_ heid_ _heeft _wordt _kunnen _zullen _moeten",
     },
     ProfileDef {
         code: "pl",
         allowed_non_ascii: "ąćęłńóśźż",
-        function_words: "i w na z do nie się jest to że dla przez oraz jak po od bez też aby będzie kiedy tylko jeszcze ten który która więc ma już był co więcej tak ale ich pod tego przy przed nad między bardzo gdzie każdy każda każde wszyscy wszystkie cały cała całe nowy nowa nowe dziś wczoraj jutro teraz zawsze nigdy tutaj tam ponieważ chociaż podczas oprócz wobec my wy oni one nasz nasze wasz",
+        function_words: "i w na z do nie się jest są to że iż dla przez oraz lub albo czy ani jak po od bez też aby żeby będzie będą kiedy gdy jeśli jeżeli tylko jedynie jeszcze już ten ta to ci te który która które którzy którego której którym których którymi więc zatem ma mają miał miała mieli był była było byli co kto gdzie skąd dokąd dlaczego więcej mniej tak ale lecz jednak ich pod tego tej tym tych tymi przy przed nad między obok wokół zamiast podczas względem wobec mimo bardzo dużo mało gdzieś każdy każda każde wszyscy wszystkie cały cała całe nowy nowa nowe duży duża duże mały mała małe dobry dobra dobre dziś wczoraj jutro teraz zawsze nigdy tutaj tam ponieważ chociaż my wy oni one nasz nasze wasz jego jej siebie sobie",
         lexicon: "połączenie lokalnym serwerem zostało zakończone błędów rząd projekt ustawa praca społeczeństwo miasto rok dzień tydzień książka woda szkoła rodzina pytanie odpowiedź czas kraj ludzie usługa publiczna członek zespołu plik pliki bezpieczeństwo",
-        core_ngrams: "_nie nie_ prz_ ycz_ eni_ ość_ owi_ rze_ _jes jest _któr _się się_ _prz _dla dla_",
+        core_ngrams: "_nie nie_ prz_ ycz_ eni_ ość_ owi_ rze_ _jes jest _któr _się się_ _prz _dla dla_ cz_ sz_ rz_ ł_ ą_ ę_ ś_ ź_ ż_ ć_ ń_ _będz _moż",
     },
     ProfileDef {
         code: "fi",
         allowed_non_ascii: "äöå",
-        function_words: "ja on oli ovat olivat että ei eivät kun niin myös voi mutta tai sen joka jotka kuin hän se tämä tämän kanssa vain vuonna jo mukaan sitä siinä ollut jos mitä mikä nyt ennen jälkeen tänään meidän me eikä tuli hyvin siis kuitenkin vielä olisi paljon varten hänelle jokainen jokaisen täytyy pitää tulee minä sinä te he nämä kaikki",
+        function_words: "ja sekä tai vai että kun jos koska vaikka mutta kuitenkin siis myös eli niin kuin näin on oli ovat olivat olen olet olemme olette olla ollut olleet ei en et emme ette eivät ole olisi pitäisi täytyy pitää voi voin voit voimme voivat saada sai saa tulla tulee tuli mennä menee meni tehdä tekee teki sanoa sanoi sanoo sen joka jotka hän he se tämä tuo nämä nuo ne tämän tuon näiden noiden niiden tässä tuossa siinä tähän tuohon siihen täällä tuolla siellä mistä minne miksi miten milloin kuka mikä kanssa vain vuonna jo mukaan sitä siinä ollut mitä nyt ennen jälkeen aikana kesken välillä alla päällä edessä takana sisällä ulkona luona ilman kautta vuoksi takia meidän me sinä minä te eikä hyvin vielä paljon vähän enemmän vähemmän eniten hyvä uusi suuri pieni varten hänelle jokainen jokaisen kukaan mikään ei mitään aina koskaan sitten tänään eilen huomenna kaikki",
         lexicon: "tärkeä kysymys lähdemme yhdessä kävelylle uusi teksti hallitus esitys laki työ yhteiskunta kaupunki vuosi päivä viikko kirja vesi koulu perhe vastaus aika maa ihmiset julkinen palvelu tiimi jäsen tarkistaa turvallisuus paikalliset tiedostot",
-        core_ngrams: "ssa_ ssä_ sta_ stä_ lla_ llä_ nen_ inen ksi_ ään_ ttu_ een_ aan_ ist_ tta_ ttä_ vat_ uus_ yys_ uks_ ais_ äis_ _täm tämä _uut uusi",
+        core_ngrams: "ssa_ ssä_ sta_ stä_ lla_ llä_ lta_ ltä_ lle_ nen_ inen ksi_ ään_ aan_ een_ iin_ oon_ uun_ yyn_ öön_ ttu_ tty_ nut_ nyt_ neet_ vat_ vät_ isi_ uus_ yys_ uks_ yks_ ais_ äis_ minen_ tta_ ttä_ _täm tämä _uut uusi",
     },
     ProfileDef {
         code: "tr",
         allowed_non_ascii: "çğıöşüâîû",
-        function_words: "bir bu ve ile da de ama için daha gibi çok sonra önce olan olarak ilk en kadar diğer yılında tarafından ancak her ne oldu var ya yok ise ben sen değil şu sadece ki göre o bunu akşam bugün yarın biz siz onlar benim senin onun bizim sizin kendi bütün tüm yeni şimdi dün burada orada nerede nasıl neden çünkü rağmen sırasında arasında karşı olmadan üzere gerekir edebilir",
+        function_words: "bir bu şu o ve ile veya ya hem da de ama fakat için daha çok az en pek gibi kadar sonra önce olan olarak olup olmuş olmak oldu olur etti eden ediyor etmek var yok yoktu vardı değil ilk diğer başka yılında tarafından ancak her hiç bazı birkaç ne nasıl neden niçin nerede kim hangi ise ben sen biz siz onlar bana sana ona bize size onlara beni seni onu bizi sizi onları benim senin onun bizim sizin onların bunu buna bunda bundan şunu şöyle böyle öyle kendi kendisi hepsi bütün tüm yeni eski büyük küçük iyi kötü şimdi akşam bugün yarın dün burada orada nerede çünkü eğer rağmen sırasında arasında karşı doğru üzere göre olmadan gerekir edebilir demiş dedi diyor",
         lexicon: "eve geliyorum lütfen beni bekle hükümet yasa tasarı iş toplum şehir yıl gün hafta kitap su okul aile soru cevap zaman ülke insanlar kamu hizmeti belge yerel dosya dosyalar ekip üyesi güvenlik",
-        core_ngrams: "lar_ ler_ ları leri dan_ dır_ dir_ mış_ miş_ yor_ lık_ lik_ ını_ ında nin_ ının mak_ mek_ ede_ adı_ diğ_",
+        core_ngrams: "lar_ ler_ ları leri lara lere dan_ den_ tan_ ten_ dır_ dir_ dur_ dür_ tır_ tir_ tur_ tür_ mış_ miş_ muş_ müş_ yor_ ıyor iyor uyor üyor lık_ lik_ luk_ lük_ ını_ ini_ unu_ ünü_ ında inde unda ünde ndan nden mak_ mek_ ecek acak diğ_ dığ_ duğ_ düğ_ ım_ im_ um_ üm_ mız_ miz_ muz_ müz_ ğım_ ğim_ ğı_ ği_ yla_ yle_ sız_ siz_",
     },
     ProfileDef {
         code: "sv",
         allowed_non_ascii: "åäöé",
-        function_words: "och det att en ett av för med som är var till inte han hon från på den de har blev vid jag också om kan efter år sin där så hade över hans dess under sedan mellan sitt ska skulle ville måste när hur vad alla några sina deras i varje vi ni dem oss vår vårt våra ny nya nytt nu här idag imorgon igår alltid aldrig innan hos mot genom utan",
+        function_words: "och eller men att det en ett av för med som är var varit vara blir blev blivit har hade haft kan kunde skall ska skulle vill ville måste får fick gör gjorde säger sa sade vet visste går gick kommer kom tar tog ger gav ser såg inte ej han hon honom henne den det de dem på i till om från vid med efter före år där så över under sedan mellan innan hos mot emot genom utan vad vem var hur varför vilken vilket vilka mycket många mer mest mindre minsta någon något några ingen inget inga alla allt annan annat andra samma själv själva ändå kanske annars varje ny nya nytt stor stort stora liten litet små bra god gott goda nu här alltid aldrig ofta idag imorgon igår jag mig du dig vi oss ni er sin sitt sina hans hennes dess vår vårt våra ert era deras",
         lexicon: "regeringen föreslog förslag förslaget skolor bättre resurser före sommaren elever bok läser tycker kollegor träffas stockholm nästa vecka arbete samhälle stad dag vatten skola familj fråga svar tid land människor medlem lokala filer säkerhet kontrollera",
-        core_ngrams: "_för för_ _och och_ _ska ska_ het_ ing_ nde_ ett_ ern_ des_ lle_ ade_ ill_ _att att_ _int inte _ock ocks",
+        core_ngrams: "_för för_ _och och_ _ska ska_ het_ ing_ nde_ ett_ ern_ des_ lle_ ade_ ill_ _att att_ _int inte _ock ocks _som som_ _med med_ _det det_ _är är_ _var var_ _har har_ _blev _kan",
     },
     ProfileDef {
         code: "cs",
         allowed_non_ascii: "áčďéěíňóřšťúůýž",
-        function_words: "a v na s z do o to k i po od za se si je jsou jako tak tento který která které podle ale pro byl byla bylo byly být bude roku roce jeho že ve při nebo již také když není mezi však než toto jsem jsme vám kde tam už až aby protože tedy má co může jiné jejich jak ze před pouze ke velmi například ani pak kteří právě více dnes všech ještě zde přesto jim celý každý každá každé všichni nové nový nová včera zítra nyní vždy nikdy my vy oni naše vaše bez proti",
+        function_words: "a v na s z do o to k i po od za se si je jsou jsem jsi jsme jste jako tak tento tato toto tyto těchto tohoto této tomto tímto který která které kteří kterého kterému kterým kterých kterými podle ale však neboť proto tedy totiž protože když jestliže pokud ačkoliv aby kdyby pro byl byla bylo byly být bude budou budu budeš budeme budete měl měla mělo měli mám máš máme máte má mají může mohou musí třeba možná asi pouze jen už ještě ani zda ve při nebo již také není mezi než mě tě ho mu ji jim nás vás jich mně tobě sobě jemu jí nich jím jimi kde tam odkud kam jak proč co kdo nikdo nic všechno všichni všem všechny všemi každý každá každé něco nikdy vždy stále dnes včera zítra nyní později velmi více méně nejvíce nejméně první druhý druhá třetí nový nová nové dobrý dobrá dobré velký velká velké malý malá malé jejich jak ze před ke například ani pak právě zde přesto celý my vy oni naše vaše svůj svá své svých svým svou bez proti přes mimo kolem kromě během kvůli",
         lexicon: "vláda schválila návrh zákona zlepšit přístup zdravotní péči všech krajích první vlak jede prahy práce společnost město rok den týden kniha voda škola rodina otázka odpověď čas země člen týmu soubory bezpečnost",
-        core_ngrams: "ých_ ský_ ské_ ého_ ním_ ost_ ová_ pře_ při_ ání_ ení_ ích_ _kte kter _jsou jsou _byl",
+        core_ngrams: "ých_ ský_ ské_ ého_ ním_ ost_ ová_ pře_ při_ ání_ ení_ ích_ _kte kter _jso jsou _byl byla byli ř_ ě_ ů_ ovat ový_ ová_ ové_ iemi ách_ může můž_ ještě také velmi více _se_ _jsou",
     },
     ProfileDef {
         code: "id",
         allowed_non_ascii: "",
-        function_words: "yang di dan ini itu dengan dari pada dalam untuk sebagai oleh atau juga ke adalah menjadi akan lebih tidak telah tahun sebuah merupakan karena ada dapat satu saat antara negara dunia dia saya kami mereka tersebut sudah masih sangat hanya setiap semua harus harusnya sebelum sesudah sekarang kemarin besok selalu tidak pernah sini sana tanpa terhadap kami kita kalian beliau",
+        function_words: "yang di dan ini itu dengan dari pada dalam untuk sebagai oleh atau juga ke adalah menjadi akan lebih tidak telah tahun sebuah merupakan karena ada dapat satu saat antara negara dunia dia ia saya aku kami kita mereka tersebut sudah masih sangat hanya setiap semua harus harusnya sebelum sesudah sekarang kemarin besok selalu tidak pernah sini sana tanpa terhadap kalian beliau agar supaya bila jika kalau namun tetapi melainkan sebab sehingga bahkan pun maupun serta bagi demi hingga sampai melalui sejak selama tentang seperti bagai",
         lexicon: "berangkat stasiun pukul enam pemerintah rancangan undang kerja masyarakat kota hari minggu buku air sekolah keluarga pertanyaan jawaban waktu orang layanan publik laporan lokal anggota tim berkas keamanan",
-        core_ngrams: "nya_ kan_ _ber ber_ _men men_ _mem mem_ ang_ eng_ _per per_ _ter ter_ _pen pen_ aka_ gan_ _yan yang _den deng",
+        core_ngrams: "nya_ kan_ _ber ber_ _men men_ _mem mem_ ang_ eng_ _per per_ _ter ter_ _pen pen_ aka_ gan_ _yan yang _den deng _tid tida _unt untu _ada adal",
     },
     ProfileDef {
         code: "ca",
         allowed_non_ascii: "àçèéíïòóúü",
-        function_words: "el la els les un una uns unes en al als del dels per que amb és de com però pel a ha es més va ser hi van seva s també aquest aquesta seus seves entre seu quan no des sobre molt fins són era fer després durant sense perquè hem abans demà aquests aquestes",
-        lexicon: "govern explicar projecte millorar serveis públics estiu llibre comprar veïns inversió gran propers mesos treball societat ciutat any dia setmana aigua escola família pregunta resposta temps país documents locals revisar",
-        core_ngrams: "_que que_ _els els_ ió_ _del del_ ent_ _amb amb_ tat_ ats_ _les les_ ny_ esde _aqu aque és_",
+        function_words: "el la els les un una uns unes en al als del dels pel pels per amb és són era eren va van serà seran ser està estan estava ha han has he hem heu havia hi té tenen tenia pot poden podia deu deuen fa fan fer vaig vas vam vau diu diuen de com però sinó doncs aleshores a es més molt molta molts moltes poc poca menys millor pitjor major menor bé mal això allò aquest aquesta aquests aquestes aquell aquella aquells aquelles seu seva seus seves meu meva nostre nostra vostre llur entre quan on com perquè encara que mentre des sobre sota fins sense durant cap mitjançant contra segons també tampoc ja ara avui ahir demà sempre mai així aquí allà tot tota tots totes cada algú ningú quelcom res algun alguna alguns algunes altre altra altres mateix mateixa mateixos mateixes gran nou nova bo bona primer primera l d s n m t li ho i o u no sí",
+        lexicon: "govern explicar projecte millorar serveis públics estiu llibre comprar veïns inversió gran propers mesos treball societat ciutat any dia setmana aigua escola família pregunta resposta temps país documents locals revisar catalunya",
+        core_ngrams: "_que que_ _els els_ _dels dels_ _pel pels_ ió_ ions _del del_ ent_ _amb amb_ tat_ ats_ _les les_ ny_ nya_ nys_ esde _aqu aque és_ ò_ à_ è_ ï_ ü_ ç_ l·l _però però _tamb també _enc enca _avui _demà _això _allò",
     },
     ProfileDef {
         code: "ro",
         allowed_non_ascii: "ăâîșțşţ",
-        function_words: "și de la în cu din care este sau se nu pe un o pentru fost au mai să că al sa dintr dintre între prin după când lui ca dar până unde lor acest această ce era sunt acum foarte încă doar fiecare toți toate tot nou nouă azi ieri mâine mereu niciodată aici acolo undeva deci pentru că deși în timpul fără împotriva spre noi voi ei ele nostru noastră",
+        function_words: "și de la în cu din care este sunt era erau fost va vor fi au are avea poate pot trebuie să că al ai ale a or sau ori dar însă ci deci pentru că deși dacă când unde cum cât cine ce care acesta această acești aceste acela aceea cei cele cel cea mai puțin mult foarte încă doar numai chiar mereu niciodată azi ieri mâine acum aici acolo undeva pe lângă prin peste sub fără între dintre spre către împotriva după înainte timpul unui unei unor lui ei lor nostru noastră noștri noastre vostru voastră mei mele tăi tale fiecare tot toată toți toate orice nimic nimeni cineva alt altă alți alte nou nouă bun bună mare mic",
         lexicon: "aceasta carte citit guvern proiect lege muncă societate oraș an zi săptămână apă școală familie întrebare răspuns timp țară oameni serviciu public document local fișiere membru echipă securitate",
-        core_ngrams: "are_ lor_ lui_ ului eri_ ste_ ței_ ție_ tor_ uri_ _din din_ _pen pent _în _și",
+        core_ngrams: "are_ lor_ lui_ ului eri_ ste_ ței_ ție_ tor_ uri_ _din din_ _pen pent _în _și ă_ â_ î_ ș_ ț_ _să_ _că_ _nu_ _cu_ _pe_",
     },
     ProfileDef {
         code: "vi",
         allowed_non_ascii: "ăâđêôơưáàảãạắằẳẵặấầẩẫậéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ",
-        function_words: "là của đã một và có không các được trong cho với từ trên này khi đến những người như cũng về ra tôi anh năm để đó tại vào theo sẽ bằng nhưng chỉ sau làm phải mà thì hơn ông còn mỗi tất cả mới hôm nay hôm qua ngày mai bây giờ luôn không bao giờ đây đó trước sau ngoài giữa chống lại chúng tôi họ",
+        function_words: "là của đã đang sẽ một những các và hay hoặc nhưng mà thì vì nên nếu tuy rằng để cho với về từ tại ở trên dưới trong ngoài giữa trước sau khi lúc nào nơi đâu ai gì sao bao nhiêu thế kia đây đó này ấy vậy cũng vẫn còn chỉ mới rất quá lắm nhiều ít hơn nhất đều mọi mỗi tất cả không chẳng chưa đừng hãy phải cần có thể được bị làm nói đi đến ra vào tôi bạn anh chị ông bà chúng tôi họ nó mình người",
         lexicon: "đây câu bằng tiếng việt chính phủ dự án luật việc làm xã hội thành phố ngày tuần sách nước trường học gia đình câu hỏi trả lời thời gian đất nước dịch vụ công thành viên nhóm tệp bảo mật",
-        core_ngrams: "như_ thư_ ươn_ ngư_ ường ang_ ông_ ới_ iệ_ _khô khôn _đượ được _ngư ngườ _nhữ nhữn",
+        core_ngrams: "như_ thư_ ươn_ ngư_ ường ang_ ông_ ới_ iệ_ _khô khôn _đượ được _ngư ngườ _nhữ nhữn ươc_ iên_ ăng_ ũng_ ưng_",
     },
     ProfileDef {
         code: "da",
         allowed_non_ascii: "æøåé",
-        function_words: "og er det en på til for med som at den de han har ikke i om fra skal var så men være når hvor hvis af blev blevet bliver havde været efter sig mig dig vores siger sagde ud ude uden mod imod gennem igennem gør gøre meget mere end endnu altså dog kun måske alligevel sådan børn hedder lille samt ifølge længere hvad nogle noget dansk danske danmark tilbage udvikling overhovedet netop arbejde arbejder regeringen samfund københavn spørgsmål hvornår vi disse inden i morgen her der andre ny nye nyt",
-        lexicon: "folketinget enige forslag forslaget plan by år dag uge bog vand skole familie svar tid land mennesker offentlig service møde rapport kontrol lokal lokale dokumenter kontrollere morgen",
-        core_ngrams: "hed_ heden skab_ blev_ bliver blevet havde_ været efter_ nogle_ noget_ uden_ imod_ gennem dansk_ siger_ sagde_ hedder længere sådan_ måske_ arbejde arbejder arbejd udvikl tilbage samfund ene_ ing_ ede_ ers_ køben",
+        function_words: "og eller men for at som der når hvis fordi selvom en et den det de dem han ham hun hende jeg mig du dig vi os jer min mit mine din dit dine sin sit sine hans hendes vores jeres deres denne dette disse sådan sådanne er var være været bliver blev blevet har havde haft skal skulle vil ville kan kunne må måtte bør burde får fik gør gjorde siger sagde ved vidste går gik kommer kom tager tog giver gav ser så set på til i med fra af efter over under mellem gennem igennem mod imod uden udenfor inden indenfor om meget mange mere mest mindre mindst nogle noget nogen ingen intet alle alt anden andet andre samme selv også endnu alligevel måske altid aldrig ofte nu her der hjem ud ude ind inde op oppe ned nede tilbage bort væk hvad hvem hvor hvordan hvorfor hvornår hvilken hvilket hvilke lille stor store ny nye nyt god godt gode samt ifølge længere netop",
+        lexicon: "folketinget enige forslag forslaget plan by år dag uge bog vand skole familie svar tid land mennesker offentlig service møde rapport kontrol lokal lokale dokumenter kontrollere morgen arbejde arbejder regeringen samfund københavn dansk danske danmark",
+        core_ngrams: "hed_ heden skab_ blev_ bliver blevet havde_ været efter_ nogle_ noget_ uden_ imod_ gennem dansk_ siger_ sagde_ hedder længere sådan_ måske_ arbejde arbejder arbejd udvikl tilbage samfund ene_ ing_ ede_ ers_ køben erne_ else_ af_ ikke_ hvad_ meget_ ud_ ind_ mig_ dig_ sig_ os_ vores",
     },
     ProfileDef {
         code: "no",
         allowed_non_ascii: "æøåéèêòóô",
-        function_words: "og er det en på til for med som at den de han har ikke i om fra skal var så men være når hvor hvis av ble blitt blir hadde vært etter seg meg deg vår vårt våre dere sier fikk gikk lenge siste norsk norske norge hva noen noe uten imot gjennom igjennom gjør gjøre gjorde mye enn ennå bare kanskje likevel slik slike svært nå andre frå ikkje ein eit dei innen kjenner regjeringen tilbake utvikling arbeid arbeider samfunn oslo spørsmål vi disse før her der ny nye nytt",
-        lexicon: "enig partier flere igjen reist by år dag uke bok vann skole familie svar tid land mennesker offentlig tjeneste møte rapport kontroll lokal lokale dokumenter kontrollere",
-        core_ngrams: "het_ heten skap_ blir_ blitt_ hadde_ vært_ etter_ noen_ uten_ imot_ gjennom norsk_ norske sier_ siste_ ble_ gjerne gjør_ gjorde økt_ avgj arbeid arbeider utvikl tilbage samfunn ene_ ing_ ere_ ers_ oslo",
+        function_words: "og eller men for at som der når hvis fordi selvom en et den det de dem han ham hun hende jeg meg du deg vi oss dere min mitt mine din ditt dine sin sitt sine hans hennes vår vårt våre deres denne dette disse slik slikt slike er var være vært blir ble blitt har hadde hatt skal skulle vil ville kan kunne må måtte bør burde får fikk gjør gjorde sier sa vet visste går gikk kommer kom tar tok gir gav ga ser så sett på til i med fra frå av etter over under mellom gjennom igjennom mot imot uten utenfor innen innenfor om ved mye mange mer mest mindre minst noen noe ingen intet ingenting alle alt annen annet andre samme selv også ennå likevel kanskje alltid aldrig ofte nå her der hjem ut ute inn inne opp oppe ned nede tilbake bort vekk hva hvem hvor hvordan hvorfor hvilken hvilket hvilke liten lita lite små stor store stort ny nye nytt god godt gode svært bare gjerne siste lenge ikkje ein eit eitt dei kjenner trenger",
+        lexicon: "enig partier flere igjen reist by år dag uke bok vann skole familie svar tid land mennesker offentlig tjeneste møte rapport kontroll lokal lokale dokumenter kontrollere arbeid arbeider regjeringen tilbake utvikling samfunn oslo norsk norske norge",
+        core_ngrams: "het_ heten skap_ blir_ blitt_ hadde_ vært_ etter_ noen_ noe_ uten_ imot_ gjennom norsk_ norske sier_ siste_ ble_ gjerne gjør_ gjorde økt_ avgj arbeid arbeider utvikl tilbake samfunn ene_ ing_ ere_ ers_ oslo av_ ikke_ hva_ mye_ meg_ deg_ seg_ oss_ dere_ opp_ inn_ ut_ fikk_ gikk_",
     },
     ProfileDef {
         code: "hr",
         allowed_non_ascii: "čćđšž",
-        function_words: "i u je se na da za su od s a o koji koja koje kao što ili iz ne će biti bio bila to te po do sa nije već samo još ali kako kada sve može ove ovaj tako međutim također godine svaki svaka svako svi nove novo danas jučer sutra sada uvijek nikada ovdje ondje jer iako tijekom bez protiv mi vi oni naše vaše",
+        function_words: "i te a ali no nego već pa ni niti ili da jer dok kad kada ako iako premda budući zato stoga dakle je su sam si smo ste bio bila bilo bili bit će ću ćeš ćemo ćete nije nisu nisam nisi nismo niste hoće neće može mogu mora moraju treba ima nema što šta tko gdje kamo kuda kako zašto koji koja koje kojeg kojoj kojem kojima kojih kojima ovaj ova ovo ovi ove ovog ovoj ovom ovih taj ta to ti te tog toj tom tih onaj ona ono oni one moj moja moje tvoj naš naša naše vaš njihov njegova njezina svoj svoja svoje ja ti on ona ono mi vi oni one mene tebe sebe njega nje nas vas njih meni tebi sebi njemu njoj nama vama njima na u s sa z iz od do po pri za nad pod pred među kroz bez osim prema protiv oko kraj pokraj kod uz mimo nakon prije tijekom zbog radi vrlo jako više manje puno mnogo malo dobar dobra dobro nov nova novo velik velika veliko malen mala malo svaki svaka svako sve svi danas jučer sutra sada uvijek nikada ovdje ondje međutim također",
         lexicon: "vlada danas usvojila prijedlog zakona poboljšati pristup zdravstvenoj skrbi svim županijama rad društvo grad dan tjedan knjiga voda škola obitelj pitanje odgovor vrijeme zemlja ljudi član tima datoteke sigurnost",
-        core_ngrams: "ije_ nje_ ost_ ati_ ova_ ima_ oji_ ali_ kao_ jed_ _pri prij _koj koji _nij nije",
+        core_ngrams: "ije_ nje_ ost_ ati_ ova_ ima_ oji_ ali_ kao_ jed_ _pri prij _koj koji _nij nije ć_ đ_ šta_ što_ tko_ gdje_ kako_ kada_ zaista_ međutim takođe puno_ mnogo_ jer_ bio_ bila_ bili_ će_ nije_ nisu_",
     },
     ProfileDef {
         code: "sl",
         allowed_non_ascii: "čšž",
-        function_words: "in je v na za da se so z s ki pa po od tudi kot ali bi ne ga bil bila bilo kar ter še pri do iz ko že če lahko med leta le ta to tem zelo vendar tega jih jim te pred vsak vsaka vsako vsi novo nova danes včeraj jutri zdaj vedno nikoli tukaj tam ker čeprav brez proti mi vi oni naše vaše",
+        function_words: "in ter pa a toda ampak vendar ali niti ne da ker ko če čeprav saj zato torej namreč je so sem si sva sta smo ste bil bila bilo bili bo bodo bomo boste ni niso nisem nisi nismo niste ima imajo imel imela mora morajo moram moraš treba lahko hoče noče kaj kdo kje kam kod kdaj zakaj kako kateri katera katero katere katerega kateremu katerih katerimi ta to ti te tega tej tem teh temi tisti tista tisto tiste tistega moj moja moje tvoj naš naša naše vaš njegov njen njihov svoj svoja svoje jaz ti on ona ono midva vidva mi vi oni one mene tebe sebe njega nje nas vas njih meni tebi sebi njemu nji nam vam njim na v s z iz od do po pri za nad pod pred med skozi brez razen proti okoli ob mimo predvsem zaradi glede zelo bolj manj veliko malo dolgo dober dobra dobro nov nova novo velik velika veliko majhen majhna majhno vsak vsaka vsako vsi tudi kot bi ga kar še le tukaj tam zdaj vedno nikoli danes včeraj jutri",
         lexicon: "vlada danes sprejela predlog zakona izboljšal dostop zdravstvenega varstva vseh regijah delo družba mesto dan teden knjiga voda šola družina vprašanje odgovor čas država ljudje dokumente lokalne moramo preveriti dnem član ekipe datoteke varnost",
-        core_ngrams: "pri_ nje_ anj_ ova_ sko_ ega_ ost_ eni_ lja_ ih_ _tud tudi _lah lahk",
+        core_ngrams: "pri_ nje_ anj_ enj_ ova_ sko_ ega_ emu_ ost_ eni_ lja_ ih_ imi_ _tud tudi _lah lahk vendar_ ampak_ toda_ torej_ tukaj_ zdaj_ dolgo_ veliko_ dobro_ zelo_ ker_ če_ bo_ so_ sem_ ni_ niso_",
     },
     ProfileDef {
         code: "sk",
         allowed_non_ascii: "áäčďéíĺľňóôŕšťúýž",
-        function_words: "a v na s z do o to k i po od za sa si vo zo je som sú ako alebo keď podľa aj čo ktorý ktorá ktoré ktorí len nie bol bola bolo boli pre ešte môže však sme iba veľmi tiež kde viac pred medzi všetky tento táto toto pretože teda má majú bude budú napríklad dnes že ale už každý každá každé všetci nové nový nová včera zajtra teraz vždy nikdy tu tam my vy oni naše vaše bez proti",
+        function_words: "a i aj v na s z do o u to k po od za sa si vo zo je sú som ste sme bol bola bolo boli bude budú budem budeš budeme budete mal mala malo mali mám máš máme máte má majú môže môžu musia musí treba možno asi tiež iba len už ešte ani či ak keďže pretože lebo hoci aby keby však ale preto teda takto taký taká také takí tohto tejto tomto týmto týchto svoj svoja svoje svojich svojím svoju svojou môj moja moje naša naše naši vaša vaše jeho jej ich ma ťa ho mu ju im nás vás mňa mne teba tebe sebe jemu jej nich nim nimi nad pod pred pri medzi cez proti okrem kvôli počas podľa bez ku práve najmä vôbec napriek mimo okolo popri namiesto čo kto kde kedy ako prečo ktorý ktorá ktoré ktorí ktorého ktorej ktorému ktorým ktorých ktorými čom čím niečo všetko všetci všetkým všetky všetkými každý každá každé nič nikto nikdy vždy stále teraz dnes včera zajtra neskôr veľmi viac menej najviac najmenej prvý prvá prvé druhý druhá druhé tretí tretia tretie nový nová nové dobrý dobrá dobré veľký veľká veľké malý malá malé",
         lexicon: "vláda schválila návrh zákona zlepšiť prístup zdravotnej starostlivosti všetkých krajoch práca spoločnosť mesto rok deň týždeň kniha voda škola rodina otázka odpoveď čas krajina ľudia člen tímu súbory bezpečnosť",
-        core_ngrams: "ých_ ého_ nie_ ova_ ost_ pre_ kto_ rov_ ský_ ami_ _ktor ktor _všet všet _tiež tiež",
+        core_ngrams: "ých_ ého_ nie_ ova_ ost_ pre_ kto_ rov_ ský_ ami_ _ktor ktor _všet všet _tiež tiež ia_ ie_ iu_ ou_ ovať enie anie ový_ ová_ ové_ iach ách_ iam_ kôr_ môž_ ô_ ä_ ľ_ ľa_ ľu_ ŕ_ ĺ_ svä_ ľud_ veľ_ sme_ som_ bol_ bola boli sa_ sú_ čo_ ako_ keď_ len_ iba_ ešte veľmi viac rov_ ov_ osti_ ke_",
     },
     ProfileDef {
         code: "hu",
         allowed_non_ascii: "áéíóöőúüű",
-        function_words: "a az és hogy nem is egy van volt meg de ez még el ki csak már mint vagy azt be fel nagy lesz kell után szerint amely pedig sem így több majd ha akkor olyan minden mert voltak ezt lehet között két új ma tegnap holnap most mindig soha itt ott ahol mikor miért bár alatt nélkül ellen mi ti ők miénk tiétek",
+        function_words: "a az és meg vagy de hanem mert hogy mint ha bár amikor ahol ahová honnan mikor miért hogyan milyen mennyi ki mi melyik ez az ezek azok itt ott erre arra ebben abban ebből abból ehhez ahhoz ezzel azzal így úgy ilyen olyan mindenki valaki senki bárki minden valami semmi bármi mindegyik egyik másik több kevesebb sok nagyon elég egész jó rossz új régi nagy kis van volt lesz nincs voltak lesznek lehet kell szabad tud akar szeretne mond mondta tesz tett megy ment jön jött áll által alatt fölött előtt mögött mellett között nélkül szerint miatt iránt felé ellen közben során múlva én te ő mi ti ők engem téged őt minket titeket őket nekem neked neki nekünk nektek nekik bennem benned benne nem is egy meg el csak már azt be fel nagy után szerint amely pedig sem majd akkor olyan mert ezt két ma tegnap holnap most mindig soha",
         lexicon: "kormány ma elfogadta törvényjavaslatot amely javítja egészségügyi ellátáshoz való hozzáférést minden megyében munka társadalom város év nap hét könyv víz iskola család kérdés válasz idő ország emberek csapat tagja fájlok biztonság",
-        core_ngrams: "sze_ ett_ meg_ ele_ ség_ nek_ ban_ ben_ tás_ ogy_ _hog hogy _nem nem_ _egy egy_",
+        core_ngrams: "sze_ ett_ meg_ ele_ ség_ nek_ ban_ ben_ tás_ ogy_ _hog hogy _nem nem_ _egy egy_ ő_ ű_ ből_ ból_ hoz_ hez_ höz_ nak_ val_ vel_",
     },
     ProfileDef {
         code: "et",
         allowed_non_ascii: "äöõüšž",
-        function_words: "ja on ei et ta see oli kui ka mis ning aga või ma oma tema siis nii veel juba kes seda selle nad pole olnud kuid aasta sest ole välja üle pärast mida kõik ainult iga igaüks kõik uus täna eile homme praegu alati kunagi siin seal kus kuidas miks kuigi ilma vastu meie teie nemad",
+        function_words: "ja ning ehk või aga kuid vaid et kui sest kuna kuigi sestap siis nii nagu ka veel juba alles praegu täna eile homme alati kunagi tihti sageli kohe varsti seal siin kus kuhu kust millal miks kuidas kes mis see need too nood tema nemad meie teie mina sina ma sa ta me te nad oma enda omaette selle seda sellest sellele sellega need nende neid nendest ilma koos kaudu pärast enne ajal vahel all peal ees taga sees väljas juures juurde palju vähe rohkem vähem kõige hea uus suur väike vana kõik iga igaüks keegi miski mitte midagi ükski ei ole olen oled on oleme olete olnud oli olid oleks võib võivad saab saavad peab peavad tuleb tulevad teeb teevad läheb lähevad ütleb ütles",
         lexicon: "valitsus kiitis täna heaks seaduseelnõu parandab juurdepääsu tervishoiule kõigis maakondades oluline töö ühiskond linn päev nädal raamat vesi kool pere küsimus vastus aeg riik inimesed meeskonnaliige failid turvalisuse",
-        core_ngrams: "ist_ ele_ use_ mis_ tud_ aks_ ine_ lik_ sse_ ega_ _kui kui_ _nin ning _sel sell",
+        core_ngrams: "ist_ ele_ use_ mis_ tud_ aks_ ine_ lik_ sse_ ega_ sid_ des_ tes_ nud_ vad_ maks_ _kui kui_ _nin ning _sel sell õ_ ä_ ö_ ü_",
     },
     ProfileDef {
         code: "lv",
         allowed_non_ascii: "āčēģīķļņšūž",
-        function_words: "un ir ar no par ka kas uz to lai bet arī kā vai nav ne tā pēc bija gada es viņš viņa pie tas šo jau tikai ļoti kur var būt savu līdz kad nekā tiek katrs katra visi jauns jauna šodien vakar rīt tagad vienmēr nekad šeit tur kāpēc lai gan bez pret mēs jūs viņi mūsu jūsu",
+        function_words: "un ir bija būs būt var varēja vajag nav nebija ka lai bet tomēr taču vai jeb arī gan nekā ja kad kamēr jo tāpēc tādēļ tik vēl jau pat vienmēr nekad tagad šodien vakar rīt šeit tur kur kad kāpēc kā cik kāds kāda kādi kādas kas ko kā kam kuram kura kuri kuras tas tā tie tās šis šī šie šīs šo šim šajā tajā mana tava sava mūsu jūsu viņu viņa viņas viņš viņa viņi viņas es tu mēs jūs par no līdz pēc pirms pie ap pār zem virs starp bez dēļ ar uz pa gar pret blakus iekšā ļoti vairāk mazāk daudz maz labs laba jauns jauna liels liela mazs maza viss visa visi visas katrs katra nekas neko",
         lexicon: "valdība šodien apstiprināja likumprojektu uzlabos piekļuvi veselības aprūpei visos novados svarīgi darbs sabiedrība pilsēta diena nedēļa grāmata ūdens skola ģimene jautājums atbilde laiks valsts cilvēki komandas faili drošības",
-        core_ngrams: "ība_ ies_ ana_ iem_ tie_ šan_ umu_ iju_ ais_ iet_ _val vald _bija bija _bet bet_",
+        core_ngrams: "ība_ ies_ ana_ iem_ tie_ šan_ umu_ iju_ ais_ iet_ ā_ ām_ ās_ ē_ ēm_ ēs_ ī_ īs_ ū_ ļ_ ņ_ ķ_ ģ_ _val vald _bija bija _bet bet_",
     },
     ProfileDef {
         code: "lt",
         allowed_non_ascii: "ąčęėįšųūž",
-        function_words: "ir yra kad į su iš tai bet ar kaip jo jos buvo taip pat nuo per po apie prie ne o tik dar jau kai kurie kuris metų gali būti arba nes už jie mes savo kiekvienas kiekviena visi naujas nauja šiandien vakar rytoj dabar visada niekada čia ten kur kodėl nors be prieš jūs mūsų jūsų",
+        function_words: "ir yra buvo bus būti gali galėjo turi turėjo reikia reikėjo nėra nebuvo kad jog nes bet tačiau o ar arba nei jei jeigu nors kol kadangi todėl taip pat dar jau tik vos netgi vis dar visada niekada dabar šiandien vakar rytoj čia ten kur kada kodėl kaip kiek koks kokia kokie kokios kas ką ko kam kuo kuomet kuri kurį kurio kurios kurie kurių kuriems kuriuos kuris tas ta tai tie tos šis ši šie šios to šio tuo šiuo tuoju tame šiame mano tavo savo mūsų jūsų jų jo jos ji jie jos jis mes aš tu per nuo iki po apie prieš už tarp be dėl su į iš ant prie pagal link greta šalia viduje užuot vietoj labai daugiau mažiau daug mažai geras gera naujas nauja didelis didelė mažas maža visas visa visi visos kiekvienas kiekviena niekas nieko",
         lexicon: "vyriausybė šiandien patvirtino įstatymo projektą pagerins sveikatos priežiūros prieinamumą visose apskrityse svarbu darbas visuomenė miestas diena savaitė knyga vanduo mokykla šeima klausimas atsakymas laikas šalis žmonės komandos failai saugumo",
-        core_ngrams: "ini_ aus_ ijo_ imo_ uos_ tis_ iau_ kai_ yra_ pri_ _kad kad_ _buv buvo _tai taip",
+        core_ngrams: "ini_ aus_ ijo_ imo_ uos_ tis_ iau_ kai_ yra_ pri_ _kad kad_ _buv buvo _tai taip ių_ ė_ ės_ ėms_ ėmis_ ų_ į_ ą_ ųsi_ davo_ tų_ ant_ int_",
     },
     ProfileDef {
         code: "af",
         allowed_non_ascii: "áäéèêëíîïóôöúûü",
-        function_words: "die van het is en in nie vir hy sy sal word deur hulle jy ek se hierdie baie dié ook maar omdat as toe daar waar vandag gister môre ons julle haar hom dit wat geen nog al elke alle nuwe nou altyd nooit hier waarom hoewel sonder teen",
+        function_words: "die van het is en in nie vir hy sy sal word deur hulle jy ek se hierdie baie dié ook maar omdat as toe daar waar vandag gister môre ons julle haar hom dit wat geen nog al elke alle nuwe nou altyd nooit hier waarom hoewel sonder teen op met te aan om uit tot na oor onder tussen langs binne buite voor agter bo want dus of almal sommige ander ou groot klein goed eerste tweede laaste kan kon moet moes mag wil wou gewees wees een twee drie vier vyf n",
         lexicon: "regering wetsontwerp goedgekeur besluit verander pers gesê werk samelewing stad jaar dag week boek water skool familie vraag antwoord tyd land mense diens lêers spanlid veiligheid",
-        core_ngrams: "_die die_ _nie nie_ _vir vir_ _hul hull eur_ ies_ aar_ lik_ oor_ ver_ _van _het het_ _ges gesê",
+        core_ngrams: "_die die_ _nie nie_ _vir vir_ _hul hull eur_ ies_ aar_ lik_ oor_ ver_ _van _het het_ _ges gesê _hierd hierd _môr môre _vryd heid_ skap_ _baie baie_ _hulle _ons ons_ _vir_ _nie_",
     },
     ProfileDef {
         code: "is",
         allowed_non_ascii: "áðéíóúýþæö",
-        function_words: "og að í er á sem til við um það var með af fyrir ekki en hann því frá hefur eru þess þar hún eftir þá þeir verið sér upp hafa þegar eða voru þau allir allt einnig dag hver nýr nýtt í dag gær morgun núna alltaf aldrei hér hvar hvernig þó án gegn við þið",
+        function_words: "og að í er á sem til við um það var með af fyrir ekki en hann því frá hefur eru þess þar hún eftir þá þeir verið sér upp hafa þegar eða voru þau allir allt einnig dag hver nýr nýtt í gær morgun núna alltaf aldrei hér hvar hvernig þó án gegn við þið ég þú mín þín sín okkar ykkar þeirra þetta þessi hins vegar heldur enda nema svo eins líka mjög mikið fleiri mest minna enginn ekkert neitt sumir aðrir önnur annað sami sama sjálfur búinn vera verða geta vilja eiga skulu mega þurfa koma fara gera segja vita sjá taka gefa finna",
         lexicon: "ríkisstjórnin samþykkti frumvarpið bæta aðgengi heilbrigðisþjónustu auðvelt vinna samfélag borg ár vika bók vatn skóli fjölskylda spurning svar tími land fólk skrár liðsmaður öryggis",
-        core_ngrams: "inn_ sem_ _það það_ rir_ nar_ ega_ ður_ fyr_ ein_ til_ _ekki ekki _fyr fyri _ver veri _þei _sam",
+        core_ngrams: "inn_ sem_ _það það_ rir_ nar_ ega_ ður_ fyr_ ein_ til_ _ekki ekki _fyr fyri _ver veri _þei _sam _að að_ _við við_ _með með_ þ_ ð_ ur_ ir_ ar_ um_",
     },
     ProfileDef {
         code: "gl",
         allowed_non_ascii: "áéíóúüñ",
-        function_words: "o a os as e de do da dos das en con non unha un unhas uns súa súas seu seus máis tamén son pola polo polas polos cando ten teñen moi el ela dun dunha coa co coas cos xa ou ata sen foron nas nos pero onde despois aínda agora hoxe sempre mesmo moito moita antes estes estas temos cada todo toda todos todas novo nova novos novas onte mañá nunca aquí alí mentres senón porque aínda que",
-        lexicon: "xunta presentou novo proxecto colaboración entidades locais porque mellora servizo traballo sociedade cidade ano día semana libro auga escola familia pregunta resposta tempo país persoas concello galego mañá revisar documentos ficheiros membro equipo seguridade",
-        core_ngrams: "ción_ _que que_ _dos dos_ _das das_ ent_ _con _par unha_ _unh xer_ ión_ nha_ ñas_ _non non_ _tam tamé _hox hoxe",
+        function_words: "o a os as e de do da dos das en con non unha un unhas uns súa súas seu seus máis tamén son pola polo polas polos cando ten teñen tiña moi el ela eles elas nós vós dun dunha duns dunhas coa coas cun cunha co cos xa ou ata sen foron nas nos pero onde despois aínda agora hoxe sempre mesmo mesma mesmos mesmas moito moita moitos moitas antes estes estas este esta isto ese esa iso aquel aquela aqueles aquelas temos cada todo toda todos todas novo nova novos novas onte mañá nunca aquí alí mentres senón porque aínda que como canto lle lles llo llos hai había houbo foi era eran pode poden podo debe deben vai van fai facer fixo dixo di outro outra outros outras algún algunha algúns algunhas ningún ningunha nada ninguén alguén",
+        lexicon: "xunta presentou novo proxecto colaboración entidades locais porque mellora servizo traballo sociedade cidade ano día semana libro auga escola familia pregunta resposta tempo país persoas concello galego galega mañá revisar documentos ficheiros membro equipo seguridade",
+        core_ngrams: "ción_ _que que_ _dos dos_ _das das_ ent_ _con _par unha_ _unh xer_ ión_ nha_ ñas_ _non non_ _tam tamé _hox hoxe _dun dunh _coa coas _can cand _moi moi_ ñ_ lle_ lles_ _hai hai_ _son son_",
     },
 ];
 
@@ -672,8 +671,8 @@ impl LanguageModel {
 
             for g in prof.core_ngrams.split_ascii_whitespace() {
                 let e = ngram_counts.entry(g.to_owned()).or_insert([0.0; N_LANGS]);
-                e[idx] += 3.2;
-                lang_ngram_mass[idx] += 3.2;
+                e[idx] += 4.8;
+                lang_ngram_mass[idx] += 4.8;
             }
         }
 
@@ -893,7 +892,14 @@ impl LanguageModel {
         let mut total_trigrams = 0usize;
         let mut unseen_trigrams = 0usize;
         let mut universal_foreign_chars = 0usize;
-        let mut non_ascii_words: Vec<&str> = Vec::new();
+        let mut non_ascii_words: Vec<(&str, bool)> = Vec::new();
+        let mut cap_map: HashMap<&str, bool> = HashMap::new();
+        for tok in &tokens {
+            cap_map
+                .entry(tok.lower.as_str())
+                .and_modify(|all_cap| *all_cap &= tok.capital_initial)
+                .or_insert(tok.capital_initial);
+        }
 
         for &word in &unique_word_list {
             let mut has_non_ascii = false;
@@ -906,7 +912,8 @@ impl LanguageModel {
                 }
             }
             if has_non_ascii {
-                non_ascii_words.push(word);
+                let is_cap = cap_map.get(word).copied().unwrap_or(false);
+                non_ascii_words.push((word, is_cap));
             }
 
             let mut matched_part = false;
@@ -975,23 +982,32 @@ impl LanguageModel {
             let g_score = ngram_acc[i] / gram_denom;
             let mut raw = 1.45 * w_score + 1.15 * g_score;
 
-            // Out-of-alphabet word penalties prevent close relatives (cs/sk, pt/es/gl, is/da/no)
+            // Out-of-alphabet word penalties prevent close relatives (cs/sk, pt/es/gl, is/da/no, da/sv)
             // from being claimed by a neighbor that never writes those letters.
-            let outside_count = non_ascii_words
-                .iter()
-                .filter(|word| {
-                    word.chars().any(|c| {
-                        c.is_alphabetic()
-                            && !c.is_ascii()
-                            && !self.allowed_non_ascii[i].contains(&c)
-                    })
-                })
-                .take(4)
-                .count();
-            if outside_count >= 2 && word_hits[i] < 4 {
-                raw -= 1.8 * outside_count as f64;
-            } else if outside_count > 0 {
-                raw -= 0.48 * outside_count as f64;
+            let mut lower_outside = 0usize;
+            let mut cap_outside = 0usize;
+            for &(word, is_cap) in &non_ascii_words {
+                if word.chars().any(|c| {
+                    c.is_alphabetic() && !c.is_ascii() && !self.allowed_non_ascii[i].contains(&c)
+                }) {
+                    if is_cap {
+                        cap_outside += 1;
+                    } else {
+                        lower_outside += 1;
+                    }
+                }
+            }
+            let lower_capped = lower_outside.min(4);
+            let cap_capped = cap_outside.min(3);
+            if lower_capped >= 2 && word_hits[i] < 5 {
+                raw -= 1.8 * lower_capped as f64;
+            } else if lower_capped > 0 {
+                raw -= 1.15 * lower_capped as f64;
+            }
+            if cap_capped >= 2 && word_hits[i] < 4 {
+                raw -= 1.4 * cap_capped as f64;
+            } else if cap_capped > 0 {
+                raw -= 0.42 * cap_capped as f64;
             }
 
             // Universal OOD penalties for unattested 2-grams/3-grams or non-inventory letters.
@@ -1007,16 +1023,25 @@ impl LanguageModel {
         }
 
         let energy = helmholtz_energy(&logits);
-        let max_logit = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let (best_idx, max_logit) = logits
+            .iter()
+            .copied()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap_or((0, -4.0));
         let max_hits = word_hits.iter().copied().max().unwrap_or(0);
         let hit_density = max_hits as f64 / unique_word_list.len().max(1) as f64;
+        let best_has_clean_non_ascii = !non_ascii_words.is_empty()
+            && non_ascii_words.iter().all(|&(w, _)| {
+                w.chars().all(|c| {
+                    !c.is_alphabetic()
+                        || c.is_ascii()
+                        || self.allowed_non_ascii[best_idx].contains(&c)
+                })
+            });
 
-        // Open-set OOD rejection:
-        // Reject when energy is high (weak overall generative fit), or when bigrams/trigrams
-        // are unattested, or when universal non-inventory letters appear, or when a multi-word
-        // input has low lexical grounding against every known profile.
-        // Exception: short all-function-word ties (e.g. "la de la de la de") with 100% known
-        // tokens and zero unseen bigrams stay in-distribution as Ambiguous sets.
+        // Open-set OOD rejection without penalizing isolated single-winner languages
+        // for lacking close neighbors.
         let is_short_function_tie = unique_word_list.len() >= 2
             && max_hits >= 2
             && hit_density >= 0.75
@@ -1024,13 +1049,20 @@ impl LanguageModel {
             && universal_foreign_chars == 0
             && max_logit > 0.5;
         let is_ood = !is_short_function_tie
-            && (energy > OOD_ENERGY_THRESHOLD
-                || max_logit < 1.2
+            && (max_logit < 1.25
                 || unseen_bi_rate > 0.34
-                || (unseen_bi_rate > 0.22 && max_logit < 5.0)
+                || (unseen_bi_rate > 0.22 && max_logit < 4.5)
                 || (universal_foreign_chars >= 2)
-                || (unique_word_list.len() >= 5 && max_hits == 0 && max_logit < 4.5)
-                || (unique_word_list.len() >= 4 && hit_density < 0.14 && max_logit < 3.0)
+                || (universal_foreign_chars >= 1 && max_logit < 3.5)
+                || (unique_word_list.len() >= 8 && max_logit < 2.65 && !best_has_clean_non_ascii)
+                || (unique_word_list.len() >= 5
+                    && max_hits == 0
+                    && max_logit < 3.2
+                    && !best_has_clean_non_ascii)
+                || (unique_word_list.len() >= 5
+                    && hit_density < 0.19
+                    && max_logit < 2.85
+                    && (!best_has_clean_non_ascii || max_logit < 1.85))
                 || (mixed_case_tokens == tokens.len() && max_hits == 0));
 
         TextFeatures {
@@ -1044,12 +1076,11 @@ impl LanguageModel {
 
 fn helmholtz_energy(logits: &[f64; N_LANGS]) -> f64 {
     let max_l = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let mean_exp: f64 = logits
+    let sum_exp: f64 = logits
         .iter()
         .map(|&l| ((l - max_l) / ENERGY_TEMP).exp())
-        .sum::<f64>()
-        / N_LANGS as f64;
-    -ENERGY_TEMP * ((max_l / ENERGY_TEMP) + mean_exp.ln())
+        .sum();
+    -ENERGY_TEMP * ((max_l / ENERGY_TEMP) + sum_exp.ln())
 }
 
 fn softmax_probs(logits: &[f64; N_LANGS]) -> [f64; N_LANGS] {
@@ -1154,7 +1185,7 @@ pub fn conformal_predict_alpha(text: &str, alpha: f64) -> ConformalPrediction {
     let q = calibrated_quantile(eff_alpha);
     let mut prediction_set = Vec::new();
     let mut cum_before = 0.0f64;
-    let is_flat_tie = p1 < 0.35;
+    let is_flat_tie = p1 < 0.40;
     for &(idx, p) in &pairs {
         let score = 1.0 - p;
         if score <= q + 1e-12
@@ -1175,6 +1206,43 @@ pub fn conformal_predict_alpha(text: &str, alpha: f64) -> ConformalPrediction {
         open_set_energy: feat.open_set_energy,
         is_ood: false,
     }
+}
+
+/// Returns `true` when `a` and `b` belong to a mutually overlapping sister-language pair
+/// where short clauses routinely share high-frequency function words and 2-4-grams.
+pub(crate) fn are_close_sisters(a: &str, b: &str) -> bool {
+    if a == b {
+        return false;
+    }
+    let (x, y) = if a < b { (a, b) } else { (b, a) };
+    matches!(
+        (x, y),
+        ("ca", "es")
+            | ("ca", "fr")
+            | ("ca", "gl")
+            | ("ca", "it")
+            | ("ca", "pt")
+            | ("es", "gl")
+            | ("es", "it")
+            | ("es", "pt")
+            | ("fr", "it")
+            | ("fr", "ro")
+            | ("gl", "it")
+            | ("gl", "pt")
+            | ("it", "pt")
+            | ("it", "ro")
+            | ("da", "no")
+            | ("da", "sv")
+            | ("no", "sv")
+            | ("af", "nl")
+            | ("de", "nl")
+            | ("cs", "sk")
+            | ("cs", "pl")
+            | ("pl", "sk")
+            | ("hr", "sl")
+            | ("lt", "lv")
+            | ("et", "fi")
+    )
 }
 
 /// Viterbi / HMM sub-sentence code-switch segmenter over Latin-script token windows.
@@ -1209,17 +1277,31 @@ pub fn segment_code_switches(text: &str) -> Vec<CodeSwitchSpan> {
         }];
     }
 
-    // Add gentle contextual smoothing (without crossing sentence punctuation)
-    // so short ambiguous function words ("for", "in", "en") align with local phrases.
+    // Add gentle contextual smoothing (without crossing sentence punctuation or
+    // bleeding foreign-diacritic emission onto adjacent host words).
+    let tok_has_non_ascii: Vec<bool> = tokens
+        .iter()
+        .map(|tok| {
+            tok.lower
+                .chars()
+                .any(|c| c.is_alphabetic() && !c.is_ascii())
+        })
+        .collect();
     let mut emit = vec![[0.0f64; N_LANGS]; n_tok];
     for t in 0..n_tok {
         for l in 0..N_LANGS {
             let mut val = raw_emit[t][l];
-            if t > 0 && !has_sentence_break(bounded, tokens[t - 1].end, tokens[t].start) {
-                val += 0.16 * raw_emit[t - 1][l];
+            if t > 0
+                && !has_sentence_break(bounded, tokens[t - 1].end, tokens[t].start)
+                && (tok_has_non_ascii[t] || !tok_has_non_ascii[t - 1])
+            {
+                val += 0.12 * raw_emit[t - 1][l];
             }
-            if t + 1 < n_tok && !has_sentence_break(bounded, tokens[t].end, tokens[t + 1].start) {
-                val += 0.16 * raw_emit[t + 1][l];
+            if t + 1 < n_tok
+                && !has_sentence_break(bounded, tokens[t].end, tokens[t + 1].start)
+                && (tok_has_non_ascii[t] || !tok_has_non_ascii[t + 1])
+            {
+                val += 0.12 * raw_emit[t + 1][l];
             }
             emit[t][l] = val;
         }
@@ -1247,14 +1329,19 @@ pub fn segment_code_switches(text: &str) -> Vec<CodeSwitchSpan> {
     }
 
     for t in 1..n_tok {
+        let tok_outside_dom = tokens[t].lower.chars().any(|c| {
+            c.is_alphabetic() && !c.is_ascii() && !lm.allowed_non_ascii[dominant_idx].contains(&c)
+        });
         let base_penalty = if has_sentence_break(bounded, tokens[t - 1].end, tokens[t].start) {
-            2.4
-        } else if tokens[t].capital_initial && tokens[t].mid_sentence {
+            2.6
+        } else if tokens[t].capital_initial && tokens[t].mid_sentence && !tok_outside_dom {
             // Capitalized mid-sentence proper nouns pay a higher switch barrier unless
-            // they carry strong non-host orthographic/morphological evidence.
-            4.8
+            // they carry non-host orthographic letters.
+            4.5
+        } else if tok_outside_dom {
+            2.8
         } else {
-            3.6
+            4.0
         };
 
         for cur in 0..N_LANGS {
@@ -1294,6 +1381,7 @@ pub fn segment_code_switches(text: &str) -> Vec<CodeSwitchSpan> {
     // remains completely compatible with the dominant language and lacks decisive
     // cross-language divergence (while preserving real intra-sentence code switches
     // like "meeting" / "München" in Spanish or "ready for deployment" in German).
+    let dom_code = PROFILES[dominant_idx].code;
     let mut cleaned = false;
     let mut i = 0usize;
     while i < tokens.len() {
@@ -1304,6 +1392,8 @@ pub fn segment_code_switches(text: &str) -> Vec<CodeSwitchSpan> {
         }
         if s != dominant_idx {
             let span_len = j - i;
+            let s_code = PROFILES[s].code;
+            let sister = are_close_sisters(dom_code, s_code);
             let switch_gain: f64 = (i..j)
                 .map(|t| raw_emit[t][s] - raw_emit[t][dominant_idx])
                 .sum();
@@ -1319,20 +1409,57 @@ pub fn segment_code_switches(text: &str) -> Vec<CodeSwitchSpan> {
                     c.is_alphabetic() && !c.is_ascii() && !lm.allowed_non_ascii[s].contains(&c)
                 })
             });
+            let excl_word_hits = (i..j)
+                .filter(|&t| {
+                    token_subparts(&tokens[t].lower).iter().any(|part| {
+                        lm.word_weights
+                            .get(part)
+                            .is_some_and(|w| w[s] > w[dominant_idx] + 0.45)
+                    })
+                })
+                .count();
+            let span_slice = &bounded[tokens[i].start..tokens[j - 1].end];
+            let span_feat = lm.score_text(span_slice);
+            let span_logit_lead = span_feat.logits[s] - span_feat.logits[dominant_idx];
+
             let min_gain = if has_outside_in_target && !has_outside_in_dom {
                 f64::INFINITY
             } else if span_len == 1 && !has_outside_in_dom {
                 if tokens[i].capital_initial && tokens[i].mid_sentence {
                     8.5
                 } else {
-                    4.2
+                    4.8
                 }
+            } else if sister && !has_outside_in_dom {
+                3.6 * span_len as f64
             } else if !has_outside_in_dom {
-                2.2 * span_len as f64
+                2.5 * span_len as f64
             } else {
-                1.2 * span_len as f64
+                1.4 * span_len as f64
             };
-            if switch_gain < min_gain {
+            let min_excl_hits = if sister { 2 } else { 1 };
+            let min_logit_lead = if has_outside_in_dom && !has_outside_in_target {
+                0.75
+            } else if sister {
+                2.8
+            } else {
+                1.4
+            };
+            let has_clean_non_ascii_in_target = (i..j).any(|t| {
+                tokens[t]
+                    .lower
+                    .chars()
+                    .any(|c| c.is_alphabetic() && !c.is_ascii())
+            }) && !has_outside_in_target;
+            let strong_non_sister_fit = !sister
+                && has_clean_non_ascii_in_target
+                && span_logit_lead >= 2.6
+                && switch_gain >= 5.5 * span_len as f64;
+            let lacks_grounding =
+                (!has_outside_in_dom && excl_word_hits < min_excl_hits && !strong_non_sister_fit)
+                    || span_logit_lead < min_logit_lead;
+
+            if switch_gain < min_gain || lacks_grounding {
                 for p in &mut path[i..j] {
                     *p = dominant_idx;
                 }
