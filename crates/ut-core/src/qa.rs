@@ -1363,6 +1363,10 @@ fn french_negation_events(words: &[&str]) -> usize {
     count + usize::from(pending_ne)
 }
 
+pub(crate) fn clause_has_negation(text: &str, locale: &str) -> bool {
+    count_negation_events(text, locale) > 0
+}
+
 fn count_negation_events(text: &str, locale: &str) -> usize {
     let lang = primary_lang(locale);
     let lower = text.to_lowercase();
@@ -1389,21 +1393,22 @@ fn count_negation_events(text: &str, locale: &str) -> usize {
             })
             .count(),
         "es" => {
-            // "no … más que" restricts ("only"). "no <verb> sino <NP>" also restricts,
-            // whereas "no <prep> ..., sino <prep> ..." is a real negation/contrast.
+            // "no … más que" / "no … nada más que" restrict ("only").
+            // "no <verb> sino <NP>" also restricts, whereas "no <prep> ..., sino <prep> ..." is a real negation/contrast.
             let restricts_mas_que = |at: usize| {
-                words[at + 1..]
+                let win = &words[at + 1..words.len().min(at + 8)];
+                let stop = win
                     .iter()
-                    .take(4)
-                    .zip(words[at + 2..].iter())
-                    .any(|(a, b)| *a == "más" && *b == "que")
+                    .position(|w| matches!(*w, "no" | "y" | "pero" | "sino" | "ni"))
+                    .unwrap_or(win.len());
+                win[..stop].windows(2).any(|pair| pair == ["más", "que"])
             };
             let restricts_sino = |at: usize| {
                 let next_w = words.get(at + 1).copied().unwrap_or("");
                 if matches!(next_w, "en" | "a" | "de" | "con" | "por" | "para") {
                     return false;
                 }
-                words[at + 1..].iter().enumerate().take(3).any(|(d, &w)| {
+                words[at + 1..].iter().enumerate().take(4).any(|(d, &w)| {
                     w == "sino"
                         && words.get(at + 1 + d + 1).is_none_or(|n| {
                             !matches!(*n, "en" | "a" | "de" | "con" | "por" | "para" | "que")
@@ -1416,7 +1421,16 @@ fn count_negation_events(text: &str, locale: &str) -> usize {
                 .any(|(at, w)| *w == "no" && !restricts_mas_que(at) && !restricts_sino(at));
             let concord = words
                 .iter()
-                .filter(|&&w| matches!(w, "nunca" | "nada" | "nadie" | "ningún" | "ninguna"))
+                .enumerate()
+                .filter(|(i, w)| {
+                    if **w == "nada"
+                        && words.get(i + 1).copied() == Some("más")
+                        && words.get(i + 2).copied() == Some("que")
+                    {
+                        return false;
+                    }
+                    matches!(**w, "nunca" | "nada" | "nadie" | "ningún" | "ninguna")
+                })
                 .count();
             if has_no { 1 } else { concord }
         }
@@ -2596,6 +2610,15 @@ mod tests {
             count_negation_events("Soren no tiene sino 4 billetes.", "es"),
             0
         );
+        assert_eq!(
+            count_negation_events("Soren no tiene nada más que 4 billetes.", "es"),
+            0
+        );
+        assert_eq!(
+            count_negation_events("A Soren no le quedan ayer más que 4 billetes.", "es"),
+            0
+        );
+        assert_eq!(count_negation_events("Soren no tiene nada.", "es"), 1);
         assert_eq!(count_negation_events("No en Bern, sino en Lyon.", "es"), 1);
 
         // Deontic prohibition equivalence vs. epistemic softening.

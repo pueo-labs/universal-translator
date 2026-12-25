@@ -134,6 +134,14 @@ impl WorkerBackend for FakeBackend {
                 let mutated = req.source_wire.replace('1', "9").replace('2', "8");
                 format!("{mutated} 999999")
             }
+            "repair-on-retry" => {
+                if req.retry_feedback.is_some() {
+                    format!("[{}:repaired] {}", req.target_lang, req.source_wire)
+                } else {
+                    let mutated = req.source_wire.replace('1', "9").replace('2', "8");
+                    format!("{mutated} 999999")
+                }
+            }
             "echo" => req.source_wire.clone(),
             _ => {
                 debug_assert!(prompt.contains(&env.src_open()));

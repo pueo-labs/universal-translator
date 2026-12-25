@@ -143,6 +143,13 @@ pub(crate) fn check_propositional_bindings(
         return Some(binding_warning(locator, msg));
     }
 
+    // 1a. Clause-local schedule bindings (weekday/month <-> clock/amount) independent of named entities.
+    if let Some(msg) = check_schedule_pair_bindings(
+        src_plain, tgt_plain, src_locale, tgt_locale, src_lang, tgt_lang,
+    ) {
+        return Some(binding_warning(locator, msg));
+    }
+
     // 1b. Named proper-entity substitution or omission across supported Latin/Japanese pairs.
     if let Some(msg) = check_entity_preservation(src_plain, tgt_plain, src_lang, tgt_lang) {
         return Some(binding_warning(locator, msg));
@@ -158,26 +165,77 @@ pub(crate) fn check_propositional_bindings(
 
     let src_distinct: BTreeSet<usize> = src_spans.iter().map(|s| s.entity_idx).collect();
     let tgt_distinct: BTreeSet<usize> = tgt_spans.iter().map(|s| s.entity_idx).collect();
-    if src_distinct.len() < 2 || src_distinct != tgt_distinct {
+    let shared_distinct: BTreeSet<usize> =
+        src_distinct.intersection(&tgt_distinct).copied().collect();
+    if shared_distinct.len() < 2 {
         return None;
     }
 
-    // 2. Clause-local entity <-> amount binding check.
+    let shared_src_spans: Vec<EntitySpan> = src_spans
+        .iter()
+        .filter(|s| shared_distinct.contains(&s.entity_idx))
+        .cloned()
+        .collect();
+    let shared_tgt_spans: Vec<EntitySpan> = tgt_spans
+        .iter()
+        .filter(|s| shared_distinct.contains(&s.entity_idx))
+        .cloned()
+        .collect();
+
+    // 2. Clause-local entity <-> amount / clock / weekday / month binding checks.
     if let Some(msg) = check_entity_amount_bindings(
         src_plain, tgt_plain, &entities, src_locale, tgt_locale, src_lang, tgt_lang,
     ) {
         return Some(binding_warning(locator, msg));
     }
+    if let Some(msg) =
+        check_entity_temporal_bindings(src_plain, tgt_plain, &entities, src_lang, tgt_lang)
+    {
+        return Some(binding_warning(locator, msg));
+    }
 
-    // 3. Contrastive negation scope ("in Lyon, not in Bonn").
+    // 3. Contrastive negation scope ("in Lyon, not in Bonn", "instead of X", post-entity negation).
     if let Some(msg) = check_contrastive_negation_scope(
-        src_plain, tgt_plain, &src_spans, &tgt_spans, src_lang, tgt_lang,
+        src_plain,
+        tgt_plain,
+        &shared_src_spans,
+        &shared_tgt_spans,
+        src_lang,
+        tgt_lang,
+    ) {
+        return Some(binding_warning(locator, msg));
+    }
+    if let Some(msg) = check_replacement_contrast_scope(
+        src_plain,
+        tgt_plain,
+        &shared_src_spans,
+        &shared_tgt_spans,
+        src_lang,
+        tgt_lang,
+    ) {
+        return Some(binding_warning(locator, msg));
+    }
+    if let Some(msg) = check_clause_entity_polarity(
+        src_plain, tgt_plain, &entities, src_locale, tgt_locale, src_lang, tgt_lang,
+    ) {
+        return Some(binding_warning(locator, msg));
+    }
+
+    // 3b. Directional origin -> destination place/entity bindings ("from Lyon to Bern").
+    if let Some(msg) = check_directional_place_bindings(
+        src_plain,
+        tgt_plain,
+        &shared_src_spans,
+        &shared_tgt_spans,
+        src_lang,
+        tgt_lang,
     ) {
         return Some(binding_warning(locator, msg));
     }
 
     // 4. Morphosyntactic transfer role ("Mara paid Nora" vs "Nora paid Mara").
     if src_distinct.len() == 2
+        && tgt_distinct == src_distinct
         && entities.len() == 2
         && let Some(msg) = check_transfer_role_bindings(
             src_plain, tgt_plain, &src_spans, &tgt_spans, src_lang, tgt_lang,
@@ -215,7 +273,10 @@ fn extract_source_entities(src: &str) -> Vec<String> {
         let Some(first) = chars.next() else {
             continue;
         };
-        if !first.is_uppercase() || !chars.any(|c| c.is_lowercase()) {
+        if !first.is_uppercase()
+            || !chars.any(|c| c.is_lowercase())
+            || is_non_entity_capitalized_word(word)
+        {
             continue;
         }
         let lower = word.to_lowercase();
@@ -271,11 +332,67 @@ fn match_latin_entities(text: &str, entities: &[String]) -> Vec<EntitySpan> {
 
 fn match_target_entities(text: &str, entities: &[String], lang: &str) -> Vec<EntitySpan> {
     let mut spans = match_latin_entities(text, entities);
-    let matched_count: BTreeSet<usize> = spans.iter().map(|s| s.entity_idx).collect();
+    let mut matched_count: BTreeSet<usize> = spans.iter().map(|s| s.entity_idx).collect();
+
+    if matched_count.len() < entities.len() {
+        let folded_entities: Vec<String> = entities.iter().map(|e| fold_ascii_latin(e)).collect();
+        let entity_clusters: Vec<Option<&'static str>> =
+            entities.iter().map(|e| exonym_cluster(e)).collect();
+        for (offset, raw_word) in text.unicode_word_indices() {
+            let stripped = strip_elision_prefix(raw_word)
+                .trim_end_matches("'s")
+                .trim_end_matches("’s");
+            let delta = raw_word.len().saturating_sub(stripped.len());
+            let folded = fold_ascii_latin(stripped);
+            let cluster = exonym_cluster(stripped);
+            for idx in 0..entities.len() {
+                if matched_count.contains(&idx) {
+                    continue;
+                }
+                let exact_folded = folded == folded_entities[idx];
+                let exonym_hit = cluster.is_some() && cluster == entity_clusters[idx];
+                if exact_folded || exonym_hit {
+                    spans.push(EntitySpan {
+                        entity_idx: idx,
+                        start: offset + delta,
+                        end: offset + delta + stripped.len(),
+                    });
+                    matched_count.insert(idx);
+                    break;
+                }
+            }
+        }
+    }
+
+    if matched_count.len() < entities.len()
+        && (lang == "ja"
+            || text
+                .chars()
+                .any(|ch| ('\u{4E00}'..='\u{9FFF}').contains(&ch)))
+    {
+        for kanji_form in ["日本", "東京", "大阪", "京都", "北京"] {
+            if let Some(kc) = exonym_cluster(kanji_form)
+                && let Some(pos) = text.find(kanji_form)
+            {
+                for (idx, ent) in entities.iter().enumerate() {
+                    if !matched_count.contains(&idx) && exonym_cluster(ent) == Some(kc) {
+                        spans.push(EntitySpan {
+                            entity_idx: idx,
+                            start: pos,
+                            end: pos + kanji_form.len(),
+                        });
+                        matched_count.insert(idx);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     if matched_count.len() < entities.len() && (lang == "ja" || contains_katakana(text)) {
         spans.extend(match_katakana_entities(text, entities, &matched_count));
-        spans.sort_by_key(|s| s.start);
     }
+    spans.sort_by_key(|s| s.start);
     spans
 }
 
@@ -647,6 +764,117 @@ fn split_clauses(text: &str, lang: &str) -> Vec<String> {
     out
 }
 
+fn collect_clause_pairs<FA, FV>(
+    text: &str,
+    lang: &str,
+    mut extract_anchor: FA,
+    mut extract_value: FV,
+) -> Option<BTreeSet<(String, String)>>
+where
+    FA: FnMut(&str, &str) -> Option<Vec<String>>,
+    FV: FnMut(&str, &str) -> Option<Vec<String>>,
+{
+    let mut pairs = BTreeSet::new();
+    let mut seen_anchors = BTreeSet::new();
+    let mut seen_values = BTreeSet::new();
+    for clause in split_clauses(text, lang) {
+        let anchors = extract_anchor(&clause, lang)?;
+        let values = extract_value(&clause, lang)?;
+        if anchors.is_empty() && values.is_empty() {
+            continue;
+        }
+        if anchors.len() != 1 || values.len() != 1 {
+            return None;
+        }
+        let anchor = anchors.into_iter().next()?;
+        let value = values.into_iter().next()?;
+        seen_anchors.insert(anchor.clone());
+        seen_values.insert(value.clone());
+        pairs.insert((anchor, value));
+    }
+    (pairs.len() >= 2 && seen_anchors.len() == pairs.len() && seen_values.len() == pairs.len())
+        .then_some(pairs)
+}
+
+fn check_clause_pair_bindings<FA, FV>(
+    src_plain: &str,
+    tgt_plain: &str,
+    src_lang: &str,
+    tgt_lang: &str,
+    mut extract_anchor: FA,
+    mut extract_value: FV,
+) -> bool
+where
+    FA: FnMut(&str, &str) -> Option<Vec<String>>,
+    FV: FnMut(&str, &str) -> Option<Vec<String>>,
+{
+    let Some(src_pairs) =
+        collect_clause_pairs(src_plain, src_lang, &mut extract_anchor, &mut extract_value)
+    else {
+        return false;
+    };
+    let Some(tgt_pairs) =
+        collect_clause_pairs(tgt_plain, tgt_lang, &mut extract_anchor, &mut extract_value)
+    else {
+        return false;
+    };
+    let src_anchors: BTreeSet<&str> = src_pairs.iter().map(|p| p.0.as_str()).collect();
+    let tgt_anchors: BTreeSet<&str> = tgt_pairs.iter().map(|p| p.0.as_str()).collect();
+    let src_vals: BTreeSet<&str> = src_pairs.iter().map(|p| p.1.as_str()).collect();
+    let tgt_vals: BTreeSet<&str> = tgt_pairs.iter().map(|p| p.1.as_str()).collect();
+    src_pairs.len() == tgt_pairs.len()
+        && src_anchors == tgt_anchors
+        && src_vals == tgt_vals
+        && src_pairs != tgt_pairs
+}
+
+fn extract_entity_keys_in_clause(
+    clause: &str,
+    entities: &[String],
+    lang: &str,
+) -> Option<Vec<String>> {
+    let spans = match_target_entities(clause, entities, lang);
+    let distinct: BTreeSet<usize> = spans.iter().map(|s| s.entity_idx).collect();
+    Some(distinct.into_iter().map(|i| format!("ent:{i}")).collect())
+}
+
+fn extract_non_clock_amount_keys(clause: &str, locale: &str) -> Option<Vec<String>> {
+    let (nums_map, _) = numbers_in_prose(clause, locale);
+    let non_clock: Vec<(String, usize)> = nums_map
+        .into_iter()
+        .filter(|(k, _)| !k.contains(':'))
+        .collect();
+    if non_clock.iter().any(|(_, c)| *c != 1) {
+        return None;
+    }
+    Some(non_clock.into_iter().map(|(k, _)| k).collect())
+}
+
+fn extract_clock_keys(clause: &str, lang: &str) -> Option<Vec<String>> {
+    let mut keys: Vec<String> = extract_clock_tokens(clause)
+        .into_iter()
+        .map(|t| t.key)
+        .collect();
+    if keys.is_empty() {
+        let (nums_map, _) = numbers_in_prose(clause, lang);
+        for (k, c) in nums_map {
+            if k.contains(':') {
+                if c != 1 {
+                    return None;
+                }
+                keys.push(k);
+            }
+        }
+    }
+    if !keys.is_empty() {
+        let uniq: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
+        if uniq.len() != keys.len() {
+            return None;
+        }
+    }
+    Some(keys)
+}
+
 fn check_entity_amount_bindings(
     src_plain: &str,
     tgt_plain: &str,
@@ -656,42 +884,20 @@ fn check_entity_amount_bindings(
     src_lang: &str,
     tgt_lang: &str,
 ) -> Option<String> {
-    let extract_side = |text: &str,
-                        locale: &str,
-                        lang: &str|
-     -> Option<BTreeSet<(usize, String)>> {
-        let mut pairs = BTreeSet::new();
-        let mut seen_entities = BTreeSet::new();
-        let mut seen_nums = BTreeSet::new();
-        for clause in split_clauses(text, lang) {
-            let spans = match_target_entities(&clause, entities, lang);
-            let distinct_ents: BTreeSet<usize> = spans.iter().map(|s| s.entity_idx).collect();
-            let (nums_map, _) = numbers_in_prose(&clause, locale);
-            // Ignore clock values (`HH:MM`) in amount binding check.
-            let non_clock_nums: Vec<(String, usize)> = nums_map
-                .into_iter()
-                .filter(|(k, _)| !k.contains(':'))
-                .collect();
-            if distinct_ents.is_empty() && non_clock_nums.is_empty() {
-                continue;
-            }
-            if distinct_ents.len() != 1 || non_clock_nums.len() != 1 || non_clock_nums[0].1 != 1 {
-                return None;
-            }
-            let ent = *distinct_ents.iter().next()?;
-            let num = non_clock_nums[0].0.clone();
-            seen_entities.insert(ent);
-            seen_nums.insert(num.clone());
-            pairs.insert((ent, num));
-        }
-        (pairs.len() >= 2 && seen_entities.len() == pairs.len() && seen_nums.len() == pairs.len())
-            .then_some(pairs)
-    };
-
-    let src_pairs = extract_side(src_plain, src_locale, src_lang)?;
-    let tgt_pairs = extract_side(tgt_plain, tgt_locale, tgt_lang)?;
-    let src_ents: BTreeSet<usize> = src_pairs.iter().map(|p| p.0).collect();
-    let tgt_ents: BTreeSet<usize> = tgt_pairs.iter().map(|p| p.0).collect();
+    let src_pairs = collect_clause_pairs(
+        src_plain,
+        src_lang,
+        |c, l| extract_entity_keys_in_clause(c, entities, l),
+        |c, _| extract_non_clock_amount_keys(c, src_locale),
+    )?;
+    let tgt_pairs = collect_clause_pairs(
+        tgt_plain,
+        tgt_lang,
+        |c, l| extract_entity_keys_in_clause(c, entities, l),
+        |c, _| extract_non_clock_amount_keys(c, tgt_locale),
+    )?;
+    let src_ents: BTreeSet<&str> = src_pairs.iter().map(|p| p.0.as_str()).collect();
+    let tgt_ents: BTreeSet<&str> = tgt_pairs.iter().map(|p| p.0.as_str()).collect();
     let src_nums: BTreeSet<&str> = src_pairs.iter().map(|p| p.1.as_str()).collect();
     let tgt_nums: BTreeSet<&str> = tgt_pairs.iter().map(|p| p.1.as_str()).collect();
     if src_pairs.len() == tgt_pairs.len()
@@ -701,6 +907,408 @@ fn check_entity_amount_bindings(
     {
         return Some(
             "Check numeric bindings across clauses: an amount appears attached to a different entity."
+                .into(),
+        );
+    }
+    None
+}
+
+fn check_entity_temporal_bindings(
+    src_plain: &str,
+    tgt_plain: &str,
+    entities: &[String],
+    src_lang: &str,
+    tgt_lang: &str,
+) -> Option<String> {
+    if check_clause_pair_bindings(
+        src_plain,
+        tgt_plain,
+        src_lang,
+        tgt_lang,
+        |c, l| extract_entity_keys_in_clause(c, entities, l),
+        extract_clock_keys,
+    ) {
+        return Some(
+            "Check time bindings across clauses: a clock time appears attached to a different person, event, or place."
+                .into(),
+        );
+    }
+    if check_clause_pair_bindings(
+        src_plain,
+        tgt_plain,
+        src_lang,
+        tgt_lang,
+        |c, l| extract_entity_keys_in_clause(c, entities, l),
+        |c, _| {
+            Some(
+                extract_weekday_tokens(c)
+                    .into_iter()
+                    .map(|t| t.key)
+                    .collect(),
+            )
+        },
+    ) {
+        return Some(
+            "Check schedule bindings across clauses: a weekday appears attached to a different entity or place."
+                .into(),
+        );
+    }
+    if check_clause_pair_bindings(
+        src_plain,
+        tgt_plain,
+        src_lang,
+        tgt_lang,
+        |c, l| extract_entity_keys_in_clause(c, entities, l),
+        |c, _| Some(extract_month_tokens(c).into_iter().map(|t| t.key).collect()),
+    ) {
+        return Some(
+            "Check schedule bindings across clauses: a month appears attached to a different entity or place."
+                .into(),
+        );
+    }
+    None
+}
+
+fn check_schedule_pair_bindings(
+    src_plain: &str,
+    tgt_plain: &str,
+    src_locale: &str,
+    tgt_locale: &str,
+    src_lang: &str,
+    tgt_lang: &str,
+) -> Option<String> {
+    if check_clause_pair_bindings(
+        src_plain,
+        tgt_plain,
+        src_lang,
+        tgt_lang,
+        |c, _| {
+            Some(
+                extract_weekday_tokens(c)
+                    .into_iter()
+                    .map(|t| t.key)
+                    .collect(),
+            )
+        },
+        extract_clock_keys,
+    ) {
+        return Some(
+            "Check schedule bindings: clock times swapped across weekdays between source and translation."
+                .into(),
+        );
+    }
+    if check_clause_pair_bindings(
+        src_plain,
+        tgt_plain,
+        src_lang,
+        tgt_lang,
+        |c, _| Some(extract_month_tokens(c).into_iter().map(|t| t.key).collect()),
+        extract_clock_keys,
+    ) {
+        return Some(
+            "Check schedule bindings: clock times swapped across months between source and translation."
+                .into(),
+        );
+    }
+    let weekday_amt_swap = {
+        let s = collect_clause_pairs(
+            src_plain,
+            src_lang,
+            |c, _| {
+                Some(
+                    extract_weekday_tokens(c)
+                        .into_iter()
+                        .map(|t| t.key)
+                        .collect(),
+                )
+            },
+            |c, _| extract_non_clock_amount_keys(c, src_locale),
+        );
+        let t = collect_clause_pairs(
+            tgt_plain,
+            tgt_lang,
+            |c, _| {
+                Some(
+                    extract_weekday_tokens(c)
+                        .into_iter()
+                        .map(|t| t.key)
+                        .collect(),
+                )
+            },
+            |c, _| extract_non_clock_amount_keys(c, tgt_locale),
+        );
+        match (s, t) {
+            (Some(sp), Some(tp)) if sp.len() == tp.len() && sp != tp => {
+                let sa: BTreeSet<&str> = sp.iter().map(|p| p.0.as_str()).collect();
+                let ta: BTreeSet<&str> = tp.iter().map(|p| p.0.as_str()).collect();
+                let sv: BTreeSet<&str> = sp.iter().map(|p| p.1.as_str()).collect();
+                let tv: BTreeSet<&str> = tp.iter().map(|p| p.1.as_str()).collect();
+                sa == ta && sv == tv
+            }
+            _ => false,
+        }
+    };
+    if weekday_amt_swap {
+        return Some("Check numeric bindings across weekdays: values swapped between days.".into());
+    }
+    None
+}
+
+fn check_clause_entity_polarity(
+    src_plain: &str,
+    tgt_plain: &str,
+    entities: &[String],
+    src_locale: &str,
+    tgt_locale: &str,
+    src_lang: &str,
+    tgt_lang: &str,
+) -> Option<String> {
+    let collect_side = |text: &str, locale: &str, lang: &str| {
+        collect_clause_pairs(
+            text,
+            lang,
+            |c, l| extract_entity_keys_in_clause(c, entities, l),
+            |c, _| {
+                Some(vec![if crate::qa::clause_has_negation(c, locale) {
+                    "neg".into()
+                } else {
+                    "pos".into()
+                }])
+            },
+        )
+    };
+    let sp = collect_side(src_plain, src_locale, src_lang)?;
+    let tp = collect_side(tgt_plain, tgt_locale, tgt_lang)?;
+    let sa: BTreeSet<&str> = sp.iter().map(|p| p.0.as_str()).collect();
+    let ta: BTreeSet<&str> = tp.iter().map(|p| p.0.as_str()).collect();
+    let sv: BTreeSet<&str> = sp.iter().map(|p| p.1.as_str()).collect();
+    let tv: BTreeSet<&str> = tp.iter().map(|p| p.1.as_str()).collect();
+    if sp.len() == 2 && sa == ta && sv == tv && sp != tp {
+        return Some(
+            "Check contrastive negation: the negated entity switched between source and translation."
+                .into(),
+        );
+    }
+    None
+}
+
+fn find_replaced_entity(text: &str, spans: &[EntitySpan], lang: &str) -> Option<usize> {
+    if lang == "ja" {
+        let mut found = None;
+        for span in spans {
+            let tail = &text[span.end..];
+            let trimmed = tail
+                .strip_prefix("さん")
+                .or_else(|| tail.strip_prefix("様"))
+                .or_else(|| tail.strip_prefix("氏"))
+                .unwrap_or(tail);
+            if trimmed.starts_with("の代わりに") || trimmed.starts_with("ではなく") {
+                match found {
+                    None => found = Some(span.entity_idx),
+                    Some(prev) if prev != span.entity_idx => return None,
+                    _ => {}
+                }
+            }
+        }
+        return found;
+    }
+    let markers: &[&str] = match lang {
+        "en" => &["instead of", "rather than"],
+        "de" => &["statt", "anstatt"],
+        "fr" => &[
+            "au lieu de",
+            "au lieu du",
+            "au lieu des",
+            "au lieu d'",
+            "au lieu d’",
+        ],
+        "es" => &["en lugar de", "en vez de"],
+        "it" => &["invece di", "anziché"],
+        "pt" => &["em vez de", "ao invés de"],
+        "nl" => &["in plaats van"],
+        _ => return None,
+    };
+    let lower = text.to_lowercase();
+    let mut found = None;
+    for span in spans {
+        let prefix = lower[..span.start].trim_end();
+        let matched = markers.iter().any(|m| {
+            let rest = prefix.strip_suffix(m);
+            if let Some(before) = rest {
+                return before.is_empty() || before.ends_with(|c: char| !c.is_alphanumeric());
+            }
+            // Allow one short preposition between marker and entity ("instead of in Bonn")
+            let without_prep = prefix
+                .rsplit_once(char::is_whitespace)
+                .filter(|(_, p)| {
+                    matches!(
+                        *p,
+                        "in" | "at" | "on" | "to" | "à" | "a" | "en" | "em" | "nach" | "naar"
+                    )
+                })
+                .map(|(head, _)| head.trim_end());
+            without_prep.is_some_and(|h| {
+                h.strip_suffix(m)
+                    .is_some_and(|b| b.is_empty() || b.ends_with(|c: char| !c.is_alphanumeric()))
+            })
+        });
+        if matched {
+            match found {
+                None => found = Some(span.entity_idx),
+                Some(prev) if prev != span.entity_idx => return None,
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+fn check_replacement_contrast_scope(
+    src_plain: &str,
+    tgt_plain: &str,
+    src_spans: &[EntitySpan],
+    tgt_spans: &[EntitySpan],
+    src_lang: &str,
+    tgt_lang: &str,
+) -> Option<String> {
+    let s = find_replaced_entity(src_plain, src_spans, src_lang)?;
+    let t = find_replaced_entity(tgt_plain, tgt_spans, tgt_lang)?;
+    (s != t).then(|| {
+        "Check contrastive choice: the replaced or excluded name or place switched between source and translation."
+            .into()
+    })
+}
+
+fn has_symmetric_between(text: &str, lang: &str) -> bool {
+    if lang == "ja" {
+        return text.contains("の間");
+    }
+    let sym = match lang {
+        "en" => "between",
+        "de" => "zwischen",
+        "fr" | "es" | "it" | "pt" => "entre",
+        "nl" => "tussen",
+        _ => return false,
+    };
+    text.unicode_words().any(|w| w.eq_ignore_ascii_case(sym))
+}
+
+fn check_directional_place_bindings(
+    src_plain: &str,
+    tgt_plain: &str,
+    src_spans: &[EntitySpan],
+    tgt_spans: &[EntitySpan],
+    src_lang: &str,
+    tgt_lang: &str,
+) -> Option<String> {
+    if is_passive_voice(src_plain, src_lang)
+        || is_passive_voice(tgt_plain, tgt_lang)
+        || has_symmetric_between(src_plain, src_lang)
+        || has_symmetric_between(tgt_plain, tgt_lang)
+    {
+        return None;
+    }
+
+    let resolve_endpoints =
+        |text: &str, spans: &[EntitySpan], lang: &str| -> Option<(usize, usize)> {
+            if lang == "ja" {
+                let mut origin = None;
+                let mut dest = None;
+                for span in spans {
+                    let tail = &text[span.end..];
+                    if tail.starts_with("から") {
+                        if origin.replace(span.entity_idx).is_some() {
+                            return None;
+                        }
+                    } else if tail.starts_with("へ")
+                        || tail.starts_with("まで")
+                        || tail.starts_with("に")
+                    {
+                        if dest.replace(span.entity_idx).is_some() {
+                            return None;
+                        }
+                    }
+                }
+                return match (origin, dest) {
+                    (Some(o), Some(d)) if o != d => Some((o, d)),
+                    _ => None,
+                };
+            }
+
+            let origin_preps: &[&str] = match lang {
+                "en" => &["from"],
+                "de" => &["von", "vom", "aus"],
+                "fr" => &["de", "du", "des", "depuis", "dès"],
+                "es" => &["de", "desde", "del"],
+                "it" => &["da", "dal", "dalla", "dallo", "dai", "dagli", "dalle"],
+                "pt" => &["de", "do", "da", "dos", "das", "desde"],
+                "nl" => &["van", "uit", "vanaf", "vanuit"],
+                _ => return None,
+            };
+            let dest_preps: &[&str] = match lang {
+                "en" => &["to", "into", "toward", "towards"],
+                "de" => &["nach", "zu", "zum", "zur", "bis"],
+                "fr" => &["à", "au", "aux", "vers"],
+                "es" => &["a", "al", "hacia", "hasta"],
+                "it" => &[
+                    "a", "al", "allo", "alla", "ai", "agli", "alle", "verso", "fino",
+                ],
+                "pt" => &["a", "ao", "à", "para", "até", "rumo"],
+                "nl" => &["naar", "tot"],
+                _ => return None,
+            };
+            let weak_dest: &[&str] = match lang {
+                "de" | "it" => &["in"],
+                "fr" | "es" => &["en"],
+                "pt" => &["em"],
+                _ => &[],
+            };
+
+            let mut origin: Option<usize> = None;
+            let mut dest: Option<usize> = None;
+            let mut weak_candidate: Option<usize> = None;
+            for span in spans {
+                let prefix_raw = &text[..span.start];
+                let elided_origin = matches!(lang, "fr" | "it")
+                    && (prefix_raw.ends_with("d'")
+                        || prefix_raw.ends_with("d’")
+                        || prefix_raw.ends_with("D'")
+                        || prefix_raw.ends_with("D’")
+                        || prefix_raw.to_lowercase().ends_with("dall'")
+                        || prefix_raw.to_lowercase().ends_with("dall’"));
+                let prev = preceding_word_skippable(text, span.start);
+                if elided_origin || prev.as_deref().is_some_and(|w| origin_preps.contains(&w)) {
+                    if origin.replace(span.entity_idx).is_some() {
+                        return None;
+                    }
+                } else if prev.as_deref().is_some_and(|w| dest_preps.contains(&w)) {
+                    if dest.replace(span.entity_idx).is_some() {
+                        return None;
+                    }
+                } else if prev.as_deref().is_some_and(|w| weak_dest.contains(&w)) {
+                    if weak_candidate.replace(span.entity_idx).is_some() {
+                        return None;
+                    }
+                }
+            }
+            let final_dest = dest.or_else(|| {
+                if origin.is_some() {
+                    weak_candidate
+                } else {
+                    None
+                }
+            });
+            match (origin, final_dest) {
+                (Some(o), Some(d)) if o != d => Some((o, d)),
+                _ => None,
+            }
+        };
+
+    let (so, sd) = resolve_endpoints(src_plain, src_spans, src_lang)?;
+    let (to, td) = resolve_endpoints(tgt_plain, tgt_spans, tgt_lang)?;
+    if so == td && sd == to {
+        return Some(
+            "Check direction or route bounds: origin and destination swapped between source and translation."
                 .into(),
         );
     }
@@ -903,6 +1511,29 @@ fn exonym_cluster(word: &str) -> Option<&'static str> {
             Some("city:warsaw")
         }
         "prague" | "prag" | "praga" | "praag" | "プラハ" => Some("city:prague"),
+        "frankfurt" | "francfort" | "francoforte" | "フランクフルト" => {
+            Some("city:frankfurt")
+        }
+        "hamburg" | "hambourg" | "amburgo" | "ハンブルク" => Some("city:hamburg"),
+        "florence" | "florenz" | "firenze" | "florencia" | "florenca" | "フィレンツェ" => {
+            Some("city:florence")
+        }
+        "naples" | "neapel" | "napoli" | "napoles" | "ナポリ" => Some("city:naples"),
+        "seville" | "sevilla" | "siviglia" | "sevilha" | "セビリア" => Some("city:seville"),
+        "copenhagen"
+        | "kopenhagen"
+        | "copenhague"
+        | "copenaghen"
+        | "kobenhavn"
+        | "コペンハーゲン" => Some("city:copenhagen"),
+        "strasbourg" | "strassburg" | "estrasburgo" | "ストラスブール" => {
+            Some("city:strasbourg")
+        }
+        "antwerp" | "antwerpen" | "anvers" | "amberes" | "アントワープ" => {
+            Some("city:antwerp")
+        }
+        "basel" | "bale" | "basilea" | "バーゼル" => Some("city:basel"),
+        "bern" | "berne" | "berna" | "ベルン" => Some("city:bern"),
         "danube" | "donau" | "danubio" => Some("geo:danube"),
         "rhine" | "rhein" | "rhin" | "reno" | "rijn" => Some("geo:rhine"),
         "alps" | "alpen" | "alpes" | "alpi" | "アルプス" => Some("geo:alps"),
@@ -1247,7 +1878,8 @@ fn extract_clock_tokens(text: &str) -> Vec<RangeToken> {
         while i < bytes.len() && bytes[i].is_ascii_digit() {
             i += 1;
         }
-        if i - start <= 2 && i < bytes.len() && bytes[i] == b':' {
+        let num_len = i - start;
+        if num_len <= 2 && i < bytes.len() && bytes[i] == b':' {
             let min_start = i + 1;
             if min_start + 1 < bytes.len()
                 && bytes[min_start].is_ascii_digit()
@@ -1267,8 +1899,216 @@ fn extract_clock_tokens(text: &str) -> Vec<RangeToken> {
                 }
             }
         }
+        // French `08h30` / `8 h 30`
+        if num_len <= 2 && (start == 0 || !bytes[start - 1].is_ascii_alphanumeric()) {
+            let mut h_pos = i;
+            while h_pos < bytes.len() && bytes[h_pos] == b' ' {
+                h_pos += 1;
+            }
+            if bytes.get(h_pos).copied() == Some(b'h') {
+                let mut m_start = h_pos + 1;
+                while m_start < bytes.len() && bytes[m_start] == b' ' {
+                    m_start += 1;
+                }
+                if m_start + 1 < bytes.len()
+                    && bytes[m_start].is_ascii_digit()
+                    && bytes[m_start + 1].is_ascii_digit()
+                    && !bytes
+                        .get(m_start + 2)
+                        .is_some_and(u8::is_ascii_alphanumeric)
+                {
+                    let hh: u32 = text[start..i].parse().unwrap_or(99);
+                    let mm: u32 = text[m_start..m_start + 2].parse().unwrap_or(99);
+                    if hh <= 24 && mm <= 59 {
+                        out.push(RangeToken {
+                            key: format!("{hh:02}:{mm:02}"),
+                            start,
+                            end: m_start + 2,
+                        });
+                        i = m_start + 2;
+                        continue;
+                    }
+                }
+            }
+        }
+        // Japanese `9時30分`
+        if num_len <= 2 && text[i..].starts_with('時') {
+            let after_ji = &text[i + '時'.len_utf8()..];
+            let m_bytes = after_ji.bytes().take_while(u8::is_ascii_digit).count();
+            if (1..=2).contains(&m_bytes) && after_ji[m_bytes..].starts_with('分') {
+                let hh: u32 = text[start..i].parse().unwrap_or(99);
+                let mm: u32 = after_ji[..m_bytes].parse().unwrap_or(99);
+                if hh <= 24 && mm <= 59 {
+                    let end = i + '時'.len_utf8() + m_bytes + '分'.len_utf8();
+                    out.push(RangeToken {
+                        key: format!("{hh:02}:{mm:02}"),
+                        start,
+                        end,
+                    });
+                    i = end;
+                    continue;
+                }
+            }
+        }
     }
     out
+}
+
+fn month_canonical(word: &str) -> Option<&'static str> {
+    let f = fold_ascii_latin(word);
+    match f.as_str() {
+        "january" | "januar" | "janvier" | "enero" | "gennaio" | "janeiro" | "januari" | "1月" => {
+            Some("mon:01")
+        }
+        "february" | "februar" | "fevrier" | "febrero" | "febbraio" | "fevereiro" | "februari"
+        | "2月" => Some("mon:02"),
+        "march" | "marz" | "mars" | "marzo" | "marco" | "maart" | "3月" => Some("mon:03"),
+        "april" | "avril" | "abril" | "aprile" | "4月" => Some("mon:04"),
+        "may" | "mai" | "mayo" | "maggio" | "maio" | "mei" | "5月" => Some("mon:05"),
+        "june" | "juni" | "juin" | "junio" | "giugno" | "junho" | "6月" => Some("mon:06"),
+        "july" | "juli" | "juillet" | "julio" | "luglio" | "julho" | "7月" => Some("mon:07"),
+        "august" | "aout" | "agosto" | "augustus" | "8月" => Some("mon:08"),
+        "september" | "septembre" | "septiembre" | "settembre" | "setembro" | "9月" => {
+            Some("mon:09")
+        }
+        "october" | "oktober" | "octobre" | "octubre" | "ottobre" | "outubro" | "10月" => {
+            Some("mon:10")
+        }
+        "november" | "novembre" | "noviembre" | "novembro" | "11月" => Some("mon:11"),
+        "december" | "dezember" | "decembre" | "diciembre" | "dicembre" | "dezembro" | "12月" => {
+            Some("mon:12")
+        }
+        _ => None,
+    }
+}
+
+fn extract_month_tokens(text: &str) -> Vec<RangeToken> {
+    let mut out = Vec::new();
+    for (offset, word) in text.unicode_word_indices() {
+        // Avoid English auxiliary verb "may" in modals like "may not"
+        if word == "may" {
+            continue;
+        }
+        if let Some(canon) = month_canonical(word) {
+            out.push(RangeToken {
+                key: canon.to_string(),
+                start: offset,
+                end: offset + word.len(),
+            });
+        }
+    }
+    if out.is_empty() {
+        for m in (1u8..=12).rev() {
+            let needle = format!("{m}月");
+            if let Some(pos) = text.find(&needle)
+                && !text[pos + needle.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c == '日')
+            {
+                out.push(RangeToken {
+                    key: format!("mon:{m:02}"),
+                    start: pos,
+                    end: pos + needle.len(),
+                });
+            }
+        }
+        out.sort_by_key(|t| t.start);
+    }
+    out
+}
+
+fn extract_month_day_tokens(text: &str) -> Vec<RangeToken> {
+    let mut out = Vec::new();
+    let words: Vec<(usize, &str)> = text.unicode_word_indices().collect();
+    for i in 0..words.len() {
+        let (off, w) = words[i];
+        if w == "may" {
+            continue;
+        }
+        let Some(mon) = month_canonical(w) else {
+            continue;
+        };
+        let mon_num = &mon[4..];
+        // "June 4"
+        if let Some(&(next_off, nw)) = words.get(i + 1)
+            && !text[off + w.len()..next_off].contains([',', '.', ';', ':', '\n'])
+            && let Ok(day) = nw.parse::<u32>()
+            && (1..=31).contains(&day)
+        {
+            out.push(RangeToken {
+                key: format!("date:{mon_num}-{day:02}"),
+                start: off,
+                end: next_off + nw.len(),
+            });
+            continue;
+        }
+        // "4 June" / "4. Juni" / "4 de junio"
+        let prev_idx = i.checked_sub(1).and_then(|p| {
+            if matches!(words[p].1.to_lowercase().as_str(), "de" | "of") {
+                p.checked_sub(1)
+            } else {
+                Some(p)
+            }
+        });
+        if let Some(pi) = prev_idx {
+            let (poff, pw) = words[pi];
+            if !text[poff + pw.len()..off].contains([',', ';', ':', '\n'])
+                && let Ok(day) = pw.parse::<u32>()
+                && (1..=31).contains(&day)
+            {
+                out.push(RangeToken {
+                    key: format!("date:{mon_num}-{day:02}"),
+                    start: poff,
+                    end: off + w.len(),
+                });
+            }
+        }
+    }
+    // Japanese "6月4日"
+    for (pos, _) in text.match_indices('月') {
+        let before = &text[..pos];
+        let m_start = before.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        let after = &text[pos + '月'.len_utf8()..];
+        let d_len = after.bytes().take_while(u8::is_ascii_digit).count();
+        if let (Ok(m), Ok(d)) = (
+            before[m_start..].parse::<u32>(),
+            after[..d_len].parse::<u32>(),
+        ) && (1..=12).contains(&m)
+            && (1..=31).contains(&d)
+            && after[d_len..].starts_with('日')
+        {
+            out.push(RangeToken {
+                key: format!("date:{m:02}-{d:02}"),
+                start: m_start,
+                end: pos + '月'.len_utf8() + d_len + '日'.len_utf8(),
+            });
+        }
+    }
+    out.sort_by_key(|t| t.start);
+    out.dedup_by(|a, b| a.start == b.start);
+    out
+}
+
+fn preceding_word_skippable(text: &str, byte_offset: usize) -> Option<String> {
+    let skip_words = [
+        "the", "las", "los", "la", "le", "les", "el", "as", "os", "ore", "uur", "kl",
+    ];
+    let mut cur = text[..byte_offset].trim_end();
+    for _ in 0..2 {
+        let word = cur
+            .unicode_words()
+            .next_back()
+            .filter(|w| cur.ends_with(w) || cur.trim_end_matches('.').ends_with(w))?;
+        let lower = word.to_lowercase();
+        if skip_words.contains(&lower.as_str()) {
+            let cut = cur.rfind(word)?;
+            cur = cur[..cut].trim_end();
+            continue;
+        }
+        return Some(lower);
+    }
+    None
 }
 
 fn extract_weekday_tokens(text: &str) -> Vec<RangeToken> {
@@ -1341,11 +2181,7 @@ fn match_directional_range_pair(
     }
     let between = between_raw.trim().to_lowercase();
     let after_b = text[b.end..].trim_start();
-    let prefix_last = text[..a.start]
-        .unicode_words()
-        .next_back()
-        .map(str::to_lowercase)
-        .unwrap_or_default();
+    let prefix_last = preceding_word_skippable(text, a.start).unwrap_or_default();
 
     let is_bare_dash = matches!(
         between.as_str(),
@@ -1354,16 +2190,21 @@ fn match_directional_range_pair(
     let directed = if is_bare_dash {
         true
     } else if lang == "ja" {
-        between_raw.contains("から") && (after_b.starts_with("まで") || between_raw.contains("〜"))
+        let after_trim = after_b.trim_start_matches('頃').trim_start_matches('に');
+        between_raw.contains("から")
+            && (after_trim.starts_with("まで")
+                || after_b.starts_with("へ")
+                || after_b.starts_with("に")
+                || between_raw.contains("〜"))
     } else {
         let valid_start = match lang {
-            "en" => matches!(prefix_last.as_str(), "from"),
-            "de" => matches!(prefix_last.as_str(), "von" | "vom"),
-            "fr" => matches!(prefix_last.as_str(), "de" | "du" | "dès"),
+            "en" => matches!(prefix_last.as_str(), "from" | "since"),
+            "de" => matches!(prefix_last.as_str(), "von" | "vom" | "ab"),
+            "fr" => matches!(prefix_last.as_str(), "de" | "du" | "dès" | "depuis"),
             "es" => matches!(prefix_last.as_str(), "de" | "desde" | "del"),
             "it" => matches!(prefix_last.as_str(), "da" | "dal" | "dalle" | "dall"),
-            "pt" => matches!(prefix_last.as_str(), "de" | "das" | "do" | "da"),
-            "nl" => matches!(prefix_last.as_str(), "van"),
+            "pt" => matches!(prefix_last.as_str(), "de" | "das" | "do" | "da" | "desde"),
+            "nl" => matches!(prefix_last.as_str(), "van" | "vanaf"),
             _ => false,
         };
         let end_markers: &[&str] = match lang {
@@ -1418,17 +2259,35 @@ fn check_directional_time_or_day_range(
                 .into(),
         );
     }
+
+    let src_dates = extract_month_day_tokens(src_plain);
+    let tgt_dates = extract_month_day_tokens(tgt_plain);
+    if let (Some((sa, sb)), Some((ta, tb))) = (
+        match_directional_range_pair(src_plain, src_lang, &src_dates),
+        match_directional_range_pair(tgt_plain, tgt_lang, &tgt_dates),
+    ) && sa == tb
+        && sb == ta
+    {
+        return Some(
+            "Check schedule bounds: original and target calendar dates swapped between source and translation."
+                .into(),
+        );
+    }
     None
 }
 
 fn classify_temporal_phase(clause: &str, lang: &str) -> Option<TemporalPhase> {
     if lang == "ja" {
-        let origin = ["出発", "発車", "開館", "開店", "開演", "開始"]
-            .iter()
-            .any(|p| clause.contains(p));
-        let dest = ["到着", "終着", "閉館", "閉店", "閉演", "終了"]
-            .iter()
-            .any(|p| clause.contains(p));
+        let origin = [
+            "出発", "発車", "開館", "開店", "開演", "開始", "搭乗", "乗車", "朝", "午前",
+        ]
+        .iter()
+        .any(|p| clause.contains(p));
+        let dest = [
+            "到着", "終着", "閉館", "閉店", "閉演", "終了", "着陸", "降車", "夕方", "午後",
+        ]
+        .iter()
+        .any(|p| clause.contains(p));
         return match (origin, dest) {
             (true, false) => Some(TemporalPhase::Origin),
             (false, true) => Some(TemporalPhase::Destination),
@@ -1452,6 +2311,7 @@ fn classify_temporal_phase(clause: &str, lang: &str) -> Option<TemporalPhase> {
         "abfährt",
         "abfahrt",
         "abfahren",
+        "abflug",
         "start",
         "starts",
         "started",
@@ -1460,6 +2320,7 @@ fn classify_temporal_phase(clause: &str, lang: &str) -> Option<TemporalPhase> {
         "begins",
         "began",
         "beginnt",
+        "beginn",
         "part",
         "partir",
         "départ",
@@ -1484,6 +2345,18 @@ fn classify_temporal_phase(clause: &str, lang: &str) -> Option<TemporalPhase> {
         "abre",
         "apre",
         "opent",
+        "board",
+        "boarding",
+        "embarque",
+        "embarquement",
+        "imbarco",
+        "morning",
+        "morgens",
+        "vormittags",
+        "matin",
+        "mattina",
+        "manhã",
+        "ochtend",
     ]) || (lang == "de" && has_any(&["fährt", "fuhr"]) && has_any(&["ab"]));
 
     let dest = has_any(&[
@@ -1523,6 +2396,19 @@ fn classify_temporal_phase(clause: &str, lang: &str) -> Option<TemporalPhase> {
         "chiude",
         "fecha",
         "sluit",
+        "land",
+        "landing",
+        "landung",
+        "atterrissage",
+        "aterrizaje",
+        "atterraggio",
+        "evening",
+        "abends",
+        "nachmittags",
+        "soir",
+        "sera",
+        "noite",
+        "avond",
     ]) || (lang == "de" && has_any(&["kommt", "kam"]) && has_any(&["an"]))
         || (lang == "nl" && has_any(&["komt", "kwam"]) && has_any(&["aan"]));
 
@@ -1561,6 +2447,26 @@ fn check_transfer_role_bindings(
     None
 }
 
+fn is_passive_voice(text: &str, lang: &str) -> bool {
+    if lang == "ja" {
+        return text.contains("られ") || text.contains("され");
+    }
+    let lower_words: Vec<String> = text.unicode_words().map(|w| w.to_lowercase()).collect();
+    let has_any = |list: &[&str]| lower_words.iter().any(|w| list.contains(&w.as_str()));
+    match lang {
+        "en" => has_any(&["was", "were", "been", "is", "are"]) && has_any(&["by"]),
+        "de" => {
+            has_any(&["wurde", "wurden", "wird", "werden", "worden"]) && has_any(&["von", "durch"])
+        }
+        "fr" => has_any(&["été", "est", "fut"]) && has_any(&["par"]),
+        "es" => has_any(&["fue", "fueron", "sido"]) && has_any(&["por"]),
+        "it" => has_any(&["stato", "stata", "fu", "furono"]) && has_any(&["da"]),
+        "pt" => has_any(&["foi", "foram", "sido"]) && has_any(&["por"]),
+        "nl" => has_any(&["werd", "werden", "wordt", "worden", "is", "zijn"]) && has_any(&["door"]),
+        _ => false,
+    }
+}
+
 fn is_passive_or_ambiguous(text: &str, spans: &[EntitySpan], lang: &str) -> bool {
     if spans.len() != 2 || spans[0].entity_idx == spans[1].entity_idx {
         return true;
@@ -1582,9 +2488,6 @@ fn is_passive_or_ambiguous(text: &str, spans: &[EntitySpan], lang: &str) -> bool
         {
             return true;
         }
-        if text.contains("られ") || text.contains("され") {
-            return true;
-        }
     } else if between_lower.unicode_words().next().is_some()
         && between_lower
             .unicode_words()
@@ -1593,22 +2496,7 @@ fn is_passive_or_ambiguous(text: &str, spans: &[EntitySpan], lang: &str) -> bool
         return true;
     }
 
-    let words: Vec<&str> = text.unicode_words().collect();
-    let lower_words: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
-    let has_any = |list: &[&str]| lower_words.iter().any(|w| list.contains(&w.as_str()));
-
-    match lang {
-        "en" => has_any(&["was", "were", "been", "is", "are"]) && has_any(&["by"]),
-        "de" => {
-            has_any(&["wurde", "wurden", "wird", "werden", "worden"]) && has_any(&["von", "durch"])
-        }
-        "fr" => has_any(&["été", "est", "fut"]) && has_any(&["par"]),
-        "es" => has_any(&["fue", "fueron", "sido"]) && has_any(&["por"]),
-        "it" => has_any(&["stato", "stata", "fu", "furono"]) && has_any(&["da"]),
-        "pt" => has_any(&["foi", "foram", "sido"]) && has_any(&["por"]),
-        "nl" => has_any(&["werd", "werden", "wordt", "is", "zijn"]) && has_any(&["door"]),
-        _ => false,
-    }
+    is_passive_voice(text, lang)
 }
 
 fn find_directed_transfer_verb(text: &str, lang: &str) -> Option<usize> {
@@ -1643,12 +2531,53 @@ fn find_directed_transfer_verb(text: &str, lang: &str) -> Option<usize> {
             "wire",
             "wired",
             "deliver",
+            "delivers",
             "delivered",
             "told",
             "tell",
             "tells",
+            "pass",
+            "passes",
             "passed",
+            "transfer",
+            "transfers",
             "transferred",
+            "owe",
+            "owes",
+            "owed",
+            "promise",
+            "promises",
+            "promised",
+            "write",
+            "writes",
+            "wrote",
+            "mail",
+            "mails",
+            "mailed",
+            "email",
+            "emails",
+            "emailed",
+            "offer",
+            "offers",
+            "offered",
+            "grant",
+            "grants",
+            "granted",
+            "refund",
+            "refunds",
+            "refunded",
+            "reimburse",
+            "reimburses",
+            "reimbursed",
+            "assign",
+            "assigns",
+            "assigned",
+            "forward",
+            "forwards",
+            "forwarded",
+            "show",
+            "shows",
+            "showed",
         ],
         "de" => &[
             "gezahlt",
@@ -1733,37 +2662,92 @@ fn find_directed_transfer_verb(text: &str, lang: &str) -> Option<usize> {
             "betaald",
             "betaalt",
             "betaalde",
+            "uitbetaald",
+            "uitbetaalde",
+            "terugbetaald",
+            "terugbetaalde",
             "gegeven",
             "gaf",
             "geeft",
+            "teruggegeven",
+            "teruggaf",
+            "doorgegeven",
+            "doorgaf",
             "gestuurd",
             "stuurde",
             "stuurt",
             "sturen",
+            "verstuurd",
+            "verstuurde",
+            "verstuurt",
+            "toegestuurd",
+            "doorgestuurd",
             "gezonden",
             "zond",
             "zendt",
+            "verzonden",
+            "verzond",
+            "toegezonden",
+            "toezond",
             "geleend",
             "leende",
             "leent",
+            "uitgeleend",
             "verkocht",
+            "verkoopt",
             "overhandigde",
+            "overhandigt",
             "overhandigd",
             "overgemaakt",
+            "overmaakte",
+            "overmaakt",
             "maakte",
+            "gestort",
+            "stortte",
+            "stort",
             "geschonken",
             "schonk",
             "schenkt",
             "beloofde",
+            "belooft",
             "beloofd",
             "vertelde",
+            "vertelt",
             "verteld",
+            "zei",
+            "gezegd",
+            "zegt",
+            "schreef",
+            "schrijft",
+            "geschreven",
             "gereikt",
             "reikte",
+            "uitgereikt",
             "geleverd",
             "leverde",
+            "levert",
             "bezorgde",
+            "bezorgt",
             "bezorgd",
+            "gemaild",
+            "mailde",
+            "mailt",
+            "aangeboden",
+            "bood",
+            "biedt",
+            "gegund",
+            "gunde",
+            "gunt",
+            "vergoed",
+            "vergoedde",
+            "vergoedt",
+            "toegekend",
+            "kende",
+            "overgedragen",
+            "droeg",
+            "getoond",
+            "toonde",
+            "toont",
         ],
         _ => return None,
     };
@@ -1822,7 +2806,7 @@ fn resolve_agent_recipient(
         "es" => &["a", "para"],
         "it" => &["a", "per"],
         "pt" => &["a", "para"],
-        "nl" => &["aan", "voor", "naar"],
+        "nl" => &["aan", "voor", "naar", "tegen"],
         _ => &[],
     };
     let p0 =
@@ -2112,5 +3096,142 @@ mod tests {
             &QaConfig::new("en", "hi"),
         );
         assert!(hi_utf8.warnings.is_empty(), "{:?}", hi_utf8.warnings);
+
+        // 5. Directional route swaps (Latin + exonyms + Japanese) vs symmetric between abstention
+        let route_ok = check_segment_qa(
+            &SegmentIr::plain("The express bus goes from Munich to Zurich."),
+            &SegmentIr::plain("Der Expressbus fährt nach Zürich von München aus."),
+            None,
+            None,
+            &cfg_de,
+        );
+        assert!(route_ok.warnings.is_empty(), "{:?}", route_ok.warnings);
+
+        let route_swap = check_segment_qa(
+            &SegmentIr::plain("The express bus goes from Munich to Zurich."),
+            &SegmentIr::plain("Der Expressbus fährt von Zürich nach München."),
+            None,
+            None,
+            &cfg_de,
+        );
+        assert!(
+            route_swap
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch)
+        );
+
+        let route_ja_swap = check_segment_qa(
+            &SegmentIr::plain("Flight runs from Tokyo to Osaka."),
+            &SegmentIr::plain("大阪から東京への便です。"),
+            None,
+            None,
+            &QaConfig::new("en", "ja"),
+        );
+        assert!(
+            route_ja_swap
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch)
+        );
+
+        let between_ok = check_segment_qa(
+            &SegmentIr::plain("Trains run between Bern and Lyon."),
+            &SegmentIr::plain("Züge verkehren zwischen Lyon und Bern."),
+            None,
+            None,
+            &cfg_de,
+        );
+        assert!(between_ok.warnings.is_empty(), "{:?}", between_ok.warnings);
+
+        // 6. Clause-local schedule & clock pairings + post-entity contrastive negation + replacement
+        let sched_swap = check_segment_qa(
+            &SegmentIr::plain(
+                "On Monday the office opens at 09:30 and on Friday it opens at 14:00.",
+            ),
+            &SegmentIr::plain(
+                "Am Freitag öffnet das Büro um 09:30 Uhr und am Montag öffnet es um 14:00 Uhr.",
+            ),
+            None,
+            None,
+            &cfg_de,
+        );
+        assert!(
+            sched_swap
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch)
+        );
+
+        let sched_ok = check_segment_qa(
+            &SegmentIr::plain(
+                "On Monday the office opens at 09:30 and on Friday it opens at 14:00.",
+            ),
+            &SegmentIr::plain(
+                "Am Freitag öffnet das Büro um 14:00 Uhr und am Montag öffnet es um 09:30 Uhr.",
+            ),
+            None,
+            None,
+            &cfg_de,
+        );
+        assert!(sched_ok.warnings.is_empty(), "{:?}", sched_ok.warnings);
+
+        let date_range_swap = check_segment_qa(
+            &SegmentIr::plain("The deadline moved from June 4 to June 12."),
+            &SegmentIr::plain("Die Frist wurde vom 12. Juni auf den 4. Juni verschoben."),
+            None,
+            None,
+            &cfg_de,
+        );
+        assert!(
+            date_range_swap
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch)
+        );
+
+        let post_neg_swap = check_segment_qa(
+            &SegmentIr::plain("The branch in Bern is open, while the branch in Lyon is not."),
+            &SegmentIr::plain(
+                "La succursale de Lyon est ouverte, tandis que celle de Bern ne l'est pas.",
+            ),
+            None,
+            None,
+            &cfg_fr,
+        );
+        assert!(
+            post_neg_swap
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch)
+        );
+
+        let replace_swap = check_segment_qa(
+            &SegmentIr::plain("Mara met Nora in Lyon instead of Bern."),
+            &SegmentIr::plain("Mara traf Nora in Bern statt in Lyon."),
+            None,
+            None,
+            &cfg_de,
+        );
+        assert!(
+            replace_swap
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch)
+        );
+
+        let nl_perfect_swap = check_segment_qa(
+            &SegmentIr::plain("Mara sent Nora the invoice."),
+            &SegmentIr::plain("Nora heeft Mara de factuur gestuurd."),
+            None,
+            None,
+            &cfg_nl,
+        );
+        assert!(
+            nl_perfect_swap
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch)
+        );
     }
 }

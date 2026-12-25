@@ -752,6 +752,7 @@ impl<'a> WorkerSegmentBridge<'a> {
         source_lang: &str,
         target_lang: &str,
         ctx: Option<&SegmentContext>,
+        retry_feedback: Option<&str>,
     ) -> UtResult<String> {
         let matched = self
             .glossary
@@ -777,7 +778,7 @@ impl<'a> WorkerSegmentBridge<'a> {
             style: self.style.clone(),
             past_context: self.past_context.clone(),
             fuzzy_examples,
-            retry_feedback: None,
+            retry_feedback: retry_feedback.map(ToString::to_string),
             section_heading: ctx.and_then(|c| c.section_heading.clone()),
             next_source: ctx.and_then(|c| c.next_source.clone()),
             translator_notes,
@@ -785,6 +786,66 @@ impl<'a> WorkerSegmentBridge<'a> {
         self.worker_calls += 1;
         let (out, _, _) = self.supervisor.translate(req, cfg, &self.cancel)?;
         Ok(out)
+    }
+
+    fn translate_wire_with_repair(
+        &mut self,
+        ctx: &SegmentContext,
+        source_wire: &str,
+        locator: &ut_core::Locator,
+        cfg: &QaConfig,
+        allow_multiline: bool,
+    ) -> UtResult<(String, bool, Vec<Warning>)> {
+        let draft0 = self.generate_wire_str(
+            &ctx.locator_hint,
+            source_wire,
+            &cfg.source_locale,
+            &cfg.target_locale,
+            Some(ctx),
+            None,
+        )?;
+        let (acc0, warns0) = evaluate_wire_segment(
+            source_wire,
+            &draft0,
+            locator.clone(),
+            cfg,
+            self.glossary,
+            allow_multiline,
+        );
+        let directives = crate::repair::build_repair_counter_evidence(&warns0);
+        let feedback = if !directives.is_empty() {
+            Some(directives.join("; "))
+        } else if !acc0 {
+            Some("[DegradedFormatting] Keep segment non-empty and preserve inline structure without extra line breaks.".into())
+        } else {
+            None
+        };
+
+        if let Some(fb) = feedback {
+            let draft1 = self.generate_wire_str(
+                &ctx.locator_hint,
+                source_wire,
+                &cfg.source_locale,
+                &cfg.target_locale,
+                Some(ctx),
+                Some(&fb),
+            )?;
+            let (acc1, warns1) = evaluate_wire_segment(
+                source_wire,
+                &draft1,
+                locator.clone(),
+                cfg,
+                self.glossary,
+                allow_multiline,
+            );
+            let score0 = (usize::from(!acc0), warns0.len());
+            let score1 = (usize::from(!acc1), warns1.len());
+            if score1 < score0 && score1.0 <= score0.0 {
+                return Ok((draft1, acc1, warns1));
+            }
+        }
+
+        Ok((draft0, acc0, warns0))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -798,29 +859,21 @@ impl<'a> WorkerSegmentBridge<'a> {
         coverage: &mut Coverage,
         warnings: &mut Vec<Warning>,
     ) -> UtResult<CheckedTranslation> {
-        let draft = self.generate_wire_str(
-            &ctx.locator_hint,
-            source_wire,
-            &cfg.source_locale,
-            &cfg.target_locale,
-            Some(ctx),
-        )?;
-        let prev_warn_len = warnings.len();
-        let accepted = checked_wire_segment(
-            source_wire,
-            &draft,
-            locator,
-            cfg,
-            self.glossary,
-            allow_multiline,
-            coverage,
-            warnings,
-        );
-        let has_warnings = warnings.len() > prev_warn_len;
+        let (draft, accepted, redacted) =
+            self.translate_wire_with_repair(ctx, source_wire, &locator, cfg, allow_multiline)?;
+        let has_warnings = !redacted.is_empty();
+        coverage.total_segments += 1;
         if accepted {
+            coverage.translated += 1;
             // Only push accepted outputs to Past-K so rejected drafts never poison later segments!
             self.push_past_context(source_wire.to_string(), draft.clone());
+        } else {
+            coverage.unchanged += 1;
         }
+        if has_warnings {
+            coverage.suspicious += 1;
+        }
+        warnings.extend(redacted);
         Ok(CheckedTranslation {
             wire: if accepted {
                 draft
@@ -1847,33 +1900,16 @@ fn translate_file_internal(
                             ),
                             ..Default::default()
                         };
-                        let draft = bridge.generate_wire_str(
-                            &ctx.locator_hint,
-                            s,
-                            &opts.source_lang,
-                            &opts.target_lang,
-                            Some(ctx),
-                        )?;
-                        let warn_before = warnings.len();
-                        let mut accepted = checked_wire_segment(
-                            s,
-                            &draft,
-                            loc.clone(),
-                            &qa_cfg,
-                            bridge.glossary,
-                            false,
-                            &mut coverage,
-                            &mut warnings,
-                        );
+                        let (draft, mut accepted, redacted) =
+                            bridge.translate_wire_with_repair(ctx, s, &loc, &qa_cfg, false)?;
+                        let mut has_warnings = !redacted.is_empty();
+                        coverage.total_segments += 1;
+                        warnings.extend(redacted);
                         if accepted
                             && !ut_formats::markdown::span_preserves_markdown_inline(s, &draft)
                         {
                             accepted = false;
-                            coverage.translated = coverage.translated.saturating_sub(1);
-                            coverage.unchanged += 1;
-                            if warnings.len() == warn_before {
-                                coverage.suspicious += 1;
-                            }
+                            has_warnings = true;
                             warnings.push(Warning {
                                 code: WarningCode::DegradedFormatting,
                                 severity: Severity::Blocking,
@@ -1882,9 +1918,14 @@ fn translate_file_internal(
                                 detail: None,
                             });
                         }
-                        let has_warnings = warnings.len() > warn_before;
                         if accepted {
+                            coverage.translated += 1;
                             bridge.push_past_context(s.to_string(), draft.clone());
+                        } else {
+                            coverage.unchanged += 1;
+                        }
+                        if has_warnings {
+                            coverage.suspicious += 1;
                         }
                         Ok(CheckedTranslation {
                             wire: if accepted { draft } else { s.to_string() },
@@ -2303,13 +2344,6 @@ fn translate_file_internal(
                             section_heading: None,
                             next_source: next_src,
                         };
-                        let draft = bridge.generate_wire_str(
-                            id,
-                            text,
-                            &opts.source_lang,
-                            &opts.target_lang,
-                            Some(&ctx),
-                        )?;
                         let locator = ut_core::Locator {
                             part_path: "text".into(),
                             line_number: Some((i + 1) as u32),
@@ -2317,21 +2351,16 @@ fn translate_file_internal(
                             display: format!("Line {}", i + 1),
                             ..Default::default()
                         };
-                        let accepted = checked_plain_segment(
+                        let res = bridge.translate_checked_wire(
+                            &ctx,
                             text,
-                            &draft,
                             locator,
                             &cfg,
-                            bridge.glossary,
+                            false,
                             &mut coverage,
                             &mut warnings,
-                        );
-                        if accepted {
-                            rendered.push_str(&draft);
-                            bridge.push_past_context(text.to_string(), draft);
-                        } else {
-                            rendered.push_str(text);
-                        }
+                        )?;
+                        rendered.push_str(&res.wire);
                         Ok(())
                     };
                     if sentences.len() <= 1 {
@@ -2563,54 +2592,6 @@ pub(crate) fn evaluate_wire_segment(
     (accepted, out_warnings)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn checked_wire_segment(
-    source_wire: &str,
-    draft_wire: &str,
-    locator: ut_core::Locator,
-    cfg: &QaConfig,
-    glossary: Option<&Glossary>,
-    allow_multiline: bool,
-    coverage: &mut Coverage,
-    warnings: &mut Vec<Warning>,
-) -> bool {
-    let (accepted, redacted) = evaluate_wire_segment(
-        source_wire,
-        draft_wire,
-        locator,
-        cfg,
-        glossary,
-        allow_multiline,
-    );
-    coverage.total_segments += 1;
-    if accepted {
-        coverage.translated += 1;
-    } else {
-        coverage.unchanged += 1;
-    }
-    if !redacted.is_empty() {
-        coverage.suspicious += 1;
-    }
-    warnings.extend(redacted);
-    accepted
-}
-
-/// Keep the source segment on a blocking change. Do not include private
-/// source/target values in a file receipt or in the next model turn.
-fn checked_plain_segment(
-    source: &str,
-    draft: &str,
-    locator: ut_core::Locator,
-    cfg: &QaConfig,
-    glossary: Option<&Glossary>,
-    coverage: &mut Coverage,
-    warnings: &mut Vec<Warning>,
-) -> bool {
-    checked_wire_segment(
-        source, draft, locator, cfg, glossary, false, coverage, warnings,
-    )
-}
-
 #[test]
 fn text_receipt_reports_rejected_segments_without_their_contents() {
     let mut coverage = Coverage::default();
@@ -2623,15 +2604,21 @@ fn text_receipt_reports_rejected_segments_without_their_contents() {
         "13 euros",
         "13 dollars user@private.invalid",
     ] {
-        assert!(!checked_plain_segment(
+        let (accepted, redacted) = evaluate_wire_segment(
             "13 dollars",
             invalid,
             ut_core::Locator::default(),
             &QaConfig::new("en", "de"),
             None,
-            &mut coverage,
-            &mut warnings
-        ));
+            false,
+        );
+        assert!(!accepted);
+        coverage.total_segments += 1;
+        coverage.unchanged += 1;
+        if !redacted.is_empty() {
+            coverage.suspicious += 1;
+        }
+        warnings.extend(redacted);
     }
     assert_eq!(coverage.unchanged, 6);
     assert_eq!(coverage.translated, 0);

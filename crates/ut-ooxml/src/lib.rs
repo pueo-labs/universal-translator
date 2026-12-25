@@ -208,7 +208,31 @@ pub fn translate_stream<R: Read + Seek, W: Write + Seek, T: SegmentTranslator>(
     Ok((kind, outcome))
 }
 
-/// Helper invoking the translator with bounded retry (at most 1 retry on hard tag/QA violation).
+fn is_actionable_qa_warning(code: WarningCode) -> bool {
+    matches!(
+        code,
+        WarningCode::BindingMismatch
+            | WarningCode::PolarityShift
+            | WarningCode::NumberMismatch
+            | WarningCode::CurrencyMutation
+            | WarningCode::UnitMutation
+            | WarningCode::DateMismatch
+            | WarningCode::GlossaryForbidden
+            | WarningCode::GlossaryMissing
+            | WarningCode::UnmatchedPlaceholder
+            | WarningCode::UrlOrCodeMismatch
+    )
+}
+
+fn score_ooxml_warnings(warnings: &[Warning]) -> (usize, usize) {
+    let blocking = warnings
+        .iter()
+        .filter(|w| w.severity == ut_core::Severity::Blocking)
+        .count();
+    (blocking, warnings.len())
+}
+
+/// Helper invoking the translator with bounded monotonic repair (at most 1 retry on tag or actionable QA violations).
 pub(crate) fn translate_with_validation<T: SegmentTranslator>(
     seg: &Segment,
     source_lang: &str,
@@ -220,6 +244,8 @@ pub(crate) fn translate_with_validation<T: SegmentTranslator>(
 ) -> UtResult<(Option<SegmentIr>, Vec<Warning>, bool)> {
     let mut warnings = Vec::new();
     let mut retry_feedback: Option<String> = None;
+    let mut best_valid: Option<(SegmentIr, Vec<Warning>, (usize, usize))> = None;
+    let mut best_blocking: Option<(Vec<Warning>, (usize, usize))> = None;
 
     for attempt in 0..2 {
         let raw_out = translator.translate_segment(
@@ -250,18 +276,50 @@ pub(crate) fn translate_with_validation<T: SegmentTranslator>(
                     Some(&seg.locator),
                     qa_cfg,
                 );
-                if !policy.skip_blocking_qa && qa.has_blocking() && attempt == 0 {
-                    let msg = qa
-                        .warnings
-                        .iter()
-                        .filter(|w| w.severity == ut_core::Severity::Blocking)
-                        .map(|w| w.message.clone())
-                        .collect::<Vec<_>>()
-                        .join("; ");
-                    retry_feedback = Some(msg);
+                let blocking = !policy.skip_blocking_qa && qa.has_blocking();
+                let score = (
+                    usize::from(blocking)
+                        .saturating_mul(score_ooxml_warnings(&qa.warnings).0.max(1)),
+                    qa.warnings.len(),
+                );
+                let directives: Vec<String> = qa
+                    .warnings
+                    .iter()
+                    .filter(|w| {
+                        w.severity == ut_core::Severity::Blocking
+                            || is_actionable_qa_warning(w.code)
+                    })
+                    .map(|w| format!("[{:?}] {}", w.code, w.message))
+                    .collect();
+
+                if !policy.skip_blocking_qa && attempt == 0 && !directives.is_empty() {
+                    if blocking {
+                        best_blocking = Some((qa.warnings, score));
+                    } else {
+                        best_valid = Some((target_ir, qa.warnings, score));
+                    }
+                    retry_feedback = Some(directives.join("; "));
                     continue;
                 }
-                if !policy.skip_blocking_qa && qa.has_blocking() {
+
+                if attempt == 1 {
+                    if let Some((prev_ir, prev_warns, prev_score)) = best_valid.take() {
+                        if blocking || !(score < prev_score && score.0 <= prev_score.0) {
+                            let suspicious = !prev_warns.is_empty();
+                            warnings.extend(prev_warns);
+                            translator.on_segment_accepted(seg, &prev_ir)?;
+                            return Ok((Some(prev_ir), warnings, suspicious));
+                        }
+                    } else if let Some((prev_warns, prev_score)) = best_blocking.take()
+                        && blocking
+                        && !(score < prev_score && score.0 <= prev_score.0)
+                    {
+                        warnings.extend(prev_warns);
+                        return Ok((None, warnings, true));
+                    }
+                }
+
+                if blocking {
                     // Fail closed on persistent blocking QA / prompt-injection violations: preserve original source!
                     warnings.extend(qa.warnings);
                     return Ok((None, warnings, true));
@@ -280,6 +338,12 @@ pub(crate) fn translate_with_validation<T: SegmentTranslator>(
                 if attempt == 0 {
                     retry_feedback = Some(summary);
                     continue;
+                }
+                if let Some((prev_ir, prev_warns, _)) = best_valid.take() {
+                    let suspicious = !prev_warns.is_empty();
+                    warnings.extend(prev_warns);
+                    translator.on_segment_accepted(seg, &prev_ir)?;
+                    return Ok((Some(prev_ir), warnings, suspicious));
                 }
                 warnings.push(Warning {
                     code: WarningCode::UnmatchedPlaceholder,

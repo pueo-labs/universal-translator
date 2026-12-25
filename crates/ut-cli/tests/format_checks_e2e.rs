@@ -265,5 +265,75 @@ fn all_documented_formats_detect_drift_and_protect_placeholders() {
         "pdf overlay must surface per-span NUMBER_MISMATCH warnings: {pdf_rec}"
     );
 
+    // 3. Verifier-guided bounded self-repair (`fake:repair-on-retry`) must fix initial drift cleanly
+    // across DOCX, Markdown, .po, .vtt, .txt, and PDF overlay with zero blocking warnings left.
+    let guide_in = dir.join("guide.md");
+    let po_in = dir.join("app.po");
+    let vtt_in = dir.join("captions.vtt");
+    let txt_in = dir.join("notes.txt");
+    for (name, path) in [
+        ("plan.docx", docx_in.as_path()),
+        ("guide.md", guide_in.as_path()),
+        ("app.po", po_in.as_path()),
+        ("captions.vtt", vtt_in.as_path()),
+        ("notes.txt", txt_in.as_path()),
+    ] {
+        let repaired_out = dir.join(format!("repaired-{name}"));
+        let rec = run_json(&[
+            "translate",
+            path.to_str().expect("in"),
+            "--from",
+            "en",
+            "--to",
+            "de",
+            "--backend",
+            "fake:repair-on-retry",
+            "--db",
+            db_s,
+            "--out",
+            repaired_out.to_str().expect("out"),
+            "--json",
+        ]);
+        assert_eq!(
+            rec["coverage"]["unchanged"].as_u64().unwrap_or(99),
+            0,
+            "{name} should repair drift monotonically on retry: {rec}"
+        );
+        assert!(
+            rec["coverage"]["translated"].as_u64().unwrap_or(0) >= 1,
+            "{name} should record repaired translated segments: {rec}"
+        );
+        if name != "plan.docx" {
+            let body = fs::read_to_string(&repaired_out).expect("read repaired");
+            assert!(
+                body.contains("[de:repaired]"),
+                "{name} missing repaired output marker:\n{body}"
+            );
+            assert!(
+                !body.contains("999999"),
+                "{name} leaked un-repaired drift:\n{body}"
+            );
+        }
+    }
+    let pdf_repaired_out = dir.join("check.repaired.overlay.html");
+    let pdf_repaired = run_json(&[
+        "pdf",
+        "overlay",
+        pdf_path.to_str().expect("pdf"),
+        "--from",
+        "en",
+        "--to",
+        "de",
+        "--backend",
+        "fake:repair-on-retry",
+        "--out",
+        pdf_repaired_out.to_str().expect("overlay"),
+        "--json",
+    ]);
+    assert_eq!(pdf_repaired["translated_spans"].as_u64(), Some(1));
+    assert_eq!(pdf_repaired["unchanged_spans"].as_u64(), Some(0));
+    let html_body = fs::read_to_string(&pdf_repaired_out).expect("read repaired html");
+    assert!(html_body.contains("[de:repaired]"));
+
     let _ = fs::remove_dir_all(&dir);
 }

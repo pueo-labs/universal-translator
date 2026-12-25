@@ -120,7 +120,7 @@ impl QuickSession {
         locator: ut_core::Locator,
         cancel: &CancelToken,
     ) -> UtResult<(String, bool, Vec<Warning>, ModelExecutionInfo)> {
-        let res = self.translate_inner(
+        let res0 = self.translate_inner(
             "",
             text,
             source_lang,
@@ -137,20 +137,66 @@ impl QuickSession {
         let report = ut_core::identify_text(text).with_source(source_lang)?;
         let eff_src = report.source()?;
         let cfg = QaConfig::new(eff_src, target_lang);
-        let (accepted, warnings) = crate::evaluate_wire_segment(
+        let allow_multi = text.contains('\n');
+        let (acc0, warns0) = crate::evaluate_wire_segment(
             text,
-            &res.translation,
-            locator,
+            &res0.translation,
+            locator.clone(),
             &cfg,
             glossary,
-            text.contains('\n'),
+            allow_multi,
         );
+        let directives = crate::repair::build_repair_counter_evidence(&warns0);
+        let feedback = if !directives.is_empty() {
+            Some(directives.join("; "))
+        } else if !acc0 {
+            Some(
+                "[DegradedFormatting] Keep segment non-empty and preserve inline structure.".into(),
+            )
+        } else {
+            None
+        };
+
+        let (best_text, accepted, warnings, model) = if let Some(fb) = feedback {
+            let res1 = self.translate_inner(
+                "",
+                text,
+                source_lang,
+                target_lang,
+                backend_spec,
+                worker_exe,
+                glossary,
+                style,
+                &[],
+                Some(&fb),
+                false,
+                cancel,
+            )?;
+            let (acc1, warns1) = crate::evaluate_wire_segment(
+                text,
+                &res1.translation,
+                locator,
+                &cfg,
+                glossary,
+                allow_multi,
+            );
+            let s0 = (usize::from(!acc0), warns0.len());
+            let s1 = (usize::from(!acc1), warns1.len());
+            if s1 < s0 && s1.0 <= s0.0 {
+                (res1.translation, acc1, warns1, res1.model)
+            } else {
+                (res0.translation, acc0, warns0, res0.model)
+            }
+        } else {
+            (res0.translation, acc0, warns0, res0.model)
+        };
+
         let final_text = if accepted {
-            res.translation
+            best_text
         } else {
             text.to_string()
         };
-        Ok((final_text, accepted, warnings, res.model))
+        Ok((final_text, accepted, warnings, model))
     }
 
     #[allow(clippy::too_many_arguments)]
