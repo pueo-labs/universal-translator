@@ -16,7 +16,7 @@ ut-review = { path = "../ut-review" }
 ut-first-contact = { path = "../ut-first-contact" }
 ut-model-ipc = { path = "../ut-model-ipc" }
 ut-registry = { path = "../ut-registry" }
-base64 = "0.22"
+base64 = "0.23"
 png = "0.18"
 serde.workspace = true
 serde_json.workspace = true
