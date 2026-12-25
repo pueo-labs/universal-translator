@@ -4956,12 +4956,9 @@ pub(crate) fn extract_clock_tokens_in_lang(text: &str, lang: Option<&str>) -> Ve
             continue;
         }
         let before_trim = before_conn.trim_end();
-        let Some((head_before_h1, h1_raw)) = before_trim
+        let (head_before_h1, h1_raw) = before_trim
             .rsplit_once(char::is_whitespace)
-            .map_or_else(|| Some(("", before_trim)), |(h, w)| Some((h, w)))
-        else {
-            continue;
-        };
+            .unwrap_or(("", before_trim));
         if !h1_raw.is_empty()
             && h1_raw.len() <= 2
             && h1_raw.bytes().all(|b| b.is_ascii_digit())
@@ -4970,10 +4967,10 @@ pub(crate) fn extract_clock_tokens_in_lang(text: &str, lang: Option<&str>) -> Ve
         {
             let h1_start = before_trim.len() - h1_raw.len();
             if !out.iter().any(|x| h1_start >= x.start && h1_start < x.end) {
-                let prev_marker = head_before_h1
-                    .trim_end()
+                let head_trimmed = head_before_h1.trim_end();
+                let prev_marker = head_trimmed
                     .rsplit_once(char::is_whitespace)
-                    .map_or_else(|| head_before_h1.trim_end(), |(_, w)| w)
+                    .map_or(head_trimmed, |(_, w)| w)
                     .to_lowercase();
                 if matches!(
                     prev_marker.as_str(),
