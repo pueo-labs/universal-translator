@@ -1015,6 +1015,21 @@ impl WorkerBackend for LlamaServerLoopbackBackend {
     }
 }
 
+fn extract_fath_completion(
+    env: &ut_core::prompt::FathEnvelope,
+    raw: &str,
+    stopping_word: Option<&str>,
+) -> String {
+    let close = env.tgt_close();
+    let candidate = if stopping_word == Some(close.as_str()) && !raw.contains(&close) {
+        format!("{raw}{close}")
+    } else {
+        raw.to_string()
+    };
+    env.extract_output(&candidate)
+        .unwrap_or_else(|| raw.trim().to_string())
+}
+
 impl LlamaServerLoopbackBackend {
     fn translate_shared(
         &self,
@@ -1026,7 +1041,8 @@ impl LlamaServerLoopbackBackend {
             "prompt": prompt,
             "temperature": 0.0,
             "n_predict": 1024,
-            "cache_prompt": false
+            "cache_prompt": false,
+            "stop": [env.tgt_close()]
         })
         .to_string();
         let (code, body) = loopback_http_json(
@@ -1051,9 +1067,8 @@ impl LlamaServerLoopbackBackend {
                 .filter(|s| !s.trim().is_empty())
                 .ok_or_else(|| UtError::Worker("Missing llama-server translation".into()))?,
         );
-        let extracted = env
-            .extract_output(&raw)
-            .unwrap_or_else(|| raw.trim().to_string());
+        let stopping_word = parsed.get("stopping_word").and_then(|s| s.as_str());
+        let extracted = extract_fath_completion(&env, &raw, stopping_word);
         Ok((extracted, hash.0))
     }
 }
@@ -1098,9 +1113,25 @@ fn resource_options(device: Option<&str>, threads: Option<&str>) -> UtResult<Vec
     Ok(args)
 }
 
+fn detect_pinned_specialist(expected_sha256: Option<&str>) -> Option<Specialist> {
+    let sha = expected_sha256?.trim();
+    if ["q4", "q6"].into_iter().any(|q| {
+        ut_core::index::weights(q)
+            .ok()
+            .is_some_and(|(_, w)| sha.eq_ignore_ascii_case(w))
+    }) {
+        return Some(Specialist::Index);
+    }
+    if sha.eq_ignore_ascii_case(ut_core::index::HY_SHA) {
+        return Some(Specialist::Hy);
+    }
+    None
+}
+
 impl ManagedLlamaServerGgufBackend {
     pub fn spawn(model_path: PathBuf, expected_sha256: Option<String>) -> UtResult<Self> {
-        Self::launch(model_path, expected_sha256, None, None)
+        let specialist = detect_pinned_specialist(expected_sha256.as_deref());
+        Self::launch(model_path, expected_sha256, specialist, None)
     }
 
     fn launch(
@@ -1652,5 +1683,47 @@ mod tests {
         assert_eq!(audit.proxy_env_stripped.len(), 8);
         assert!(audit.proxy_env_stripped.iter().any(|k| k == "HTTPS_PROXY"));
         assert!(!audit.kernel_network_sandbox.is_empty());
+    }
+
+    #[test]
+    fn extract_fath_completion_handles_stripped_stop_token_and_complete_tags() {
+        let env = ut_core::prompt::FathEnvelope::for_job(&ut_core::JobId::new(), "seg-1");
+        let close = env.tgt_close();
+        let stripped = format!("preamble {}Hallo Welt\n", env.tgt_open());
+        assert_eq!(
+            extract_fath_completion(&env, &stripped, Some(close.as_str())),
+            "Hallo Welt"
+        );
+        let full = format!("{}{}", stripped, close);
+        assert_eq!(extract_fath_completion(&env, &full, None), "Hallo Welt");
+        assert_eq!(
+            extract_fath_completion(&env, "  Hallo Welt  ", None),
+            "Hallo Welt"
+        );
+    }
+
+    #[test]
+    fn detect_pinned_specialist_matches_only_known_sha256s() {
+        let q4 = ut_core::index::weights("q4").expect("q4").1;
+        let q6 = ut_core::index::weights("q6").expect("q6").1;
+        assert!(matches!(
+            detect_pinned_specialist(Some(q4)),
+            Some(Specialist::Index)
+        ));
+        assert!(matches!(
+            detect_pinned_specialist(Some(&q6.to_ascii_uppercase())),
+            Some(Specialist::Index)
+        ));
+        assert!(matches!(
+            detect_pinned_specialist(Some(ut_core::index::HY_SHA)),
+            Some(Specialist::Hy)
+        ));
+        assert!(detect_pinned_specialist(None).is_none());
+        assert!(
+            detect_pinned_specialist(Some(
+                "0000000000000000000000000000000000000000000000000000000000000000"
+            ))
+            .is_none()
+        );
     }
 }

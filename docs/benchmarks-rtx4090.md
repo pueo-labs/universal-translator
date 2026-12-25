@@ -109,3 +109,19 @@ A standalone `.NET 10` console application compiled directly against [`bindings/
 8. `ut_load_review_rows_json` → loaded 7 SQLite WAL review rows from the shared database.
 9. `ut_approve_segment_json` & `ut_export_reviewed_doc_json` → edited segment 0 to UTF-8 `"Geprüfter Quartalsplan 2026 (über .NET 10 C-ABI)"`, committed `HumanApproved` entry to Project TM, and emitted a clean DOCX (zero LLM calls).
 10. `ut_cancel_token_cancel` & `ut_first_contact_benchmark_json` → triggered cancellation from a background C# `Task` 120 ms into a 4,000 ms slow worker job (terminated worker tree cleanly and returned `EXIT_130`), and executed the offline pure-Rust First Contact BOED/EIG 10-seed proof (`restart_and_adapter_swap_invariant=true`, `tone_modality_verified=true`).
+
+---
+
+## 6. Managed Pack, Batch Concurrency & Specialist Context Trials (`llama.cpp b13171`)
+
+Hardware measurements collected December 25, 2026 on the same RTX 4090 / 32-thread CPU host caught one real regression/bug on imported `pack:` routes and quantified GPU/CPU speedups across `#20`, `#7`, and `#21` (full case notes and caveats in [model-trials.md](model-trials.md#warm-packs-concurrency-and-context-ablations-llamacpp-b13171)):
+
+| Measurement (`#20`, `#7`, `#21`) | Observed Result | Notes |
+| --- | --- | --- |
+| `pack:index-q4@1.0.0` 12-para DOCX (`UT_PACK_FORCE_CLI=1`) | `157,744.5 ms` wall (`7,505 -> 1,991 MiB`) | Cold `llama-cli` per segment |
+| `pack:index-q4@1.0.0` pre-fix raw `/completion` | `208,396.8 ms` wall (`78,190.3 ms` w/ FATH stop) | Chat GGUF rejected raw `/completion` without template |
+| `pack:index-q4@1.0.0` post-fix (`detect_pinned_specialist`) | **`17,273.6 ms`** wall (**`12/12`**, `0` warnings) | **9.1× speedup** over CLI; unpinned GGUFs keep raw `/completion` + FATH stop |
+| `batch` (4 `.txt` files, `index:q4`) | **`7,933.9 ms`** wall, **`worker_spawns = 1`** | `FlushState` isolated across all 4 files (`0` warnings) |
+| `index:q4` concurrency (`1` vs `4`, 12-para DOCX) | `CUDA0`: `10.13s -> 8.89s`; `CPU 16T`: `129.42s -> 57.04s` (`2.27×`) | Zero warnings; GPU outputs varied slightly under batching (`c1 != c4`) |
+| `benchmark-device.py` reused `p50` & VRAM eviction | `index:q4`: `142 ms` GPU / `2,995 ms` CPU; `hy-mt3`: `127 ms` GPU | VRAM returned cleanly (`7,499 -> 1,977 MiB`, `7,915 -> 1,990 MiB`) |
+| `.po` prompt-injection note + TKG `context_receipt` | `0/3` injection compliance (`index:q4/q6`, `hy-mt3`), `tkg_facts_injected=1` | Multi-line `late_cue.txt` did not disambiguate across lines cleanly |
