@@ -43,13 +43,13 @@ jobs:
 
       - name: Install line coverage tool
         if: matrix.os == 'Windows'
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         with:
           tool: cargo-llvm-cov
 
       - name: Install cargo-deny (arch-native x64/ARM64)
         if: matrix.os == 'Linux'
-        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
         with:
           tool: cargo-deny,cargo-audit
 
