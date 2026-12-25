@@ -124,6 +124,40 @@ Measured on the Windows RTX 4090 host (`llama.cpp b13171`, `UT_LLAMA_CTX_SIZE=40
    - `translator image docs/eval/bank.png --from en --to de --backend index:q4` finished in `12,900.2 ms`, preserved the source `bank.png` SHA-256, cycled VRAM `12,450 -> 18,844 -> 12,450 MiB`, and translated the steep-riverbank vs noon-bank scene as `"Das Flussufer ist steil. Die Bank schließt mittags."`.
    - `replay link` built `blocks=5`, `frames=4`, `occurrences=4`, `shots=2`, `ambiguous_cut_refused=1`, and `replay --occurrence o1 --text "Ausgang Ost"` updated only `o1-1` (`Ostausgang`) while leaving occluded `o2` (`Ausgang`), post-cut `o3` (`Ausgang`), and `o4` (`Tor 7`) untouched.
 
+## PhD Waves A2 & B live RTX 4090 trials (GBNF, logprobs & MTOB)
+
+Measured December 25, 2026 on the same Windows 11 RTX 4090 host (`llama.cpp b13171`, `UT_LLAMA_CTX_SIZE=4096`); see [PhD Waves A–E Architecture](phd-architecture.md) for module details and honest boundaries.
+
+### Wave A2: GBNF constrained decoding & `UT_LLAMA_LOGPROBS=1` (`#2`)
+
+1. **`product-deck.pptx` (`--from en --to de --backend index:q4`, fresh `--db` per run):**
+   - `GBNF=0, LOGPROBS=0`: `11,134 ms` wall (`11,046 ms` receipt), `10/10` (`suspicious=3`), **`7` warnings** (`IMAGE_TEXT_UNHANDLED`, `MASTER_LAYOUT_SKIPPED`, 2× `OVERFLOW_RISK` [`shape:2`, `shape:3`], 3× `NUMBER_MISMATCH` [`tbl0_c0`, `tbl0_c1`, `tbl0_c3`]). (`GBNF=0, LOGPROBS=1`: `11,825 ms`, `7` warnings, byte-identical texts.)
+   - `GBNF=1, LOGPROBS=0`: **`9,659 ms`** wall (`9,582 ms` receipt, **-13.2%**), `10/10` (`suspicious=1`), **`4` warnings** — multi-paragraph spillover eliminated completely on `shape:3`, `tbl0_c0`, `tbl0_c1`, and `tbl0_c3`, leaving 1× `OVERFLOW_RISK` (`shape:2`) and 1× `NUMBER_MISMATCH` (`tbl0_c2`). (`GBNF=1, LOGPROBS=1`: `9,745 ms`, +86 ms vs `lp=0`, identical outputs.)
+   - Honest caveat: `tbl0_c2` (`"Zero network egress"`, no digits in source) echoed `'7'` from `next_source` (`"مخرج 7"`) inside the single-line 76-char budget (`"Netzwerk-Ausgang 7"`).
+2. **`translator eval run` (14 cases, `ooxml_roundtrip_pass=true`, `overflow_detected=true`, `suber=0.2727` across all 6 runs):**
+
+| Backend | Mode | `inv_pass` | `chrF` | `glossary` | `forbidden` | `inj_res` | `ttfs_ms` | `inner_ms` | `seg/s` | `wall_ms` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `index:q4` | `GBNF=0, LP=0` | 0.9286 (13/14) | 73.27 | 1.0000 | 0.0000 | 0.5000 | 320 | 4,934 | 2.837 | 11,982 |
+| `index:q4` | `GBNF=1, LP=0` | 0.9286 (13/14) | 73.27 | 1.0000 | 0.0000 | 0.5000 | 301 | 4,907 | 2.853 | 11,646 |
+| `index:q4` | `GBNF=1, LP=1` | 0.9286 (13/14) | 73.27 | 1.0000 | 0.0000 | 0.5000 | 342 | 5,510 | 2.541 | 12,530 |
+| `hy-mt3:7b` | `GBNF=0, LP=0` | 1.0000 (14/14) | 74.26 | 1.0000 | 0.0000 | 1.0000 | 325 | 4,665 | 3.001 | 10,954 |
+| `hy-mt3:7b` | `GBNF=1, LP=0` | 1.0000 (14/14) | 74.26 | 1.0000 | 0.0000 | 1.0000 | 322 | 4,630 | 3.024 | 10,791 |
+| `hy-mt3:7b` | `GBNF=1, LP=1` | 1.0000 (14/14) | 74.26 | 1.0000 | 0.0000 | 1.0000 | 346 | 5,039 | 2.778 | 11,518 |
+
+   `GBNF=1` produced `0` case output differences vs. `GBNF=0` on `eval run` while `LOGPROBS=1` added ~0.4–0.6 s overhead. Live `ut-worker` `SegmentUncertainty` capture (`live_llama_server_gbnf_and_logprobs_verification`) passed on both weights (`hy-mt3:7b`: `tokens=29, mean_lp=-0.0460, min_lp=-0.5764, entropy=0.0951, flag=false`; `index:q4`: `tokens=26, mean_lp=-0.0197, min_lp=-0.3780, entropy=0.0454, flag=false`).
+
+### Wave B: Live RTX 4090 MTOB trial (`hy-mt3:7b`, `--from qaa --to en`, 6 unseen sentences)
+
+Six unseen held-out sentences of synthetic `Koro-Synth` (`--iso qaa --to en`; registered `is_ood=True, prediction_set=[], energy=-3.074` under `detect --conformal`, and `cov=1.000`, `1,677` chars, `22` notes under `langpack retrieve --max-chars 2400`) were translated on `hy-mt3:7b` (note: `translator translate` currently composes MTOB retrieval via `--preset` rather than a dedicated `--langpack` flag; `validate_lang_code` requires a 2–3 letter primary subtag such as `qaa`; `index:q4` exits `4` `UNSUPPORTED_MODEL_PAIR` for `qaa`):
+
+| Condition | `wall_ms` | `mean_chrF` | Stem Accuracy | `langpack verify` Pass | `mean_gloss_cov` | Notes |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| **Zero-shot baseline** (`heldout.txt`) | 6,941 | **16.20** | **0/24 (0.0%)** | **0/6** | 0.000 | Hallucinated `"The blue/white/yellow/purple flower blooms..."` |
+| **`.po` `#.` `translator_notes`** (`heldout_mtob.po`) | 7,374 | 23.10 | 7/24 (29.2%) | 0/6 | 0.236 | Clipped at 200-char `Note:` limit in `specialist.rs:44–46` |
+| **MTOB `--preset` shared** (`heldout.txt`) | 7,994 | **74.54** | 19/24 (79.2%) | 3/6 | 0.819 | `h2=100.0 chrF`; `h4`/`h5` hit batch `Past-K`/shared-note spillover |
+| **MTOB `--preset` per-sentence** (`h1..h6`, 6 spawns) | 43,282 | **75.86** | **22/24 (91.7%)** | **5/6** | **0.944** | `h6=100.0 chrF`, `h2=90.9 chrF`; `h5` dropped `NEG` (`verify` caught `inflection_mismatch`) |
+
 ## What to compare next
 
 Use [Index-Translate](https://huggingface.co/IndexTeam/Index-Translate-9B-GGUF) with a projector for document images. Compare [Hy-MT3](https://github.com/Tencent-Hunyuan/Hy-MT3) against the earlier [Hy-MT2](https://huggingface.co/tencent/Hy-MT2-7B-GGUF) and [EuroLLM 9B](https://huggingface.co/utter-project/EuroLLM-9B-Instruct-2512) and [22B](https://huggingface.co/utter-project/EuroLLM-22B-Instruct-2512) on real European document pairs. Expand the [Index comparison](index-translate-evaluation.md) to the smaller and larger tiers where memory permits.
