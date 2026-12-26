@@ -54,13 +54,20 @@ translator translate report.docx \
 Or reuse a saved preset: `translator translate report.docx --preset client-de.ut-preset.json --collision next-available --receipt --json`.
 Check `status`, `output_path`, `model.network_egress` (must be `"denied"`), `coverage` (`translated`, `reused_ice`, `reused_tm`, `skipped`, `suspicious`), and `warnings[]`.
 
-### 3. Crash Resume, Locked-Save Recovery & Project Purge
+### 3. Crash Resume and Locked-Save Recovery
 ```bash
 translator jobs list --json
 translator jobs resume <job_id> --json
 translator jobs retry-save <job_id> --json
-translator jobs purge <project_id> --json
 ```
+
+Choose only the recovery command that matches the inspected job state. Stop if the source or staged digest changed.
+
+#### Permanent project deletion is separate
+
+Never run `jobs purge` during recovery or to clear a lock. It removes project data from the selected database, including jobs, revisions, translation memory and glossaries. It does not guarantee secure erasure. The current command deletes immediately. Its JSON option reports the result after deletion and provides no preview.
+
+If deletion is separately requested, identify the database and project, explain the data at risk and verify what must be retained first. Require fresh, explicit user confirmation of that exact scope. If the target or impact is unclear, stop at inspection. Leave execution to the user when a verified preview is required but unavailable.
 
 ### 4. Human Review, Zero-LLM Impact Preview, Invariant-Locked Polish & Clean Re-Export
 Only segments explicitly approved via `review approve` (or `review import-xliff --approve-final` on `state="final"` units) enter the project's durable TM (`HumanApproved`):
