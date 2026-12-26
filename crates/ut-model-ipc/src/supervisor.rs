@@ -88,12 +88,20 @@ enum WorkerChild {
     Std(Child),
     #[cfg(windows)]
     AppContainer {
-        process: std::os::windows::io::OwnedHandle,
+        process: Arc<std::os::windows::io::OwnedHandle>,
         pid: u32,
     },
 }
 
 impl WorkerChild {
+    #[cfg(windows)]
+    fn windows_process_handle(&self) -> Option<Arc<std::os::windows::io::OwnedHandle>> {
+        match self {
+            Self::Std(_) => None,
+            Self::AppContainer { process, .. } => Some(Arc::clone(process)),
+        }
+    }
+
     fn kill_and_wait(&mut self) {
         match self {
             Self::Std(child) => {
@@ -102,13 +110,15 @@ impl WorkerChild {
             }
             #[cfg(windows)]
             Self::AppContainer { process, pid } => {
+                let handle = process.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+                // SAFETY: valid owned Win32 process handle (`PROCESS_ALL_ACCESS`) from `CreateProcessW`.
+                unsafe {
+                    windows_sys::Win32::System::Threading::TerminateProcess(handle, 130);
+                }
                 terminate_windows_pid(*pid);
                 // SAFETY: valid owned Win32 process handle waiting briefly for exit cleanup.
                 unsafe {
-                    windows_sys::Win32::System::Threading::WaitForSingleObject(
-                        process.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE,
-                        5000,
-                    );
+                    windows_sys::Win32::System::Threading::WaitForSingleObject(handle, 5000);
                 }
             }
         }
@@ -191,7 +201,7 @@ pub struct WorkerSupervisor {
     child: WorkerChild,
     child_pid: u32,
     stdin: WorkerStdin,
-    stdout: BufReader<WorkerStdout>,
+    stdout: Option<BufReader<WorkerStdout>>,
     pub model_info: ModelExecutionInfo,
     #[cfg(windows)]
     job_guard: Option<Arc<WinJobGuard>>,
@@ -296,7 +306,7 @@ impl WorkerSupervisor {
             child: WorkerChild::Std(child),
             child_pid,
             stdin: WorkerStdin::Std(stdin),
-            stdout,
+            stdout: Some(stdout),
             model_info: ModelExecutionInfo {
                 backend_id: cfg.backend_spec.clone(),
                 model_id: cfg.backend_spec.clone(),
@@ -348,12 +358,12 @@ impl WorkerSupervisor {
 
         let mut sup = Self {
             child: WorkerChild::AppContainer {
-                process: spawn.process,
+                process: Arc::new(spawn.process),
                 pid: spawn.pid,
             },
             child_pid: spawn.pid,
             stdin: WorkerStdin::Pipe(spawn.stdin),
-            stdout: BufReader::new(WorkerStdout::Pipe(spawn.stdout)),
+            stdout: Some(BufReader::new(WorkerStdout::Pipe(spawn.stdout))),
             model_info: ModelExecutionInfo {
                 backend_id: cfg.backend_spec.clone(),
                 model_id: cfg.backend_spec.clone(),
@@ -579,8 +589,12 @@ impl WorkerSupervisor {
 
     fn roundtrip(&mut self, req: &WorkerRequest) -> UtResult<WorkerResponse> {
         let write_err = self.send_raw(req).err();
+        let stdout = self
+            .stdout
+            .as_mut()
+            .ok_or_else(|| UtError::Worker("worker stdout pipe already closed".into()))?;
         // Even if write_all hit BrokenPipe (e.g. fast worker init error), still read buffered Error JSON from stdout!
-        match read_bounded_line(&mut self.stdout, MAX_IPC_LINE_BYTES)? {
+        match read_bounded_line(stdout, MAX_IPC_LINE_BYTES)? {
             Some(line) => serde_json::from_str(&line)
                 .map_err(|e| UtError::Worker(format!("malformed worker response JSON: {e}"))),
             None => {
@@ -603,7 +617,31 @@ impl WorkerSupervisor {
         req: &WorkerRequest,
         cancel: &CancelToken,
     ) -> UtResult<WorkerResponse> {
+        enum RoundtripOutcome {
+            Read {
+                stdout: BufReader<WorkerStdout>,
+                res: UtResult<Option<String>>,
+            },
+            Cancelled,
+        }
+
+        if cancel.is_cancelled() {
+            self.kill_now();
+            return Err(UtError::Cancelled);
+        }
+
         let write_err = self.send_raw(req).err();
+        let mut stdout = self
+            .stdout
+            .take()
+            .ok_or_else(|| UtError::Worker("worker stdout pipe already closed".into()))?;
+
+        let (tx, rx) = std::sync::mpsc::channel::<RoundtripOutcome>();
+        let tx_reader = tx.clone();
+        let reader = thread::spawn(move || {
+            let res = read_bounded_line(&mut stdout, MAX_IPC_LINE_BYTES);
+            let _ = tx_reader.send(RoundtripOutcome::Read { stdout, res });
+        });
 
         let done = Arc::new(AtomicBool::new(false));
         let done_watch = Arc::clone(&done);
@@ -611,6 +649,8 @@ impl WorkerSupervisor {
         let pid = self.child_pid;
         #[cfg(windows)]
         let job_watch = self.job_guard.clone();
+        #[cfg(windows)]
+        let proc_watch = self.child.windows_process_handle();
 
         let watcher = thread::spawn(move || {
             while !done_watch.load(Ordering::Acquire) {
@@ -619,7 +659,16 @@ impl WorkerSupervisor {
                     {
                         if let Some(job) = &job_watch {
                             job.terminate_tree();
-                        } else {
+                        }
+                        if let Some(proc_handle) = &proc_watch {
+                            let h = proc_handle.as_raw_handle()
+                                as windows_sys::Win32::Foundation::HANDLE;
+                            // SAFETY: valid owned Win32 process handle (`PROCESS_ALL_ACCESS`).
+                            unsafe {
+                                windows_sys::Win32::System::Threading::TerminateProcess(h, 130);
+                                windows_sys::Win32::System::Threading::WaitForSingleObject(h, 500);
+                            }
+                        } else if job_watch.is_none() {
                             terminate_windows_pid(pid);
                         }
                     }
@@ -632,34 +681,49 @@ impl WorkerSupervisor {
                             libc::kill(pid as libc::pid_t, libc::SIGKILL);
                         }
                     }
+                    let _ = tx.send(RoundtripOutcome::Cancelled);
                     break;
                 }
                 thread::park_timeout(Duration::from_millis(15));
             }
         });
 
-        let read_res = read_bounded_line(&mut self.stdout, MAX_IPC_LINE_BYTES);
+        let outcome = rx
+            .recv()
+            .map_err(|_| UtError::Worker("worker IPC channel closed unexpectedly".into()))?;
         done.store(true, Ordering::Release);
         watcher.thread().unpark();
         let _ = watcher.join();
 
-        if cancel.is_cancelled() {
-            // Always kill_now() so a worker that responded just before cancel never deadlocks child.wait()!
-            self.kill_now();
-            return Err(UtError::Cancelled);
-        }
-
-        match read_res? {
-            Some(line) => serde_json::from_str(&line)
-                .map_err(|e| UtError::Worker(format!("malformed worker response JSON: {e}"))),
-            None => {
-                if let Some(err) = write_err {
-                    return Err(err);
+        match outcome {
+            RoundtripOutcome::Cancelled => {
+                // Do not block on `reader.join()`: on Windows, concurrent `Command::spawn` calls in
+                // other test threads can inherit a write-end copy of the anonymous pipe and keep
+                // `ReadFile` open briefly even after the worker process itself has exited.
+                self.kill_now();
+                Err(UtError::Cancelled)
+            }
+            RoundtripOutcome::Read { stdout, res } => {
+                self.stdout = Some(stdout);
+                let _ = reader.join();
+                if cancel.is_cancelled() {
+                    self.kill_now();
+                    return Err(UtError::Cancelled);
                 }
-                let status = self.child.try_wait().ok().flatten();
-                Err(UtError::Worker(format!(
-                    "isolated worker exited unexpectedly (status: {status:?}) — completed segments remain safely persisted"
-                )))
+                match res? {
+                    Some(line) => serde_json::from_str(&line).map_err(|e| {
+                        UtError::Worker(format!("malformed worker response JSON: {e}"))
+                    }),
+                    None => {
+                        if let Some(err) = write_err {
+                            return Err(err);
+                        }
+                        let status = self.child.try_wait().ok().flatten();
+                        Err(UtError::Worker(format!(
+                            "isolated worker exited unexpectedly (status: {status:?}) — completed segments remain safely persisted"
+                        )))
+                    }
+                }
             }
         }
     }
