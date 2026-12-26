@@ -922,3 +922,238 @@ fn audio_prosody_and_dtw_motif_discovery_work_end_to_end() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn explicit_from_correction_preserves_exact_source_bytes_and_span_offsets() {
+    let dir = temp_test_dir("exact-bytes-spans");
+    let src_path = dir.join("ambiguous-source.txt");
+    let auto_out = dir.join("auto-should-not-exist.de.txt");
+    let out_path = dir.join("explicit.de.txt");
+    let packet_path = dir.join("discover.packet.json");
+    let db_path = dir.join("jobs.utdb");
+
+    // Ambiguous Danish/Norwegian text with UTF-8 BOM, leading/trailing spaces, CRLF, blank line,
+    // tab, and multi-byte UTF-8 letters/symbols ('å', '—', '€').
+    let tricky_text = "\u{FEFF}  Det er ikke en god dag for os i dag.  \r\n\r\n\tPå en dag med en bok — €42.  \r\n";
+    let original_bytes = tricky_text.as_bytes();
+    let original_digest = ut_core::sha256_bytes(original_bytes).0;
+    fs::write(&src_path, original_bytes).expect("write tricky source");
+
+    // 1. Initial detect withholds (`lang="und"`, `status="ambiguous"`) and emits exact UTF-8 byte spans.
+    let detect_auto = run_cli_json(&[
+        "detect",
+        src_path.to_str().expect("src"),
+        "--conformal",
+        "--code-switches",
+        "--json",
+    ]);
+    assert_eq!(detect_auto["format"], "txt");
+    assert_eq!(detect_auto["lang"], "und");
+    assert_eq!(detect_auto["status"], "ambiguous");
+    let auto_spans = detect_auto["spans"].as_array().expect("auto spans");
+    assert_eq!(auto_spans.len(), 2, "{detect_auto}");
+    let span0_text = "Det er ikke en god dag for os i dag";
+    let span1_text = "På en dag med en bok";
+    let span0_start = tricky_text.find(span0_text).expect("span0 start");
+    let span1_start = tricky_text.find(span1_text).expect("span1 start");
+    assert_eq!((span0_start, span0_start + span0_text.len()), (5, 40));
+    assert_eq!((span1_start, span1_start + span1_text.len()), (48, 69));
+    assert_eq!(auto_spans[0]["start"], span0_start as u64);
+    assert_eq!(
+        auto_spans[0]["end"],
+        (span0_start + span0_text.len()) as u64
+    );
+    assert_eq!(auto_spans[1]["start"], span1_start as u64);
+    assert_eq!(
+        auto_spans[1]["end"],
+        (span1_start + span1_text.len()) as u64
+    );
+
+    let assert_valid_byte_spans = |spans: &[Value], expected_slices: &[&str]| {
+        let mut prev_end = 0usize;
+        assert_eq!(spans.len(), expected_slices.len(), "{spans:?}");
+        for (sp, expected) in spans.iter().zip(expected_slices.iter()) {
+            let start = sp["start"].as_u64().expect("start") as usize;
+            let end = sp["end"].as_u64().expect("end") as usize;
+            assert!(prev_end <= start && start < end && end <= original_bytes.len());
+            let slice = std::str::from_utf8(&original_bytes[start..end]).expect("utf8 span");
+            assert_eq!(slice, *expected);
+            prev_end = end;
+        }
+    };
+    assert_valid_byte_spans(
+        auto_spans,
+        &[
+            "Det er ikke en god dag for os i dag",
+            "På en dag med en bok",
+        ],
+    );
+
+    let auto_cs = detect_auto["code_switches"]
+        .as_array()
+        .expect("code_switches");
+    assert!(!auto_cs.is_empty());
+    let mut prev_cs_end = 0usize;
+    for cs in auto_cs {
+        let start = cs["start"].as_u64().expect("cs start") as usize;
+        let end = cs["end"].as_u64().expect("cs end") as usize;
+        assert!(prev_cs_end <= start && start < end && end <= original_bytes.len());
+        assert!(std::str::from_utf8(&original_bytes[start..end]).is_ok());
+        prev_cs_end = end;
+    }
+
+    // 2. Auto-detect translation MUST refuse (`SOURCE_UNCERTAIN`) and leave input/DB/output untouched.
+    let auto_tx = run_cli(&[
+        "translate",
+        src_path.to_str().expect("src"),
+        "--from",
+        "auto",
+        "--to",
+        "de",
+        "--out",
+        auto_out.to_str().expect("auto_out"),
+        "--db",
+        db_path.to_str().expect("db"),
+        "--backend",
+        "fake",
+        "--json",
+    ]);
+    assert_eq!(auto_tx.status.code(), Some(4));
+    assert!(
+        String::from_utf8_lossy(&auto_tx.stdout).contains("SOURCE_UNCERTAIN")
+            || String::from_utf8_lossy(&auto_tx.stderr).contains("SOURCE_UNCERTAIN")
+    );
+    assert!(!auto_out.exists());
+    assert_eq!(fs::read(&src_path).expect("unmutated"), original_bytes);
+
+    // 3. Explicit `--from da` sets status="explicit" while preserving identical byte span offsets.
+    let detect_explicit = run_cli_json(&[
+        "detect",
+        src_path.to_str().expect("src"),
+        "--from",
+        "da",
+        "--to",
+        "de",
+        "--conformal",
+        "--code-switches",
+        "--explore",
+        packet_path.to_str().expect("packet"),
+        "--json",
+    ]);
+    assert_eq!(detect_explicit["status"], "explicit");
+    assert_eq!(detect_explicit["lang"], "da");
+    assert_eq!(detect_explicit["target"], "de");
+    assert_eq!(detect_explicit["spans"], detect_auto["spans"]);
+    assert_eq!(
+        detect_explicit["code_switches"],
+        detect_auto["code_switches"]
+    );
+
+    // Reopen saved Explore packet and verify exact unmutated UTF-8 bytes & SHA-256 digest.
+    let reopened_packet = run_cli_json(&[
+        "explore",
+        "report",
+        packet_path.to_str().expect("packet"),
+        "--json",
+    ]);
+    assert_eq!(reopened_packet["documents"][0]["text"], tricky_text);
+    assert_eq!(reopened_packet["documents"][0]["sha256"], original_digest);
+    assert_eq!(reopened_packet["documents"][0]["prior"]["language"], "da");
+    assert_eq!(
+        reopened_packet["documents"][0]["prior"]["status"],
+        "Explicit"
+    );
+
+    // 4. Translate & save job with explicit `--from da`.
+    let receipt = run_cli_json(&[
+        "translate",
+        src_path.to_str().expect("src"),
+        "--from",
+        "da",
+        "--to",
+        "de",
+        "--out",
+        out_path.to_str().expect("out"),
+        "--db",
+        db_path.to_str().expect("db"),
+        "--backend",
+        "fake",
+        "--receipt",
+        "--json",
+    ]);
+    assert!(
+        matches!(
+            receipt["status"].as_str(),
+            Some("completed" | "completed_with_warnings")
+        ),
+        "{receipt}"
+    );
+    assert_eq!(receipt["coverage"]["total_segments"], 2);
+    assert_eq!(receipt["coverage"]["translated"], 2);
+    assert_eq!(receipt["source_lang"], "da");
+    assert_eq!(receipt["target_lang"], "de");
+    assert_eq!(receipt["source_sha256"], original_digest);
+
+    // Output preserves tricky BOM, spaces, CRLF blank line, tab, trailing spaces, and UTF-8.
+    let out_text = fs::read_to_string(&out_path).expect("read translated output");
+    assert!(out_text.starts_with("\u{FEFF}  "), "{out_text:?}");
+    assert!(out_text.contains("  \r\n\r\n\t"), "{out_text:?}");
+    assert!(out_text.contains("— €42."), "{out_text:?}");
+    assert!(out_text.ends_with("  \r\n"), "{out_text:?}");
+
+    // 5. Inspect source and reopen saved job/receipt after translation: exact bytes, digest, and spans survive.
+    assert_eq!(fs::read(&src_path).expect("re-read source"), original_bytes);
+    let inspected = run_cli_json(&["inspect", src_path.to_str().expect("src"), "--json"]);
+    assert_eq!(inspected["source_sha256"], original_digest);
+    assert_eq!(inspected["format"], "txt");
+    assert_eq!(inspected["supported"], true);
+
+    let jobs = run_cli_json(&[
+        "jobs",
+        "list",
+        "--db",
+        db_path.to_str().expect("db"),
+        "--json",
+    ]);
+    let jobs_arr = jobs.as_array().expect("jobs list");
+    assert_eq!(jobs_arr.len(), 1);
+    let saved_job = &jobs_arr[0];
+    assert_eq!(saved_job["job_id"], receipt["job_id"]);
+    assert_eq!(saved_job["source_lang"], "da");
+    assert_eq!(saved_job["target_lang"], "de");
+    assert_eq!(saved_job["source_sha256"], original_digest);
+    assert_eq!(saved_job["state"], receipt["status"]);
+    let saved_receipt: Value =
+        serde_json::from_str(saved_job["receipt_json"].as_str().expect("receipt_json"))
+            .expect("parse saved receipt");
+    assert_eq!(saved_receipt["source_sha256"], original_digest);
+    assert_eq!(saved_receipt["source_lang"], "da");
+
+    let disk_receipt: Value = serde_json::from_slice(
+        &fs::read(format!("{}.ut-receipt.json", out_path.display())).expect("read receipt file"),
+    )
+    .expect("parse disk receipt");
+    assert_eq!(disk_receipt["source_sha256"], original_digest);
+
+    // Re-detect after save/inspect still yields identical byte span offsets into unmutated bytes.
+    let redetect = run_cli_json(&[
+        "detect",
+        src_path.to_str().expect("src"),
+        "--from",
+        "da",
+        "--conformal",
+        "--code-switches",
+        "--json",
+    ]);
+    assert_eq!(redetect["spans"], detect_auto["spans"]);
+    assert_eq!(redetect["code_switches"], detect_auto["code_switches"]);
+    assert_valid_byte_spans(
+        redetect["spans"].as_array().expect("redetect spans"),
+        &[
+            "Det er ikke en god dag for os i dag",
+            "På en dag med en bok",
+        ],
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
