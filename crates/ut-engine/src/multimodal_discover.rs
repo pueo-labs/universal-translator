@@ -286,9 +286,21 @@ fn read_bounded_regular_bytes(path: &Path, max_bytes: u64, label: &str) -> UtRes
     Ok(bytes)
 }
 
+fn is_os_root_symlink_dir(anc: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(anc.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = anc;
+        false
+    }
+}
+
 fn check_no_symlink_ancestors(path: &Path) -> UtResult<()> {
     for anc in path.ancestors() {
-        if anc.as_os_str().is_empty() {
+        if anc.as_os_str().is_empty() || anc.parent().is_none() || is_os_root_symlink_dir(anc) {
             continue;
         }
         if let Ok(meta) = fs::symlink_metadata(anc)
@@ -3057,5 +3069,41 @@ talk talks talked talking retalk \
         assert!(!vis_rep.abstained && vis_rep.glyph_count > 0);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn os_root_symlink_dir_helper_matches_macos_system_roots_only() {
+        assert_eq!(
+            is_os_root_symlink_dir(Path::new("/var")),
+            cfg!(target_os = "macos")
+        );
+        assert_eq!(
+            is_os_root_symlink_dir(Path::new("/tmp")),
+            cfg!(target_os = "macos")
+        );
+        assert_eq!(
+            is_os_root_symlink_dir(Path::new("/etc")),
+            cfg!(target_os = "macos")
+        );
+        assert!(!is_os_root_symlink_dir(Path::new("/var/folders/tmp")));
+        let ok_dir = temp_dir("anc");
+        assert!(check_no_symlink_ancestors(&ok_dir.join("pack.json")).is_ok());
+        let _ = fs::remove_dir_all(&ok_dir);
+
+        #[cfg(unix)]
+        {
+            let dir = temp_dir("sym-anc");
+            let real_sub = dir.join("real");
+            let link_sub = dir.join("link");
+            fs::create_dir_all(&real_sub).expect("mkdir");
+            std::os::unix::fs::symlink(&real_sub, &link_sub).expect("symlink dir");
+            let err = check_no_symlink_ancestors(&link_sub.join("out.json"))
+                .expect_err("symlink ancestor must be refused");
+            assert!(matches!(
+                err,
+                UtError::SecurityRefusal { ref code, .. } if code == "SYMLINK_OUTPUT_ANCESTOR"
+            ));
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }
