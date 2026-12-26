@@ -140,11 +140,13 @@ fn apply_filter_to_review_ui(ui: &MainWindow, all_rows: &[ReviewSegmentRow]) {
         .cloned()
         .collect();
     let shown = filtered.len();
-    if !filtered
+    if let Some(current) = filtered
         .iter()
-        .any(|r| r.seg_id == ui.get_selected_seg_id())
+        .find(|r| r.seg_id == ui.get_selected_seg_id())
     {
-        review::select(ui, &filtered.first().cloned().unwrap_or_default());
+        review::select_with_context(ui, current, all_rows);
+    } else {
+        review::select_with_context(ui, &filtered.first().cloned().unwrap_or_default(), all_rows);
     }
     ui.set_review_rows(ModelRc::new(VecModel::from(filtered)));
     ui.set_review_status(SharedString::from(format!(
@@ -160,6 +162,78 @@ fn style_from_ui(target_lang: &str, formality: &str) -> StyleProfile {
         s.formality = f;
     }
     s
+}
+
+/// Apply a finished quick-translate result, preserving the last usable output on worker error.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_quick_translate_result(
+    ui: &MainWindow,
+    src: &str,
+    selected: &str,
+    src_lang: &str,
+    tgt_lang: &str,
+    backend: &str,
+    elapsed_ms: u128,
+    queue_ms: u128,
+    res: ut_core::UtResult<ut_engine::QuickResult>,
+) {
+    match res {
+        Ok(ut_engine::QuickResult {
+            translation: tx,
+            warnings: warns,
+            model,
+            timing,
+        }) => {
+            recent::remember(ui, src, &tx, src_lang, tgt_lang);
+            ui.set_quick_target(SharedString::from(tx));
+            let from = if src_lang == "auto" {
+                let assessment = ut_core::identify_text(src);
+                assessment
+                    .source()
+                    .map(language)
+                    .unwrap_or("Original")
+                    .to_owned()
+            } else {
+                language(src_lang).to_owned()
+            };
+            let demo = backend == "fake" || backend.starts_with("fake:");
+            let heading = if demo { "Demo · " } else { "" };
+            let passage = if selected.is_empty() {
+                ""
+            } else {
+                " selection"
+            };
+            ui.set_quick_result_label(
+                format!("{heading}{from}{passage} to {}", language(tgt_lang)).into(),
+            );
+            ui.set_quick_status(if demo {
+                "Demo complete".into()
+            } else {
+                format!("Translated in {:.2} s", elapsed_ms as f64 / 1000.0).into()
+            });
+            ui.set_quick_details(SharedString::from(format!(
+                "{elapsed_ms} ms total   /   {queue_ms} ms queued   /   {} ms to start   /   {} ms computing   /   {}   /   {} warnings",
+                timing.startup_ms,
+                timing.compute_ms,
+                model.model_id,
+                warns.len()
+            )));
+            let warn_summary = if warns.is_empty() {
+                String::new()
+            } else {
+                warns
+                    .iter()
+                    .map(|w| format!("[{:?}] {}", w.code, w.message))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            };
+            ui.set_quick_warnings_summary(SharedString::from(warn_summary));
+        }
+        Err(e) => {
+            ui.set_quick_status(SharedString::from(format!("Error: {e}")));
+            // Warnings still belong to the previous visible result.
+        }
+    }
 }
 
 /// One short translation with the settings of the Translate view. The view
@@ -275,10 +349,19 @@ fn populate_review_ui(
     doc_rev_id: &str,
     cache: &Arc<Mutex<Vec<ReviewSegmentRow>>>,
 ) {
-    let db = default_db_path();
-    match load_review_rows(&db, doc_rev_id) {
+    populate_review_ui_at(ui, &default_db_path(), doc_rev_id, cache);
+}
+
+/// Load review segments from `db` into `ui` and `cache`, preserving nearby sentence context.
+pub(crate) fn populate_review_ui_at(
+    ui: &MainWindow,
+    db: &Path,
+    doc_rev_id: &str,
+    cache: &Arc<Mutex<Vec<ReviewSegmentRow>>>,
+) {
+    match load_review_rows(db, doc_rev_id) {
         Ok(rows) => {
-            let warnings = review::describe(ui, doc_rev_id);
+            let warnings = review::describe_at(ui, Some(db), doc_rev_id);
             if ui.get_loaded_review().as_str() != doc_rev_id {
                 ui.set_loaded_review(doc_rev_id.into());
                 ui.set_review_filter_query(SharedString::default());
@@ -311,7 +394,7 @@ fn populate_review_ui(
                 .iter()
                 .find(|r| r.seg_id == ui.get_selected_seg_id())
             {
-                review::select(ui, r);
+                review::select_with_context(ui, r, &ui_rows);
             }
             apply_filter_to_review_ui(ui, &ui_rows);
         }
@@ -323,8 +406,42 @@ fn populate_review_ui(
             ui.set_review_doc_rev_id(SharedString::default());
             ui.set_review_title(SharedString::default());
             ui.set_review_detail(SharedString::default());
-            review::select(ui, &ReviewSegmentRow::default());
+            review::select_with_context(ui, &ReviewSegmentRow::default(), &[]);
             ui.set_review_status(SharedString::from(format!("Failed to load revision: {e}")));
+        }
+    }
+}
+
+/// Approve the currently selected review segment against `db`, either for this document or project TM.
+pub(crate) fn approve_review_segment_at(
+    ui: &MainWindow,
+    db: &Path,
+    cache: &Arc<Mutex<Vec<ReviewSegmentRow>>>,
+    save_for_project: bool,
+) {
+    let rev_id = ui.get_review_doc_rev_id().to_string();
+    let seg_id = ui.get_selected_seg_id().to_string();
+    let edited = ui.get_selected_seg_target().to_string();
+    match approve_visible_segment(
+        db,
+        &rev_id,
+        &seg_id,
+        Some(&edited),
+        save_for_project,
+        Some(ui.get_selected_version().as_str()),
+    ) {
+        Ok((_, tm_id)) => {
+            ui.invoke_draft_action("discard".into(), SharedString::default());
+            populate_review_ui_at(ui, db, &rev_id, cache);
+            let message = if tm_id.is_some() {
+                "Approved and saved to this project's translation memory."
+            } else {
+                "Approved for this document only."
+            };
+            ui.set_review_status(message.into());
+        }
+        Err(e) => {
+            ui.set_review_status(SharedString::from(format!("Approve error: {e}")));
         }
     }
 }
@@ -401,6 +518,13 @@ fn clear_cancel_token(slot: &Arc<Mutex<Option<CancelToken>>>) {
 }
 
 fn populate_models_ui(ui: &MainWindow) {
+    if ui.get_agent_privacy_ephemeral() {
+        ui.set_model_packs(ModelRc::new(VecModel::from(Vec::new())));
+        ui.set_models_status(SharedString::from(
+            "Paranoid zero-logging mode: local registry disabled.",
+        ));
+        return;
+    }
     match ModelRegistry::open(ModelRegistry::default_root()) {
         Ok(reg) => match reg.list_packs() {
             Ok(packs) => {
@@ -574,12 +698,15 @@ fn main() {
         None
     };
 
+    let ephemeral = args.iter().any(|a| a == "--ephemeral");
     let ui = MainWindow::new().expect("failed to initialize native Slint window");
+    ui.set_agent_privacy_ephemeral(ephemeral);
     preferences::install(
         &ui,
         args.windows(2)
             .find(|pair| pair[0] == "--theme")
             .map(|pair| pair[1].as_str()),
+        ephemeral,
     );
     discover::install(&ui);
     patterns::install(&ui);
@@ -591,8 +718,10 @@ fn main() {
     let review_cache: Arc<Mutex<Vec<ReviewSegmentRow>>> = Arc::new(Mutex::new(Vec::new()));
     encounter::install(&ui);
     media::install(&ui, Arc::clone(&active_cancel));
-    // Initial populate of installed local CAS models
-    populate_models_ui(&ui);
+    // Initial populate of installed local CAS models (skipped in ephemeral mode)
+    if !ephemeral {
+        populate_models_ui(&ui);
+    }
 
     // Native file chooser (Win32 IFileDialog / macOS NSOpenPanel / Linux XDG Desktop Portal)
     {
@@ -808,6 +937,12 @@ fn main() {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
+            if ephemeral {
+                ui.set_status_line(SharedString::from(
+                    "Paranoid zero-logging mode disables saved document translation jobs.",
+                ));
+                return;
+            }
             let input_path = PathBuf::from(ui.get_selected_file().as_str());
             if ut_engine::is_recording(&input_path) {
                 ui.invoke_open_recording(ui.get_selected_file());
@@ -997,7 +1132,7 @@ fn main() {
                     ui.set_review_filter_badge(SharedString::from("All"));
                     ui.set_review_filter_query(locator.clone());
                     apply_filter_to_review_ui(&ui, &guard);
-                    review::select(&ui, m);
+                    review::select_with_context(&ui, m, &guard);
                     ui.set_active_tab(1);
                     ui.set_status_line(SharedString::from(format!("Reviewing {locator}.")));
                     return;
@@ -1017,6 +1152,12 @@ fn main() {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
+            if ephemeral {
+                ui.set_review_status(SharedString::from(
+                    "Paranoid zero-logging mode: saved revisions are disabled.",
+                ));
+                return;
+            }
             if let Ok(store) = UtStore::open(&default_db_path())
                 && let Ok(revs) = store.list_doc_revisions(1)
                 && let Some((rev_id, _, _, _)) = revs.first()
@@ -1119,15 +1260,21 @@ fn main() {
 
     {
         let ui_weak = ui.as_weak();
+        let cache = Arc::clone(&review_cache);
         ui.on_select_review_segment(move |row| {
             if let Some(ui) = ui_weak.upgrade() {
-                review::select(&ui, &row);
+                if let Ok(guard) = cache.lock() {
+                    review::select_with_context(&ui, &row, &guard);
+                } else {
+                    review::select(&ui, &row);
+                }
             }
         });
     }
 
     {
         let ui_weak = ui.as_weak();
+        let cache = Arc::clone(&review_cache);
         ui.on_step_review_segment(move |delta| {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
@@ -1150,7 +1297,11 @@ fn main() {
                 None => 0,
             };
             if let Some(r) = model.row_data(next_idx) {
-                review::select(&ui, &r);
+                if let Ok(guard) = cache.lock() {
+                    review::select_with_context(&ui, &r, &guard);
+                } else {
+                    review::select(&ui, &r);
+                }
             }
         });
     }
@@ -1218,33 +1369,8 @@ fn main() {
         let ui_weak = ui.as_weak();
         let cache = Arc::clone(&review_cache);
         ui.on_approve_segment_clicked(move |save_for_project| {
-            let Some(ui) = ui_weak.upgrade() else {
-                return;
-            };
-            let rev_id = ui.get_review_doc_rev_id().to_string();
-            let seg_id = ui.get_selected_seg_id().to_string();
-            let edited = ui.get_selected_seg_target().to_string();
-            match approve_visible_segment(
-                &default_db_path(),
-                &rev_id,
-                &seg_id,
-                Some(&edited),
-                save_for_project,
-                Some(ui.get_selected_version().as_str()),
-            ) {
-                Ok((_, tm_id)) => {
-                    ui.invoke_draft_action("discard".into(), SharedString::default());
-                    populate_review_ui(&ui, &rev_id, &cache);
-                    let message = if tm_id.is_some() {
-                        "Approved and saved to this project's translation memory."
-                    } else {
-                        "Approved for this document only."
-                    };
-                    ui.set_review_status(message.into());
-                }
-                Err(e) => {
-                    ui.set_review_status(SharedString::from(format!("Approve error: {e}")));
-                }
+            if let Some(ui) = ui_weak.upgrade() {
+                approve_review_segment_at(&ui, &default_db_path(), &cache, save_for_project);
             }
         });
     }
@@ -1655,7 +1781,12 @@ fn main() {
         quick_session.clone(),
         voice_session.clone(),
     );
-    agent::install(&ui, Arc::clone(&active_cancel), headless_window.is_none());
+    agent::install_with_ephemeral(
+        &ui,
+        Arc::clone(&active_cancel),
+        headless_window.is_none(),
+        ephemeral,
+    );
     // The global shortcut and its small window. See docs/shortcut-strip.md.
     let _shortcut = strip::install(
         &ui,
@@ -1685,9 +1816,13 @@ fn main() {
                 return;
             };
             let started = std::time::Instant::now();
-            let whole=ui.get_quick_source();
-            let selected=ui.get_span_text();
-            let src=if selected.is_empty(){whole.to_string()}else{selected.to_string()};
+            let whole = ui.get_quick_source();
+            let selected = ui.get_span_text();
+            let src = if selected.is_empty() {
+                whole.to_string()
+            } else {
+                selected.to_string()
+            };
             let previous = ui.get_quick_target();
             let queue = std::time::Instant::now();
             let src_lang = ui.get_source_lang().to_string();
@@ -1735,7 +1870,8 @@ fn main() {
                     ui.set_is_busy(false);
                     if cancel.is_cancelled()
                         || ui.get_quick_target() != previous
-                        || ui.get_quick_source()!=whole || ui.get_span_text()!=selected
+                        || ui.get_quick_source() != whole
+                        || ui.get_span_text() != selected
                         || ui.get_source_lang().as_str() != src_lang
                         || ui.get_target_lang().as_str() != tgt_lang
                         || ui.get_formality().as_str() != formality
@@ -1748,51 +1884,17 @@ fn main() {
                         );
                         return;
                     }
-                    match res {
-                        Ok(ut_engine::QuickResult {
-                            translation: tx,
-                            warnings: warns,
-                            model,
-                            timing,
-                        }) => {
-                            recent::remember(&ui, &src, &tx, &src_lang, &tgt_lang);
-                            ui.set_quick_target(SharedString::from(tx));
-                            let from = if src_lang == "auto" {
-                                let assessment = ut_core::identify_text(&src);
-                                assessment.source().map(language).unwrap_or("Original").to_owned()
-                            } else {
-                                language(&src_lang).to_owned()
-                            };
-                            let demo = backend == "fake" || backend.starts_with("fake:");
-                            let heading = if demo { "Demo · " } else { "" };
-                            let passage = if selected.is_empty() { "" } else { " selection" };
-                            ui.set_quick_result_label(format!("{heading}{from}{passage} to {}", language(&tgt_lang)).into());
-                            let duration=started.elapsed();
-                            ui.set_quick_status(if demo { "Demo complete".into() } else { format!("Translated in {:.2} s",duration.as_secs_f64()).into() });
-                            ui.set_quick_details(SharedString::from(format!(
-                                "{} ms total   /   {queue_ms} ms queued   /   {} ms to start   /   {} ms computing   /   {}   /   {} warnings",
-                                duration.as_millis(),
-                                timing.startup_ms,
-                                timing.compute_ms,
-                                model.model_id,
-                                warns.len()
-                            )));
-                            let warn_summary = if warns.is_empty() {
-                                String::new()
-                            } else {
-                                warns
-                                    .iter()
-                                    .map(|w| format!("[{:?}] {}", w.code, w.message))
-                                    .collect::<Vec<_>>()
-                                    .join(" | ")
-                            };
-                            ui.set_quick_warnings_summary(SharedString::from(warn_summary));
-                        }
-                        Err(e) => {
-                            ui.set_quick_status(SharedString::from(format!("Error: {e}")));
-                            // Warnings still belong to the previous visible result.
-                        }
-                    }
+                    apply_quick_translate_result(
+                        &ui,
+                        &src,
+                        &selected,
+                        &src_lang,
+                        &tgt_lang,
+                        &backend,
+                        started.elapsed().as_millis(),
+                        queue_ms,
+                        res,
+                    );
                 });
             });
         });
@@ -1807,7 +1909,7 @@ fn main() {
                 return;
             };
             let proj = ui.get_project_id().trim().to_string();
-            if proj.is_empty() {
+            if proj.is_empty() || ephemeral {
                 return;
             }
             if !confirm_removal(format!(
@@ -1850,6 +1952,10 @@ fn main() {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
+            if ephemeral {
+                ui.set_jobs(ModelRc::new(VecModel::from(Vec::new())));
+                return;
+            }
             if let Ok(store) = UtStore::open(&default_db_path())
                 && let Ok(jobs) = store.list_jobs(50)
             {
@@ -2181,7 +2287,7 @@ fn main() {
     };
     if let Some(backend) = arg_val("--backend") {
         ui.set_backend_spec(SharedString::from(backend));
-    } else if headless_window.is_none() {
+    } else if headless_window.is_none() && !ephemeral {
         startup_model::start(&ui, arg_val("--asr").as_deref() == Some("fake"));
     }
     if let Some(src) = arg_val("--from") {
@@ -2349,8 +2455,10 @@ fn main() {
         }
     }
     recent::wire(&ui);
-    ui.invoke_refresh_jobs();
-    populate_models_ui(&ui);
+    if !ephemeral {
+        ui.invoke_refresh_jobs();
+        populate_models_ui(&ui);
+    }
 
     if let Some(mode) = arg_val("--mode") {
         ui.set_task_mode(

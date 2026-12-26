@@ -18,10 +18,12 @@ export component CompanionOrb inherits Rectangle {
     height: 48px;
     accessible-role: text;
     accessible-label: companion-name + " status: " + state + " — " + detail;
+    accessible-description: (animate ? "animated" : "static") + " halo=" + round(halo-scale * 1000) + " dot=" + round(dot-scale * 1000) + " orbit=" + round(tool-orbit-angle / 1deg);
 
-    property <bool> animate: !reduced-motion && style != "off";
-    property <float> wave: animate ? 0.5 + 0.5 * sin(phase * 360deg) : 0.5;
-    property <float> fast-wave: animate ? 0.5 + 0.5 * sin(phase * 720deg) : 0.5;
+    out property <bool> animate: !reduced-motion && style != "off";
+    out property <float> wave: animate ? 0.5 + 0.5 * sin(phase * 360deg) : 0.5;
+    out property <float> fast-wave: animate ? 0.5 + 0.5 * sin(phase * 720deg) : 0.5;
+    out property <angle> tool-orbit-angle: animate ? phase * 360deg : 45deg;
 
     property <color> core-a: style == "ink"
         ? (Ink.dark ? #f5f5f4 : #212122)
@@ -34,7 +36,7 @@ export component CompanionOrb inherits Rectangle {
         : style == "jade" ? #06b6d4
         : #60a5fa;
 
-    property <float> halo-scale: state == "listening"
+    out property <float> halo-scale: state == "listening"
         ? (0.88 + 0.12 * clamp(audio-level + 0.25 * wave, 0.0, 1.0))
         : state == "speaking"
             ? (0.90 + 0.10 * clamp(audio-level + 0.4 * fast-wave, 0.0, 1.0))
@@ -46,7 +48,7 @@ export component CompanionOrb inherits Rectangle {
             ? 0.96
             : (0.84 + 0.06 * wave);
 
-    property <float> dot-scale: state == "thinking"
+    out property <float> dot-scale: state == "thinking"
         ? (0.64 + 0.08 * wave)
         : state == "speaking"
             ? (0.62 + 0.12 * fast-wave)
@@ -113,9 +115,8 @@ export component CompanionOrb inherits Rectangle {
 
         // Orbiting tool indicator during using_tool
         if state == "using_tool": Rectangle {
-            property <angle> orbit-angle: animate ? phase * 360deg : 45deg;
-            x: parent.width / 2 + cos(orbit-angle) * 18px - 4px;
-            y: parent.height / 2 + sin(orbit-angle) * 18px - 4px;
+            x: parent.width / 2 + cos(tool-orbit-angle) * 18px - 4px;
+            y: parent.height / 2 + sin(tool-orbit-angle) * 18px - 4px;
             width: 8px;
             height: 8px;
             border-radius: 4px;

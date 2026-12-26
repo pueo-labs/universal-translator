@@ -936,3 +936,827 @@ fn agent_chat_main_screen_checks_bindings_manages_tkg_and_gates_online() {
     assert!(app.get_agent_privacy_ephemeral());
     assert_eq!(app.get_agent_online_tier(), "offline");
 }
+
+fn tick_ms(ms: u64) {
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(ms));
+}
+
+fn click_element(app: &AppWindow, element: &ElementHandle) {
+    use slint::LogicalPosition;
+    use slint::platform::PointerEventButton;
+    let pos = element.absolute_position();
+    let size = element.size();
+    let center = LogicalPosition::new(pos.x + size.width * 0.5, pos.y + size.height * 0.5);
+    app.window()
+        .dispatch_event(WindowEvent::PointerMoved { position: center });
+    app.window().dispatch_event(WindowEvent::PointerPressed {
+        position: center,
+        button: PointerEventButton::Left,
+    });
+    tick_ms(50);
+    app.window().dispatch_event(WindowEvent::PointerReleased {
+        position: center,
+        button: PointerEventButton::Left,
+    });
+    tick_ms(16);
+}
+
+fn type_text(app: &AppWindow, text: &str) {
+    for ch in text.chars() {
+        press(app, ch);
+    }
+}
+
+#[test]
+fn desktop_home_default_companion_orb_transitions_and_reduced_motion() {
+    use std::sync::{Arc, Mutex};
+    let app = window();
+    assert_eq!(app.get_active_tab(), 9, "Home must be the default view");
+    crate::agent::install(&app, Arc::new(Mutex::new(None)), false);
+
+    // Alt+1..=9 opens focused views and Alt+0 returns to Home
+    for digit in 1..=9 {
+        with_modifier(&app, Key::Alt, digit.to_string());
+        assert_eq!(app.get_active_tab(), digit - 1);
+    }
+    with_modifier(&app, Key::Alt, "0");
+    assert_eq!(app.get_active_tab(), 9);
+
+    // CompanionOrb inside MainWindow tests all 6 visual states + reduced-motion invariant
+    app.set_agent_name("Kana".into());
+    app.set_agent_effective_name("Kana".into());
+    app.set_agent_avatar_style("ocean".into());
+    app.set_agent_reduced_motion(false);
+    app.set_agent_audio_level(0.4);
+    assert!(app.get_agent_orb_animating());
+
+    for (state, detail) in [
+        ("idle", "Ready"),
+        ("listening", "Listening…"),
+        ("thinking", "Routing…"),
+        ("using_tool", "Checking bindings…"),
+        ("awaiting_approval", "Confirm lookup"),
+        ("speaking", "Speaking…"),
+    ] {
+        app.set_agent_orb_state(state.into());
+        app.set_agent_orb_detail(detail.into());
+        let expected_label = format!("Kana status: {state} — {detail}");
+        let orb_el = ElementHandle::find_by_accessible_label(&app, expected_label.as_str())
+            .next()
+            .expect("CompanionOrb accessible label");
+        assert_eq!(orb_el.accessible_role(), Some(AccessibleRole::Text));
+    }
+
+    // With motion enabled, advancing phase drives wave, halo_scale, and tool_orbit_angle
+    app.set_agent_orb_state("using_tool".into());
+    app.set_agent_orb_detail("Checking bindings…".into());
+    app.set_agent_orb_phase(0.0);
+    tick_ms(16);
+    let wave_0 = app.get_agent_orb_wave();
+    let angle_0 = app.get_agent_orb_orbit_angle();
+    let desc_0 = ElementHandle::find_by_accessible_label(
+        &app,
+        "Kana status: using_tool — Checking bindings…",
+    )
+    .next()
+    .and_then(|e| e.accessible_description())
+    .expect("orb description 0");
+    assert!(desc_0.contains("animated"), "{desc_0}");
+    app.set_agent_orb_phase(0.25);
+    tick_ms(16);
+    let wave_1 = app.get_agent_orb_wave();
+    let angle_1 = app.get_agent_orb_orbit_angle();
+    let desc_1 = ElementHandle::find_by_accessible_label(
+        &app,
+        "Kana status: using_tool — Checking bindings…",
+    )
+    .next()
+    .and_then(|e| e.accessible_description())
+    .expect("orb description 1");
+    assert!((wave_1 - wave_0).abs() > 0.1, "{wave_0} -> {wave_1}");
+    assert!((angle_1 - angle_0).abs() > 10.0, "{angle_0} -> {angle_1}");
+    assert_ne!(desc_0, desc_1);
+
+    // Toggling reduced-motion via Settings checkbox freezes wave/fast_wave/scales/orbit angle across any phase
+    app.set_agent_settings_open(true);
+    tick_ms(16);
+    let rm_checkbox =
+        ElementHandle::find_by_accessible_label(&app, "Reduced motion for companion orb")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Checkbox))
+            .expect("reduced motion checkbox");
+    click_element(&app, &rm_checkbox);
+    assert!(app.get_agent_reduced_motion());
+    assert!(!app.get_agent_orb_animating());
+
+    app.set_agent_orb_phase(0.0);
+    tick_ms(16);
+    let rm_wave_0 = app.get_agent_orb_wave();
+    let rm_fast_0 = app.get_agent_orb_fast_wave();
+    let rm_halo_0 = app.get_agent_orb_halo_scale();
+    let rm_dot_0 = app.get_agent_orb_dot_scale();
+    let rm_angle_0 = app.get_agent_orb_orbit_angle();
+    let rm_desc_0 = ElementHandle::find_by_accessible_label(
+        &app,
+        "Kana status: using_tool — Checking bindings…",
+    )
+    .next()
+    .and_then(|e| e.accessible_description())
+    .expect("orb rm description");
+    assert!(rm_desc_0.contains("static"), "{rm_desc_0}");
+    for p in [0.15_f32, 0.37, 0.72] {
+        app.set_agent_orb_phase(p);
+        tick_ms(16);
+        assert!((app.get_agent_orb_wave() - 0.5).abs() < 1e-6);
+        assert!((app.get_agent_orb_fast_wave() - 0.5).abs() < 1e-6);
+        assert!((app.get_agent_orb_wave() - rm_wave_0).abs() < 1e-6);
+        assert!((app.get_agent_orb_fast_wave() - rm_fast_0).abs() < 1e-6);
+        assert!((app.get_agent_orb_halo_scale() - rm_halo_0).abs() < 1e-6);
+        assert!((app.get_agent_orb_dot_scale() - rm_dot_0).abs() < 1e-6);
+        assert!((app.get_agent_orb_orbit_angle() - rm_angle_0).abs() < 1e-6);
+    }
+
+    // MainWindow phase stepper also honors reduced-motion toggle
+    let frozen_phase = app.get_agent_orb_phase();
+    crate::agent::step_orb_animation(&app);
+    assert!((app.get_agent_orb_phase() - frozen_phase).abs() < 1e-6);
+    app.set_agent_reduced_motion(false);
+    tick_ms(16);
+    assert!(app.get_agent_orb_animating());
+    crate::agent::step_orb_animation(&app);
+    assert!((app.get_agent_orb_phase() - frozen_phase).abs() > 0.01);
+}
+
+#[test]
+fn desktop_bounded_custom_avatar_accepts_small_png_and_refuses_invalid_inputs() {
+    use std::fs;
+    use std::sync::{Arc, Mutex};
+    let dir = std::env::temp_dir().join(format!("ut-avatar-test-{}", ut_core::JobId::new()));
+    fs::create_dir_all(&dir).expect("mkdir");
+
+    let encode_png = |path: &std::path::Path, w: u32, h: u32| {
+        let file = fs::File::create(path).expect("create png");
+        let bw = std::io::BufWriter::new(file);
+        let mut enc = png::Encoder::new(bw, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().expect("header");
+        let data = vec![128u8; (w * h * 4) as usize];
+        writer.write_image_data(&data).expect("write data");
+    };
+
+    let valid_png = dir.join("valid-8x8.png");
+    encode_png(&valid_png, 8, 8);
+
+    let corrupt_png = dir.join("corrupt.png");
+    fs::write(&corrupt_png, b"not a real png or webp image").expect("write corrupt");
+
+    let oversized_bytes = dir.join("oversized-bytes.png");
+    fs::write(&oversized_bytes, vec![0x89u8; 4 * 1024 * 1024 + 32]).expect("write big");
+
+    let oversized_dims = dir.join("oversized-dims.png");
+    encode_png(&oversized_dims, 1025, 8);
+
+    let app = window();
+    let state = crate::agent::install_with_options(
+        &app,
+        Arc::new(Mutex::new(None)),
+        false,
+        None,
+        false,
+        None,
+    );
+
+    // 1. Valid small PNG accepted and switches avatar style to custom
+    crate::agent::apply_avatar_from_path(&app, &state, &valid_png).expect("valid avatar");
+    assert!(app.get_agent_has_custom_avatar());
+    assert_eq!(app.get_agent_avatar_style(), "custom");
+
+    // 2. Corrupt bytes refused cleanly
+    assert!(crate::agent::apply_avatar_from_path(&app, &state, &corrupt_png).is_err());
+    // 3. Oversized (> 4 MiB) refused cleanly
+    assert!(crate::agent::apply_avatar_from_path(&app, &state, &oversized_bytes).is_err());
+    // 4. Oversized dimensions (> 1024 px) refused cleanly
+    assert!(crate::agent::apply_avatar_from_path(&app, &state, &oversized_dims).is_err());
+    // 5. Non-file (directory) refused cleanly
+    assert!(crate::agent::apply_avatar_from_path(&app, &state, &dir).is_err());
+
+    // 6. Symlink refused cleanly
+    let symlink_path = dir.join("avatar-link.png");
+    #[cfg(unix)]
+    let sym_res = std::os::unix::fs::symlink(&valid_png, &symlink_path);
+    #[cfg(windows)]
+    let sym_res = std::os::windows::fs::symlink_file(&valid_png, &symlink_path);
+    if sym_res.is_ok() {
+        let err = crate::agent::apply_avatar_from_path(&app, &state, &symlink_path)
+            .expect_err("symlink avatar must be refused");
+        assert!(err.to_string().contains("non-symlink"), "{err}");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn desktop_home_isolates_scoped_tkg_remember_and_retract_across_projects() {
+    use std::fs;
+    use std::sync::{Arc, Mutex};
+    let dir = std::env::temp_dir().join(format!("ut-desktop-tkg-{}", ut_core::JobId::new()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let db_path = dir.join("desktop-tkg.utdb");
+    let store = ut_store::UtStore::open(&db_path).expect("open db");
+
+    let app = window();
+    app.set_project_id("rail".into());
+    crate::agent::install_with_options(
+        &app,
+        Arc::new(Mutex::new(None)),
+        false,
+        Some(store),
+        false,
+        None,
+    );
+
+    app.invoke_agent_remember("Platform".into(), "preferred_de".into(), "Gleis".into());
+    assert_eq!(app.get_agent_tkg_rows().row_count(), 1);
+    let rail_edge = app.get_agent_tkg_rows().row_data(0).expect("rail row");
+    assert_eq!(rail_edge.object_text, "Gleis");
+
+    // Switching to project `other` isolates active TKG rows and /memory
+    app.set_project_id("other".into());
+    app.invoke_agent_submit("/memory Platform".into());
+    assert_eq!(app.get_agent_tkg_rows().row_count(), 0);
+    app.invoke_agent_remember("Gate".into(), "preferred_de".into(), "Steig".into());
+    assert_eq!(app.get_agent_tkg_rows().row_count(), 1);
+    assert_eq!(
+        app.get_agent_tkg_rows()
+            .row_data(0)
+            .expect("other row")
+            .object_text,
+        "Steig"
+    );
+
+    // Retract `rail` edge and verify `other` keeps `Steig`
+    app.set_project_id("rail".into());
+    app.invoke_agent_retract(rail_edge.edge_id);
+    assert_eq!(app.get_agent_tkg_rows().row_count(), 0);
+
+    app.set_project_id("other".into());
+    app.invoke_agent_submit("/memory Gate".into());
+    assert_eq!(app.get_agent_tkg_rows().row_count(), 1);
+    assert_eq!(
+        app.get_agent_tkg_rows()
+            .row_data(0)
+            .expect("other still has Steig")
+            .object_text,
+        "Steig"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn desktop_ephemeral_home_writes_zero_bytes_to_disk() {
+    use std::fs;
+    use std::sync::{Arc, Mutex};
+    let empty_dir = std::env::temp_dir().join(format!("ut-desktop-eph-{}", ut_core::JobId::new()));
+    fs::create_dir_all(&empty_dir).expect("mkdir");
+
+    let app = window();
+    crate::agent::install_with_ephemeral(&app, Arc::new(Mutex::new(None)), false, true);
+    assert!(app.get_agent_privacy_ephemeral());
+    assert_eq!(app.get_agent_online_tier(), "offline");
+
+    // Attempt TKG writes, online upgrades, and privacy downgrades — all refused
+    app.invoke_agent_remember("Secret".into(), "note".into(), "val".into());
+    assert_eq!(app.get_agent_tkg_rows().row_count(), 0);
+    app.invoke_agent_submit("/online ask".into());
+    assert_eq!(app.get_agent_online_tier(), "offline");
+    app.invoke_agent_submit("/privacy standard".into());
+    assert!(app.get_agent_privacy_ephemeral());
+    app.invoke_agent_save_profile(
+        "EphemeralUser".into(),
+        "ocean".into(),
+        true,
+        false,
+        "allowlist".into(),
+        "en.wiktionary.org".into(),
+    );
+    assert!(app.get_agent_privacy_ephemeral());
+    assert_eq!(app.get_agent_online_tier(), "offline");
+    app.invoke_agent_submit("/check Mara paid 50 euros. || Mara zahlte 50 Euro.".into());
+    app.invoke_agent_submit("/clear".into());
+    assert_eq!(app.get_agent_messages().row_count(), 1);
+
+    let entries: Vec<_> = fs::read_dir(&empty_dir)
+        .expect("read_dir")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("collect");
+    assert_eq!(
+        entries.len(),
+        0,
+        "ephemeral desktop wrote files: {entries:?}"
+    );
+    let _ = fs::remove_dir_all(&empty_dir);
+}
+
+#[test]
+fn desktop_camel_document_tainted_renders_approval_card_and_blocks_unattended_lookup() {
+    use std::fs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let dir = std::env::temp_dir().join(format!("ut-desktop-camel-{}", ut_core::JobId::new()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let pdf_path = dir.join("brief.pdf");
+    let pdf_bytes = b"%PDF-1.7\n1 0 obj << /Type /Pages /Count 1 /Kids [2 0 R] >> endobj\n\
+        2 0 obj << /Type /Page /Parent 1 0 R /MediaBox [0 0 612 792] /Contents 3 0 R >> endobj\n\
+        3 0 obj << /Length 48 >>\nstream\nBT\n/F1 12 Tf\n1 0 0 1 72 700 Tm (Sample brief.) Tj\nET\nendstream\nendobj\n";
+    fs::write(&pdf_path, pdf_bytes).expect("write pdf");
+
+    let fetch_count = Arc::new(AtomicUsize::new(0));
+    let fetch_counter = Arc::clone(&fetch_count);
+    let app = window();
+    crate::agent::install_with_options(
+        &app,
+        Arc::new(Mutex::new(None)),
+        false,
+        None,
+        false,
+        Some(Box::new(move |url| {
+            fetch_counter.fetch_add(1, Ordering::SeqCst);
+            Ok(format!("Untrusted result from {url}"))
+        })),
+    );
+
+    // Enable allowlist: clean lookup runs once without approval card
+    app.invoke_agent_save_profile(
+        "".into(),
+        "ocean".into(),
+        false,
+        false,
+        "allowlist".into(),
+        "en.wiktionary.org, jisho.org".into(),
+    );
+    app.invoke_agent_submit("/lookup https://en.wiktionary.org/wiki/slang".into());
+    assert_eq!(fetch_count.load(Ordering::SeqCst), 1);
+    assert_eq!(app.get_agent_pending_id(), "");
+
+    // Inspecting a PDF marks session `document_tainted = true`
+    app.invoke_agent_submit(format!("/pdf {}", pdf_path.display()).into());
+    assert!(
+        app.get_agent_messages()
+            .row_data(app.get_agent_messages().row_count() - 1)
+            .expect("pdf reply")
+            .text
+            .contains("document_tainted")
+            || app
+                .get_agent_messages()
+                .row_data(app.get_agent_messages().row_count() - 1)
+                .expect("pdf reply")
+                .text
+                .contains("tainted")
+    );
+
+    // Same allowlisted lookup must now render CaMeL approval card and NOT hit fetcher unattended
+    app.invoke_agent_submit("/lookup https://en.wiktionary.org/wiki/slang".into());
+    assert_eq!(
+        fetch_count.load(Ordering::SeqCst),
+        1,
+        "CaMeL must block unattended outbound lookup while document_tainted"
+    );
+    assert_eq!(app.get_agent_orb_state(), "awaiting_approval");
+    assert!(!app.get_agent_pending_id().is_empty());
+    assert!(
+        app.get_agent_pending_reason()
+            .contains("attached or inspected document")
+    );
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+
+    let deny_btn = ElementHandle::find_by_accessible_label(&app, "Deny pending action")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .expect("Deny button on CaMeL card");
+    let allow_btn = ElementHandle::find_by_accessible_label(&app, "Allow pending action once")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .expect("Allow once button on CaMeL card");
+    assert!(allow_btn.accessible_enabled().unwrap_or(false));
+
+    // Clicking Deny clears approval card without touching network
+    deny_btn.invoke_accessible_default_action();
+    assert_eq!(fetch_count.load(Ordering::SeqCst), 1);
+    assert_eq!(app.get_agent_pending_id(), "");
+    assert_eq!(app.get_agent_orb_state(), "idle");
+
+    // Comedy brief targeting allowlisted jisho.org also triggers CaMeL approval card; Allow once executes 1 fetch
+    app.invoke_agent_submit("/comedy brief Tokyo manzai :: train".into());
+    assert_eq!(fetch_count.load(Ordering::SeqCst), 1);
+    assert!(!app.get_agent_pending_id().is_empty());
+    let allow_btn_2 = ElementHandle::find_by_accessible_label(&app, "Allow pending action once")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .expect("Allow once button");
+    allow_btn_2.invoke_accessible_default_action();
+    assert_eq!(fetch_count.load(Ordering::SeqCst), 2);
+    assert_eq!(app.get_agent_pending_id(), "");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn desktop_unsent_question_across_review_and_media_preserves_draft_and_focus() {
+    let app = window();
+    crate::review::install(&app);
+
+    // 1. Focus Home input, type unsent question, go to Review, edit, return via Alt+0
+    assert_eq!(app.get_active_tab(), 9);
+    let home_input =
+        ElementHandle::find_by_accessible_label(&app, "Message companion or type a slash command")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
+            .expect("Home input");
+    click_element(&app, &home_input);
+    type_text(&app, "Should platform be Gleis");
+    assert_eq!(app.get_agent_input(), "Should platform be Gleis");
+
+    with_modifier(&app, Key::Alt, "2");
+    tick_ms(16);
+    assert_eq!(app.get_active_tab(), 1);
+    app.set_review_doc_rev_id("rev:draft-test".into());
+    app.set_selected_seg_id("seg-1".into());
+    app.set_saved_text("Plattform 4".into());
+    app.set_selected_seg_target("Gleis 4".into());
+    tick_ms(16);
+    let review_edit = ElementHandle::find_by_accessible_label(&app, "Edit translation")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
+        .expect("Review edit field");
+    click_element(&app, &review_edit);
+    app.invoke_draft_action("edit".into(), "Gleis 4!".into());
+    assert!(app.get_has_unsaved_edits());
+
+    with_modifier(&app, Key::Alt, "0");
+    tick_ms(16);
+    assert_eq!(app.get_active_tab(), 9);
+    assert_eq!(app.get_agent_input(), "Should platform be Gleis");
+    // Focus must be restored on Home input so typing immediately appends without clicking
+    type_text(&app, "?");
+    assert_eq!(app.get_agent_input(), "Should platform be Gleis?");
+    assert!(app.get_has_unsaved_edits());
+
+    // 2. Focus Translate composer, type unsent draft, go to Media, edit caption, return via Alt+4
+    with_modifier(&app, Key::Alt, "4");
+    tick_ms(16);
+    assert_eq!(app.get_active_tab(), 3);
+    let composer_input = ElementHandle::find_by_accessible_label(&app, "Original text")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
+        .expect("Translate input");
+    click_element(&app, &composer_input);
+    type_text(&app, "Leave at platform 4");
+    assert_eq!(app.get_quick_source(), "Leave at platform 4");
+
+    // Also preserve a selected passage row across Media navigation
+    app.set_span_original("Leave at platform 4".into());
+    app.set_span_rows(slint::ModelRc::new(slint::VecModel::from(vec![
+        crate::SpanRow {
+            script: "Latin   English".into(),
+            content: "Leave at platform 4".into(),
+        },
+    ])));
+    app.set_span_index(0);
+
+    with_modifier(&app, Key::Alt, "3");
+    tick_ms(16);
+    assert_eq!(app.get_active_tab(), 2);
+    crate::captions::install_with_transcript(&app, selective_undo_fixture_transcript());
+    app.invoke_edit_caption(0, "Take the yellow bag.".into());
+    assert!(app.get_audio_dirty());
+
+    with_modifier(&app, Key::Alt, "4");
+    tick_ms(16);
+    assert_eq!(app.get_active_tab(), 3);
+    assert_eq!(app.get_quick_source(), "Leave at platform 4");
+    assert_eq!(app.get_span_index(), 0);
+    assert_eq!(app.get_span_text(), "Leave at platform 4");
+    type_text(&app, "!");
+    assert_eq!(app.get_quick_source(), "Leave at platform 4!");
+    assert_eq!(
+        app.get_caption_rows().row_data(0).expect("cue 0").source,
+        "Take the yellow bag."
+    );
+}
+
+#[test]
+fn desktop_review_session_edit_vs_saved_project_term_isolation_and_nearby_inspection() {
+    use std::fs;
+    use std::sync::{Arc, Mutex};
+    use ut_core::{ContainerRole, Locator, Segment, SegmentIr, StyleProfile, sha256_str};
+    use ut_store::{SegmentProvenance, UtStore};
+
+    let dir = std::env::temp_dir().join(format!("ut-desktop-review-{}", ut_core::JobId::new()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let db_path = dir.join("review.utdb");
+    let mut store = UtStore::open(&db_path).expect("open db");
+
+    let style = StyleProfile::default_for("de");
+    store
+        .ensure_project("rail", "Rail Project", "en", "de", &style)
+        .expect("rail project");
+    store
+        .ensure_project("other", "Other Project", "en", "de", &style)
+        .expect("other project");
+
+    let mk_seg = |id: &str, display: &str, text: &str| {
+        let ir = SegmentIr::plain(text);
+        let norm_hash = sha256_str(text);
+        Segment {
+            id: id.into(),
+            locator: Locator {
+                part_path: "word/document.xml".into(),
+                display: display.into(),
+                ..Locator::default()
+            },
+            container_role: ContainerRole::PlainText,
+            ir,
+            source_plain: text.into(),
+            source_norm_hash: norm_hash.clone(),
+            prev_seg_hash: None,
+            next_seg_hash: None,
+            ice_double_hash: norm_hash,
+            layout_box: None,
+        }
+    };
+    let seg1 = mk_seg("s1", "doc#p0", "We arrived at the station.");
+    let seg2 = mk_seg("s2", "doc#p1", "The train leaves from Platform 4.");
+    let seg3 = mk_seg("s3", "doc#p2", "Please keep your ticket ready.");
+    let rev_id = "rev:doc-nearby";
+    store
+        .save_doc_revision(
+            rev_id,
+            "rail",
+            "itinerary.docx",
+            &sha256_str("itinerary"),
+            None,
+            &[seg1.clone(), seg2.clone(), seg3.clone()],
+        )
+        .expect("save doc rev");
+    for (seg_id, tgt) in [
+        ("s1", "Wir kamen am Bahnhof an."),
+        ("s2", "Der Zug fährt von Plattform 4 ab."),
+        ("s3", "Bitte halten Sie Ihr Ticket bereit."),
+    ] {
+        let db_seg_id = format!("{rev_id}::{seg_id}");
+        store
+            .save_segment_revision(
+                &format!("mt:{seg_id}"),
+                &db_seg_id,
+                &SegmentIr::plain(tgt),
+                SegmentProvenance::FreshMt,
+                None,
+                &style.hash().0,
+                &[],
+                &[],
+            )
+            .expect("save seg rev");
+    }
+
+    let app = window();
+    crate::review::install(&app);
+    let cache = Arc::new(Mutex::new(Vec::new()));
+    app.set_active_tab(1);
+    app.set_review_doc_rev_id(rev_id.into());
+    crate::populate_review_ui_at(&app, &db_path, rev_id, &cache);
+    assert_eq!(app.get_review_rows().row_count(), 3);
+
+    // Filter down to only segment 2 (`Platform`) and inspect nearby sentences
+    app.set_review_filter_query("Platform".into());
+    {
+        let guard = cache.lock().expect("cache");
+        crate::apply_filter_to_review_ui(&app, &guard);
+    }
+    assert_eq!(app.get_review_rows().row_count(), 1);
+    assert_eq!(app.get_selected_seg_id(), "s2");
+    assert_eq!(app.get_selected_prev_source(), "We arrived at the station.");
+    assert_eq!(
+        app.get_selected_next_source(),
+        "Please keep your ticket ready."
+    );
+
+    let nearby_btn = ElementHandle::find_by_accessible_label(&app, "Inspect nearby sentences")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .expect("Nearby sentences button");
+    nearby_btn.invoke_accessible_default_action();
+    assert!(app.get_show_nearby_context());
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(
+            &app,
+            "Previous sentence: We arrived at the station."
+        )
+        .count(),
+        1
+    );
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(
+            &app,
+            "Next sentence: Please keep your ticket ready."
+        )
+        .count(),
+        1
+    );
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+
+    // Session-only draft edit + document-only approval ("Approve here") must NOT write project TM
+    app.set_selected_seg_target("Der Zug fährt von Gleis 4 ab.".into());
+    app.invoke_draft_action("edit".into(), "Der Zug fährt von Gleis 4 ab.".into());
+    assert!(app.get_selected_dirty());
+    assert!(store.list_project_tm("rail").expect("tm").is_empty());
+
+    crate::approve_review_segment_at(&app, &db_path, &cache, false);
+    assert!(!app.get_selected_dirty());
+    assert_eq!(app.get_selected_seg_badge(), "Approved");
+    assert!(
+        store
+            .list_project_tm("rail")
+            .expect("tm after doc approve")
+            .is_empty(),
+        "Document-only approval must not populate project TM"
+    );
+
+    // Saved project term ("Approve and save to project") writes ONLY to `rail` TM, isolated from `other`
+    app.set_selected_seg_target("Der Zug fährt heute von Gleis 4 ab.".into());
+    app.invoke_draft_action("edit".into(), "Der Zug fährt heute von Gleis 4 ab.".into());
+    crate::approve_review_segment_at(&app, &db_path, &cache, true);
+    let rail_tm = store.list_project_tm("rail").expect("rail tm");
+    assert_eq!(rail_tm.len(), 1);
+    assert_eq!(
+        rail_tm[0].target_plain,
+        "Der Zug fährt heute von Gleis 4 ab."
+    );
+    assert!(
+        store.list_project_tm("other").expect("other tm").is_empty(),
+        "Project `other` TM must stay isolated from `rail`"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn desktop_worker_failure_recovery_preserves_last_usable_result() {
+    use std::sync::{Arc, Mutex};
+    let app = window();
+    crate::recent::wire(&app);
+    crate::agent::install(&app, Arc::new(Mutex::new(None)), false);
+
+    // 1. Translate composer preserves last usable result on worker error and recovers cleanly
+    app.set_active_tab(3);
+    app.set_quick_source("Our train leaves at 09:30.".into());
+    crate::apply_quick_translate_result(
+        &app,
+        "Our train leaves at 09:30.",
+        "",
+        "en",
+        "de",
+        "fake",
+        42,
+        1,
+        Ok(ut_engine::QuickResult {
+            translation: "Unser Zug fährt um 09:30 Uhr ab.".into(),
+            model: ut_core::ModelExecutionInfo {
+                backend_id: "fake".into(),
+                model_id: "fake".into(),
+                model_sha256: None,
+                execution_mode: "deterministic_fake".into(),
+                network_egress: "denied".into(),
+            },
+            warnings: vec![],
+            timing: ut_engine::QuickTiming {
+                reused: false,
+                startup_ms: 5,
+                compute_ms: 12,
+                total_ms: 17,
+            },
+        }),
+    );
+    assert_eq!(app.get_quick_target(), "Unser Zug fährt um 09:30 Uhr ab.");
+    assert_eq!(app.get_recent().row_count(), 1);
+
+    app.set_quick_source("Second sentence".into());
+    crate::apply_quick_translate_result(
+        &app,
+        "Second sentence",
+        "",
+        "en",
+        "de",
+        "fake:crash",
+        10,
+        1,
+        Err(ut_core::UtError::Worker(
+            "worker exited unexpectedly".into(),
+        )),
+    );
+    assert!(app.get_quick_status().starts_with("Error:"));
+    assert_eq!(
+        app.get_quick_target(),
+        "Unser Zug fährt um 09:30 Uhr ab.",
+        "Last usable translation must remain visible after worker failure"
+    );
+    assert_eq!(app.get_recent().row_count(), 1);
+
+    // Recover with valid result
+    crate::apply_quick_translate_result(
+        &app,
+        "Second sentence",
+        "",
+        "en",
+        "de",
+        "fake",
+        15,
+        1,
+        Ok(ut_engine::QuickResult {
+            translation: "Zweiter Satz".into(),
+            model: ut_core::ModelExecutionInfo {
+                backend_id: "fake".into(),
+                model_id: "fake".into(),
+                model_sha256: None,
+                execution_mode: "deterministic_fake".into(),
+                network_egress: "denied".into(),
+            },
+            warnings: vec![],
+            timing: ut_engine::QuickTiming {
+                reused: false,
+                startup_ms: 0,
+                compute_ms: 4,
+                total_ms: 4,
+            },
+        }),
+    );
+    assert_eq!(app.get_quick_target(), "Zweiter Satz");
+
+    // 2. Home agent preserves previous valid messages and TKG on worker/backend error and recovers
+    app.set_active_tab(9);
+    app.invoke_agent_submit("/check Mara paid 50 euros. || Mara zahlte 50 Euro.".into());
+    let before_count = app.get_agent_messages().row_count();
+    app.set_backend_spec("pack:missing-pack".into());
+    app.invoke_agent_submit("Translate this cleanly".into());
+    assert_eq!(app.get_agent_messages().row_count(), before_count + 2);
+    let err_row = app
+        .get_agent_messages()
+        .row_data(before_count + 1)
+        .expect("error notice");
+    assert!(
+        matches!(err_row.badge.as_str(), "Refused" | "Error"),
+        "{}",
+        err_row.badge
+    );
+    assert_eq!(app.get_agent_orb_state(), "idle");
+    // Prior usable result remains intact
+    assert!(
+        app.get_agent_messages()
+            .row_data(before_count - 1)
+            .expect("prior usable")
+            .text
+            .contains("No deterministic QA")
+    );
+}
+
+#[test]
+fn desktop_150_200_scaling_and_long_language_names_have_zero_unnamed_controls() {
+    use slint::LogicalSize;
+    use std::sync::{Arc, Mutex};
+
+    let app = window();
+    crate::preferences::install(&app, Some("System"), true);
+    crate::agent::install_with_ephemeral(&app, Arc::new(Mutex::new(None)), false, true);
+
+    // Exercise long built-in language names AND custom long BCP-47 tag across 150% and 200% scaling
+    for (scale, logical_w, logical_h, src, tgt) in [
+        (1.5_f32, 1240.0_f32, 760.0_f32, "zh-Hant", "pt-BR"),
+        (2.0_f32, 940.0_f32, 600.0_f32, "fr-CA", "zh-Hans"),
+        (2.0_f32, 940.0_f32, 600.0_f32, "zh-Latn-pinyin", "pt-BR"),
+    ] {
+        app.window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+        app.window().dispatch_event(WindowEvent::Resized {
+            size: LogicalSize::new(logical_w, logical_h),
+        });
+        app.set_source_lang(src.into());
+        app.set_target_lang(tgt.into());
+        app.set_agent_drawer_open(true);
+        app.set_agent_settings_open(true);
+        app.set_agent_pending_id("apr-scale".into());
+        app.set_agent_pending_summary("Allow lookup?".into());
+        app.set_agent_pending_reason("Confirm first.".into());
+        app.set_show_nearby_context(true);
+
+        for (tab, name) in VIEWS {
+            app.set_active_tab(tab);
+            tick_ms(16);
+            let missing = unnamed(&app);
+            assert!(
+                missing.is_empty(),
+                "scale={scale} {logical_w}x{logical_h} {src}->{tgt} {name}: unnamed controls: {missing:#?}"
+            );
+            let controls = ElementQuery::from_root(&app)
+                .match_descendants()
+                .match_predicate(interactive)
+                .find_all();
+            assert!(controls.len() > 3, "{name}: expected interactive controls");
+        }
+    }
+}

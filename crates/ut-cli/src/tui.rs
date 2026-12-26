@@ -345,17 +345,29 @@ impl Drop for AltScreenGuard {
     }
 }
 
-pub(super) fn run(args: &[String]) -> UtResult<()> {
+pub(super) fn run_with_stdio<R: BufRead, W: Write>(
+    args: &[String],
+    mut reader: R,
+    writer: &mut W,
+    alt_screen: bool,
+) -> UtResult<()> {
     let (rt, session_path) = build_runtime(args)?;
     let mut state = TuiState::new(rt, session_path);
-    print!("\x1b[?1049h\x1b[2J\x1b[H");
-    let _guard = AltScreenGuard;
-    let stdin = io::stdin();
-    let mut reader = io::BufReader::new(stdin.lock());
+    let _guard = if alt_screen {
+        write!(writer, "\x1b[?1049h\x1b[2J\x1b[H")?;
+        writer.flush()?;
+        Some(AltScreenGuard)
+    } else {
+        None
+    };
 
     loop {
-        print!("\x1b[H\x1b[2J{}", state.render_frame(100, 28));
-        let _ = io::stdout().flush();
+        if alt_screen {
+            write!(writer, "\x1b[H\x1b[2J{}", state.render_frame(100, 28))?;
+        } else {
+            writeln!(writer, "{}", state.render_frame(100, 28))?;
+        }
+        writer.flush()?;
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 {
             break;
@@ -367,9 +379,18 @@ pub(super) fn run(args: &[String]) -> UtResult<()> {
     Ok(())
 }
 
+pub(super) fn run(args: &[String]) -> UtResult<()> {
+    let stdin = io::stdin();
+    let reader = io::BufReader::new(stdin.lock());
+    let mut stdout = io::stdout();
+    run_with_stdio(args, reader, &mut stdout, true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::io::Cursor;
     use ut_engine::harness::AbilityId;
     use ut_store::UtStore;
 
@@ -449,5 +470,148 @@ mod tests {
         assert_eq!(state.transcript.len(), 1);
         let cleared_frame = state.render_frame(100, 30);
         assert!(!cleared_frame.contains("FAKE_ESCAPE"));
+    }
+
+    #[test]
+    fn tui_isolates_scoped_tkg_remember_and_retract_and_respects_reduced_motion() {
+        let dir = std::env::temp_dir().join(format!("ut-tui-tkg-{}", ut_core::JobId::new()));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let db_path = dir.join("tui-tkg.utdb");
+        let db_str = db_path.to_str().expect("db str").to_string();
+
+        let (rt_rail, _) = build_runtime(&[
+            "--project".into(),
+            "rail".into(),
+            "--db".into(),
+            db_str.clone(),
+            "--backend".into(),
+            "fake".into(),
+        ])
+        .expect("rail rt");
+        let (rt_other, _) = build_runtime(&[
+            "--project".into(),
+            "other".into(),
+            "--db".into(),
+            db_str,
+            "--backend".into(),
+            "fake".into(),
+        ])
+        .expect("other rt");
+
+        let mut rail = TuiState::new(rt_rail, None);
+        let mut other = TuiState::new(rt_other, None);
+
+        // Remember inside `rail`, verify Memory pane isolation from `other`
+        rail.submit("/remember Platform | preferred_de | Gleis")
+            .expect("rail remember");
+        rail.submit("/tab").expect("rail memory tab");
+        other.submit("/tab").expect("other memory tab");
+
+        let rail_mem = rail.render_frame(100, 30);
+        assert!(rail_mem.contains("Scope: project:rail"), "{rail_mem}");
+        assert!(
+            rail_mem.contains("Platform preferred_de Gleis"),
+            "{rail_mem}"
+        );
+
+        let other_mem = other.render_frame(100, 30);
+        assert!(other_mem.contains("Scope: project:other"), "{other_mem}");
+        assert!(other_mem.contains("(No active TKG edges)"), "{other_mem}");
+        assert!(!other_mem.contains("Gleis"), "{other_mem}");
+
+        // Add independent edge in `other`
+        other
+            .submit("/remember Platform | preferred_de | Bahnsteig")
+            .expect("other remember");
+        let other_mem2 = other.render_frame(100, 30);
+        assert!(
+            other_mem2.contains("Platform preferred_de Bahnsteig"),
+            "{other_mem2}"
+        );
+
+        // Retract `rail` edge and verify `other` stays completely intact
+        let rail_edge_id = rail
+            .runtime
+            .active_tkg(None, "Platform", 8)
+            .expect("rail edges")[0]
+            .edge_id
+            .clone();
+        rail.submit(&format!("/retract {rail_edge_id}"))
+            .expect("retract");
+        let rail_after = rail.render_frame(100, 30);
+        assert!(rail_after.contains("(No active TKG edges)"), "{rail_after}");
+        let other_after = other.render_frame(100, 30);
+        assert!(
+            other_after.contains("Platform preferred_de Bahnsteig"),
+            "{other_after}"
+        );
+
+        // Reduced motion disables pulse dot animation across ticks
+        rail.runtime.profile.reduced_motion = true;
+        for vs in [
+            AgentVisualState::Idle,
+            AgentVisualState::Listening { level: 0.6 },
+            AgentVisualState::Thinking {
+                detail: "Routing".into(),
+            },
+            AgentVisualState::UsingTool {
+                ability: AbilityId::Check,
+                detail: "Bindings".into(),
+            },
+            AgentVisualState::Speaking { level: 0.8 },
+        ] {
+            rail.runtime.visual_state = vs;
+            let mut glyphs = Vec::new();
+            for tick in 0..4 {
+                rail.tick = tick;
+                glyphs.push(rail.dot_glyph().0);
+            }
+            assert_eq!(glyphs, vec!["●", "●", "●", "●"]);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tui_ephemeral_runner_writes_zero_bytes_to_disk() {
+        let dir = std::env::temp_dir().join(format!("ut-tui-eph-{}", ut_core::JobId::new()));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let db = dir.join("must-not-exist.utdb");
+        let session = dir.join("must-not-exist.jsonl");
+        let args = vec![
+            "--ephemeral".into(),
+            "--from".into(),
+            "en".into(),
+            "--to".into(),
+            "de".into(),
+            "--backend".into(),
+            "fake".into(),
+            "--db".into(),
+            db.to_str().expect("db").into(),
+            "--session".into(),
+            session.to_str().expect("session").into(),
+        ];
+        let input = Cursor::new(
+            "/remember secret | note | test\n/retract edge-1\n/online ask\n/lookup https://en.wiktionary.org/wiki/test\n/tab\n/clear\n/quit\n",
+        );
+        let mut out = Vec::new();
+        run_with_stdio(&args, input, &mut out, false).expect("tui ephemeral runner");
+
+        let rendered = String::from_utf8(out).expect("utf8");
+        assert!(rendered.contains("Ephemeral"), "{rendered}");
+        assert!(
+            rendered.contains("Paranoid Ephemeral: TKG locked."),
+            "{rendered}"
+        );
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .expect("read_dir")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect");
+        assert_eq!(
+            entries.len(),
+            0,
+            "TUI --ephemeral must write zero SQLite/WAL/SHM/JSONL bytes, found: {entries:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

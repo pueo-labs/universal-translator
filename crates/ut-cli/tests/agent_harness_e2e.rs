@@ -43,7 +43,7 @@ fn agent_print_checks_bindings_isolates_tkg_scopes_and_locks_ephemeral() {
         "{chk_json}"
     );
 
-    // 2. Scoped TKG remember + query inside project `rail` vs isolation in `other`
+    // 2. Scoped TKG remember + query + retract inside project `rail` vs isolation in `other`
     let rem = Command::new(translator_bin())
         .args([
             "agent",
@@ -58,6 +58,11 @@ fn agent_print_checks_bindings_isolates_tkg_scopes_and_locks_ephemeral() {
         .output()
         .expect("remember");
     assert!(rem.status.success());
+    let rem_v: serde_json::Value = serde_json::from_slice(&rem.stdout).expect("rem json");
+    let rail_edge_id = rem_v["receipts"][0]["edge_id"]
+        .as_str()
+        .expect("rail edge_id")
+        .to_string();
 
     let rail_mem = Command::new(translator_bin())
         .args([
@@ -100,6 +105,84 @@ fn agent_print_checks_bindings_isolates_tkg_scopes_and_locks_ephemeral() {
             .expect("reply")
             .contains("No active TKG edges"),
         "{other_v}"
+    );
+
+    let other_rem = Command::new(translator_bin())
+        .args([
+            "agent",
+            "-p",
+            "/remember Platform | preferred_de | Bahnsteig",
+            "--project",
+            "other",
+            "--db",
+            db.to_str().expect("db"),
+            "--json",
+        ])
+        .output()
+        .expect("other remember");
+    assert!(other_rem.status.success());
+
+    let rail_retract = Command::new(translator_bin())
+        .args([
+            "agent",
+            "-p",
+            &format!("/retract {rail_edge_id}"),
+            "--project",
+            "rail",
+            "--db",
+            db.to_str().expect("db"),
+            "--json",
+        ])
+        .output()
+        .expect("rail retract");
+    assert!(rail_retract.status.success());
+
+    let rail_after = Command::new(translator_bin())
+        .args([
+            "agent",
+            "-p",
+            "/memory Platform",
+            "--project",
+            "rail",
+            "--db",
+            db.to_str().expect("db"),
+            "--json",
+        ])
+        .output()
+        .expect("rail after retract");
+    assert!(rail_after.status.success());
+    let rail_after_v: serde_json::Value =
+        serde_json::from_slice(&rail_after.stdout).expect("rail after json");
+    assert!(
+        rail_after_v["reply"]
+            .as_str()
+            .expect("reply")
+            .contains("No active TKG edges"),
+        "{rail_after_v}"
+    );
+
+    let other_after = Command::new(translator_bin())
+        .args([
+            "agent",
+            "-p",
+            "/memory Platform",
+            "--project",
+            "other",
+            "--db",
+            db.to_str().expect("db"),
+            "--json",
+        ])
+        .output()
+        .expect("other after retract");
+    assert!(other_after.status.success());
+    let other_after_v: serde_json::Value =
+        serde_json::from_slice(&other_after.stdout).expect("other after json");
+    assert!(
+        other_after_v["reply"]
+            .as_str()
+            .expect("reply")
+            .contains("Bahnsteig"),
+        "{other_after_v}"
     );
 
     // 3. Paranoid --ephemeral refuses TKG writes and touches nothing on disk
@@ -323,6 +406,49 @@ fn ephemeral_mode_writes_zero_files_to_disk() {
         String::from_utf8_lossy(&rpc_out.stderr)
     );
 
+    let mut tui = Command::new(translator_bin())
+        .args([
+            "tui",
+            "--ephemeral",
+            "--backend",
+            "fake",
+            "--from",
+            "en",
+            "--to",
+            "de",
+            "--db",
+            db.to_str().expect("db"),
+            "--session",
+            session.to_str().expect("session"),
+        ])
+        .env("HOME", &empty_dir)
+        .env("USERPROFILE", &empty_dir)
+        .env("LOCALAPPDATA", &empty_dir)
+        .env("APPDATA", &empty_dir)
+        .env("XDG_DATA_HOME", &empty_dir)
+        .env("UT_DB_PATH", &db)
+        .env("UT_MODEL_DIR", empty_dir.join("models"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("ephemeral tui");
+    tui.stdin
+        .take()
+        .expect("stdin")
+        .write_all(b"Hello partner\n/remember secret | note | test\n/retract edge-1\n/tab\n/clear\n/quit\n")
+        .expect("write tui");
+    let tui_out = tui.wait_with_output().expect("wait tui");
+    assert!(
+        tui_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tui_out.stderr)
+    );
+    let tui_stdout = String::from_utf8_lossy(&tui_out.stdout);
+    assert!(
+        tui_stdout.contains("Paranoid Ephemeral: TKG locked."),
+        "{tui_stdout}"
+    );
+
     let entries: Vec<_> = fs::read_dir(&empty_dir)
         .expect("read_dir")
         .collect::<Result<Vec<_>, _>>()
@@ -334,6 +460,127 @@ fn ephemeral_mode_writes_zero_files_to_disk() {
     );
 
     let _ = fs::remove_dir_all(&empty_dir);
+}
+
+#[test]
+fn agent_rpc_isolates_scoped_remember_and_retract_across_projects() {
+    let dir = std::env::temp_dir().join(format!("ut-agent-rpc-tkg-{}", ut_core::JobId::new()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let db = dir.join("rpc-tkg.utdb");
+
+    let run_rpc = |project: &str, commands: &[&str]| -> Vec<serde_json::Value> {
+        let mut child = Command::new(translator_bin())
+            .args([
+                "agent",
+                "--rpc",
+                "--project",
+                project,
+                "--backend",
+                "fake",
+                "--from",
+                "en",
+                "--to",
+                "de",
+                "--db",
+                db.to_str().expect("db"),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn rpc");
+        let mut payload = String::new();
+        for cmd in commands {
+            payload.push_str(&serde_json::json!({"method": "submit", "text": cmd}).to_string());
+            payload.push('\n');
+        }
+        payload.push_str("{\"method\":\"quit\"}\n");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(payload.as_bytes())
+            .expect("write rpc");
+        let out = child.wait_with_output().expect("wait rpc");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str(l).expect("valid json line"))
+            .collect()
+    };
+
+    // 1. Project `rail` remembers Gleis and sees it
+    let rail_1 = run_rpc(
+        "rail",
+        &[
+            "/remember Platform | preferred_de | Gleis",
+            "/memory Platform",
+        ],
+    );
+    assert_eq!(rail_1[0]["ok"], true);
+    let rail_edge_id = rail_1[0]["result"]["receipts"][0]["edge_id"]
+        .as_str()
+        .expect("rail edge_id")
+        .to_string();
+    assert!(
+        rail_1[1]["result"]["reply"]
+            .as_str()
+            .expect("reply")
+            .contains("Gleis")
+    );
+
+    // 2. Project `other` does NOT see `rail` edge, and remembers its own Bahnsteig
+    let other_1 = run_rpc(
+        "other",
+        &[
+            "/memory Platform",
+            "/remember Platform | preferred_de | Bahnsteig",
+            "/memory Platform",
+        ],
+    );
+    assert!(
+        other_1[0]["result"]["reply"]
+            .as_str()
+            .expect("reply")
+            .contains("No active TKG edges")
+    );
+    let other_reply = other_1[2]["result"]["reply"].as_str().expect("reply");
+    assert!(other_reply.contains("Bahnsteig"), "{other_reply}");
+    assert!(!other_reply.contains("Gleis"), "{other_reply}");
+
+    // 3. Project `rail` retracts its edge; `rail` sees 0 active edges while `other` keeps Bahnsteig
+    let retract_cmd = format!("/retract {rail_edge_id}");
+    let rail_2 = run_rpc(
+        "rail",
+        &[&retract_cmd, "/memory Platform", "/history Platform"],
+    );
+    assert_eq!(rail_2[0]["ok"], true);
+    assert!(
+        rail_2[1]["result"]["reply"]
+            .as_str()
+            .expect("reply")
+            .contains("No active TKG edges")
+    );
+    assert!(
+        rail_2[2]["result"]["reply"]
+            .as_str()
+            .expect("reply")
+            .contains("superseded")
+    );
+
+    let other_2 = run_rpc("other", &["/memory Platform"]);
+    assert!(
+        other_2[0]["result"]["reply"]
+            .as_str()
+            .expect("reply")
+            .contains("Bahnsteig")
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

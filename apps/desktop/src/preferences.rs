@@ -61,7 +61,8 @@ fn write_theme(path: &Path, name: &str) -> ut_core::UtResult<()> {
     Ok(())
 }
 
-pub fn install(ui: &MainWindow, requested: Option<&str>) {
+/// Configure language lists, theme, and model display names; skips disk persistence when `ephemeral` is true.
+pub fn install(ui: &MainWindow, requested: Option<&str>, ephemeral: bool) {
     let languages = ui.global::<Languages>();
     languages.on_lookup(|value, source| {
         choices(source)
@@ -90,7 +91,7 @@ pub fn install(ui: &MainWindow, requested: Option<&str>) {
             languages.set_target_codes(codes);
         }
     }
-    let path = theme_file();
+    let path = if ephemeral { None } else { theme_file() };
     let initial = match requested {
         Some(value) => normalize(value)
             .unwrap_or_else(|| render_error("Choose --theme system, light or dark.")),
@@ -99,6 +100,15 @@ pub fn install(ui: &MainWindow, requested: Option<&str>) {
     ui.invoke_apply_theme(initial.into());
     let weak = ui.as_weak();
     ui.on_save_theme(move |name| {
+        if ephemeral {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_status_line(
+                    "The theme changed for this session. Ephemeral mode saves nothing to disk."
+                        .into(),
+                );
+            }
+            return;
+        }
         if !path
             .as_ref()
             .is_some_and(|p| write_theme(p, name.as_str()).is_ok())

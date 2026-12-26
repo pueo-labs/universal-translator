@@ -80,11 +80,44 @@ pub(super) fn select(ui: &MainWindow, r: &ReviewSegmentRow) {
     ui.invoke_draft_action("restore".into(), SharedString::default());
 }
 
+/// Select `r` while populating adjacent preceding/following sentences from `all_rows` for nearby inspection.
+pub(super) fn select_with_context(
+    ui: &MainWindow,
+    r: &ReviewSegmentRow,
+    all_rows: &[ReviewSegmentRow],
+) {
+    select(ui, r);
+    let pos = if r.seg_id.is_empty() {
+        None
+    } else {
+        all_rows.iter().position(|row| row.seg_id == r.seg_id)
+    };
+    let prev = pos
+        .and_then(|i| i.checked_sub(1))
+        .and_then(|i| all_rows.get(i));
+    let next = pos.and_then(|i| all_rows.get(i + 1));
+    ui.set_selected_prev_source(prev.map_or_else(SharedString::default, |x| x.source_wire.clone()));
+    ui.set_selected_prev_target(prev.map_or_else(SharedString::default, |x| x.target_wire.clone()));
+    ui.set_selected_next_source(next.map_or_else(SharedString::default, |x| x.source_wire.clone()));
+    ui.set_selected_next_target(next.map_or_else(SharedString::default, |x| x.target_wire.clone()));
+}
+
+#[allow(dead_code)]
 pub(super) fn describe(ui: &MainWindow, rev: &str) -> HashMap<String, String> {
+    describe_at(ui, Some(&default_db_path()), rev)
+}
+
+/// Populate review title, language pair, and per-locator warnings from `db` if configured.
+pub(super) fn describe_at(
+    ui: &MainWindow,
+    db: Option<&Path>,
+    rev: &str,
+) -> HashMap<String, String> {
     let mut warnings = HashMap::<String, String>::new();
     ui.set_review_title("Document".into());
     ui.set_review_detail(SharedString::default());
-    if let Ok(store) = UtStore::open(&default_db_path())
+    if let Some(db_path) = db
+        && let Ok(store) = UtStore::open(db_path)
         && let Some(job) = rev.strip_prefix("rev:")
         && let Ok(Some(job)) = store.get_job(job)
     {

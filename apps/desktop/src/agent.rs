@@ -19,7 +19,7 @@ use super::{AgentMsgRow, MainWindow, TkgRow};
 const MAX_AVATAR_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_AVATAR_DIM: u32 = 1024;
 
-fn load_avatar_image(path: &Path) -> UtResult<slint::Image> {
+pub(crate) fn load_avatar_image(path: &Path) -> UtResult<slint::Image> {
     let meta = std::fs::symlink_metadata(path)
         .map_err(|_| UtError::Usage("Selected avatar file does not exist.".into()))?;
     if meta.file_type().is_symlink() || !meta.is_file() {
@@ -38,6 +38,9 @@ fn load_avatar_image(path: &Path) -> UtResult<slint::Image> {
     let reader = image::ImageReader::new(Cursor::new(&bytes))
         .with_guessed_format()
         .map_err(|e| UtError::Usage(format!("Unrecognized avatar image: {e}")))?;
+    let format = reader
+        .format()
+        .ok_or_else(|| UtError::Usage("Unsupported or corrupt avatar image format.".into()))?;
     let (w, h) = reader
         .into_dimensions()
         .map_err(|e| UtError::Usage(format!("Invalid avatar dimensions: {e}")))?;
@@ -46,7 +49,7 @@ fn load_avatar_image(path: &Path) -> UtResult<slint::Image> {
             "Avatar image dimensions must be between 1 and 1024 pixels.".into(),
         ));
     }
-    let img = image::load_from_memory(&bytes)
+    let img = image::load_from_memory_with_format(&bytes, format)
         .map_err(|e| UtError::Usage(format!("Failed to decode avatar image: {e}")))?;
     let rgba = img.to_rgba8();
     let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
@@ -55,6 +58,32 @@ fn load_avatar_image(path: &Path) -> UtResult<slint::Image> {
         rgba.height(),
     );
     Ok(slint::Image::from_rgba8(buf))
+}
+
+/// Advance the CompanionOrb animation phase by one tick when motion is enabled.
+pub(crate) fn step_orb_animation(ui: &MainWindow) {
+    if !ui.get_agent_reduced_motion() && ui.get_agent_avatar_style().as_str() != "off" {
+        let next = (ui.get_agent_orb_phase() + 0.025) % 1.0;
+        ui.set_agent_orb_phase(next);
+    }
+}
+
+/// Validate and apply a bounded custom avatar image from `path`, updating runtime state and UI.
+pub(crate) fn apply_avatar_from_path(
+    ui: &MainWindow,
+    state: &Arc<Mutex<HarnessRuntime>>,
+    path: &Path,
+) -> UtResult<()> {
+    let img = load_avatar_image(path)?;
+    let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
+    let mut next = guard.profile.clone();
+    next.avatar_style = AvatarStyle::Custom;
+    next.avatar_image_path = Some(path.display().to_string());
+    guard.set_profile(next)?;
+    ui.set_agent_custom_avatar(img);
+    ui.set_agent_has_custom_avatar(true);
+    sync_from_runtime(ui, &guard);
+    Ok(())
 }
 
 fn push_message(ui: &MainWindow, who: &str, text: &str, badge: &str, tab_hint: i32) {
@@ -146,8 +175,35 @@ fn sync_language_and_project(ui: &MainWindow, rt: &mut HarnessRuntime) {
     rt.backend_spec = ui.get_backend_spec().to_string();
 }
 
+#[cfg(test)]
 pub fn install(ui: &MainWindow, cancel_slot: Arc<Mutex<Option<CancelToken>>>, animate: bool) {
-    let store = if animate {
+    install_with_ephemeral(ui, cancel_slot, animate, false);
+}
+
+/// Install Home agentic companion controllers with optional Paranoid zero-logging startup lock.
+pub fn install_with_ephemeral(
+    ui: &MainWindow,
+    cancel_slot: Arc<Mutex<Option<CancelToken>>>,
+    animate: bool,
+    ephemeral: bool,
+) {
+    let _ = install_with_options(ui, cancel_slot, animate, None, ephemeral, None);
+}
+
+/// Install Home controllers with explicit store, ephemeral lock, and fetcher overrides for headless tests.
+pub(crate) fn install_with_options(
+    ui: &MainWindow,
+    cancel_slot: Arc<Mutex<Option<CancelToken>>>,
+    animate: bool,
+    store_override: Option<UtStore>,
+    ephemeral: bool,
+    fetcher: Option<ut_engine::harness::OnlineFetcher>,
+) -> Arc<Mutex<HarnessRuntime>> {
+    let store = if ephemeral {
+        None
+    } else if store_override.is_some() {
+        store_override
+    } else if animate {
         UtStore::open(&default_db_path()).ok()
     } else {
         UtStore::open_in_memory().ok()
@@ -172,7 +228,13 @@ pub fn install(ui: &MainWindow, cancel_slot: Arc<Mutex<Option<CancelToken>>>, an
         )
         .unwrap_or_else(|_| unreachable!("in-memory fallback"))
     });
-    if animate {
+    if ephemeral {
+        rt.profile.privacy_mode = PrivacyMode::Ephemeral;
+        rt.profile.online_tier = OnlineTier::Offline;
+    }
+    if let Some(custom_fetcher) = fetcher {
+        rt = rt.with_online_fetcher(custom_fetcher);
+    } else if animate && !ephemeral {
         let slot_fetch = Arc::clone(&cancel_slot);
         rt = rt.with_online_fetcher(Box::new(move |url| {
             let tok = slot_fetch
@@ -209,18 +271,12 @@ pub fn install(ui: &MainWindow, cancel_slot: Arc<Mutex<Option<CancelToken>>>, an
             slint::TimerMode::Repeated,
             Duration::from_millis(60),
             move || {
-                let Some(ui) = weak.upgrade() else {
-                    return;
-                };
-                if !ui.get_agent_reduced_motion() && ui.get_agent_avatar_style().as_str() != "off" {
-                    let next = (ui.get_agent_orb_phase() + 0.025) % 1.0;
-                    ui.set_agent_orb_phase(next);
+                if let Some(ui) = weak.upgrade() {
+                    step_orb_animation(&ui);
                 }
             },
         );
-        // Keep timer owned on the UI thread via leak-free closure or box? No: in Slint,
-        // dropping `timer` stops it, so leak once cleanly alongside window lifetime or store in static?
-        // Actually MainWindow callbacks or `std::mem::forget(timer)` is clean for a single app-lifetime UI timer!
+        // Keep timer owned on the UI thread for the single app-lifetime window.
         std::mem::forget(timer);
     }
 
@@ -245,9 +301,10 @@ pub fn install(ui: &MainWindow, cancel_slot: Arc<Mutex<Option<CancelToken>>>, an
                 let cmd_head = text.split_whitespace().next().unwrap_or("");
                 let is_slash = text.starts_with('/');
                 let is_async_lookup = animate && cmd_head.eq_ignore_ascii_case("/lookup");
-                let is_heavy_natural = (!is_slash
-                    || cmd_head.eq_ignore_ascii_case("/translate")
-                    || cmd_head.eq_ignore_ascii_case("/repair"))
+                let is_heavy_natural = animate
+                    && (!is_slash
+                        || cmd_head.eq_ignore_ascii_case("/translate")
+                        || cmd_head.eq_ignore_ascii_case("/repair"))
                     && !guard.backend_spec.trim().is_empty()
                     && guard.backend_spec != "fake"
                     && !guard.backend_spec.starts_with("fake:");
@@ -260,6 +317,19 @@ pub fn install(ui: &MainWindow, cancel_slot: Arc<Mutex<Option<CancelToken>>>, an
 
             if is_fast_local {
                 let mut guard = st.lock().unwrap_or_else(|p| p.into_inner());
+                let cmd_head = text.split_whitespace().next().unwrap_or("");
+                if ephemeral && cmd_head.eq_ignore_ascii_case("/privacy") {
+                    guard.visual_state = AgentVisualState::Idle;
+                    push_message(
+                        &ui,
+                        "Notice",
+                        "Launched with --ephemeral: paranoid zero-logging cannot be disabled.",
+                        "Refused",
+                        -1,
+                    );
+                    sync_from_runtime(&ui, &guard);
+                    return;
+                }
                 match guard.submit_user_input(&text) {
                     Ok(reply) => {
                         if is_clear {
@@ -407,22 +477,34 @@ pub fn install(ui: &MainWindow, cancel_slot: Arc<Mutex<Option<CancelToken>>>, an
         let weak = ui.as_weak();
         let st = Arc::clone(&state);
         ui.on_agent_save_profile(
-            move |name, style, reduced, ephemeral, online_tier, allowlist_csv| {
+            move |name, style, reduced, requested_ephemeral, online_tier, allowlist_csv| {
                 let Some(ui) = weak.upgrade() else {
                     return;
                 };
                 let mut guard = st.lock().unwrap_or_else(|p| p.into_inner());
+                sync_language_and_project(&ui, &mut guard);
+                if ephemeral && !requested_ephemeral {
+                    push_message(
+                        &ui,
+                        "Notice",
+                        "Launched with --ephemeral: paranoid zero-logging cannot be disabled.",
+                        "Locked",
+                        -1,
+                    );
+                    sync_from_runtime(&ui, &guard);
+                    return;
+                }
                 let mut next: CompanionProfile = guard.profile.clone();
                 next.display_name = name.to_string();
                 next.avatar_style =
                     AvatarStyle::from_name(style.as_str()).unwrap_or(AvatarStyle::Ocean);
                 next.reduced_motion = reduced;
-                next.privacy_mode = if ephemeral {
+                next.privacy_mode = if requested_ephemeral {
                     PrivacyMode::Ephemeral
                 } else {
                     PrivacyMode::Standard
                 };
-                next.online_tier = if ephemeral {
+                next.online_tier = if requested_ephemeral {
                     OnlineTier::Offline
                 } else {
                     match online_tier.as_str() {
@@ -475,21 +557,8 @@ pub fn install(ui: &MainWindow, cancel_slot: Arc<Mutex<Option<CancelToken>>>, an
             else {
                 return;
             };
-            match load_avatar_image(&path) {
-                Ok(img) => {
-                    let mut guard = st.lock().unwrap_or_else(|p| p.into_inner());
-                    let mut next = guard.profile.clone();
-                    next.avatar_style = AvatarStyle::Custom;
-                    next.avatar_image_path = Some(path.display().to_string());
-                    if guard.set_profile(next).is_ok() {
-                        ui.set_agent_custom_avatar(img);
-                        ui.set_agent_has_custom_avatar(true);
-                        sync_from_runtime(&ui, &guard);
-                    }
-                }
-                Err(e) => {
-                    push_message(&ui, "Notice", &e.to_string(), "Avatar rejected", -1);
-                }
+            if let Err(e) = apply_avatar_from_path(&ui, &st, &path) {
+                push_message(&ui, "Notice", &e.to_string(), "Avatar rejected", -1);
             }
         });
     }
@@ -509,6 +578,7 @@ pub fn install(ui: &MainWindow, cancel_slot: Arc<Mutex<Option<CancelToken>>>, an
                 obj.trim()
             );
             let mut guard = st.lock().unwrap_or_else(|p| p.into_inner());
+            sync_language_and_project(&ui, &mut guard);
             match guard.submit_user_input(&cmd) {
                 Ok(r) => apply_reply(&ui, &guard, &r),
                 Err(e) => push_message(&ui, "Notice", &e.to_string(), "Refused", -1),
@@ -523,8 +593,10 @@ pub fn install(ui: &MainWindow, cancel_slot: Arc<Mutex<Option<CancelToken>>>, an
                 return;
             };
             let mut guard = st.lock().unwrap_or_else(|p| p.into_inner());
-            if let Ok(r) = guard.submit_user_input(&format!("/retract {edge_id}")) {
-                apply_reply(&ui, &guard, &r);
+            sync_language_and_project(&ui, &mut guard);
+            match guard.submit_user_input(&format!("/retract {edge_id}")) {
+                Ok(r) => apply_reply(&ui, &guard, &r),
+                Err(e) => push_message(&ui, "Notice", &e.to_string(), "Refused", -1),
             }
         });
     }
@@ -536,6 +608,7 @@ pub fn install(ui: &MainWindow, cancel_slot: Arc<Mutex<Option<CancelToken>>>, an
                 return;
             };
             let mut guard = st.lock().unwrap_or_else(|p| p.into_inner());
+            sync_language_and_project(&ui, &mut guard);
             match guard.submit_user_input("/compact") {
                 Ok(r) => apply_reply(&ui, &guard, &r),
                 Err(e) => push_message(&ui, "Notice", &e.to_string(), "Notice", -1),
@@ -550,10 +623,12 @@ pub fn install(ui: &MainWindow, cancel_slot: Arc<Mutex<Option<CancelToken>>>, an
                 return;
             };
             let mut guard = st.lock().unwrap_or_else(|p| p.into_inner());
+            sync_language_and_project(&ui, &mut guard);
             match guard.submit_user_input(&format!("/fork {node_id}")) {
                 Ok(r) => apply_reply(&ui, &guard, &r),
                 Err(e) => push_message(&ui, "Notice", &e.to_string(), "Notice", -1),
             }
         });
     }
+    state
 }

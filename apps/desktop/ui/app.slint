@@ -100,6 +100,7 @@ component LanguagePicker inherits HorizontalLayout {
     }
     if root.custom: Button {
         text: "List";
+        accessible-label: root.label + " list";
         enabled: root.enabled;
         clicked => { root.custom = false; menu.current-index = root.index < 0 ? root.codes.length : root.index; }
     }
@@ -177,9 +178,11 @@ component WritingArea inherits Rectangle {
     in property <bool> locked;
     in property <string> label;
     callback edited(string);
+    callback focus-changed(bool);
     forward-focus: field;
     public function paste() { field.focus(); field.paste(); }
     public function copy-all() { field.select-all(); field.copy(); field.clear-selection(); }
+    public function focus-end() { field.focus(); field.set-selection-offsets(1000000, 1000000); }
     if text == "": Text {
         x: 0; y: 0; width: parent.width; height: parent.height;
         text: root.placeholder; color: Ink.muted; font-size: root.large ? 23px : 18px;
@@ -196,6 +199,7 @@ component WritingArea inherits Rectangle {
             font-size: root.large ? 23px : 18px;
             selection-background-color: Ink.accent; selection-foreground-color: Ink.page;
             accessible-label: root.label;
+            changed has-focus => { root.focus-changed(self.has-focus); }
             edited => { root.edited(self.text); }
             cursor-position-changed(pos) => {
                 if pos.y + scroll.content-y < 0px { scroll.content-y = -pos.y; }
@@ -334,6 +338,12 @@ export component MainWindow inherits Window {
     in-out property <bool> show-options: false;
     in-out property <bool> larger-type: false;
     in-out property <int> active-tab: 9;
+    changed active-tab => {
+        if !(self.active-tab == 9 && self.restore-home-focus)
+            && !(self.active-tab == 3 && self.restore-composer-focus) {
+            shortcuts.focus();
+        }
+    }
 
     // Chat-first Agentic Main Screen (tab 9)
     in-out property <string> agent-name: "";
@@ -346,6 +356,12 @@ export component MainWindow inherits Window {
     in-out property <bool> agent-has-custom-avatar: false;
     in-out property <string> agent-orb-state: "idle";
     in-out property <string> agent-orb-detail: "Ready";
+    out property <bool> agent-orb-animating: !root.agent-reduced-motion && root.agent-avatar-style != "off";
+    in-out property <float> agent-orb-wave: 0.5;
+    in-out property <float> agent-orb-fast-wave: 0.5;
+    in-out property <float> agent-orb-halo-scale: 0.84;
+    in-out property <float> agent-orb-dot-scale: 0.66;
+    in-out property <float> agent-orb-orbit-angle: 0.0;
     in-out property <bool> agent-privacy-ephemeral: false;
     in-out property <string> agent-online-tier: "offline";
     in-out property <string> agent-allowlist: "";
@@ -357,6 +373,8 @@ export component MainWindow inherits Window {
     in-out property <string> agent-pending-reason: "";
     in-out property <bool> agent-drawer-open: false;
     in-out property <bool> agent-settings-open: false;
+    in-out property <bool> restore-home-focus: false;
+    in-out property <bool> restore-composer-focus: false;
     in-out property <string> agent-input: "";
     in-out property <string> agent-tkg-subject: "";
     in-out property <string> agent-tkg-predicate: "";
@@ -413,6 +431,11 @@ export component MainWindow inherits Window {
     in-out property <bool> selected-dirty;
     in-out property <bool> has-unsaved-edits;
     in-out property <int> draft-count;
+    in-out property <bool> show-nearby-context: false;
+    in-out property <string> selected-prev-source: "";
+    in-out property <string> selected-next-source: "";
+    in-out property <string> selected-prev-target: "";
+    in-out property <string> selected-next-target: "";
     property <bool> can-review: !root.is-busy && root.review-doc-rev-id != "";
     property <bool> can-approve: root.can-review && root.selected-seg-id != "" && root.selected-seg-target != "" && root.saved-version == root.selected-version;
     in-out property <string> retry-feedback: "";
@@ -967,8 +990,40 @@ export component MainWindow inherits Window {
                             padding: 18px; spacing: 10px;
                             HorizontalLayout {
                                 Text { text: root.selected-location + "   ·   " + root.selected-seg-badge; color: Ink.text; font-weight: 600; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                Action {
+                                    label: root.show-nearby-context ? "Hide nearby" : "Nearby sentences";
+                                    name: "Inspect nearby sentences";
+                                    enabled: root.selected-prev-source != "" || root.selected-next-source != "";
+                                    clicked => { root.show-nearby-context = !root.show-nearby-context; }
+                                }
                                 Action { label: "Previous"; clicked => {root.step-review-segment(-1);} }
                                 Action { label: "Next"; clicked => {root.step-review-segment(1);} }
+                            }
+                            if root.show-nearby-context && (root.selected-prev-source != "" || root.selected-next-source != ""): Rectangle {
+                                background: Ink.hover;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: Ink.rule;
+                                VerticalLayout {
+                                    padding: 8px;
+                                    spacing: 4px;
+                                    if root.selected-prev-source != "": Text {
+                                        text: "Before: " + root.selected-prev-source + (root.selected-prev-target != "" ? "  ->  " + root.selected-prev-target : "");
+                                        color: Ink.muted;
+                                        font-size: 13px;
+                                        wrap: word-wrap;
+                                        accessible-role: text;
+                                        accessible-label: "Previous sentence: " + root.selected-prev-source;
+                                    }
+                                    if root.selected-next-source != "": Text {
+                                        text: "After: " + root.selected-next-source + (root.selected-next-target != "" ? "  ->  " + root.selected-next-target : "");
+                                        color: Ink.muted;
+                                        font-size: 13px;
+                                        wrap: word-wrap;
+                                        accessible-role: text;
+                                        accessible-label: "Next sentence: " + root.selected-next-source;
+                                    }
+                                }
                             }
                             if root.selected-warning != "": Text { text: "Original warning   " + root.selected-warning; color: Ink.warning; wrap: word-wrap; max-height: 60px; overflow: elide; }
                             Text { text: root.has-markers ? "Original   ·   Keep the formatting tags in your translation" : "Original"; color: Ink.muted; font-size: 13px; }
@@ -1284,10 +1339,20 @@ export component MainWindow inherits Window {
                         border-color: root.dragging ? Ink.accent : Ink.rule;
                         VerticalLayout {
                             padding-top: 18px; padding-bottom: 12px; padding-left: 20px; padding-right: 12px; spacing: 10px;
-                            if root.attachment == "": WritingArea {
+                            if root.attachment == "": source-editor := WritingArea {
                                 text <=> root.quick-source; label: "Original text";
                                 placeholder: root.task-mode == "Tutor" ? "What would you like to practice?" : root.creative ? "What’s the story?" : "Type, paste a link, or drop a file here";
                                 large: root.larger-type; locked: root.is-busy; vertical-stretch: 1;
+                                init => {
+                                    if root.restore-composer-focus {
+                                        self.focus-end();
+                                    }
+                                }
+                                focus-changed(focused) => {
+                                    if focused {
+                                        root.restore-composer-focus = true;
+                                    }
+                                }
                             }
                             if root.attachment != "": VerticalLayout {
                                 spacing: 10px; vertical-stretch: 1;
@@ -1830,7 +1895,7 @@ export component MainWindow inherits Window {
                         HorizontalLayout {
                             padding: 12px;
                             spacing: 12px;
-                            CompanionOrb {
+                            orb := CompanionOrb {
                                 companion-name: root.agent-effective-name;
                                 state: root.agent-orb-state;
                                 style: root.agent-avatar-style;
@@ -1840,6 +1905,18 @@ export component MainWindow inherits Window {
                                 custom-avatar: root.agent-custom-avatar;
                                 has-custom-avatar: root.agent-has-custom-avatar;
                                 detail: root.agent-orb-detail;
+                                init => {
+                                    root.agent-orb-wave = self.wave;
+                                    root.agent-orb-fast-wave = self.fast-wave;
+                                    root.agent-orb-halo-scale = self.halo-scale;
+                                    root.agent-orb-dot-scale = self.dot-scale;
+                                    root.agent-orb-orbit-angle = self.tool-orbit-angle / 1deg;
+                                }
+                                changed wave => { root.agent-orb-wave = self.wave; }
+                                changed fast-wave => { root.agent-orb-fast-wave = self.fast-wave; }
+                                changed halo-scale => { root.agent-orb-halo-scale = self.halo-scale; }
+                                changed dot-scale => { root.agent-orb-dot-scale = self.dot-scale; }
+                                changed tool-orbit-angle => { root.agent-orb-orbit-angle = self.tool-orbit-angle / 1deg; }
                             }
                             VerticalLayout {
                                 horizontal-stretch: 1;
@@ -2044,11 +2121,22 @@ export component MainWindow inherits Window {
                     // Bottom Chat Composer
                     HorizontalLayout {
                         spacing: 8px;
-                        LineEdit {
+                        home-input := LineEdit {
                             accessible-label: "Message companion or type a slash command";
                             text <=> root.agent-input;
                             placeholder-text: "Translate, `/check src || tgt`, `/comedy brief`, `/remember s | p | o`, `/lookup`, or `/help`…";
                             horizontal-stretch: 1;
+                            init => {
+                                if root.restore-home-focus {
+                                    self.focus();
+                                    self.set-selection-offsets(1000000, 1000000);
+                                }
+                            }
+                            changed has-focus => {
+                                if self.has-focus {
+                                    root.restore-home-focus = true;
+                                }
+                            }
                             accepted(v) => {
                                 if (!root.is-busy && v != "") {
                                     root.agent-input = "";

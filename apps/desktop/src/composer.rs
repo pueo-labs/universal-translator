@@ -360,7 +360,7 @@ pub fn install(
         } else if let Some(spec) = values.borrow().get(i as usize) {
             ui.set_backend_spec(spec.as_str().into());
             ui.set_model_index(i);
-            if native {
+            if native && !ui.get_agent_privacy_ephemeral() {
                 super::startup_model::save(spec);
             }
         }
@@ -437,6 +437,7 @@ pub fn install(
                     ui.set_comedy_keep("".into());
                     ui.set_audience("".into());
                     ui.set_show_options(false);
+                    ui.set_restore_composer_focus(false);
                 }
             }
             "pick" => {
