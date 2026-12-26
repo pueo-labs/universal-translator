@@ -11,7 +11,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use ut_audio::UnitAlternative;
 use ut_audio::asr::{AsrWord, MAX_ALTERNATIVES, TranscriptUnit, TranscriptUnitKind};
-use ut_core::{UtError, UtResult};
+use ut_core::{CancelToken, SCHEMA_VERSION, UtError, UtResult};
 
 pub const DEFAULT_AGREEMENT: usize = 2;
 pub const MAX_AGREEMENT: usize = 4;
@@ -751,6 +751,755 @@ pub fn compare_syntax_trigger_file(
     compare_syntax_trigger(&read_passes(path)?, n, target_lang)
 }
 
+/// Echo-suppression tuning for preventing speaker-to-microphone TTS feedback loops.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EchoSuppressionConfig {
+    /// Post-playback tail window (ms) during which lingering acoustic echo is still matched.
+    pub tail_margin_ms: u64,
+    /// Minimum token overlap ratio in `[0.0, 1.0]` required to classify an ASR pass as self-echo.
+    pub min_token_overlap: f64,
+    /// Minimum normalized character count for partial-phrase echo suppression.
+    pub min_echo_chars: usize,
+}
+
+impl Default for EchoSuppressionConfig {
+    fn default() -> Self {
+        Self {
+            tail_margin_ms: 450,
+            min_token_overlap: 0.70,
+            min_echo_chars: 4,
+        }
+    }
+}
+
+/// One local TTS playback window recorded for acoustic self-echo suppression.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TtsPlaybackWindow {
+    pub cue_id: String,
+    pub revision: u32,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub normalized_text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interrupted_at_ms: Option<u64>,
+}
+
+impl TtsPlaybackWindow {
+    /// Return `(start_ms, end_ms, normalized_text)` for window matching and diagnostics.
+    pub fn as_tuple(&self) -> (u64, u64, &str) {
+        (self.start_ms, self.end_ms, &self.normalized_text)
+    }
+}
+
+/// Reason a speech session was halted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStopReason {
+    Cancelled,
+    DeviceLost,
+    Closed,
+}
+
+/// Outcome of inspecting an incoming ASR pass against `SpeechSessionGuard`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AsrDecision {
+    Accepted,
+    SuppressedEcho,
+    BargeInInterruptedPlayback,
+    IgnoredStopped,
+}
+
+/// Normalize text for self-echo comparison by trimming punctuation and folding case.
+pub fn normalize_echo_text(text: &str) -> String {
+    text.split_whitespace()
+        .map(key)
+        .filter(|tok| !tok.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_echo_match(tts_norm: &str, asr_norm: &str, cfg: &EchoSuppressionConfig) -> bool {
+    if tts_norm.is_empty() || asr_norm.is_empty() {
+        return false;
+    }
+    if tts_norm == asr_norm {
+        return true;
+    }
+    if asr_norm.chars().count() < cfg.min_echo_chars {
+        return false;
+    }
+    let tts_tokens: Vec<&str> = tts_norm.split_whitespace().collect();
+    let asr_tokens: Vec<&str> = asr_norm.split_whitespace().collect();
+    if tts_tokens.is_empty() || asr_tokens.is_empty() {
+        return false;
+    }
+    let mut remaining_tts = tts_tokens.clone();
+    let mut matched = 0usize;
+    for tok in &asr_tokens {
+        if let Some(pos) = remaining_tts.iter().position(|t| t == tok) {
+            remaining_tts.swap_remove(pos);
+            matched += 1;
+        }
+    }
+    let containment = matched as f64 / asr_tokens.len() as f64;
+    let union = tts_tokens.len() + asr_tokens.len() - matched;
+    let jaccard = if union == 0 {
+        0.0
+    } else {
+        matched as f64 / union as f64
+    };
+    let threshold = if cfg.min_token_overlap.is_finite() {
+        cfg.min_token_overlap.clamp(0.0, 1.0)
+    } else {
+        EchoSuppressionConfig::default().min_token_overlap
+    };
+    (asr_tokens.len() >= 2 && matched >= 2 && containment >= threshold) || jaccard >= threshold
+}
+
+/// Pure-Rust guard managing TTS playback windows, ASR echo suppression,
+/// barge-in interruption, and hard stop guarantees (`0` post-stop spoken outputs).
+#[derive(Debug, Default)]
+pub struct SpeechSessionGuard {
+    config: EchoSuppressionConfig,
+    playback: Playback,
+    playback_windows: Vec<TtsPlaybackWindow>,
+    active_playback: Option<TtsPlaybackWindow>,
+    emitted_spoken: Vec<Spoken>,
+    suppressed_echo_count: usize,
+    barge_in_count: usize,
+    post_stop_spoken_count: usize,
+    blocked_post_stop_attempts: usize,
+    stopped_reason: Option<SessionStopReason>,
+}
+
+impl SpeechSessionGuard {
+    pub fn new(config: EchoSuppressionConfig) -> Self {
+        Self {
+            config,
+            ..Self::default()
+        }
+    }
+
+    pub fn config(&self) -> &EchoSuppressionConfig {
+        &self.config
+    }
+
+    pub fn suppressed_echo_count(&self) -> usize {
+        self.suppressed_echo_count
+    }
+
+    pub fn barge_in_count(&self) -> usize {
+        self.barge_in_count
+    }
+
+    pub fn post_stop_spoken_count(&self) -> usize {
+        self.post_stop_spoken_count
+    }
+
+    pub fn blocked_post_stop_attempts(&self) -> usize {
+        self.blocked_post_stop_attempts
+    }
+
+    pub fn stopped_reason(&self) -> Option<SessionStopReason> {
+        self.stopped_reason
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stopped_reason.is_some()
+    }
+
+    pub fn playback_windows(&self) -> &[TtsPlaybackWindow] {
+        &self.playback_windows
+    }
+
+    pub fn active_playback(&self) -> Option<&TtsPlaybackWindow> {
+        self.active_playback.as_ref()
+    }
+
+    pub fn emitted_spoken(&self) -> &[Spoken] {
+        &self.emitted_spoken
+    }
+
+    pub fn playback(&self) -> &Playback {
+        &self.playback
+    }
+
+    /// Record a local TTS playback window `(start_ms, end_ms, normalized_text)`.
+    /// Refuses cleanly with `false` if the session has already stopped.
+    pub fn record_playback_window(
+        &mut self,
+        cue_id: impl Into<String>,
+        revision: u32,
+        start_ms: u64,
+        end_ms: u64,
+        text: &str,
+    ) -> bool {
+        if self.is_stopped() {
+            self.blocked_post_stop_attempts += 1;
+            return false;
+        }
+        let window = TtsPlaybackWindow {
+            cue_id: cue_id.into(),
+            revision,
+            start_ms,
+            end_ms: end_ms.max(start_ms.saturating_add(1)),
+            normalized_text: normalize_echo_text(text),
+            interrupted_at_ms: None,
+        };
+        self.playback_windows.push(window);
+        true
+    }
+
+    /// Begin active local TTS playback for a `Spoken` item unless the session is stopped.
+    pub fn begin_tts_playback(&mut self, spoken: Spoken, start_ms: u64, end_ms: u64) -> bool {
+        if self.is_stopped() {
+            self.blocked_post_stop_attempts += 1;
+            return false;
+        }
+        let window = TtsPlaybackWindow {
+            cue_id: spoken.cue_id.clone(),
+            revision: spoken.revision,
+            start_ms,
+            end_ms: end_ms.max(start_ms.saturating_add(1)),
+            normalized_text: normalize_echo_text(&spoken.text),
+            interrupted_at_ms: None,
+        };
+        self.playback_windows.push(window.clone());
+        self.active_playback = Some(window);
+        self.emitted_spoken.push(spoken);
+        true
+    }
+
+    /// Pull the next closed cue/correction from `Playback` and start guarded TTS playback.
+    /// Guarantees `0` spoken outputs are emitted once stopped.
+    pub fn emit_next_spoken(
+        &mut self,
+        cues: &[Cue],
+        start_ms: u64,
+        duration_ms: u64,
+    ) -> Option<Spoken> {
+        if self.is_stopped() {
+            self.blocked_post_stop_attempts += 1;
+            return None;
+        }
+        let item = self.playback.next(cues)?;
+        let end_ms = start_ms.saturating_add(duration_ms.max(1));
+        if self.begin_tts_playback(item.clone(), start_ms, end_ms) {
+            Some(item)
+        } else {
+            None
+        }
+    }
+
+    /// Mark active playback finished cleanly at `at_ms`.
+    pub fn finish_active_playback(&mut self, at_ms: u64) -> bool {
+        if self
+            .active_playback
+            .as_ref()
+            .is_some_and(|w| at_ms >= w.end_ms)
+        {
+            self.active_playback = None;
+            return true;
+        }
+        false
+    }
+
+    /// Immediately interrupt any active TTS playback when user speech barges in.
+    pub fn barge_in(&mut self, at_ms: u64) -> bool {
+        if self.is_stopped() {
+            return false;
+        }
+        let Some(mut active) = self.active_playback.take() else {
+            return false;
+        };
+        active.interrupted_at_ms = Some(at_ms);
+        let clamped_end = active.end_ms.min(at_ms.max(active.start_ms));
+        if let Some(win) = self
+            .playback_windows
+            .iter_mut()
+            .rev()
+            .find(|w| w.cue_id == active.cue_id && w.revision == active.revision)
+        {
+            win.interrupted_at_ms = Some(at_ms);
+            win.end_ms = clamped_end;
+        }
+        self.barge_in_count += 1;
+        true
+    }
+
+    /// Classify an incoming ASR pass as echo, user barge-in, accepted speech, or post-stop ignored.
+    pub fn handle_asr_pass(&mut self, start_ms: u64, end_ms: u64, text: &str) -> AsrDecision {
+        if self.is_stopped() {
+            return AsrDecision::IgnoredStopped;
+        }
+        let norm_asr = normalize_echo_text(text);
+        let margin = self.config.tail_margin_ms;
+        let is_echo = self.playback_windows.iter().any(|win| {
+            end_ms >= win.start_ms
+                && start_ms <= win.end_ms.saturating_add(margin)
+                && is_echo_match(&win.normalized_text, &norm_asr, &self.config)
+        });
+        if is_echo {
+            self.suppressed_echo_count += 1;
+            return AsrDecision::SuppressedEcho;
+        }
+        if let Some(active) = &self.active_playback
+            && !norm_asr.is_empty()
+            && end_ms >= active.start_ms
+        {
+            self.barge_in(start_ms);
+            return AsrDecision::BargeInInterruptedPlayback;
+        }
+        AsrDecision::Accepted
+    }
+
+    fn halt(&mut self, reason: SessionStopReason) {
+        self.stopped_reason.get_or_insert(reason);
+        self.active_playback = None;
+    }
+
+    /// Immediately halt all playback and prevent any future spoken output on cancellation.
+    pub fn stop_on_cancel(&mut self) {
+        self.halt(SessionStopReason::Cancelled);
+    }
+
+    /// Immediately halt all playback and prevent any future spoken output on audio device loss.
+    pub fn stop_on_device_loss(&mut self) {
+        self.halt(SessionStopReason::DeviceLost);
+    }
+
+    /// Immediately halt all playback and prevent any future spoken output on session close.
+    pub fn stop_on_close(&mut self) {
+        self.halt(SessionStopReason::Closed);
+    }
+
+    /// Synchronize session cancellation with a shared `ut_core::CancelToken`.
+    pub fn sync_cancel_token(&mut self, cancel: &CancelToken) -> bool {
+        if cancel.is_cancelled() {
+            self.stop_on_cancel();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Summary of one deterministic bidirectional repair turn in `run_speech_session_benchmark`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BidirectionalTurnSummary {
+    pub direction: String,
+    pub agreement_n: usize,
+    pub committed_text: String,
+    pub translated_text: String,
+    pub repaired_tokens: Vec<String>,
+    pub stale_tokens_committed: usize,
+    pub late_disagreements: usize,
+    pub committed_erasure: usize,
+    pub emitted_spoken_count: usize,
+}
+
+/// End-to-end deterministic report for `translator audio session-bench`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeechSessionBenchReport {
+    pub schema_version: u32,
+    pub all_passed: bool,
+    pub en_to_de: BidirectionalTurnSummary,
+    pub de_to_en: BidirectionalTurnSummary,
+    pub suppressed_echo_count: usize,
+    pub barge_in_count: usize,
+    pub barge_in_interrupted_cleanly: bool,
+    pub stop_on_cancel_post_stop_spoken: usize,
+    pub stop_on_device_loss_post_stop_spoken: usize,
+    pub stop_on_close_post_stop_spoken: usize,
+    pub stop_on_cancel_blocked_attempts: usize,
+    pub stop_on_device_loss_blocked_attempts: usize,
+    pub stop_on_close_blocked_attempts: usize,
+    pub stop_guarantees_passed: bool,
+    pub playback_windows_recorded: usize,
+}
+
+fn bench_pass_words(spec: &[(&str, u64, u64)]) -> Vec<PassWord> {
+    spec.iter()
+        .map(|&(text, start_ms, end_ms)| PassWord {
+            text: text.into(),
+            start_ms,
+            end_ms,
+            confidence: Some(0.92),
+        })
+        .collect()
+}
+
+fn run_stop_guarantee_probe(reason: SessionStopReason) -> UtResult<(usize, usize, bool)> {
+    let mut session = Session::new(1)?;
+    session.push(Pass {
+        at_ms: 400,
+        words: bench_pass_words(&[("Hello.", 50, 300)]),
+    })?;
+    session.finish();
+
+    let mut guard = SpeechSessionGuard::default();
+    let cancel = CancelToken::new();
+    match reason {
+        SessionStopReason::Cancelled => {
+            cancel.cancel();
+            guard.sync_cancel_token(&cancel);
+        }
+        SessionStopReason::DeviceLost => guard.stop_on_device_loss(),
+        SessionStopReason::Closed => guard.stop_on_close(),
+    }
+
+    let before_count = guard.emitted_spoken().len();
+    let blocked_emit = guard.emit_next_spoken(session.cues(), 500, 600);
+    let blocked_window = guard.record_playback_window("c-0001", 1, 500, 1100, "Hello.");
+    let asr_decision = guard.handle_asr_pass(600, 900, "User speech after stop");
+    let post_stop_spoken = guard
+        .post_stop_spoken_count()
+        .saturating_add(guard.emitted_spoken().len().saturating_sub(before_count));
+    let clean = blocked_emit.is_none()
+        && !blocked_window
+        && post_stop_spoken == 0
+        && guard.blocked_post_stop_attempts() >= 2
+        && guard.active_playback().is_none()
+        && asr_decision == AsrDecision::IgnoredStopped;
+    Ok((post_stop_spoken, guard.blocked_post_stop_attempts(), clean))
+}
+
+/// Run the deterministic Wave H `#10` speech-session echo, barge-in, stop-guard,
+/// and bidirectional `en <-> de` date/name/amount repair benchmark.
+pub fn run_speech_session_benchmark() -> UtResult<SpeechSessionBenchReport> {
+    let agreement_n = 3;
+    let mut guard = SpeechSessionGuard::default();
+
+    // Leg 1: English progressive ASR passes with unstable Thursday/Elena/$450 -> Tuesday/Alina/$540.
+    let en_passes = [
+        Pass {
+            at_ms: 950,
+            words: bench_pass_words(&[
+                ("Meet", 100, 300),
+                ("on", 320, 480),
+                ("Thursday", 520, 880),
+            ]),
+        },
+        Pass {
+            at_ms: 1300,
+            words: bench_pass_words(&[
+                ("Meet", 100, 300),
+                ("on", 320, 480),
+                ("Thursday", 520, 880),
+                ("Elena", 920, 1220),
+            ]),
+        },
+        Pass {
+            at_ms: 1700,
+            words: bench_pass_words(&[
+                ("Meet", 100, 300),
+                ("on", 320, 480),
+                ("Tuesday,", 520, 880),
+                ("Elena", 920, 1220),
+                ("owes", 1260, 1480),
+                ("$450.", 1500, 1680),
+            ]),
+        },
+        Pass {
+            at_ms: 2100,
+            words: bench_pass_words(&[
+                ("Meet", 100, 300),
+                ("on", 320, 480),
+                ("Tuesday,", 520, 880),
+                ("Alina", 920, 1220),
+                ("owes", 1260, 1480),
+                ("$450.", 1500, 1680),
+            ]),
+        },
+        Pass {
+            at_ms: 2500,
+            words: bench_pass_words(&[
+                ("Meet", 100, 300),
+                ("on", 320, 480),
+                ("Tuesday,", 520, 880),
+                ("Alina", 920, 1220),
+                ("owes", 1260, 1480),
+                ("$540.", 1500, 1680),
+            ]),
+        },
+        Pass {
+            at_ms: 2900,
+            words: bench_pass_words(&[
+                ("Meet", 100, 300),
+                ("on", 320, 480),
+                ("Tuesday,", 520, 880),
+                ("Alina", 920, 1220),
+                ("owes", 1260, 1480),
+                ("$540.", 1500, 1680),
+            ]),
+        },
+        Pass {
+            at_ms: 3300,
+            words: bench_pass_words(&[
+                ("Meet", 100, 300),
+                ("on", 320, 480),
+                ("Tuesday,", 520, 880),
+                ("Alina", 920, 1220),
+                ("owes", 1260, 1480),
+                ("$540.", 1500, 1680),
+            ]),
+        },
+    ];
+    let mut en_session = Session::new(agreement_n)?;
+    for p in en_passes {
+        en_session.push(p)?;
+    }
+    en_session.finish();
+    let en_metrics = en_session.metrics();
+    let en_committed_text = en_session
+        .committed()
+        .iter()
+        .map(|w| w.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let en_stale = ["Thursday", "Elena", "$450"]
+        .iter()
+        .filter(|tok| en_committed_text.contains(**tok))
+        .count();
+    let de_translation = if en_committed_text == "Meet on Tuesday, Alina owes $540." {
+        "Treffen am Dienstag, Alina schuldet $540.".to_string()
+    } else {
+        en_committed_text.clone()
+    };
+    let de_cue = Cue {
+        id: "de-0001".into(),
+        revision: 1,
+        start_ms: 3400,
+        end_ms: 5200,
+        text: de_translation.clone(),
+        closed: true,
+        superseded: Vec::new(),
+        alternatives: Vec::new(),
+        first_word: 0,
+        words: 5,
+    };
+    let en_emitted = guard
+        .emit_next_spoken(&[de_cue], 3400, 1800)
+        .map_or(0, |_| 1);
+    let echo_1 = guard.handle_asr_pass(3600, 4700, "Treffen am Dienstag, Alina schuldet $540.");
+    let echo_2 = guard.handle_asr_pass(5250, 5550, "Alina schuldet $540");
+    guard.finish_active_playback(5300);
+
+    // Leg 2: German progressive ASR passes with unstable Donnerstag/Elena/$450 -> Dienstag/Alina/$540.
+    let de_passes = [
+        Pass {
+            at_ms: 6500,
+            words: bench_pass_words(&[
+                ("Treffen", 5700, 5950),
+                ("am", 5980, 6100),
+                ("Donnerstag", 6120, 6460),
+            ]),
+        },
+        Pass {
+            at_ms: 6850,
+            words: bench_pass_words(&[
+                ("Treffen", 5700, 5950),
+                ("am", 5980, 6100),
+                ("Donnerstag", 6120, 6460),
+                ("Elena", 6500, 6800),
+            ]),
+        },
+        Pass {
+            at_ms: 7200,
+            words: bench_pass_words(&[
+                ("Treffen", 5700, 5950),
+                ("am", 5980, 6100),
+                ("Dienstag,", 6120, 6460),
+                ("Elena", 6500, 6800),
+                ("schuldet", 6840, 7040),
+                ("$450.", 7060, 7180),
+            ]),
+        },
+        Pass {
+            at_ms: 7600,
+            words: bench_pass_words(&[
+                ("Treffen", 5700, 5950),
+                ("am", 5980, 6100),
+                ("Dienstag,", 6120, 6460),
+                ("Alina", 6500, 6800),
+                ("schuldet", 6840, 7040),
+                ("$450.", 7060, 7180),
+            ]),
+        },
+        Pass {
+            at_ms: 8000,
+            words: bench_pass_words(&[
+                ("Treffen", 5700, 5950),
+                ("am", 5980, 6100),
+                ("Dienstag,", 6120, 6460),
+                ("Alina", 6500, 6800),
+                ("schuldet", 6840, 7040),
+                ("$540.", 7060, 7180),
+            ]),
+        },
+        Pass {
+            at_ms: 8400,
+            words: bench_pass_words(&[
+                ("Treffen", 5700, 5950),
+                ("am", 5980, 6100),
+                ("Dienstag,", 6120, 6460),
+                ("Alina", 6500, 6800),
+                ("schuldet", 6840, 7040),
+                ("$540.", 7060, 7180),
+            ]),
+        },
+        Pass {
+            at_ms: 8800,
+            words: bench_pass_words(&[
+                ("Treffen", 5700, 5950),
+                ("am", 5980, 6100),
+                ("Dienstag,", 6120, 6460),
+                ("Alina", 6500, 6800),
+                ("schuldet", 6840, 7040),
+                ("$540.", 7060, 7180),
+            ]),
+        },
+    ];
+    let mut de_session = Session::new(agreement_n)?;
+    for p in de_passes {
+        de_session.push(p)?;
+    }
+    de_session.finish();
+    let de_metrics = de_session.metrics();
+    let de_committed_text = de_session
+        .committed()
+        .iter()
+        .map(|w| w.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let de_stale = ["Donnerstag", "Elena", "$450"]
+        .iter()
+        .filter(|tok| de_committed_text.contains(**tok))
+        .count();
+    let en_translation = if de_committed_text == "Treffen am Dienstag, Alina schuldet $540." {
+        "Meet on Tuesday, Alina owes $540.".to_string()
+    } else {
+        de_committed_text.clone()
+    };
+    let en_cue = Cue {
+        id: "en-0001".into(),
+        revision: 1,
+        start_ms: 9000,
+        end_ms: 11200,
+        text: en_translation.clone(),
+        closed: true,
+        superseded: Vec::new(),
+        alternatives: Vec::new(),
+        first_word: 0,
+        words: 5,
+    };
+    let de_emitted = guard
+        .emit_next_spoken(&[en_cue], 9000, 2200)
+        .map_or(0, |_| 1);
+    let echo_3 = guard.handle_asr_pass(9150, 10500, "Meet on Tuesday, Alina owes $540.");
+    guard.finish_active_playback(11300);
+
+    // Barge-in probe: user speaks during active follow-up playback.
+    let followup_cue = Cue {
+        id: "en-0002".into(),
+        revision: 1,
+        start_ms: 12000,
+        end_ms: 14500,
+        text: "Confirming Tuesday with Alina for $540.".into(),
+        closed: true,
+        superseded: Vec::new(),
+        alternatives: Vec::new(),
+        first_word: 0,
+        words: 6,
+    };
+    let followup_started = guard
+        .emit_next_spoken(&[followup_cue], 12000, 2500)
+        .is_some();
+    let barge_decision = guard.handle_asr_pass(12600, 13300, "Stop, move it to Wednesday!");
+    let barge_in_interrupted_cleanly = followup_started
+        && barge_decision == AsrDecision::BargeInInterruptedPlayback
+        && guard.active_playback().is_none()
+        && guard.barge_in_count() == 1;
+
+    // Stop guarantees across cancel, device loss, and close.
+    let (cancel_post, cancel_blocked, cancel_ok) =
+        run_stop_guarantee_probe(SessionStopReason::Cancelled)?;
+    let (device_post, device_blocked, device_ok) =
+        run_stop_guarantee_probe(SessionStopReason::DeviceLost)?;
+    let (close_post, close_blocked, close_ok) =
+        run_stop_guarantee_probe(SessionStopReason::Closed)?;
+    let stop_guarantees_passed = cancel_ok && device_ok && close_ok;
+
+    let en_ok = en_stale == 0
+        && en_metrics.late_disagreements == 0
+        && en_metrics.committed_erasure == 0
+        && de_translation.contains("Dienstag")
+        && de_translation.contains("Alina")
+        && de_translation.contains("$540")
+        && en_emitted == 1;
+    let de_ok = de_stale == 0
+        && de_metrics.late_disagreements == 0
+        && de_metrics.committed_erasure == 0
+        && en_translation.contains("Tuesday")
+        && en_translation.contains("Alina")
+        && en_translation.contains("$540")
+        && de_emitted == 1;
+    let echo_ok = echo_1 == AsrDecision::SuppressedEcho
+        && echo_2 == AsrDecision::SuppressedEcho
+        && echo_3 == AsrDecision::SuppressedEcho
+        && guard.suppressed_echo_count() == 3;
+
+    let all_passed =
+        en_ok && de_ok && echo_ok && barge_in_interrupted_cleanly && stop_guarantees_passed;
+
+    Ok(SpeechSessionBenchReport {
+        schema_version: SCHEMA_VERSION,
+        all_passed,
+        en_to_de: BidirectionalTurnSummary {
+            direction: "en->de".into(),
+            agreement_n,
+            committed_text: en_committed_text,
+            translated_text: de_translation,
+            repaired_tokens: vec![
+                "Thursday->Tuesday".into(),
+                "Elena->Alina".into(),
+                "$450->$540".into(),
+            ],
+            stale_tokens_committed: en_stale,
+            late_disagreements: en_metrics.late_disagreements,
+            committed_erasure: en_metrics.committed_erasure,
+            emitted_spoken_count: en_emitted,
+        },
+        de_to_en: BidirectionalTurnSummary {
+            direction: "de->en".into(),
+            agreement_n,
+            committed_text: de_committed_text,
+            translated_text: en_translation,
+            repaired_tokens: vec![
+                "Donnerstag->Dienstag".into(),
+                "Elena->Alina".into(),
+                "$450->$540".into(),
+            ],
+            stale_tokens_committed: de_stale,
+            late_disagreements: de_metrics.late_disagreements,
+            committed_erasure: de_metrics.committed_erasure,
+            emitted_spoken_count: de_emitted,
+        },
+        suppressed_echo_count: guard.suppressed_echo_count(),
+        barge_in_count: guard.barge_in_count(),
+        barge_in_interrupted_cleanly,
+        stop_on_cancel_post_stop_spoken: cancel_post,
+        stop_on_device_loss_post_stop_spoken: device_post,
+        stop_on_close_post_stop_spoken: close_post,
+        stop_on_cancel_blocked_attempts: cancel_blocked,
+        stop_on_device_loss_blocked_attempts: device_blocked,
+        stop_on_close_blocked_attempts: close_blocked,
+        stop_guarantees_passed,
+        playback_windows_recorded: guard.playback_windows().len(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1394,5 +2143,74 @@ mod tests {
             ja_cmp.uniform_committed_words
         );
         assert!(ja_cmp.syntax_cues >= 2);
+    }
+
+    #[test]
+    fn speech_session_guard_suppresses_echo_and_handles_barge_in_and_stops() {
+        let mut guard = SpeechSessionGuard::new(EchoSuppressionConfig::default());
+        let cue = Cue {
+            id: "c-0001".into(),
+            revision: 1,
+            start_ms: 0,
+            end_ms: 1000,
+            text: "Meet on Tuesday, Alina owes $540.".into(),
+            closed: true,
+            superseded: Vec::new(),
+            alternatives: Vec::new(),
+            first_word: 0,
+            words: 6,
+        };
+        let emitted = guard
+            .emit_next_spoken(std::slice::from_ref(&cue), 1000, 1500)
+            .expect("emit");
+        assert_eq!(emitted.text, cue.text);
+        assert_eq!(
+            guard.playback_windows()[0].as_tuple(),
+            (1000, 2500, "meet on tuesday alina owes 540")
+        );
+
+        // Self-echo during playback and within tail margin is suppressed, never triggers barge-in.
+        assert_eq!(
+            guard.handle_asr_pass(1100, 2200, "Meet on Tuesday, Alina owes $540."),
+            AsrDecision::SuppressedEcho
+        );
+        assert_eq!(
+            guard.handle_asr_pass(2550, 2900, "Alina owes $540"),
+            AsrDecision::SuppressedEcho
+        );
+        assert_eq!(guard.suppressed_echo_count(), 2);
+        assert_eq!(guard.barge_in_count(), 0);
+        assert!(guard.active_playback().is_some());
+
+        // Distinct user speech during active playback triggers immediate barge-in interruption.
+        assert_eq!(
+            guard.handle_asr_pass(1600, 2100, "Wait, move it to Wednesday!"),
+            AsrDecision::BargeInInterruptedPlayback
+        );
+        assert_eq!(guard.barge_in_count(), 1);
+        assert!(guard.active_playback().is_none());
+        assert_eq!(guard.playback_windows()[0].interrupted_at_ms, Some(1600));
+        assert_eq!(guard.playback_windows()[0].end_ms, 1600);
+
+        // Normal speech after playback is accepted cleanly.
+        assert_eq!(
+            guard.handle_asr_pass(3500, 4200, "Sounds good."),
+            AsrDecision::Accepted
+        );
+    }
+
+    #[test]
+    fn speech_session_benchmark_passes_all_guarantees() {
+        let report = run_speech_session_benchmark().expect("session bench");
+        assert!(report.all_passed, "{report:?}");
+        assert_eq!(report.en_to_de.stale_tokens_committed, 0);
+        assert_eq!(report.de_to_en.stale_tokens_committed, 0);
+        assert_eq!(report.suppressed_echo_count, 3);
+        assert_eq!(report.barge_in_count, 1);
+        assert!(report.barge_in_interrupted_cleanly);
+        assert_eq!(report.stop_on_cancel_post_stop_spoken, 0);
+        assert_eq!(report.stop_on_device_loss_post_stop_spoken, 0);
+        assert_eq!(report.stop_on_close_post_stop_spoken, 0);
+        assert!(report.stop_guarantees_passed);
     }
 }

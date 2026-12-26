@@ -1157,3 +1157,138 @@ fn explicit_from_correction_preserves_exact_source_bytes_and_span_offsets() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn audio_session_bench_enforces_echo_barge_in_stop_and_bidirectional_repair() {
+    let bench = run_cli_json(&["audio", "session-bench", "--json"]);
+    assert_eq!(bench["all_passed"], true, "{bench}");
+    assert_eq!(bench["suppressed_echo_count"], 3);
+    assert_eq!(bench["barge_in_count"], 1);
+    assert_eq!(bench["barge_in_interrupted_cleanly"], true);
+    assert_eq!(bench["stop_guarantees_passed"], true);
+    assert_eq!(bench["stop_on_cancel_post_stop_spoken"], 0);
+    assert_eq!(bench["stop_on_device_loss_post_stop_spoken"], 0);
+    assert_eq!(bench["stop_on_close_post_stop_spoken"], 0);
+    assert!(
+        bench["stop_on_cancel_blocked_attempts"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2
+    );
+    assert!(
+        bench["stop_on_device_loss_blocked_attempts"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2
+    );
+    assert!(
+        bench["stop_on_close_blocked_attempts"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2
+    );
+
+    let en_to_de = &bench["en_to_de"];
+    assert_eq!(en_to_de["direction"], "en->de");
+    assert_eq!(en_to_de["stale_tokens_committed"], 0);
+    assert_eq!(en_to_de["late_disagreements"], 0);
+    assert_eq!(en_to_de["committed_erasure"], 0);
+    let de_txt = en_to_de["translated_text"].as_str().expect("de text");
+    assert!(de_txt.contains("Dienstag") && de_txt.contains("Alina") && de_txt.contains("$540"));
+    assert!(
+        !de_txt.contains("Donnerstag") && !de_txt.contains("Elena") && !de_txt.contains("$450")
+    );
+
+    let de_to_en = &bench["de_to_en"];
+    assert_eq!(de_to_en["direction"], "de->en");
+    assert_eq!(de_to_en["stale_tokens_committed"], 0);
+    assert_eq!(de_to_en["late_disagreements"], 0);
+    assert_eq!(de_to_en["committed_erasure"], 0);
+    let en_txt = de_to_en["translated_text"].as_str().expect("en text");
+    assert!(en_txt.contains("Tuesday") && en_txt.contains("Alina") && en_txt.contains("$540"));
+    assert!(!en_txt.contains("Thursday") && !en_txt.contains("Elena") && !en_txt.contains("$450"));
+
+    let hr = run_cli(&["audio", "session-bench"]);
+    assert!(hr.status.success());
+    assert!(String::from_utf8_lossy(&hr.stdout).contains("Audio Session Bench: all_passed=true"));
+
+    let bad = run_cli(&["audio", "session-bench", "unexpected-arg"]);
+    assert_eq!(bad.status.code(), Some(2));
+}
+
+#[test]
+fn comedy_brief_audience_pun_guards_and_missing_voice_preserve_script_e2e() {
+    use ut_engine::comedy::{
+        ComedyBrief, ComedyCheckOptions, ComedyFormatKind, check_script_with_brief,
+        guard_comedy_script, validate_comedy_brief, verify_missing_voice_preserves_text,
+    };
+
+    let example_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("docs")
+        .join("examples")
+        .join("office-lights.utset");
+    let checked = run_cli_json(&[
+        "comedy",
+        "check",
+        example_path.to_str().expect("utset path"),
+        "--json",
+    ]);
+    assert_eq!(checked["beats_count"], 4);
+    assert_eq!(checked["warnings"].as_array().expect("warnings").len(), 0);
+
+    let brief = ComedyBrief {
+        format: ComedyFormatKind::TwoPersonExchange,
+        venue: "Tokyo office party".into(),
+        relationship: "peers".into(),
+        persona: "new hire".into(),
+        language_level: "conversational peers".into(),
+        protected_facts: vec!["10分".into(), "手を振る".into()],
+        comic_target: "motion sensor lights".into(),
+        boundaries: vec!["no Kansai stereotype".into()],
+        invention_tag: "invented_waving_roster".into(),
+    };
+    validate_comedy_brief(&brief).expect("valid brief");
+
+    let approved_script = "A: {10分|じゅっぷん}ごとに手を振る係を雇ったんだ。\n[600] B: スイッチ買えよ。\nA: じゃあ、この人は？\n[320] B: スイッチ押す係。";
+    let ok = check_script_with_brief(approved_script, &brief, &ComedyCheckOptions::default())
+        .expect("check brief");
+    assert!(ok.passed, "{:?}", ok.warnings);
+
+    // Missing protected fact + pun literal fallback + Kansai register mismatch.
+    let broken = guard_comedy_script(
+        "A: なんでやねん、手を振るんだ。\n[300] B: lightは直訳するとこうだよ。",
+        &brief,
+        &["light"],
+        &ComedyCheckOptions::default(),
+    )
+    .expect("guard");
+    let codes: Vec<_> = broken.warnings.iter().map(|w| w.code.as_str()).collect();
+    assert!(
+        codes.contains(&"COMEDY_PROTECTED_FACT_MISSING"),
+        "{codes:?}"
+    );
+    assert!(codes.contains(&"COMEDY_PUN_LITERAL_FALLBACK"), "{codes:?}");
+    assert!(
+        codes.contains(&"COMEDY_AUDIENCE_REGISTER_MISMATCH"),
+        "{codes:?}"
+    );
+
+    // Missing local voice leaves approved script text and cues byte-for-byte identical.
+    let missing_voice_dir = temp_test_dir("missing-voice-root");
+    let voice_report = verify_missing_voice_preserves_text(
+        approved_script,
+        &ComedyCheckOptions::default(),
+        Some(&missing_voice_dir),
+    )
+    .expect("verify missing voice");
+    assert!(!voice_report.voice_available);
+    assert_eq!(voice_report.voice_status_code, "LOCAL_VOICE_MISSING");
+    assert!(voice_report.text_identical);
+    assert!(voice_report.cues_identical);
+    assert_eq!(voice_report.preserved_script, approved_script);
+    assert_eq!(voice_report.preserved_beats.len(), 4);
+    assert_eq!(voice_report.preserved_beats[1].pause_ms, 600);
+    let _ = fs::remove_dir_all(&missing_voice_dir);
+}

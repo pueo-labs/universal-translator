@@ -23,6 +23,7 @@ use ut_engine::langpack::{
     MtobContextPacket, TypologyProfile, WordOrder, extract_lexicon_from_igt, parse_leipzig_igt,
     retrieve_mtob_context, verify_against_langpack,
 };
+use ut_engine::live_captions::{SpeechSessionBenchReport, run_speech_session_benchmark};
 use ut_engine::morphology_fst::segment_mdl;
 use ut_first_contact::{
     AbstentionReason, CcgCategory, CompositionalConfig, CompositionalGrammar, CompositionalLearner,
@@ -1512,8 +1513,34 @@ pub(crate) fn cmd_audio(args: &[String], json_mode: bool) -> UtResult<()> {
             }
             Ok(())
         }
+        "session-bench" => {
+            let sub_args = &args[1..];
+            if positional(sub_args, 0).is_some() {
+                return Err(UtError::Usage(
+                    "audio session-bench takes no positional arguments; use `translator audio session-bench [--json]`."
+                        .into(),
+                ));
+            }
+            let report: SpeechSessionBenchReport = run_speech_session_benchmark()?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Audio Session Bench: all_passed={} | en->de='{}' | de->en='{}' | suppressed_echo={} barge_in={} post_stop_spoken={}/{}/{}",
+                    report.all_passed,
+                    sanitize_terminal_text(&report.en_to_de.translated_text),
+                    sanitize_terminal_text(&report.de_to_en.translated_text),
+                    report.suppressed_echo_count,
+                    report.barge_in_count,
+                    report.stop_on_cancel_post_stop_spoken,
+                    report.stop_on_device_loss_post_stop_spoken,
+                    report.stop_on_close_post_stop_spoken,
+                );
+            }
+            Ok(())
+        }
         other => Err(UtError::Usage(format!(
-            "unknown audio subcommand '{other}' (expected prosody|motifs)"
+            "unknown audio subcommand '{other}' (expected prosody|motifs|session-bench)"
         ))),
     }
 }

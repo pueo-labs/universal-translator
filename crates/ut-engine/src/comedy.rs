@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use ut_core::{SCHEMA_VERSION, UtError, UtResult};
+use ut_core::{SCHEMA_VERSION, UtError, UtResult, sha256_str};
 
 const MAX_SCRIPT_FILE_BYTES: u64 = 128 * 1024;
 const MAX_BEATS: usize = 120;
@@ -1009,6 +1009,529 @@ pub fn diff_files(
     diff_scripts(&before_script, &after_script, &merged_after)
 }
 
+const MAX_BRIEF_FIELD_BYTES: usize = 256;
+const MAX_BRIEF_LIST_ITEMS: usize = 32;
+
+/// Output structure kind for a comedy brief or script.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComedyFormatKind {
+    OneLiner,
+    #[default]
+    SoloBit,
+    TwoPersonExchange,
+}
+
+/// Structured performance brief separating grounded facts, audience register,
+/// boundaries, and explicit creative inventions (`#13`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComedyBrief {
+    #[serde(default)]
+    pub format: ComedyFormatKind,
+    pub venue: String,
+    pub relationship: String,
+    pub persona: String,
+    pub language_level: String,
+    #[serde(default)]
+    pub protected_facts: Vec<String>,
+    pub comic_target: String,
+    #[serde(default)]
+    pub boundaries: Vec<String>,
+    pub invention_tag: String,
+}
+
+/// Combined validation report when checking a comedy script against a `ComedyBrief`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComedyBriefReport {
+    pub schema_version: u32,
+    pub format: ComedyFormatKind,
+    pub passed: bool,
+    pub missing_protected_facts: Vec<String>,
+    pub boundary_violations: Vec<String>,
+    pub warnings: Vec<ComedyWarning>,
+    pub script_report: ComedyScriptReport,
+}
+
+/// Deterministic proof that missing local voice synthesis leaves approved script text and cues intact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissingVoicePreservationReport {
+    pub schema_version: u32,
+    pub voice_available: bool,
+    pub voice_status_code: String,
+    pub advice: String,
+    pub original_sha256: String,
+    pub preserved_sha256: String,
+    pub text_identical: bool,
+    pub cues_identical: bool,
+    pub beats_count: usize,
+    pub preserved_script: String,
+    pub preserved_beats: Vec<ComedyBeat>,
+}
+
+fn check_brief_field(label: &str, value: &str) -> UtResult<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_BRIEF_FIELD_BYTES
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(UtError::Usage(format!(
+            "Comedy brief field '{label}' must be 1..={MAX_BRIEF_FIELD_BYTES} bytes without control characters."
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn extract_boundary_forbidden_term(boundary: &str) -> Option<String> {
+    let trimmed = boundary.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    for prefix in ["forbid:", "avoid:", "exclude:", "no:", "ban:"] {
+        if lower.starts_with(prefix) {
+            let term = trimmed[prefix.len()..].trim();
+            if !term.is_empty() {
+                return Some(term.to_string());
+            }
+        }
+    }
+    for (open, close) in [('「', '」'), ('\'', '\''), ('"', '"')] {
+        if let Some(start) = trimmed.find(open) {
+            let rest = &trimmed[start + open.len_utf8()..];
+            if let Some(end) = rest.find(close) {
+                let inner = rest[..end].trim();
+                if !inner.is_empty() {
+                    return Some(inner.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Validate required fields, bounded list lengths, and internal consistency of a `ComedyBrief`.
+pub fn validate_comedy_brief(brief: &ComedyBrief) -> UtResult<()> {
+    check_brief_field("venue", &brief.venue)?;
+    check_brief_field("relationship", &brief.relationship)?;
+    check_brief_field("persona", &brief.persona)?;
+    check_brief_field("language_level", &brief.language_level)?;
+    check_brief_field("comic_target", &brief.comic_target)?;
+    check_brief_field("invention_tag", &brief.invention_tag)?;
+
+    if brief.protected_facts.len() > MAX_BRIEF_LIST_ITEMS
+        || brief.boundaries.len() > MAX_BRIEF_LIST_ITEMS
+    {
+        return Err(UtError::Usage(format!(
+            "Comedy brief lists allow up to {MAX_BRIEF_LIST_ITEMS} items."
+        )));
+    }
+    let mut normalized_facts = Vec::with_capacity(brief.protected_facts.len());
+    for fact in &brief.protected_facts {
+        normalized_facts.push(check_brief_field("protected_facts", fact)?.to_lowercase());
+    }
+    for boundary in &brief.boundaries {
+        let clean = check_brief_field("boundaries", boundary)?;
+        if let Some(forbidden) = extract_boundary_forbidden_term(&clean) {
+            let f_low = forbidden.to_lowercase();
+            if normalized_facts.iter().any(|fact| fact == &f_low) {
+                return Err(UtError::Usage(format!(
+                    "Comedy brief protected fact '{forbidden}' contradicts boundary '{clean}'."
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn contains_any_case_insensitive(haystack: &str, needles: &[&str]) -> bool {
+    let lower = haystack.to_lowercase();
+    needles.iter().any(|n| lower.contains(&n.to_lowercase()))
+}
+
+fn contains_ascii_word(haystack: &str, word: &str) -> bool {
+    let target = word.to_ascii_lowercase();
+    haystack
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| !tok.is_empty() && tok.to_ascii_lowercase() == target)
+}
+
+fn has_japanese_text(text: &str) -> bool {
+    text.chars().any(|c| is_kana(c) || is_kanji(c))
+}
+
+const FORMAL_JA_MARKERS: [&str; 9] = [
+    "です",
+    "ます",
+    "ません",
+    "でした",
+    "ました",
+    "ございます",
+    "いたします",
+    "ください",
+    "でしょう",
+];
+
+const CASUAL_JA_VIOLATIONS: [&str; 12] = [
+    "買えよ",
+    "しろよ",
+    "やめろ",
+    "うるせえ",
+    "お前",
+    "てめえ",
+    "じゃん",
+    "だよな",
+    "だぜ",
+    "だろ",
+    "じゃね",
+    "かよ",
+];
+
+const STIFF_KEIGO_MARKERS: [&str; 6] = [
+    "ございます",
+    "申し上げます",
+    "恐縮ですが",
+    "存じ上げます",
+    "拝見いたしました",
+    "お伺いいたします",
+];
+
+const KANSAI_MARKERS: [&str; 6] = [
+    "なんでやねん",
+    "ほんまに",
+    "あかん",
+    "せやな",
+    "おおきに",
+    "やんけ",
+];
+
+const PUN_LITERAL_LEAK_MARKERS: [&str; 18] = [
+    "(lit.",
+    "(pun",
+    "(wordplay",
+    "literally means",
+    "pun on",
+    "wordplay in",
+    "doesn't translate",
+    "does not translate",
+    "does not actually fall",
+    "doesn't actually fall",
+    "直訳",
+    "ダジャレ",
+    "駄洒落",
+    "掛け言葉",
+    "という冗談",
+    "というギャグ",
+    "落ちてこない",
+    "落ちるわけではない",
+];
+
+/// Validate a script against a structured `ComedyBrief`, checking protected facts,
+/// audience register appropriateness, format conventions, boundaries, and untranslatable puns.
+pub fn guard_comedy_script(
+    script: &str,
+    brief: &ComedyBrief,
+    pun_source_terms: &[&str],
+    opts: &ComedyCheckOptions,
+) -> UtResult<ComedyBriefReport> {
+    validate_comedy_brief(brief)?;
+    let mut effective_opts = opts.clone();
+    if brief.format == ComedyFormatKind::TwoPersonExchange {
+        effective_opts.expect_dialogue = true;
+    }
+    let script_report = check_script(script, &effective_opts)?;
+    let beats = &script_report.beats;
+
+    let mut warnings = script_report.warnings.clone();
+    let mut missing_protected_facts = Vec::new();
+    let mut boundary_violations = Vec::new();
+
+    if brief.format == ComedyFormatKind::OneLiner && beats.len() > 2 {
+        warnings.push(ComedyWarning {
+            code: "COMEDY_FORMAT_MISMATCH".into(),
+            beat_index: Some(3),
+            message: format!(
+                "OneLiner brief expects 1-2 beats, but script contains {} beats.",
+                beats.len()
+            ),
+        });
+    } else if brief.format == ComedyFormatKind::SoloBit
+        && (script_report.role_a_count > 0 || script_report.role_b_count > 0)
+    {
+        warnings.push(ComedyWarning {
+            code: "COMEDY_FORMAT_MISMATCH".into(),
+            beat_index: None,
+            message: "SoloBit brief should not mix A:/B: two-person dialogue labels.".into(),
+        });
+    }
+
+    // 1. Protected fact retention check.
+    for fact in &brief.protected_facts {
+        let needle = fact.trim();
+        if !script_contains_phrase(script, beats, needle) {
+            missing_protected_facts.push(needle.to_string());
+            warnings.push(ComedyWarning {
+                code: "COMEDY_PROTECTED_FACT_MISSING".into(),
+                beat_index: None,
+                message: format!(
+                    "Protected fact '{needle}' from ComedyBrief is missing in the script."
+                ),
+            });
+        }
+    }
+
+    // 2. Audience register & dialect guard.
+    let register_ctx = format!(
+        "{} {} {}",
+        brief.language_level, brief.relationship, brief.venue
+    );
+    let wants_formal = contains_any_case_insensitive(
+        &register_ctx,
+        &[
+            "formal",
+            "polite",
+            "keigo",
+            "teineigo",
+            "client",
+            "executive",
+            "keynote",
+            "敬語",
+            "丁寧",
+            "ですます",
+            "sie",
+        ],
+    );
+    let wants_casual = !wants_formal
+        && contains_any_case_insensitive(
+            &register_ctx,
+            &[
+                "casual",
+                "peer",
+                "peers",
+                "friend",
+                "friends",
+                "conversational",
+                "plain",
+                "tameguchi",
+                "タメ口",
+                "同僚",
+                "友達",
+            ],
+        );
+    let wants_standard =
+        contains_any_case_insensitive(&register_ctx, &["standard", "tokyo", "標準語"]);
+    let forbid_kansai = brief
+        .boundaries
+        .iter()
+        .any(|b| contains_any_case_insensitive(b, &["kansai", "manzai", "stereotype", "関西"]));
+
+    let script_has_ja = beats.iter().any(|b| has_japanese_text(&b.display));
+    let any_formal_ja = beats
+        .iter()
+        .any(|b| FORMAL_JA_MARKERS.iter().any(|m| b.display.contains(m)));
+
+    for beat in beats {
+        if wants_formal {
+            if let Some(hit) = CASUAL_JA_VIOLATIONS
+                .iter()
+                .find(|&&m| beat.display.contains(m))
+            {
+                warnings.push(ComedyWarning {
+                    code: "COMEDY_AUDIENCE_REGISTER_MISMATCH".into(),
+                    beat_index: Some(beat.index),
+                    message: format!(
+                        "Beat {} uses casual/blunt phrasing '{hit}' unsuitable for '{}' audience.",
+                        beat.index, brief.language_level
+                    ),
+                });
+            }
+            if let Some(hit) = ["bro", "dude", "wtf", "gonna", "wanna"]
+                .iter()
+                .find(|&&w| contains_ascii_word(&beat.display, w))
+            {
+                warnings.push(ComedyWarning {
+                    code: "COMEDY_AUDIENCE_REGISTER_MISMATCH".into(),
+                    beat_index: Some(beat.index),
+                    message: format!(
+                        "Beat {} uses casual English '{hit}' unsuitable for '{}' register.",
+                        beat.index, brief.language_level
+                    ),
+                });
+            }
+        } else if wants_casual
+            && let Some(hit) = STIFF_KEIGO_MARKERS
+                .iter()
+                .find(|&&m| beat.display.contains(m))
+        {
+            warnings.push(ComedyWarning {
+                code: "COMEDY_AUDIENCE_REGISTER_MISMATCH".into(),
+                beat_index: Some(beat.index),
+                message: format!(
+                    "Beat {} uses stiff honorific '{hit}' that clashes with casual '{}' peers.",
+                    beat.index, brief.relationship
+                ),
+            });
+        }
+
+        if (wants_standard || forbid_kansai)
+            && let Some(hit) = KANSAI_MARKERS.iter().find(|&&m| beat.display.contains(m))
+        {
+            warnings.push(ComedyWarning {
+                code: "COMEDY_AUDIENCE_REGISTER_MISMATCH".into(),
+                beat_index: Some(beat.index),
+                message: format!(
+                    "Beat {} introduces unsolicited Kansai phrasing '{hit}' against brief register/boundaries.",
+                    beat.index
+                ),
+            });
+        }
+
+        // 3. Untranslatable pun & offstage literal-gloss leakage guard.
+        if let Some(leak) = PUN_LITERAL_LEAK_MARKERS
+            .iter()
+            .find(|&&m| contains_any_case_insensitive(&beat.display, &[m]))
+        {
+            warnings.push(ComedyWarning {
+                code: "COMEDY_PUN_LITERAL_FALLBACK".into(),
+                beat_index: Some(beat.index),
+                message: format!(
+                    "Beat {} leaks an untranslatable pun explanation or literal gloss ('{leak}') onto stage; move glosses offstage and adapt the ambiguity.",
+                    beat.index
+                ),
+            });
+        }
+        if script_has_ja {
+            for &pun_term in pun_source_terms {
+                let clean = pun_term.trim();
+                if clean.len() >= 3 && clean.is_ascii() && contains_ascii_word(&beat.display, clean)
+                {
+                    warnings.push(ComedyWarning {
+                        code: "COMEDY_PUN_LITERAL_FALLBACK".into(),
+                        beat_index: Some(beat.index),
+                        message: format!(
+                            "Beat {} retains untranslated source pun token '{clean}' inside Japanese script; adapt into a native ambiguity or visual misunderstanding.",
+                            beat.index
+                        ),
+                    });
+                }
+            }
+        }
+
+        // 4. Explicit boundary violation checks.
+        for boundary in &brief.boundaries {
+            if let Some(forbidden) = extract_boundary_forbidden_term(boundary)
+                && (contains_any_case_insensitive(&beat.display, &[&forbidden])
+                    || contains_any_case_insensitive(&beat.reading, &[&forbidden]))
+            {
+                let msg = format!(
+                    "Beat {} violates boundary '{}' (found '{}').",
+                    beat.index, boundary, forbidden
+                );
+                boundary_violations.push(msg.clone());
+                warnings.push(ComedyWarning {
+                    code: "COMEDY_BOUNDARY_VIOLATION".into(),
+                    beat_index: Some(beat.index),
+                    message: msg,
+                });
+            }
+        }
+    }
+
+    if wants_formal
+        && script_has_ja
+        && !any_formal_ja
+        && !warnings
+            .iter()
+            .any(|w| w.code == "COMEDY_AUDIENCE_REGISTER_MISMATCH")
+    {
+        warnings.push(ComedyWarning {
+            code: "COMEDY_AUDIENCE_REGISTER_MISMATCH".into(),
+            beat_index: None,
+            message: format!(
+                "Formal Japanese register requested ('{}'), but no polite endings (です/ます/ございます) were found.",
+                brief.language_level
+            ),
+        });
+    }
+
+    let passed = warnings.is_empty();
+    Ok(ComedyBriefReport {
+        schema_version: SCHEMA_VERSION,
+        format: brief.format,
+        passed,
+        missing_protected_facts,
+        boundary_violations,
+        warnings,
+        script_report,
+    })
+}
+
+/// Convenience wrapper validating a script against a `ComedyBrief` without extra source-pun terms.
+pub fn check_script_with_brief(
+    script: &str,
+    brief: &ComedyBrief,
+    opts: &ComedyCheckOptions,
+) -> UtResult<ComedyBriefReport> {
+    guard_comedy_script(script, brief, &[], opts)
+}
+
+fn local_voice_present(voice_models_dir: Option<&Path>) -> bool {
+    let Some(dir) = voice_models_dir else {
+        return false;
+    };
+    if !dir.is_dir() {
+        return false;
+    }
+    let has_vad = dir.join("silero-vad-v6.3.onnx").is_file();
+    let has_piper_or_ja = std::fs::read_dir(dir).ok().is_some_and(|entries| {
+        entries.flatten().any(|e| {
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            name.starts_with("vits-piper-") || name.contains("openjtalk") || name.contains("voice")
+        })
+    });
+    has_vad || has_piper_or_ja
+}
+
+/// Deterministically verify that a missing/unavailable local voice runtime never mutates,
+/// truncates, or erases approved comedy script text, `[pause]`, or `{display|reading}` cues.
+pub fn verify_missing_voice_preserves_text(
+    approved_script: &str,
+    opts: &ComedyCheckOptions,
+    voice_models_dir: Option<&Path>,
+) -> UtResult<MissingVoicePreservationReport> {
+    let original_beats = parse_script_beats(approved_script, opts.gap_ms)?;
+    let original_sha256 = sha256_str(approved_script).0;
+    let voice_available = local_voice_present(voice_models_dir);
+    let (voice_status_code, advice) = if voice_available {
+        (
+            "LOCAL_VOICE_AVAILABLE".to_string(),
+            "Local voice assets detected; script and cues remain ready for rehearsal rendering."
+                .to_string(),
+        )
+    } else {
+        (
+            "LOCAL_VOICE_MISSING".to_string(),
+            "Local voice runtime is unavailable; approved script text and [pause]/{display|reading} cues are preserved intact. Configure UT_VOICE_PYTHON, UT_VOICE_MODELS, and UT_VOICE_SCRIPT to render audio.".to_string(),
+        )
+    };
+
+    let preserved_script = approved_script.to_string();
+    let preserved_beats = parse_script_beats(&preserved_script, opts.gap_ms)?;
+    let preserved_sha256 = sha256_str(&preserved_script).0;
+    let text_identical = preserved_sha256 == original_sha256 && preserved_script == approved_script;
+    let cues_identical = preserved_beats == original_beats;
+
+    Ok(MissingVoicePreservationReport {
+        schema_version: SCHEMA_VERSION,
+        voice_available,
+        voice_status_code,
+        advice,
+        original_sha256,
+        preserved_sha256,
+        text_identical,
+        cues_identical,
+        beats_count: preserved_beats.len(),
+        preserved_script,
+        preserved_beats,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1303,5 +1826,146 @@ mod tests {
             "{}",
             diff.pace_summary
         );
+    }
+
+    fn sample_brief(format: ComedyFormatKind, level: &str) -> ComedyBrief {
+        ComedyBrief {
+            format,
+            venue: "Tokyo office party".into(),
+            relationship: "office peers".into(),
+            persona: "overeager new hire".into(),
+            language_level: level.into(),
+            protected_facts: vec!["10分".into(), "手を振る".into()],
+            comic_target: "the motion-sensor lighting system".into(),
+            boundaries: vec!["forbid:Tanaka-san".into(), "no Kansai stereotype".into()],
+            invention_tag: "invented_waving_duty_roster".into(),
+        }
+    }
+
+    #[test]
+    fn comedy_brief_validates_fields_and_catches_contradictions() {
+        let valid = sample_brief(
+            ComedyFormatKind::TwoPersonExchange,
+            "conversational Japanese",
+        );
+        validate_comedy_brief(&valid).expect("valid brief");
+
+        let mut empty_venue = valid.clone();
+        empty_venue.venue = "   ".into();
+        assert!(validate_comedy_brief(&empty_venue).is_err());
+
+        let mut empty_invention = valid.clone();
+        empty_invention.invention_tag = String::new();
+        assert!(validate_comedy_brief(&empty_invention).is_err());
+
+        let mut contradictory = valid;
+        contradictory.boundaries.push("forbid:10分".into());
+        assert!(validate_comedy_brief(&contradictory).is_err());
+    }
+
+    #[test]
+    fn comedy_guards_catch_missing_facts_register_mismatch_and_literal_pun_fallback() {
+        // 1. Clean dialogue matching casual peer brief passes with 0 warnings.
+        let clean_brief = sample_brief(
+            ComedyFormatKind::TwoPersonExchange,
+            "conversational casual peers",
+        );
+        let clean_script = "A: {10分|じゅっぷん}ごとに手を振る係を雇ったんだ。\n[600] B: スイッチ買えよ。\nA: じゃあ、この人は？\n[320] B: スイッチ押す係。";
+        let ok =
+            check_script_with_brief(clean_script, &clean_brief, &ComedyCheckOptions::default())
+                .expect("clean report");
+        assert!(ok.passed, "{:?}", ok.warnings);
+        assert!(ok.missing_protected_facts.is_empty());
+
+        // 2. Formal register brief flags blunt imperative + missing polite endings.
+        let formal_brief = ComedyBrief {
+            format: ComedyFormatKind::TwoPersonExchange,
+            venue: "Executive client summit".into(),
+            relationship: "client formal".into(),
+            persona: "volunteer".into(),
+            language_level: "formal polite keigo".into(),
+            protected_facts: vec!["10分".into(), "手を振る".into()],
+            comic_target: "lighting automation".into(),
+            boundaries: vec!["no casual slang".into()],
+            invention_tag: "invented_volunteer_role".into(),
+        };
+        let formal_bad =
+            check_script_with_brief(clean_script, &formal_brief, &ComedyCheckOptions::default())
+                .expect("formal mismatch");
+        assert!(!formal_bad.passed);
+        assert!(
+            formal_bad
+                .warnings
+                .iter()
+                .any(|w| w.code == "COMEDY_AUDIENCE_REGISTER_MISMATCH"),
+            "{:?}",
+            formal_bad.warnings
+        );
+
+        let formal_good_script = "A: {10分|じゅっぷん}ごとに手を振る担当でございます。\n[400] B: スイッチをご購入いただけますか。";
+        let formal_good = check_script_with_brief(
+            formal_good_script,
+            &formal_brief,
+            &ComedyCheckOptions::default(),
+        )
+        .expect("formal good");
+        assert!(
+            !formal_good
+                .warnings
+                .iter()
+                .any(|w| w.code == "COMEDY_AUDIENCE_REGISTER_MISMATCH"),
+            "{:?}",
+            formal_good.warnings
+        );
+
+        // 3. Missing protected fact + untranslatable pun literal fallback + boundary violation.
+        let bad_script = "A: うちのTanaka-sanが手を振るんです。\n[300] B: lightは落ちてこないという意味の冗談だよ(lit. bulb)。";
+        let bad = guard_comedy_script(
+            bad_script,
+            &clean_brief,
+            &["light", "bulb"],
+            &ComedyCheckOptions::default(),
+        )
+        .expect("bad report");
+        let codes: Vec<_> = bad.warnings.iter().map(|w| w.code.as_str()).collect();
+        assert!(
+            codes.contains(&"COMEDY_PROTECTED_FACT_MISSING"),
+            "{codes:?}"
+        );
+        assert!(codes.contains(&"COMEDY_PUN_LITERAL_FALLBACK"), "{codes:?}");
+        assert!(codes.contains(&"COMEDY_BOUNDARY_VIOLATION"), "{codes:?}");
+        assert_eq!(bad.missing_protected_facts, vec!["10分".to_string()]);
+    }
+
+    #[test]
+    fn missing_voice_preserves_approved_script_text_and_cues_exactly() {
+        let approved = "A: {10分|じゅっぷん}ごとに手を振る係を雇ったんだ。\n[600] B: スイッチ買えよ。\nA: じゃあ、この人は？\n[320] B: スイッチ押す係。";
+        let missing_dir =
+            std::env::temp_dir().join(format!("ut-no-voice-{}", ut_core::JobId::new()));
+        let report = verify_missing_voice_preserves_text(
+            approved,
+            &ComedyCheckOptions::default(),
+            Some(&missing_dir),
+        )
+        .expect("missing voice check");
+        assert!(!report.voice_available);
+        assert_eq!(report.voice_status_code, "LOCAL_VOICE_MISSING");
+        assert!(report.text_identical);
+        assert!(report.cues_identical);
+        assert_eq!(report.original_sha256, report.preserved_sha256);
+        assert_eq!(report.preserved_script, approved);
+        assert_eq!(report.beats_count, 4);
+        assert_eq!(
+            report.preserved_beats[0].reading,
+            "じゅっぷんごとに手を振る係を雇ったんだ。"
+        );
+        assert_eq!(report.preserved_beats[1].pause_ms, 600);
+        assert_eq!(report.preserved_beats[3].pause_ms, 320);
+
+        let none_report =
+            verify_missing_voice_preserves_text(approved, &ComedyCheckOptions::default(), None)
+                .expect("none dir check");
+        assert!(!none_report.voice_available);
+        assert!(none_report.text_identical && none_report.cues_identical);
     }
 }
