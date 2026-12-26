@@ -1294,37 +1294,203 @@ fn check_morph_feature_consistency(
     out: &mut Vec<String>,
 ) {
     let joined = gloss_tags.join(".").to_ascii_uppercase();
-    let has_any = |needles: &[&str]| {
-        needles
+    let tags: Vec<&str> = joined
+        .split(['.', '/', '-', '_', ':'])
+        .filter(|t| !t.is_empty())
+        .collect();
+    let has_word = |words: &[&str]| {
+        target_words
             .iter()
-            .any(|n| target_words.iter().any(|w| w == n) || target_lower.contains(n))
+            .any(|w| words.iter().any(|&needle| w == needle))
     };
-    if joined.split(['.', '/']).any(|t| t == "NEG")
-        && !has_any(&["not", "n't", "no", "never", "none", "neither", "without"])
+    if tags.contains(&"NEG")
+        && !(has_word(&[
+            "not", "no", "never", "none", "neither", "nothing", "nobody", "nowhere", "without",
+            "cannot", "nicht", "kein", "keine", "keinen", "keinem", "keiner", "nie", "niemals",
+        ]) || target_words.iter().any(|w| w.ends_with("n't")))
     {
         out.push(format!(
             "negation gloss NEG on '{surface}' missing negation marker in target"
         ));
     }
-    if joined.split(['.', '/']).any(|t| t == "FUT")
-        && !has_any(&["will", "shall", "going to", "'ll"])
+    if tags.contains(&"FUT")
+        && !(has_word(&[
+            "will", "shall", "werde", "werden", "wirst", "wird", "werdet",
+        ]) || target_words.iter().any(|w| w.ends_with("'ll"))
+            || target_lower.contains("going to"))
     {
         out.push(format!(
             "future gloss FUT on '{surface}' missing future marker in target"
         ));
     }
-    if joined
-        .split(['.', '/'])
-        .any(|t| t == "1PL.EXCL" || t == "1PL")
-        && target_words.iter().any(|w| w == "i" || w == "me")
-        && !target_words
-            .iter()
-            .any(|w| w == "we" || w == "us" || w == "our")
-    {
+    if tags.contains(&"1PL") && has_word(&["i", "me"]) && !has_word(&["we", "us", "our"]) {
         out.push(format!(
             "plural first-person gloss on '{surface}' realized as singular pronoun in target"
         ));
     }
+}
+
+/// Expected target constituent word-order label for common BCP-47 target languages.
+pub fn expected_target_word_order(lang_tag: &str) -> &'static str {
+    let primary = lang_tag
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match primary.as_str() {
+        "ja" | "ko" | "tr" | "hi" | "bn" | "ta" | "ur" | "fa" | "hu" => "SOV",
+        "de" | "nl" => "V2/SVO",
+        "ar" | "he" | "fil" => "VSO/SVO",
+        _ => "SVO",
+    }
+}
+
+/// Return `true` when any token in `source_text` resolves via `pack` FST morphology
+/// or lexicon glosses to a negation feature (`NEG`).
+pub fn source_has_neg_gloss(pack: &LanguagePack, source_text: &str) -> bool {
+    let Ok(analyzer) = pack.compile_fst() else {
+        return false;
+    };
+    let lex_idx = build_lexicon_index(&pack.lexicon);
+    for (raw, norm) in tokenize_normalized(source_text) {
+        let m = analyze_token_against_pack(&raw, &norm, &analyzer, &lex_idx);
+        if m.matched_entry.is_none() {
+            continue;
+        }
+        let has_neg = m
+            .gloss_tags
+            .iter()
+            .chain(m.matched_entry.iter().map(|e| &e.leipzig_gloss))
+            .any(|g| {
+                g.to_ascii_uppercase()
+                    .split(['.', '/', '-', '_', ':'])
+                    .any(|t| t == "NEG")
+            });
+        if has_neg {
+            return true;
+        }
+    }
+    false
+}
+
+/// Scalar quality score in `[0.0, 4.0]` comparing two [`LangPackAudit`] outcomes
+/// during bounded monotonic verifier-guided repair.
+pub fn langpack_audit_score(audit: &LangPackAudit) -> f64 {
+    let false_abstention = !audit.abstention_recommended && audit.model_abstained;
+    let passed_pts = if audit.passed { 1.5 } else { 0.0 };
+    let paradigm_pts = if audit.paradigm_consistent {
+        1.0
+    } else {
+        let issues = audit.inflection_mismatches.len() + audit.paradigm_violations.len();
+        1.0 / (1.0 + issues as f64)
+    };
+    let cov_pts = if false_abstention {
+        0.0
+    } else {
+        audit.glossed_lexicon_coverage.clamp(0.0, 1.0)
+    };
+    let abstention_pts = if audit.abstention_recommended {
+        if audit.model_abstained { 0.5 } else { 0.0 }
+    } else if !audit.model_abstained {
+        0.5
+    } else {
+        0.0
+    };
+    passed_pts + paradigm_pts + cov_pts + abstention_pts
+}
+
+/// Strictly monotonic improvement check rejecting false abstentions, worse lexicon
+/// coverage, or lost paradigm consistency while requiring `langpack_audit_score` to rise.
+pub fn langpack_audit_improved(before: &LangPackAudit, after: &LangPackAudit) -> bool {
+    if !after.abstention_recommended && after.model_abstained {
+        return false;
+    }
+    if !before.model_abstained
+        && !after.model_abstained
+        && after.glossed_lexicon_coverage + 1e-9 < before.glossed_lexicon_coverage
+    {
+        return false;
+    }
+    if before.paradigm_consistent && !after.paradigm_consistent {
+        return false;
+    }
+    langpack_audit_score(after) > langpack_audit_score(before) + 1e-9
+}
+
+/// Synthesize sanitized, bounded counter-evidence directives from a failed [`LangPackAudit`]
+/// and `pack.typology` for a single focused retry pass.
+pub fn build_langpack_repair_counter_evidence(
+    pack: &LanguagePack,
+    audit: &LangPackAudit,
+    target_lang: &str,
+) -> Vec<String> {
+    let mut directives = Vec::new();
+    if audit.abstention_recommended && !audit.model_abstained {
+        let stems = audit
+            .unknown_stems
+            .iter()
+            .take(4)
+            .map(|s| clean_note_field(s, 40))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
+        directives.push(format!(
+            "[LangPackAbstain] Unknown stem(s) [{stems}] are missing from the lexicon; output [ABSTAIN] instead of guessing."
+        ));
+    } else if !audit.abstention_recommended && audit.model_abstained {
+        directives.push(
+            "[LangPackFalseAbstain] All source stems are in the lexicon; translate faithfully using the provided glosses instead of abstaining."
+                .into(),
+        );
+    }
+
+    if !audit.missing_glosses.is_empty() {
+        let items = audit
+            .missing_glosses
+            .iter()
+            .take(4)
+            .map(|g| clean_note_field(g, 64))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("; ");
+        if !items.is_empty() {
+            directives.push(format!(
+                "[LangPackMissingGloss] Include required lexicon gloss meanings: {items}."
+            ));
+        }
+    }
+
+    let morph_issues: Vec<String> = audit
+        .inflection_mismatches
+        .iter()
+        .chain(audit.paradigm_violations.iter())
+        .take(3)
+        .map(|m| clean_note_field(m, 96))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !morph_issues.is_empty() {
+        directives.push(format!(
+            "[LangPackInflection] Realize dropped grammatical/inflectional markers (e.g., NEG -> 'not'/'never'): {}.",
+            morph_issues.join("; ")
+        ));
+    }
+
+    if !directives.is_empty() {
+        let pack_order = clean_note_field(pack.typology.word_order.label(), 24);
+        let tgt_primary = ut_core::glossary::primary_lang(target_lang);
+        let pack_primary = ut_core::glossary::primary_lang(&pack.iso_tag);
+        let tgt_order = if audit.direction == AuditDirection::SourceToPack
+            || tgt_primary.eq_ignore_ascii_case(pack_primary)
+        {
+            pack_order.clone()
+        } else {
+            expected_target_word_order(target_lang).to_string()
+        };
+        directives.push(format!(
+            "[LangPackWordOrder] Source order is {pack_order}; produce grammatical {tgt_order} target word order."
+        ));
+    }
+    directives
 }
 
 /// Deterministic post-generation audit checking glossed lexicon coverage,
@@ -1955,5 +2121,94 @@ mod tests {
         assert!(pkt.translator_notes[0].contains(long_typ_note));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn neg_ti_audit_scoring_and_counter_evidence_enforce_monotonic_repair() {
+        let pack = LanguagePack {
+            schema_version: 1,
+            iso_tag: "qaa".into(),
+            target_iso_tag: Some("en".into()),
+            name: "Koro-Synth".into(),
+            typology: TypologyProfile {
+                word_order: WordOrder::Sov,
+                alignment: Alignment::ErgativeAbsolutive,
+                evidentiality: Evidentiality::DirectIndirect,
+                clusivity: Clusivity::FirstPersonPlural,
+                notes: vec!["Verb-final SOV; suffix -ti marks negation (NEG).".into()],
+            },
+            morphology_rules: vec![MorphRule::suffix("qaa-neg", "ti", "NEG")],
+            lexicon: vec![
+                LexiconEntry {
+                    headword: "kalo".into(),
+                    pos: Some("N".into()),
+                    leipzig_gloss: "boat".into(),
+                    target_equivalents: vec!["boat".into()],
+                    paradigm_class: None,
+                    source_anchor: SourceAnchor {
+                        source_id: "koro-gram".into(),
+                        ..Default::default()
+                    },
+                },
+                LexiconEntry {
+                    headword: "mepi".into(),
+                    pos: Some("N".into()),
+                    leipzig_gloss: "harbor".into(),
+                    target_equivalents: vec!["harbor".into()],
+                    paradigm_class: None,
+                    source_anchor: SourceAnchor {
+                        source_id: "koro-gram".into(),
+                        ..Default::default()
+                    },
+                },
+            ],
+            parallel_examples: vec![],
+        };
+
+        assert!(source_has_neg_gloss(&pack, "kaloti mepi"));
+        assert!(!source_has_neg_gloss(&pack, "kalo mepi"));
+
+        // "knows" must NOT falsely satisfy NEG ("no" substring bug)
+        let bad_knows =
+            verify_against_langpack(&pack, "kaloti mepi", "The vessel knows").expect("a");
+        assert!(!bad_knows.passed);
+        assert!(!bad_knows.paradigm_consistent);
+        assert!(!bad_knows.missing_glosses.is_empty());
+        assert!(!bad_knows.inflection_mismatches.is_empty());
+
+        let evidence = build_langpack_repair_counter_evidence(&pack, &bad_knows, "en");
+        let joined = evidence.join(" | ");
+        assert!(joined.contains("[LangPackMissingGloss]"));
+        assert!(joined.contains("boat"));
+        assert!(joined.contains("harbor"));
+        assert!(joined.contains("[LangPackInflection]"));
+        assert!(joined.contains("NEG"));
+        assert!(joined.contains("[LangPackWordOrder]"));
+        assert!(joined.contains("SOV"));
+        assert!(joined.contains("SVO"));
+
+        // Partial improvement: glosses fixed, NEG still missing -> score rises
+        let partial = verify_against_langpack(&pack, "kaloti mepi", "The boat at the harbor.")
+            .expect("partial");
+        assert!(langpack_audit_improved(&bad_knows, &partial));
+
+        // Regression: fixes NEG ("not"), but drops both glosses ("vessel"/"port") -> REJECTED!
+        let regressed = verify_against_langpack(&pack, "kaloti mepi", "The vessel did not float.")
+            .expect("regressed");
+        assert!(!langpack_audit_improved(&partial, &regressed));
+
+        // False abstention -> REJECTED!
+        let false_abstain =
+            verify_against_langpack(&pack, "kaloti mepi", "[ABSTAIN] unknown").expect("abstain");
+        assert!(!langpack_audit_improved(&bad_knows, &false_abstain));
+
+        // Full repair -> ACCEPTED with maximum score!
+        let fixed =
+            verify_against_langpack(&pack, "kaloti mepi", "The boat did not dock at the harbor.")
+                .expect("fixed");
+        assert!(fixed.passed);
+        assert!(langpack_audit_improved(&bad_knows, &fixed));
+        assert!(langpack_audit_improved(&partial, &fixed));
+        assert!(!langpack_audit_improved(&fixed, &fixed));
     }
 }

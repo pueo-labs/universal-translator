@@ -90,6 +90,47 @@ pub fn recommended_max_chars(req: &TranslationRequest) -> Option<usize> {
     Some((plain_chars * factor).clamp(40, 512))
 }
 
+fn has_decimal_digits(s: &str) -> bool {
+    s.chars().any(|c| {
+        c.is_ascii_digit() || matches!(c, '\u{0660}'..='\u{0669}' | '\u{06F0}'..='\u{06F9}')
+    })
+}
+
+/// Filter `req.next_source` lookahead to stop cross-cell digit bleed into short zero-digit cells
+/// (e.g. `"Zero network egress"` seeing `"Slide 7"` or `"مخرج 7"` -> `'7'`), while preserving
+/// lookahead for longer prose (`> 80` plain chars) or digit-bearing segments.
+pub fn filter_lookahead_next_source(req: &TranslationRequest) -> Option<&str> {
+    let next_src = req
+        .next_source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let plain_src = strip_wire_tags(&req.source_wire);
+    let plain_trimmed = plain_src.trim();
+    let plain_chars = plain_trimmed.chars().count();
+    if plain_chars <= 80 && !has_decimal_digits(plain_trimmed) && has_decimal_digits(next_src) {
+        return None;
+    }
+    Some(next_src)
+}
+
+pub(crate) fn with_filtered_lookahead(
+    req: &TranslationRequest,
+) -> std::borrow::Cow<'_, TranslationRequest> {
+    if req
+        .next_source
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        && filter_lookahead_next_source(req).is_none()
+    {
+        let mut cloned = req.clone();
+        cloned.next_source = None;
+        std::borrow::Cow::Owned(cloned)
+    } else {
+        std::borrow::Cow::Borrowed(req)
+    }
+}
+
 /// Compile a per-segment `llama.cpp` GBNF grammar enforcing:
 /// - non-deletable inline wire tags (`<gN>...</gN>`, `<xN/>`) with valid nesting and target-order
 ///   reordering,
@@ -356,7 +397,7 @@ fn try_parse_wire_tag(s: &str, start: usize) -> Option<(WireTok, usize)> {
     Some((kind(id), s.len() - tail.len()))
 }
 
-fn strip_wire_tags(wire: &str) -> String {
+pub(crate) fn strip_wire_tags(wire: &str) -> String {
     let mut out = String::with_capacity(wire.len());
     let bytes = wire.as_bytes();
     let mut i = 0;
@@ -1856,5 +1897,44 @@ mod tests {
         assert_eq!(u.token_count, 2);
         assert_eq!(u.low_confidence_tokens, 0);
         assert!(!u.entropy_flag);
+    }
+
+    #[test]
+    fn lookahead_filter_strips_digit_bleed_on_short_zero_digit_cells_and_preserves_long_prose() {
+        let mut short_cell = make_req("Zero network egress");
+        short_cell.next_source = Some("Slide 7".into());
+        assert_eq!(filter_lookahead_next_source(&short_cell), None);
+        assert!(with_filtered_lookahead(&short_cell).next_source.is_none());
+
+        short_cell.next_source = Some("مخرج 7".into());
+        assert_eq!(filter_lookahead_next_source(&short_cell), None);
+
+        let mut tagged_short = make_req("<g1>Zero network egress</g1>");
+        tagged_short.next_source = Some("Slide 7".into());
+        assert_eq!(filter_lookahead_next_source(&tagged_short), None);
+
+        let mut short_no_digits = make_req("Back");
+        short_no_digits.next_source = Some("Finish".into());
+        assert_eq!(
+            filter_lookahead_next_source(&short_no_digits),
+            Some("Finish")
+        );
+
+        let mut short_with_digits = make_req("Step 1: Verify");
+        short_with_digits.next_source = Some("Slide 7".into());
+        assert_eq!(
+            filter_lookahead_next_source(&short_with_digits),
+            Some("Slide 7")
+        );
+
+        let mut long_prose = make_req(
+            "Local verification confirms strict offline operation across all enterprise document workflows without external network telemetry.",
+        );
+        long_prose.next_source = Some("Slide 7".into());
+        assert_eq!(filter_lookahead_next_source(&long_prose), Some("Slide 7"));
+        assert_eq!(
+            with_filtered_lookahead(&long_prose).next_source.as_deref(),
+            Some("Slide 7")
+        );
     }
 }

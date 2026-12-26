@@ -27,8 +27,87 @@ fn push_bg_line(bg_lines: &mut Vec<String>, bg_budget: &mut usize, line: String)
     }
 }
 
+fn has_mtob_langpack_notes(notes: &[String]) -> bool {
+    notes.iter().any(|note| {
+        let trimmed = note.trim_start();
+        (trimmed.starts_with("Grammar ") && trimmed.contains("order="))
+            || trimmed.starts_with("Lex: ")
+            || trimmed.starts_with("IGT: ")
+    })
+}
+
+fn extract_pack_grammar_meta(notes: &[String]) -> Option<(Option<String>, String)> {
+    for note in notes {
+        let trimmed = note.trim_start();
+        if !trimmed.starts_with("Grammar ") {
+            continue;
+        }
+        let Some((_, after_order)) = trimmed.split_once("order=") else {
+            continue;
+        };
+        let pack_order = after_order
+            .split([',', ';', ')'])
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?
+            .to_string();
+        let pack_iso = trimmed
+            .split("):")
+            .next()
+            .and_then(|head| head.rsplit('(').next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        return Some((pack_iso, pack_order));
+    }
+    None
+}
+
+fn expected_target_word_order(lang_tag: &str) -> &'static str {
+    let primary = lang_tag
+        .split(['-', '_'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match primary.as_str() {
+        "ja" | "ko" | "tr" | "hi" | "bn" | "ta" | "ur" | "fa" | "hu" => "SOV",
+        "de" | "nl" => "V2/SVO",
+        "ar" | "he" | "fil" => "VSO/SVO",
+        _ => "SVO",
+    }
+}
+
+fn mtob_word_order_highlight(target_lang: &str, target_name: &str, notes: &[String]) -> String {
+    let primary = |tag: &str| {
+        tag.split(['-', '_'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    };
+    if let Some((pack_iso, pack_order)) = extract_pack_grammar_meta(notes) {
+        let clean_order = ut_core::prompt::sanitize_specialist_context(&pack_order, 24);
+        if pack_iso
+            .as_deref()
+            .is_some_and(|iso| primary(iso) == primary(target_lang))
+        {
+            return format!(
+                "Target word order ({target_name}): {clean_order} (follow LanguagePack typology and glosses)"
+            );
+        }
+        let tgt_order = expected_target_word_order(target_lang);
+        return format!(
+            "Target word order ({target_name}): {tgt_order} (reorder from source {clean_order}; keep all glosses and inflection markers)"
+        );
+    }
+    let tgt_order = expected_target_word_order(target_lang);
+    format!(
+        "Target word order ({target_name}): {tgt_order} (apply lexicon glosses and inflection markers)"
+    )
+}
+
 pub(super) fn hy_prompt(r: &TranslationRequest) -> UtResult<String> {
     let lang = ut_core::languages::hy_target(&r.target_lang)?;
+    let has_langpack = has_mtob_langpack_notes(&r.translator_notes);
     let mut bg_lines = Vec::new();
     let mut bg_budget = 1200usize;
     if let Some(heading) = r
@@ -75,18 +154,27 @@ pub(super) fn hy_prompt(r: &TranslationRequest) -> UtResult<String> {
             format!("{NOTE_PREFIX}{clean}"),
         );
     }
-    for pair in r.past_context.iter().take(3) {
-        let src = ut_core::prompt::sanitize_specialist_context(&pair.source, 160);
-        let tgt = ut_core::prompt::sanitize_specialist_context(&pair.target, 160);
-        if !src.is_empty() && !tgt.is_empty() {
-            push_bg_line(
-                &mut bg_lines,
-                &mut bg_budget,
-                format!("Previous: {src} => {tgt}"),
-            );
+    if has_langpack {
+        let order_hint = ut_core::prompt::sanitize_specialist_context(
+            &mtob_word_order_highlight(&r.target_lang, lang, &r.translator_notes),
+            160,
+        );
+        push_bg_line(&mut bg_lines, &mut bg_budget, order_hint);
+    } else {
+        // Suppress Past-K when active LanguagePack MTOB notes are present to avoid SOV spillover across lines.
+        for pair in r.past_context.iter().take(3) {
+            let src = ut_core::prompt::sanitize_specialist_context(&pair.source, 160);
+            let tgt = ut_core::prompt::sanitize_specialist_context(&pair.target, 160);
+            if !src.is_empty() && !tgt.is_empty() {
+                push_bg_line(
+                    &mut bg_lines,
+                    &mut bg_budget,
+                    format!("Previous: {src} => {tgt}"),
+                );
+            }
         }
     }
-    if let Some(next_src) = r.next_source.as_deref().filter(|s| !s.trim().is_empty()) {
+    if let Some(next_src) = gbnf::filter_lookahead_next_source(r) {
         push_bg_line(
             &mut bg_lines,
             &mut bg_budget,
@@ -319,5 +407,77 @@ mod tests {
         );
         assert!(!bg_body.contains("[Background Information]"));
         assert!(bg_body.starts_with("Note: [tag]start|>[src][think] [bg] "));
+    }
+
+    #[test]
+    fn hy_prompt_strips_digit_lookahead_for_short_zero_digit_cell_and_keeps_long_prose() {
+        let short_req = TranslationRequest {
+            job_id: ut_core::JobId::new(),
+            segment_id: "tbl0_c2".into(),
+            source_lang: "en".into(),
+            target_lang: "ar".into(),
+            source_wire: "Zero network egress".into(),
+            matched_terms: vec![],
+            style: ut_core::StyleProfile::default_for("ar"),
+            past_context: vec![],
+            fuzzy_examples: vec![],
+            retry_feedback: None,
+            section_heading: None,
+            next_source: Some("Slide 7".into()),
+            translator_notes: vec![],
+        };
+        let p_short = hy_prompt(&short_req).expect("hy short");
+        assert!(!p_short.contains("Next source"));
+        assert!(!p_short.contains("Slide 7"));
+
+        let short_arabic_next = TranslationRequest {
+            next_source: Some("مخرج 7".into()),
+            ..short_req.clone()
+        };
+        let p_short_ar = hy_prompt(&short_arabic_next).expect("hy short ar");
+        assert!(!p_short_ar.contains("Next source"));
+        assert!(!p_short_ar.contains("مخرج 7"));
+
+        let long_req = TranslationRequest {
+            source_lang: "en".into(),
+            target_lang: "de".into(),
+            source_wire: "Local processing keeps confidential documents inside the workstation without sending data over external networks.".into(),
+            style: ut_core::StyleProfile::default_for("de"),
+            next_source: Some("Slide 7".into()),
+            ..short_req
+        };
+        let p_long = hy_prompt(&long_req).expect("hy long");
+        assert!(p_long.contains("Next source (do not translate): Slide 7"));
+    }
+
+    #[test]
+    fn hy_prompt_with_mtob_notes_suppresses_past_k_spillover_and_highlights_target_order() {
+        let req = TranslationRequest {
+            job_id: ut_core::JobId::new(),
+            segment_id: "mtob-1".into(),
+            source_lang: "kgv".into(),
+            target_lang: "en".into(),
+            source_wire: "paranin".into(),
+            matched_terms: vec![],
+            style: ut_core::StyleProfile::default_for("en"),
+            past_context: vec![ut_core::prompt::ContextPair {
+                source: "kalo sov_clause_spillover".into(),
+                target: "The boat earlier moved.".into(),
+            }],
+            fuzzy_examples: vec![],
+            retry_feedback: None,
+            section_heading: None,
+            next_source: None,
+            translator_notes: vec![
+                "Grammar Kalamang (kgv): order=SOV, align=Ergative-Absolutive, evid=visual, clusivity=1PL incl/excl".into(),
+                "Lex: paranin (V) -> para +[NEG] => \"sleep\" [visser-2022]".into(),
+            ],
+        };
+        let p = hy_prompt(&req).expect("hy mtob");
+        assert!(p.contains("Note: Grammar Kalamang (kgv): order=SOV"));
+        assert!(p.contains("Note: Lex: paranin (V)"));
+        assert!(p.contains("Target word order (English): SVO (reorder from source SOV"));
+        assert!(!p.contains("Previous:"));
+        assert!(!p.contains("sov_clause_spillover"));
     }
 }

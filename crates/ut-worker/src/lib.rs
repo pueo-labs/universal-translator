@@ -87,6 +87,8 @@ impl FakeBackend {
         if let Some(delay_ms) = self.slow_delay_ms {
             std::thread::sleep(std::time::Duration::from_millis(delay_ms));
         }
+        let filtered = gbnf::with_filtered_lookahead(req);
+        let req = filtered.as_ref();
         let (prompt, env, hash) = PromptBuilder::build(req, prompt_cfg);
         let out = match self.mode.as_str() {
             "expand" => format!(
@@ -113,6 +115,16 @@ impl FakeBackend {
                 } else {
                     let mutated = req.source_wire.replace('1', "9").replace('2', "8");
                     format!("{mutated} 999999")
+                }
+            }
+            "langpack-neg" => {
+                if let Some(fb) = req.retry_feedback.as_deref()
+                    && fb.contains("LangPackInflection")
+                    && fb.contains("NEG")
+                {
+                    "The boat did not dock at the harbor.".to_string()
+                } else {
+                    "The vessel docked at the port.".to_string()
                 }
             }
             "echo" => req.source_wire.clone(),
@@ -303,7 +315,8 @@ impl WorkerBackend for LlamaCliBackend {
             }
         }
 
-        let (prompt, env, hash) = PromptBuilder::build(req, prompt_cfg);
+        let filtered = gbnf::with_filtered_lookahead(req);
+        let (prompt, env, hash) = PromptBuilder::build(filtered.as_ref(), prompt_cfg);
         let ctx_size = parse_bounded_env_u32("UT_LLAMA_CTX_SIZE", 4096, 512, 131_072);
         let cache_ram = parse_bounded_env_u32("UT_LLAMA_CACHE_RAM", 512, 0, 65_536);
         let output = Command::new(&self.llama_cli_bin)
@@ -408,7 +421,8 @@ impl WorkerBackend for LocalOllamaCliBackend {
         req: &TranslationRequest,
         prompt_cfg: &PromptConfig,
     ) -> UtResult<(String, String)> {
-        let (prompt, env, hash) = PromptBuilder::build(req, prompt_cfg);
+        let filtered = gbnf::with_filtered_lookahead(req);
+        let (prompt, env, hash) = PromptBuilder::build(filtered.as_ref(), prompt_cfg);
         let (status, stdout, stderr) =
             run_ollama_capture(&["run", "--hidethinking", &self.model_name], Some(&prompt))?;
         if !status.success() {
@@ -895,7 +909,8 @@ impl LocalOllamaLoopbackBackend {
         req: &TranslationRequest,
         prompt_cfg: &PromptConfig,
     ) -> UtResult<(String, String)> {
-        let (prompt, env, hash) = PromptBuilder::build(req, prompt_cfg);
+        let filtered = gbnf::with_filtered_lookahead(req);
+        let (prompt, env, hash) = PromptBuilder::build(filtered.as_ref(), prompt_cfg);
         let payload = serde_json::json!({
             "model": self.model_name,
             "prompt": prompt,
@@ -1099,6 +1114,8 @@ impl LlamaServerLoopbackBackend {
         req: &TranslationRequest,
         prompt_cfg: &PromptConfig,
     ) -> UtResult<(String, String)> {
+        let filtered = gbnf::with_filtered_lookahead(req);
+        let req = filtered.as_ref();
         let (prompt, env, hash) = PromptBuilder::build(req, prompt_cfg);
         let mut payload_obj = serde_json::json!({
             "prompt": prompt,
@@ -1411,6 +1428,8 @@ impl ManagedLlamaServerGgufBackend {
         req: &TranslationRequest,
         prompt_cfg: &PromptConfig,
     ) -> UtResult<(String, String)> {
+        let filtered = gbnf::with_filtered_lookahead(req);
+        let req = filtered.as_ref();
         let prompt = match self.specialist {
             None => return self.inner.translate_shared(req, prompt_cfg),
             Some(Specialist::Index) => ut_core::index::text_prompt(req)?,
@@ -2106,5 +2125,137 @@ mod tests {
         );
         assert!(u.token_count > 0);
         assert!(u.mean_logprob.is_finite() && u.min_logprob.is_finite());
+    }
+
+    #[test]
+    fn loopback_server_strips_digit_lookahead_for_zero_digit_short_cell_and_preserves_long_prose() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let prompts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let prompts_srv = std::sync::Arc::clone(&prompts);
+
+        let srv = std::thread::spawn(move || {
+            for stream in listener.incoming().take(3) {
+                let Ok(mut stream) = stream else { break };
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut req_line = String::new();
+                let _ = reader.read_line(&mut req_line);
+                let mut content_len = 0usize;
+                loop {
+                    let mut h = String::new();
+                    let n = reader.read_line(&mut h).unwrap_or(0);
+                    if n == 0 || h == "\r\n" || h == "\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = h.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body_buf = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body_buf);
+                }
+                let (status, resp_json) = if req_line.starts_with("GET /health") {
+                    ("200 OK", serde_json::json!({"status": "ok"}))
+                } else {
+                    let payload: serde_json::Value =
+                        serde_json::from_slice(&body_buf).expect("json");
+                    let p = payload["prompt"].as_str().unwrap_or("").to_string();
+                    let stop = payload["stop"][0].as_str().unwrap_or("");
+                    let open = stop.replace("</tgt_", "<tgt_");
+                    prompts_srv.lock().expect("lock").push(p);
+                    (
+                        "200 OK",
+                        serde_json::json!({
+                            "content": format!("{open}Kein Netzwerk-Ausgang"),
+                            "stopping_word": stop
+                        }),
+                    )
+                };
+                let body_str = resp_json.to_string();
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body_str}",
+                    body_str.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let mut backend = LlamaServerLoopbackBackend::new(port).expect("connect");
+        let short_req = TranslationRequest {
+            job_id: ut_core::JobId::new(),
+            segment_id: "tbl0_c2".into(),
+            source_lang: "en".into(),
+            target_lang: "de".into(),
+            source_wire: "Zero network egress".into(),
+            matched_terms: vec![],
+            style: ut_core::StyleProfile::default_for("de"),
+            past_context: vec![],
+            fuzzy_examples: vec![],
+            retry_feedback: None,
+            section_heading: None,
+            next_source: Some("Slide 7".into()),
+            translator_notes: vec![],
+        };
+        let long_req = TranslationRequest {
+            segment_id: "prose-1".into(),
+            source_wire: "The security review confirmed that local processing blocks all external telemetry during enterprise offline workflows.".into(),
+            ..short_req.clone()
+        };
+
+        let _ = backend
+            .translate(&short_req, &PromptConfig::default())
+            .expect("short");
+        let _ = backend
+            .translate(&long_req, &PromptConfig::default())
+            .expect("long");
+        let _ = srv.join();
+
+        let captured = prompts.lock().expect("prompts");
+        assert_eq!(captured.len(), 2);
+        assert!(!captured[0].contains("NEXT_SRC"));
+        assert!(!captured[0].contains("Slide 7"));
+        assert!(
+            captured[1].contains("NEXT_SRC (read-only lookahead, DO NOT translate): Slide 7"),
+            "{}",
+            captured[1]
+        );
+    }
+
+    #[test]
+    fn fake_langpack_neg_fixes_dropped_negation_and_glosses_on_retry() {
+        let mut backend = FakeBackend::new("langpack-neg");
+        let mut req = TranslationRequest {
+            job_id: ut_core::JobId::new(),
+            segment_id: "lp-1".into(),
+            source_lang: "qaa".into(),
+            target_lang: "en".into(),
+            source_wire: "kaloti mepi".into(),
+            matched_terms: vec![],
+            style: ut_core::StyleProfile::default_for("en"),
+            past_context: vec![],
+            fuzzy_examples: vec![],
+            retry_feedback: None,
+            section_heading: None,
+            next_source: None,
+            translator_notes: vec![],
+        };
+        let (draft0, _) = backend
+            .translate(&req, &PromptConfig::default())
+            .expect("draft0");
+        assert_eq!(draft0, "The vessel docked at the port.");
+
+        req.retry_feedback =
+            Some("[LangPackInflection] negation gloss NEG missing; [LangPackWordOrder] SVO".into());
+        let (draft1, _) = backend
+            .translate(&req, &PromptConfig::default())
+            .expect("draft1");
+        assert_eq!(draft1, "The boat did not dock at the harbor.");
     }
 }

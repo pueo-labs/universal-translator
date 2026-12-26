@@ -590,10 +590,112 @@ struct WorkerSegmentBridge<'a> {
     past_context: Vec<ContextPair>,
     prefetched_segments: HashMap<String, String>,
     pending_checkpoints: HashMap<String, (SegmentProvenance, Vec<(String, String)>)>,
+    pending_langpack_feedback: HashMap<String, String>,
+    last_langpack_valid: HashMap<String, String>,
     reused_ice: usize,
     reused_tm: usize,
     reused_checkpoint: usize,
     worker_calls: usize,
+}
+
+fn filter_langpack_polarity_warnings(
+    pack: &langpack::LanguagePack,
+    src_plain: &str,
+    src_lang: &str,
+    audit: &langpack::LangPackAudit,
+    warns: &mut Vec<Warning>,
+) {
+    if !audit.paradigm_consistent || !langpack::source_has_neg_gloss(pack, src_plain) {
+        return;
+    }
+    let src_neg =
+        ut_core::qa::extract_invariants(&SegmentIr::plain(src_plain), src_lang).negation_events;
+    if src_neg == 0 {
+        warns.retain(|w| w.code != WarningCode::PolarityShift);
+    }
+}
+
+fn build_combined_repair_feedback(
+    pack_opt: Option<&langpack::LanguagePack>,
+    target_lang: &str,
+    warns: &[Warning],
+    acc: bool,
+    audit_opt: Option<&langpack::LangPackAudit>,
+) -> Option<String> {
+    let mut directives = crate::repair::build_repair_counter_evidence(warns);
+    if !acc && directives.is_empty() {
+        directives.push(
+            "[DegradedFormatting] Keep segment non-empty and preserve inline structure without extra line breaks."
+                .into(),
+        );
+    }
+    if let (Some(pack), Some(audit)) = (pack_opt, audit_opt)
+        && (!audit.passed || (audit.abstention_recommended && !audit.model_abstained))
+    {
+        directives.extend(langpack::build_langpack_repair_counter_evidence(
+            pack,
+            audit,
+            target_lang,
+        ));
+    }
+    if directives.is_empty() {
+        None
+    } else {
+        Some(directives.join("; "))
+    }
+}
+
+fn is_better_repair_candidate(
+    acc0: bool,
+    warns0: &[Warning],
+    audit0_opt: Option<&langpack::LangPackAudit>,
+    acc1: bool,
+    warns1: &[Warning],
+    audit1_opt: Option<&langpack::LangPackAudit>,
+) -> bool {
+    let qa_score0 = (usize::from(!acc0), warns0.len());
+    let qa_score1 = (usize::from(!acc1), warns1.len());
+    let qa_no_worse = acc1 >= acc0 && warns1.len() <= warns0.len();
+    let qa_strictly_better = qa_score1 < qa_score0 && qa_score1.0 <= qa_score0.0;
+    if let (Some(a0), Some(a1)) = (audit0_opt, audit1_opt) {
+        let false_abstain = !a1.abstention_recommended && a1.model_abstained;
+        let cov_no_worse = a1.model_abstained
+            || a0.model_abstained
+            || a1.glossed_lexicon_coverage + 1e-9 >= a0.glossed_lexicon_coverage;
+        let lp_no_worse = !false_abstain
+            && (!a0.passed || a1.passed)
+            && cov_no_worse
+            && langpack::langpack_audit_score(a1) + 1e-9 >= langpack::langpack_audit_score(a0);
+        let lp_strictly_better = langpack::langpack_audit_improved(a0, a1);
+        (qa_strictly_better && lp_no_worse) || (qa_no_worse && lp_strictly_better)
+    } else {
+        qa_strictly_better
+    }
+}
+
+fn is_ooxml_retry_warning_code(code: WarningCode) -> bool {
+    matches!(
+        code,
+        WarningCode::BindingMismatch
+            | WarningCode::PolarityShift
+            | WarningCode::NumberMismatch
+            | WarningCode::CurrencyMutation
+            | WarningCode::UnitMutation
+            | WarningCode::DateMismatch
+            | WarningCode::GlossaryForbidden
+            | WarningCode::GlossaryMissing
+            | WarningCode::UnmatchedPlaceholder
+            | WarningCode::UrlOrCodeMismatch
+    )
+}
+
+fn strip_polarity_shift_directives(feedback: &str) -> String {
+    feedback
+        .split("; ")
+        .map(str::trim)
+        .filter(|part| !part.is_empty() && !part.starts_with("[PolarityShift]"))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn plain_for_mtob(text: &str) -> String {
@@ -992,7 +1094,7 @@ impl<'a> WorkerSegmentBridge<'a> {
             Some(ctx),
             None,
         )?;
-        let (acc0, warns0) = evaluate_wire_segment(
+        let (acc0, mut warns0) = evaluate_wire_segment(
             source_wire,
             &draft0,
             locator.clone(),
@@ -1000,16 +1102,29 @@ impl<'a> WorkerSegmentBridge<'a> {
             self.glossary,
             allow_multiline,
         );
-        let directives = crate::repair::build_repair_counter_evidence(&warns0);
-        let feedback = if !directives.is_empty() {
-            Some(directives.join("; "))
-        } else if !acc0 {
-            Some("[DegradedFormatting] Keep segment non-empty and preserve inline structure without extra line breaks.".into())
+        let src_plain = plain_for_mtob(source_wire);
+        let audit0 = if let Some(pack) = self.langpack {
+            let audit =
+                langpack::verify_against_langpack(pack, &src_plain, &plain_for_mtob(&draft0))?;
+            filter_langpack_polarity_warnings(
+                pack,
+                &src_plain,
+                &cfg.source_locale,
+                &audit,
+                &mut warns0,
+            );
+            Some(audit)
         } else {
             None
         };
 
-        if let Some(fb) = feedback {
+        if let Some(fb) = build_combined_repair_feedback(
+            self.langpack,
+            &cfg.target_locale,
+            &warns0,
+            acc0,
+            audit0.as_ref(),
+        ) {
             let draft1 = self.generate_wire_str(
                 &ctx.locator_hint,
                 source_wire,
@@ -1018,7 +1133,7 @@ impl<'a> WorkerSegmentBridge<'a> {
                 Some(ctx),
                 Some(&fb),
             )?;
-            let (acc1, warns1) = evaluate_wire_segment(
+            let (acc1, mut warns1) = evaluate_wire_segment(
                 source_wire,
                 &draft1,
                 locator.clone(),
@@ -1026,9 +1141,28 @@ impl<'a> WorkerSegmentBridge<'a> {
                 self.glossary,
                 allow_multiline,
             );
-            let score0 = (usize::from(!acc0), warns0.len());
-            let score1 = (usize::from(!acc1), warns1.len());
-            if score1 < score0 && score1.0 <= score0.0 {
+            let audit1 = if let Some(pack) = self.langpack {
+                let audit =
+                    langpack::verify_against_langpack(pack, &src_plain, &plain_for_mtob(&draft1))?;
+                filter_langpack_polarity_warnings(
+                    pack,
+                    &src_plain,
+                    &cfg.source_locale,
+                    &audit,
+                    &mut warns1,
+                );
+                Some(audit)
+            } else {
+                None
+            };
+            if is_better_repair_candidate(
+                acc0,
+                &warns0,
+                audit0.as_ref(),
+                acc1,
+                &warns1,
+                audit1.as_ref(),
+            ) {
                 return Ok((draft1, acc1, warns1));
             }
         }
@@ -1181,30 +1315,156 @@ impl SegmentTranslator for WorkerSegmentBridge<'_> {
             SegmentProvenance::FreshMt
         };
 
+        let mut effective_retry = retry_feedback.map(ToString::to_string);
+        if let Some(fb) = effective_retry.as_deref()
+            && let Some(pack) = self.langpack
+            && langpack::source_has_neg_gloss(pack, &segment.source_plain)
+        {
+            let non_polarity = strip_polarity_shift_directives(fb);
+            if non_polarity.is_empty()
+                && let Some(valid_prev) = self.last_langpack_valid.remove(&segment.id)
+            {
+                return Ok(valid_prev);
+            }
+            if non_polarity != fb.trim() {
+                effective_retry = if non_polarity.is_empty() {
+                    None
+                } else {
+                    Some(non_polarity)
+                };
+            }
+        }
+        if retry_feedback.is_some()
+            && let Some(lp_fb) = self.pending_langpack_feedback.remove(&segment.id)
+        {
+            effective_retry = Some(match effective_retry {
+                Some(base) if !base.is_empty() => format!("{base}; {lp_fb}"),
+                _ => lp_fb,
+            });
+        }
+
+        let source_wire = segment.ir.to_wire_string();
         let req = TranslationRequest {
             job_id: self.job_id.clone(),
             segment_id: segment.id.clone(),
             source_lang: source_lang.to_string(),
             target_lang: target_lang.to_string(),
-            source_wire: segment.ir.to_wire_string(),
+            source_wire: source_wire.clone(),
             matched_terms: matched,
             style: self.style.clone(),
             past_context: self.past_context.clone(),
             fuzzy_examples,
-            retry_feedback: retry_feedback.map(ToString::to_string),
+            retry_feedback: effective_retry,
             section_heading: None,
             next_source: None,
             translator_notes: self.build_translator_notes(&segment.source_plain, None),
         };
-        let (out, _, _) = if retry_feedback.is_none()
+        let repair_template =
+            (retry_feedback.is_none() && self.langpack.is_some()).then(|| req.clone());
+        let (mut out, _, _) = if retry_feedback.is_none()
             && let Some(prefetched) = self.prefetched_segments.remove(&segment.id)
         {
             (prefetched, String::new(), 0)
         } else {
             self.worker_calls += 1;
             self.supervisor
-                .translate(req, effective_cfg, &self.cancel)?
+                .translate(req, effective_cfg.clone(), &self.cancel)?
         };
+
+        if let (Some(pack), Some(mut repair_req)) = (self.langpack, repair_template) {
+            let qa_cfg = QaConfig::new(source_lang, target_lang);
+            let (acc0, mut warns0) = evaluate_wire_segment(
+                &source_wire,
+                &out,
+                segment.locator.clone(),
+                &qa_cfg,
+                self.glossary,
+                false,
+            );
+            let audit0 = langpack::verify_against_langpack(
+                pack,
+                &segment.source_plain,
+                &plain_for_mtob(&out),
+            )?;
+            filter_langpack_polarity_warnings(
+                pack,
+                &segment.source_plain,
+                source_lang,
+                &audit0,
+                &mut warns0,
+            );
+            let ooxml_will_retry = !acc0
+                || warns0.iter().any(|w| {
+                    w.severity == Severity::Blocking || is_ooxml_retry_warning_code(w.code)
+                });
+            let needs_lp_repair =
+                !audit0.passed || (audit0.abstention_recommended && !audit0.model_abstained);
+
+            if ooxml_will_retry {
+                if needs_lp_repair {
+                    let lp_dirs = langpack::build_langpack_repair_counter_evidence(
+                        pack,
+                        &audit0,
+                        target_lang,
+                    );
+                    if !lp_dirs.is_empty() {
+                        self.pending_langpack_feedback
+                            .insert(segment.id.clone(), lp_dirs.join("; "));
+                    }
+                }
+            } else if needs_lp_repair {
+                let lp_dirs =
+                    langpack::build_langpack_repair_counter_evidence(pack, &audit0, target_lang);
+                if !lp_dirs.is_empty() {
+                    repair_req.retry_feedback = Some(lp_dirs.join("; "));
+                    self.worker_calls += 1;
+                    let (out1, _, _) =
+                        self.supervisor
+                            .translate(repair_req, effective_cfg, &self.cancel)?;
+                    let (acc1, mut warns1) = evaluate_wire_segment(
+                        &source_wire,
+                        &out1,
+                        segment.locator.clone(),
+                        &qa_cfg,
+                        self.glossary,
+                        false,
+                    );
+                    let audit1 = langpack::verify_against_langpack(
+                        pack,
+                        &segment.source_plain,
+                        &plain_for_mtob(&out1),
+                    )?;
+                    filter_langpack_polarity_warnings(
+                        pack,
+                        &segment.source_plain,
+                        source_lang,
+                        &audit1,
+                        &mut warns1,
+                    );
+                    if is_better_repair_candidate(
+                        acc0,
+                        &warns0,
+                        Some(&audit0),
+                        acc1,
+                        &warns1,
+                        Some(&audit1),
+                    ) {
+                        out = out1;
+                        if audit1.paradigm_consistent
+                            && langpack::source_has_neg_gloss(pack, &segment.source_plain)
+                        {
+                            self.last_langpack_valid
+                                .insert(segment.id.clone(), out.clone());
+                        }
+                    }
+                }
+            } else if audit0.paradigm_consistent
+                && langpack::source_has_neg_gloss(pack, &segment.source_plain)
+            {
+                self.last_langpack_valid
+                    .insert(segment.id.clone(), out.clone());
+            }
+        }
 
         // Defer checkpoint + context window push until `on_segment_accepted` confirms tag + QA checks pass!
         self.pending_checkpoints
@@ -2084,6 +2344,8 @@ fn translate_file_internal(
                     past_context: Vec::new(),
                     prefetched_segments: HashMap::new(),
                     pending_checkpoints: HashMap::new(),
+                    pending_langpack_feedback: HashMap::new(),
+                    last_langpack_valid: HashMap::new(),
                     reused_ice: 0,
                     reused_tm: 0,
                     reused_checkpoint: 0,
@@ -3011,6 +3273,8 @@ fn make_plain_bridge<'a>(
         past_context: Vec::new(),
         prefetched_segments: HashMap::new(),
         pending_checkpoints: HashMap::new(),
+        pending_langpack_feedback: HashMap::new(),
+        last_langpack_valid: HashMap::new(),
         reused_ice: 0,
         reused_tm: 0,
         reused_checkpoint: 0,
@@ -4270,6 +4534,109 @@ mod bounded_io_tests {
             .map(|s| langpack::LanguagePack::from_json_str(&s).expect("parse"))
             .expect("some");
         assert_eq!(restored, loaded);
+
+        // Verify strict monotonic langpack repair candidate selection & false-PolarityShift filtering
+        let neg_pack = langpack::LanguagePack {
+            schema_version: 1,
+            iso_tag: "qaa".into(),
+            target_iso_tag: Some("en".into()),
+            name: "Koro-Synth".into(),
+            typology: langpack::TypologyProfile {
+                word_order: langpack::WordOrder::Sov,
+                alignment: langpack::Alignment::ErgativeAbsolutive,
+                evidentiality: langpack::Evidentiality::None,
+                clusivity: langpack::Clusivity::None,
+                notes: vec!["Suffix -ti marks negation.".into()],
+            },
+            morphology_rules: vec![crate::morphology_fst::MorphRule::suffix(
+                "qaa-neg", "ti", "NEG",
+            )],
+            lexicon: vec![
+                langpack::LexiconEntry {
+                    headword: "kalo".into(),
+                    pos: Some("N".into()),
+                    leipzig_gloss: "boat".into(),
+                    target_equivalents: vec!["boat".into()],
+                    paradigm_class: None,
+                    source_anchor: langpack::SourceAnchor {
+                        source_id: "koro-gram".into(),
+                        ..Default::default()
+                    },
+                },
+                langpack::LexiconEntry {
+                    headword: "mepi".into(),
+                    pos: Some("N".into()),
+                    leipzig_gloss: "harbor".into(),
+                    target_equivalents: vec!["harbor".into()],
+                    paradigm_class: None,
+                    source_anchor: langpack::SourceAnchor {
+                        source_id: "koro-gram".into(),
+                        ..Default::default()
+                    },
+                },
+            ],
+            parallel_examples: vec![],
+        };
+        let qa_cfg = QaConfig::new("qaa", "en");
+        let (acc0, warns0) = evaluate_wire_segment(
+            "kaloti mepi",
+            "The boat at the harbor.",
+            ut_core::Locator::default(),
+            &qa_cfg,
+            None,
+            false,
+        );
+        let audit0 =
+            langpack::verify_against_langpack(&neg_pack, "kaloti mepi", "The boat at the harbor.")
+                .expect("audit0");
+        let (acc1, mut warns1) = evaluate_wire_segment(
+            "kaloti mepi",
+            "The boat did not dock at the harbor.",
+            ut_core::Locator::default(),
+            &qa_cfg,
+            None,
+            false,
+        );
+        let audit1 = langpack::verify_against_langpack(
+            &neg_pack,
+            "kaloti mepi",
+            "The boat did not dock at the harbor.",
+        )
+        .expect("audit1");
+        filter_langpack_polarity_warnings(&neg_pack, "kaloti mepi", "qaa", &audit1, &mut warns1);
+        assert!(warns1.is_empty());
+        assert!(is_better_repair_candidate(
+            acc0,
+            &warns0,
+            Some(&audit0),
+            acc1,
+            &warns1,
+            Some(&audit1),
+        ));
+
+        // Regressive candidate adding a QA error or dropping lexicon coverage must be rejected
+        let (acc_bad, warns_bad) = evaluate_wire_segment(
+            "kaloti mepi",
+            "The vessel did not float 999.",
+            ut_core::Locator::default(),
+            &qa_cfg,
+            None,
+            false,
+        );
+        let audit_bad = langpack::verify_against_langpack(
+            &neg_pack,
+            "kaloti mepi",
+            "The vessel did not float 999.",
+        )
+        .expect("audit_bad");
+        assert!(!is_better_repair_candidate(
+            acc0,
+            &warns0,
+            Some(&audit0),
+            acc_bad,
+            &warns_bad,
+            Some(&audit_bad),
+        ));
 
         let _ = fs::remove_dir_all(&dir);
     }

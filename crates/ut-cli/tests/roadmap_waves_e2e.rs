@@ -1164,7 +1164,13 @@ fn pdf_table_multicolumn_equation_and_scanned_control_e2e() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-fn handle_mock_llama_conn(mut stream: TcpStream, prompts: &Arc<Mutex<Vec<String>>>) {
+type MockLlamaResponder = Arc<dyn Fn(&str, &str) -> String + Send + Sync>;
+
+fn handle_mock_llama_conn(
+    mut stream: TcpStream,
+    prompts: &Arc<Mutex<Vec<String>>>,
+    responder: &MockLlamaResponder,
+) {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 4096];
     let mut header_end = None;
@@ -1223,7 +1229,8 @@ fn handle_mock_llama_conn(mut stream: TcpStream, prompts: &Arc<Mutex<Vec<String>
             .and_then(|rest| rest.split(&src_close).next())
             .unwrap_or("ok");
         let stop = format!("</tgt_{nonce}>");
-        let content = format!("<tgt_{nonce}>[mock] {src_text}");
+        let reply = responder(&prompt, src_text);
+        let content = format!("<tgt_{nonce}>{reply}");
         (
             "200 OK",
             serde_json::json!({
@@ -1250,19 +1257,27 @@ struct MockLlamaServer {
 
 impl MockLlamaServer {
     fn start() -> Self {
+        Self::start_with_responder(|_, src_text| format!("[mock] {src_text}"))
+    }
+
+    fn start_with_responder<F>(responder: F) -> Self
+    where
+        F: Fn(&str, &str) -> String + Send + Sync + 'static,
+    {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().expect("addr").port();
         let prompts = Arc::new(Mutex::new(Vec::new()));
         let prompts_bg = Arc::clone(&prompts);
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
+        let responder: MockLlamaResponder = Arc::new(responder);
         let handle = thread::spawn(move || {
             for stream in listener.incoming() {
                 if stop_bg.load(Ordering::SeqCst) {
                     break;
                 }
                 if let Ok(s) = stream {
-                    handle_mock_llama_conn(s, &prompts_bg);
+                    handle_mock_llama_conn(s, &prompts_bg, &responder);
                 }
             }
         });
@@ -1405,7 +1420,14 @@ fn translate_langpack_propagates_long_mtob_notes_and_preserves_across_job_resume
         String::from_utf8_lossy(&tx_out.stderr)
     );
     let prompts1 = srv1.captured_prompts();
-    assert_eq!(prompts1.len(), 1);
+    let initial_prompts1: Vec<_> = prompts1
+        .iter()
+        .filter(|p| !p.contains("Previous attempt failed deterministic verification:"))
+        .collect();
+    assert_eq!(initial_prompts1.len(), 1);
+    assert_eq!(prompts1.len(), 2);
+    assert!(prompts1[1].contains("[LangPackMissingGloss]"));
+    assert!(prompts1[1].contains("[LangPackWordOrder]"));
     let p1 = &prompts1[0];
     let grammar_line = p1
         .lines()
@@ -1498,7 +1520,7 @@ fn translate_langpack_propagates_long_mtob_notes_and_preserves_across_job_resume
             "--langpack",
             resume_pack_path.to_str().expect("pack"),
             "--backend",
-            "fake:crash-after:2",
+            "fake:crash-after:4",
             "--db",
             resume_db.to_str().expect("db"),
             "--out",
@@ -1522,6 +1544,15 @@ fn translate_langpack_propagates_long_mtob_notes_and_preserves_across_job_resume
     assert!(jobs_out.status.success());
     let jobs: Vec<Value> = serde_json::from_slice(&jobs_out.stdout).expect("jobs json");
     let job_id = jobs[0]["job_id"].as_str().expect("job_id");
+    let checkpointed = ut_engine::load_review_rows(&resume_db, &format!("rev:{job_id}"))
+        .expect("review rows")
+        .into_iter()
+        .filter(|r| !r.target_plain.is_empty())
+        .count();
+    assert_eq!(
+        checkpointed, 2,
+        "expected 2 checkpointed segments before crash"
+    );
 
     let srv2 = MockLlamaServer::start();
     let res_out = Command::new(translator_bin())
@@ -1543,10 +1574,18 @@ fn translate_langpack_propagates_long_mtob_notes_and_preserves_across_job_resume
         String::from_utf8_lossy(&res_out.stderr)
     );
     let resumed_prompts = srv2.captured_prompts();
+    let initial_resumed = resumed_prompts
+        .iter()
+        .filter(|p| !p.contains("Previous attempt failed deterministic verification:"))
+        .count();
     assert_eq!(
-        resumed_prompts.len(),
+        initial_resumed,
         total_segs - 2,
         "checkpointed segments must not be re-translated"
+    );
+    assert!(
+        resumed_prompts.len() <= 2 * (total_segs - 2),
+        "bounded 1-attempt langpack repair must not exceed 1 retry per segment"
     );
     for prompt in &resumed_prompts {
         assert!(
@@ -1712,6 +1751,314 @@ fn explore_region_citations_batch_resume_and_retraction_work_end_to_end() {
     assert_eq!(kalo_rest["alternatives"], serde_json::json!(["boat"]));
     assert_eq!(kalo_rest["evidence"][0]["document"], 1);
     assert_eq!(kalo_rest["evidence"][0]["line"], 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn translate_langpack_verifier_guided_repair_fixes_neg_and_rejects_regression() {
+    let dir = std::env::temp_dir().join(format!("ut-langpack-repair-e2e-{}", JobId::new()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let db_path = dir.join("repair.utdb");
+
+    let pack = ut_engine::langpack::LanguagePack {
+        schema_version: 1,
+        iso_tag: "qaa".into(),
+        target_iso_tag: Some("en".into()),
+        name: "Koro-Synth".into(),
+        typology: ut_engine::langpack::TypologyProfile {
+            word_order: ut_engine::langpack::WordOrder::Sov,
+            alignment: ut_engine::langpack::Alignment::ErgativeAbsolutive,
+            evidentiality: ut_engine::langpack::Evidentiality::DirectIndirect,
+            clusivity: ut_engine::langpack::Clusivity::FirstPersonPlural,
+            notes: vec!["Verb-final SOV; suffix -ti marks negation (NEG).".into()],
+        },
+        morphology_rules: vec![ut_engine::morphology_fst::MorphRule::suffix(
+            "qaa-neg", "ti", "NEG",
+        )],
+        lexicon: vec![
+            ut_engine::langpack::LexiconEntry {
+                headword: "kalo".into(),
+                pos: Some("N".into()),
+                leipzig_gloss: "boat".into(),
+                target_equivalents: vec!["boat".into()],
+                paradigm_class: None,
+                source_anchor: ut_engine::langpack::SourceAnchor {
+                    source_id: "koro-gram-ch1".into(),
+                    page: Some(12),
+                    ..Default::default()
+                },
+            },
+            ut_engine::langpack::LexiconEntry {
+                headword: "mepi".into(),
+                pos: Some("N".into()),
+                leipzig_gloss: "harbor".into(),
+                target_equivalents: vec!["harbor".into()],
+                paradigm_class: None,
+                source_anchor: ut_engine::langpack::SourceAnchor {
+                    source_id: "koro-gram-ch1".into(),
+                    page: Some(14),
+                    ..Default::default()
+                },
+            },
+        ],
+        parallel_examples: vec![],
+    };
+    let pack_path = dir.join("koro-neg.pack.json");
+    fs::write(&pack_path, pack.to_json_pretty().expect("json")).expect("write pack");
+
+    let neg_txt = dir.join("neg.txt");
+    fs::write(&neg_txt, "kaloti mepi\n").expect("write neg txt");
+
+    // 1. Fake mode `fake:langpack-neg` proves bounded verifier-guided repair fixes dropped NEG & glosses
+    let fake_out = dir.join("neg.fake.txt");
+    let fake_res = Command::new(translator_bin())
+        .args([
+            "translate",
+            neg_txt.to_str().expect("in"),
+            "--from",
+            "qaa",
+            "--to",
+            "en",
+            "--langpack",
+            pack_path.to_str().expect("pack"),
+            "--backend",
+            "fake:langpack-neg",
+            "--db",
+            db_path.to_str().expect("db"),
+            "--out",
+            fake_out.to_str().expect("out"),
+            "--json",
+        ])
+        .output()
+        .expect("fake langpack-neg");
+    assert!(
+        fake_res.status.success(),
+        "fake:langpack-neg failed: {}",
+        String::from_utf8_lossy(&fake_res.stderr)
+    );
+    let fake_rec: Value = serde_json::from_slice(&fake_res.stdout).expect("fake json");
+    assert_eq!(fake_rec["status"], "completed");
+    assert_eq!(
+        fake_rec["warnings"].as_array().expect("warns").len(),
+        0,
+        "false PolarityShift must be suppressed when LanguagePack NEG is realized: {fake_rec}"
+    );
+    assert_eq!(
+        fs::read_to_string(&fake_out).expect("read fake out").trim(),
+        "The boat did not dock at the harbor."
+    );
+
+    // 2. Mock llama-server: attempt 0 drops NEG (-ti) + misses harbor gloss -> attempt 1 repairs cleanly
+    let srv_fix = MockLlamaServer::start_with_responder(|prompt, _| {
+        if prompt.contains("Previous attempt failed deterministic verification:") {
+            "The boat did not dock at the harbor.".into()
+        } else {
+            "The boat floated.".into()
+        }
+    });
+    let fix_out = dir.join("neg.srv.txt");
+    let fix_res = Command::new(translator_bin())
+        .args([
+            "translate",
+            neg_txt.to_str().expect("in"),
+            "--from",
+            "qaa",
+            "--to",
+            "en",
+            "--langpack",
+            pack_path.to_str().expect("pack"),
+            "--backend",
+            &format!("llama-server:{}", srv_fix.port),
+            "--db",
+            db_path.to_str().expect("db"),
+            "--out",
+            fix_out.to_str().expect("out"),
+            "--json",
+        ])
+        .output()
+        .expect("srv fix");
+    assert!(
+        fix_res.status.success(),
+        "srv fix failed: {}",
+        String::from_utf8_lossy(&fix_res.stderr)
+    );
+    let fix_prompts = srv_fix.captured_prompts();
+    assert_eq!(fix_prompts.len(), 2);
+    assert!(fix_prompts[1].contains("[LangPackMissingGloss]"));
+    assert!(fix_prompts[1].contains("harbor"));
+    assert!(fix_prompts[1].contains("[LangPackInflection]"));
+    assert!(fix_prompts[1].contains("NEG"));
+    assert!(fix_prompts[1].contains("[LangPackWordOrder]"));
+    assert!(fix_prompts[1].contains("SOV"));
+    assert!(fix_prompts[1].contains("SVO"));
+    assert_eq!(
+        fs::read_to_string(&fix_out).expect("read fix out").trim(),
+        "The boat did not dock at the harbor."
+    );
+    drop(srv_fix);
+
+    // 3. Strictly monotonic rejection: attempt 1 fixes NEG but regresses lexicon coverage -> attempt 0 kept!
+    let srv_reg = MockLlamaServer::start_with_responder(|prompt, _| {
+        if prompt.contains("Previous attempt failed deterministic verification:") {
+            "The vessel did not float.".into()
+        } else {
+            "The boat at the harbor.".into()
+        }
+    });
+    let reg_out = dir.join("neg.reg.txt");
+    let reg_res = Command::new(translator_bin())
+        .args([
+            "translate",
+            neg_txt.to_str().expect("in"),
+            "--from",
+            "qaa",
+            "--to",
+            "en",
+            "--langpack",
+            pack_path.to_str().expect("pack"),
+            "--backend",
+            &format!("llama-server:{}", srv_reg.port),
+            "--db",
+            db_path.to_str().expect("db"),
+            "--out",
+            reg_out.to_str().expect("out"),
+            "--json",
+        ])
+        .output()
+        .expect("srv reg");
+    assert!(
+        reg_res.status.success(),
+        "srv reg failed: {}",
+        String::from_utf8_lossy(&reg_res.stderr)
+    );
+    assert_eq!(srv_reg.captured_prompts().len(), 2);
+    assert_eq!(
+        fs::read_to_string(&reg_out).expect("read reg out").trim(),
+        "The boat at the harbor."
+    );
+    drop(srv_reg);
+
+    // 4. Unknown stem abstention repair: attempt 0 hallucinates -> attempt 1 abstains cleanly
+    let unk_txt = dir.join("unk.txt");
+    fs::write(&unk_txt, "kalo zxqplk\n").expect("write unk txt");
+    let srv_abs = MockLlamaServer::start_with_responder(|prompt, _| {
+        if prompt.contains("Previous attempt failed deterministic verification:") {
+            "[ABSTAIN] unknown stem: zxqplk".into()
+        } else {
+            "The boat and the dragon.".into()
+        }
+    });
+    let abs_out = dir.join("unk.abs.txt");
+    let abs_res = Command::new(translator_bin())
+        .args([
+            "translate",
+            unk_txt.to_str().expect("in"),
+            "--from",
+            "qaa",
+            "--to",
+            "en",
+            "--langpack",
+            pack_path.to_str().expect("pack"),
+            "--backend",
+            &format!("llama-server:{}", srv_abs.port),
+            "--db",
+            db_path.to_str().expect("db"),
+            "--out",
+            abs_out.to_str().expect("out"),
+            "--json",
+        ])
+        .output()
+        .expect("srv abs");
+    assert!(
+        abs_res.status.success(),
+        "srv abs failed: {}",
+        String::from_utf8_lossy(&abs_res.stderr)
+    );
+    let abs_prompts = srv_abs.captured_prompts();
+    assert_eq!(abs_prompts.len(), 2);
+    assert!(abs_prompts[1].contains("[LangPackAbstain]"));
+    assert!(abs_prompts[1].contains("zxqplk"));
+    assert_eq!(
+        fs::read_to_string(&abs_out).expect("read abs out").trim(),
+        "[ABSTAIN] unknown stem: zxqplk"
+    );
+    drop(srv_abs);
+
+    // 5. OOXML (.docx) direct --langpack repair fixes missing gloss in WorkerSegmentBridge::translate_segment
+    let docx_in = dir.join("cell.docx");
+    let docx_out = dir.join("cell.de.docx");
+    fs::write(&docx_in, fixtures::synthetic_rich_docx()).expect("write docx");
+    let mut ooxml_pack = pack;
+    ooxml_pack.iso_tag = "en".into();
+    ooxml_pack.target_iso_tag = Some("de".into());
+    ooxml_pack.lexicon = vec![ut_engine::langpack::LexiconEntry {
+        headword: "metric".into(),
+        pos: Some("N".into()),
+        leipzig_gloss: "metric".into(),
+        target_equivalents: vec!["Kennzahl".into()],
+        paradigm_class: None,
+        source_anchor: ut_engine::langpack::SourceAnchor {
+            source_id: "glossary".into(),
+            ..Default::default()
+        },
+    }];
+    let ooxml_pack_path = dir.join("ooxml.pack.json");
+    fs::write(
+        &ooxml_pack_path,
+        ooxml_pack.to_json_pretty().expect("ooxml pack json"),
+    )
+    .expect("write ooxml pack");
+    let srv_ooxml = MockLlamaServer::start_with_responder(|prompt, src_text| {
+        if src_text.trim() == "Metric" {
+            if prompt.contains("[LangPackMissingGloss]") && prompt.contains("Kennzahl") {
+                "Kennzahl".into()
+            } else {
+                "Wert".into()
+            }
+        } else {
+            format!("[de] {src_text}")
+        }
+    });
+    let ooxml_res = Command::new(translator_bin())
+        .args([
+            "translate",
+            docx_in.to_str().expect("in"),
+            "--from",
+            "en",
+            "--to",
+            "de",
+            "--langpack",
+            ooxml_pack_path.to_str().expect("pack"),
+            "--backend",
+            &format!("llama-server:{}", srv_ooxml.port),
+            "--db",
+            db_path.to_str().expect("db"),
+            "--out",
+            docx_out.to_str().expect("out"),
+            "--json",
+        ])
+        .output()
+        .expect("ooxml langpack");
+    assert!(
+        ooxml_res.status.success(),
+        "ooxml langpack failed: {}",
+        String::from_utf8_lossy(&ooxml_res.stderr)
+    );
+    let (_, out_segs, _) = ut_ooxml::extract_segments_stream(
+        fs::File::open(&docx_out).expect("open out docx"),
+        &ut_ooxml::OoxmlPolicy::default(),
+    )
+    .expect("extract out docx");
+    assert!(
+        out_segs.iter().any(|s| s.source_plain.trim() == "Kennzahl"),
+        "expected repaired Kennzahl cell in translated docx: {:?}",
+        out_segs
+            .iter()
+            .map(|s| s.source_plain.as_str())
+            .collect::<Vec<_>>()
+    );
+    drop(srv_ooxml);
 
     let _ = fs::remove_dir_all(&dir);
 }
