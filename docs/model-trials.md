@@ -124,9 +124,9 @@ Measured on the Windows RTX 4090 host (`llama.cpp b13171`, `UT_LLAMA_CTX_SIZE=40
    - `translator image docs/eval/bank.png --from en --to de --backend index:q4` finished in `12,900.2 ms`, preserved the source `bank.png` SHA-256, cycled VRAM `12,450 -> 18,844 -> 12,450 MiB`, and translated the steep-riverbank vs noon-bank scene as `"Das Flussufer ist steil. Die Bank schließt mittags."`.
    - `replay link` built `blocks=5`, `frames=4`, `occurrences=4`, `shots=2`, `ambiguous_cut_refused=1`, and `replay --occurrence o1 --text "Ausgang Ost"` updated only `o1-1` (`Ostausgang`) while leaving occluded `o2` (`Ausgang`), post-cut `o3` (`Ausgang`), and `o4` (`Tor 7`) untouched.
 
-## PhD Waves A2 & B live RTX 4090 trials (GBNF, logprobs & MTOB)
+## PhD Waves A2, B & F/G live RTX 4090 trials (GBNF, logprobs & MTOB)
 
-Measured December 25, 2026 on the same Windows 11 RTX 4090 host (`llama.cpp b13171`, `UT_LLAMA_CTX_SIZE=4096`); see [PhD Waves A–E Architecture](phd-architecture.md) for module details and honest boundaries.
+Measured December 25, 2026 on the same Windows 11 RTX 4090 host (`llama.cpp b13171`, `UT_LLAMA_CTX_SIZE=4096`); see [PhD Waves A–G Architecture](phd-architecture.md) for module details and honest boundaries.
 
 ### Wave A2: GBNF constrained decoding & `UT_LLAMA_LOGPROBS=1` (`#2`)
 
@@ -149,14 +149,21 @@ Measured December 25, 2026 on the same Windows 11 RTX 4090 host (`llama.cpp b131
 
 ### Wave B: Live RTX 4090 MTOB trial (`hy-mt3:7b`, `--from qaa --to en`, 6 unseen sentences)
 
-Six unseen held-out sentences of synthetic `Koro-Synth` (`--iso qaa --to en`; registered `is_ood=True, prediction_set=[], energy=-3.074` under `detect --conformal`, and `cov=1.000`, `1,677` chars, `22` notes under `langpack retrieve --max-chars 2400`) were translated on `hy-mt3:7b` (note: `translator translate` currently composes MTOB retrieval via `--preset` rather than a dedicated `--langpack` flag; `validate_lang_code` requires a 2–3 letter primary subtag such as `qaa`; `index:q4` exits `4` `UNSUPPORTED_MODEL_PAIR` for `qaa`):
+Six unseen held-out sentences of synthetic `Koro-Synth` (`--iso qaa --to en`; registered `is_ood=True, prediction_set=[], energy=-3.074` under `detect --conformal`, and `cov=1.000`, `1,677` chars, `22` notes under `langpack retrieve --max-chars 2400`) were translated on `hy-mt3:7b` (`validate_lang_code` requires a 2–3 letter primary subtag such as `qaa`; `index:q4` exits `4` `UNSUPPORTED_MODEL_PAIR` for `qaa`; at Wave B prior to Wave F's `--langpack` wiring, `translator translate` used `--preset` and `specialist.rs` clipped `.po` notes at 200 chars):
 
 | Condition | `wall_ms` | `mean_chrF` | Stem Accuracy | `langpack verify` Pass | `mean_gloss_cov` | Notes |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | **Zero-shot baseline** (`heldout.txt`) | 6,941 | **16.20** | **0/24 (0.0%)** | **0/6** | 0.000 | Hallucinated `"The blue/white/yellow/purple flower blooms..."` |
-| **`.po` `#.` `translator_notes`** (`heldout_mtob.po`) | 7,374 | 23.10 | 7/24 (29.2%) | 0/6 | 0.236 | Clipped at 200-char `Note:` limit in `specialist.rs:44–46` |
+| **`.po` `#.` `translator_notes`** (`heldout_mtob.po`) | 7,374 | 23.10 | 7/24 (29.2%) | 0/6 | 0.236 | Wave B 200-char `Note:` clip in `specialist.rs` (removed in Wave F) |
 | **MTOB `--preset` shared** (`heldout.txt`) | 7,994 | **74.54** | 19/24 (79.2%) | 3/6 | 0.819 | `h2=100.0 chrF`; `h4`/`h5` hit batch `Past-K`/shared-note spillover |
 | **MTOB `--preset` per-sentence** (`h1..h6`, 6 spawns) | 43,282 | **75.86** | **22/24 (91.7%)** | **5/6** | **0.944** | `h6=100.0 chrF`, `h2=90.9 chrF`; `h5` dropped `NEG` (`verify` caught `inflection_mismatch`) |
+
+### Wave F/G: Direct `translate --langpack` on RTX 4090 & `$0` non-Finnish pilot (`d63003cb`, `#5`)
+
+Wave F wired `--langpack <pack.json>` directly into `translator translate` (`translate_file_with_langpack` + `langpack_v1` resume persistence in `crates/ut-engine/src/lib.rs`, `240`-char `typology.notes` cap in `langpack.rs`, removal of the 200-char `Note:` clip inside `specialist.rs`'s `1,200`-char sanitized `[Background Information]` budget, and multi-match circumfix scans in `patterns.rs`):
+
+- **Live RTX 4090 `hy-mt3:7b` (`Koro-Synth`, `--from qaa --to en`, 6 unseen sentences / 24 stems):** `detect --conformal` flagged `is_ood=true` (`energy=-3.177`), and `langpack retrieve` delivered the `294`-char typology note unclipped (`>200` chars). Zero-shot (`11,211 ms`) scored **`8.34 chrF`**, **`0/24 (0.0%)` stems**, and **`0/6` verify**, whereas direct `translator translate --langpack` (`10,222 ms`) rose to **`40.54 chrF`**, **`24/24 (100.0%)` stems**, and **`4/6` verify** (`gloss_cov=1.0` on `6/6`). Honest gap: inside a single multi-sentence document batch, `h5`/`h6` dropped the `-ti` `NEG` suffix and kept SOV gloss order (both caught by `langpack verify` `inflection_mismatch`), whereas per-sentence retrieval (`--preset` above) reached `75.86 chrF` and `5/6`.
+- **`$0` Non-Finnish masked-link & lifecycle pilot ([`scripts/research/unknown_text_pilot.py`](../scripts/research/unknown_text_pilot.py)):** Across two unrelated synthetic families (Family A agglutinative + Family B templatic/circumfix), `observed` evidence scored `4/15w/0x` alignment, `5/14w/0x` form prediction, and `5/14w/0x` meaning, while `absent`, `random`, and `rotated` negative controls yielded **`0` wrong** confident links/forms/meanings (vs. `naive_unverified_wrong=4` on rotated). Lifecycle checks verified `imported_anchors=32`, `baseline_citations_count=8`, `partial_batch={computed:4, failed:1, pending:3}`, `resumed_batch={reused:4, computed:4}`, and `region_citations_preserved=true` across conflict injection and retraction.
 
 ## What to compare next
 
