@@ -139,6 +139,10 @@ impl Default for AcousticUnitConfig {
     }
 }
 
+fn default_tone_label() -> String {
+    "-".to_string()
+}
+
 /// Discovered acoustic unit segment with cluster assignment (`u00`, `u01`, ...) and acoustic features.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UnitToken {
@@ -161,6 +165,31 @@ pub struct UnitToken {
     pub voiced: bool,
     pub rms: f32,
     pub distance_to_medoid: f32,
+    #[serde(default = "default_tone_label")]
+    pub tone_label: String,
+}
+
+impl Default for UnitToken {
+    fn default() -> Self {
+        Self {
+            unit_id: String::new(),
+            start_ms: 0,
+            end_ms: 0,
+            word_idx: 0,
+            f1_hz: None,
+            f2_hz: None,
+            f3_hz: None,
+            f0_hz: None,
+            spectral_centroid_hz: 0.0,
+            zcr: 0.0,
+            mfcc_summary: Vec::new(),
+            log_mel_summary: Vec::new(),
+            voiced: false,
+            rms: 0.0,
+            distance_to_medoid: 0.0,
+            tone_label: default_tone_label(),
+        }
+    }
 }
 
 /// One occurrence of a recurring multi-unit spoken word pattern.
@@ -185,7 +214,7 @@ pub struct DiscoveredWord {
 }
 
 /// Unsupervised acoustic unit discovery report for a single audio stream.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct AcousticDiscoveryReport {
     pub sample_rate: u32,
     pub duration_ms: u64,
@@ -200,10 +229,14 @@ pub struct AcousticDiscoveryReport {
     pub abstained: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub abstention_reason: Option<String>,
+    #[serde(default)]
+    pub tone_inventory_size: usize,
+    #[serde(default)]
+    pub is_tonal_candidate: bool,
 }
 
 /// Per-utterance summary inside `SpokenLexiconReport`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct UtteranceTranscript {
     pub utterance_idx: usize,
     pub duration_ms: u64,
@@ -217,7 +250,7 @@ pub struct UtteranceTranscript {
 }
 
 /// Cross-utterance unsupervised spoken word and acoustic unit lexicon discovery report.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SpokenLexiconReport {
     pub sample_rate: u32,
     pub utterances: Vec<UtteranceTranscript>,
@@ -229,6 +262,10 @@ pub struct SpokenLexiconReport {
     pub abstained: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub abstention_reason: Option<String>,
+    #[serde(default)]
+    pub tone_inventory_size: usize,
+    #[serde(default)]
+    pub is_tonal_candidate: bool,
 }
 
 /// Evaluation metrics comparing unsupervised discovered units against reference phone segments.
@@ -775,8 +812,65 @@ fn rosenberg_glottal_derivative(phase: f32) -> f32 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToneContour {
+    High,
+    Mid,
+    Low,
+    Rising,
+    Falling,
+}
+
+impl ToneContour {
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_uppercase().as_str() {
+            "H" => Some(Self::High),
+            "M" => Some(Self::Mid),
+            "L" => Some(Self::Low),
+            "R" => Some(Self::Rising),
+            "F" => Some(Self::Falling),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::High => "H",
+            Self::Mid => "M",
+            Self::Low => "L",
+            Self::Rising => "R",
+            Self::Falling => "F",
+        }
+    }
+
+    fn f0_multiplier_at(self, u: f32) -> f32 {
+        let t = u.clamp(0.0, 1.0);
+        match self {
+            Self::High => 1.18,
+            Self::Mid => 1.00,
+            Self::Low => 0.84,
+            Self::Rising => 0.82 * (1.22f32 / 0.82).powf(t),
+            Self::Falling => 1.22 * (0.82f32 / 1.22).powf(t),
+        }
+    }
+}
+
+fn parse_phone_with_tone(raw: &str) -> Option<(PhoneTarget, Option<ToneContour>)> {
+    let trimmed = raw.trim();
+    if let Some((phone_part, tone_part)) = trimmed.split_once(':') {
+        let target = lookup_phone_target(phone_part)?;
+        let tone = ToneContour::parse(tone_part)?;
+        Some((target, Some(tone)))
+    } else {
+        lookup_phone_target(trimmed).map(|target| (target, None))
+    }
+}
+
 /// Synthesize a spoken phoneme sequence at 16 kHz (or `cfg.sample_rate`, resampled if needed) using
 /// a pure-Rust glottal-pulse + cascade formant & fricative/stop-burst acoustic model.
+///
+/// Supports optional tonal suffix markers on any phoneme (e.g. `"a:H"`, `"a:M"`, `"a:L"`,
+/// `"a:R"`, `"a:F"`) while preserving 100% compatibility with untoned sequences.
 pub fn synthesize_phoneme_sequence(
     phones: &[&str],
     cfg: &SynthesisConfig,
@@ -812,7 +906,7 @@ pub fn synthesize_phoneme_sequence(
     #[derive(Clone, Copy)]
     enum SeqItem {
         Pause(u64),
-        Phone(PhoneTarget),
+        Phone(PhoneTarget, Option<ToneContour>),
     }
 
     let mut items = Vec::with_capacity(phones.len());
@@ -824,12 +918,12 @@ pub fn synthesize_phoneme_sequence(
             } else {
                 items.push(SeqItem::Pause(cfg.word_gap_ms));
             }
-        } else if let Some(target) = lookup_phone_target(tok) {
-            items.push(SeqItem::Phone(target));
+        } else if let Some((target, tone)) = parse_phone_with_tone(tok) {
+            items.push(SeqItem::Phone(target, tone));
             has_phone = true;
         } else {
             return Err(UtError::Usage(format!(
-                "Unsupported phoneme symbol '{}'. Supported vowels: a,e,i,o,u; consonants: p,t,k,b,d,g,m,n,s,sh,f,h,l,r,w,j,z; pause: _/space/|",
+                "Unsupported phoneme symbol '{}'. Supported vowels: a,e,i,o,u; consonants: p,t,k,b,d,g,m,n,s,sh,f,h,l,r,w,j,z; optional tone suffix :H/:M/:L/:R/:F; pause: _/space/|",
                 tok
             )));
         }
@@ -866,7 +960,7 @@ pub fn synthesize_phoneme_sequence(
         .iter()
         .map(|it| match it {
             SeqItem::Pause(ms) => ((*ms as usize) * sr as usize) / 1000,
-            SeqItem::Phone(p) => {
+            SeqItem::Phone(p, _) => {
                 ((p.base_dur_ms / cfg.rate_scale) * sr_f / 1000.0).round() as usize
             }
         })
@@ -892,9 +986,9 @@ pub fn synthesize_phoneme_sequence(
                 nasal_lp = 0.0;
                 prev_voiced_target = None;
             }
-            SeqItem::Phone(p) => {
+            SeqItem::Phone(p, tone) => {
                 let next_voiced_target = items[idx + 1..].iter().find_map(|it| match *it {
-                    SeqItem::Phone(np) if np.voiced => Some(np),
+                    SeqItem::Phone(np, _) if np.voiced => Some(np),
                     SeqItem::Pause(_) => None,
                     _ => None,
                 });
@@ -923,9 +1017,15 @@ pub fn synthesize_phoneme_sequence(
                     let utt_pos = ((samples.len() + s_i).saturating_sub(lead_n) as f32
                         / total_samples_est as f32)
                         .clamp(0.0, 1.0);
-                    // Gentle natural F0 declination (-6% across utterance) + 0.5% jitter
-                    let f0_inst =
-                        f0_base * (1.03 - 0.08 * utt_pos) * (1.0 + 0.004 * prng.next_gaussian());
+                    let f0_inst = if let Some(tc) = tone {
+                        f0_base
+                            * tc.f0_multiplier_at(u)
+                            * (1.01 - 0.02 * utt_pos)
+                            * (1.0 + 0.004 * prng.next_gaussian())
+                    } else {
+                        // Gentle natural F0 declination (-6% across utterance) + 0.4% jitter
+                        f0_base * (1.03 - 0.08 * utt_pos) * (1.0 + 0.004 * prng.next_gaussian())
+                    };
                     glottal_phase = (glottal_phase + f0_inst / sr_f).fract();
 
                     // Coarticulate formants in outer 18% of voiced segments
@@ -1057,8 +1157,12 @@ pub fn synthesize_phoneme_sequence(
                 samples.extend_from_slice(&seg_buf);
                 active_mask.extend_from_slice(&seg_active);
                 let end_ms = ((samples.len() as u64) * 1000) / sr as u64;
+                let phone_label = match tone {
+                    Some(tc) => format!("{}:{}", p.canonical, tc.as_str()),
+                    None => p.canonical.to_string(),
+                };
                 segments.push(PhoneSegment {
-                    phone: p.canonical.to_string(),
+                    phone: phone_label,
                     start_ms,
                     end_ms,
                 });
@@ -1152,8 +1256,15 @@ struct FrameFeatures {
     fft_flux: f32,
     spectral_contrast: f32,
     spectral_flatness: f32,
+    outside_peak_ratio: f32,
+    above_14_f0_ratio: f32,
+    spectral_peak_count: u8,
     log_mel: Vec<f32>,
     mfcc: Vec<f32>,
+    cmvn_mfcc: Vec<f32>,
+    delta_mfcc: Vec<f32>,
+    delta2_mfcc: Vec<f32>,
+    dynamic_mfcc: Vec<f32>,
     lpc_autocorr: [f32; LPC_ORDER + 1],
     f0_hz: Option<f32>,
     voiced: bool,
@@ -1182,6 +1293,9 @@ struct CandidateSegment {
     voiced: bool,
     voiced_prob: f32,
     rms: f32,
+    tone_label: String,
+    tone_level_st: f32,
+    tone_slope_st: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -1192,6 +1306,8 @@ struct AnalyzedUtterance {
     frames: Vec<FrameFeatures>,
     segments: Vec<CandidateSegment>,
     voiced_ratio: f32,
+    tone_inventory_size: usize,
+    is_tonal_candidate: bool,
 }
 
 fn sanitize_and_resample_16k(samples: &[f32], sample_rate: u32) -> Vec<f32> {
@@ -1224,6 +1340,8 @@ fn analyze_utterance(
             frames: Vec::new(),
             segments: Vec::new(),
             voiced_ratio: 0.0,
+            tone_inventory_size: 0,
+            is_tonal_candidate: false,
         };
     }
 
@@ -1241,6 +1359,8 @@ fn analyze_utterance(
             frames: Vec::new(),
             segments: Vec::new(),
             voiced_ratio: 0.0,
+            tone_inventory_size: 0,
+            is_tonal_candidate: false,
         };
     }
 
@@ -1253,6 +1373,8 @@ fn analyze_utterance(
             frames: Vec::new(),
             segments: Vec::new(),
             voiced_ratio: 0.0,
+            tone_inventory_size: 0,
+            is_tonal_candidate: false,
         };
     }
 
@@ -1264,12 +1386,12 @@ fn analyze_utterance(
         .copied()
         .unwrap_or(0.0)
         .min(max_rms * 0.25);
-    let adaptive_thresh = (noise_floor * 2.1).max(max_rms * 0.12).max(5e-4);
+    let adaptive_thresh = (noise_floor * 1.55).max(max_rms * 0.12).max(5e-4);
 
     let vad = EnergySpectralVad {
         config: VadConfig {
             frame_ms: 20,
-            energy_threshold: adaptive_thresh * 0.85,
+            energy_threshold: adaptive_thresh * 0.80,
             padding_ms: 20,
             min_speech_ms: 20,
             min_silence_ms: 70,
@@ -1277,13 +1399,15 @@ fn analyze_utterance(
     };
     let vad_spans = vad.segment(&samples);
 
-    // Reuse prosody module for YIN F0 + periodicity contour
+    // Reuse prosody module for YIN F0 + periodicity contour (yin_threshold=0.36 tracks rapid
+    // lexical tone contours such as rising/falling glides without dropping mid-contour voicing)
     let prosody_report = extract_prosody_with_config(
         &samples,
         TARGET_SAMPLE_RATE,
         &ProsodyConfig {
-            frame_ms: 36,
+            frame_ms: 34,
             hop_ms: motif_cfg.hop_ms,
+            yin_threshold: 0.36,
             ..ProsodyConfig::default()
         },
     );
@@ -1292,7 +1416,7 @@ fn analyze_utterance(
         (((TARGET_SAMPLE_RATE as u64 * motif_cfg.frame_ms as u64) / 1000) as usize).max(32);
     let hop_len = (((TARGET_SAMPLE_RATE as u64 * motif_cfg.hop_ms as u64) / 1000) as usize).max(1);
 
-    let frames = build_frame_features(
+    let mut frames = build_frame_features(
         &samples,
         &mel_frames,
         &prosody_report.pitch_contour,
@@ -1337,6 +1461,8 @@ fn analyze_utterance(
             frames,
             segments: Vec::new(),
             voiced_ratio: 0.0,
+            tone_inventory_size: 0,
+            is_tonal_candidate: false,
         };
     }
 
@@ -1353,10 +1479,15 @@ fn analyze_utterance(
             frames,
             segments: Vec::new(),
             voiced_ratio,
+            tone_inventory_size: 0,
+            is_tonal_candidate: false,
         };
     }
 
-    let segments = segment_active_frames(&frames, &active, cfg);
+    // Per-utterance Cepstral Mean & Variance Normalization (CMVN) + Δ / ΔΔ dynamic trajectories
+    compute_utterance_cmvn_and_deltas(&mut frames, &active, &active_indices);
+
+    let mut segments = segment_active_frames(&frames, &active, cfg);
     if segments.is_empty() {
         return AnalyzedUtterance {
             duration_ms,
@@ -1367,8 +1498,13 @@ fn analyze_utterance(
             frames,
             segments: Vec::new(),
             voiced_ratio,
+            tone_inventory_size: 0,
+            is_tonal_candidate: false,
         };
     }
+
+    let (tone_inventory_size, is_tonal_candidate) =
+        annotate_segment_tones(&frames, &active_indices, &mut segments);
 
     AnalyzedUtterance {
         duration_ms,
@@ -1377,6 +1513,8 @@ fn analyze_utterance(
         frames,
         segments,
         voiced_ratio,
+        tone_inventory_size,
+        is_tonal_candidate,
     }
 }
 
@@ -1425,12 +1563,23 @@ fn build_frame_features(
         let mut mag_sum = 0.0f32;
         let mut weighted_freq = 0.0f32;
         let mut norm_mag = vec![0.0f32; num_bins];
-        for (k, slot) in norm_mag.iter_mut().enumerate() {
-            let m = (re[k] * re[k] + im[k] * im[k]).sqrt();
-            *slot = m;
+        let mut power = vec![0.0f32; num_bins];
+        let mut total_power = 0.0f32;
+        let mut k_peak = 1usize;
+        let mut max_power = 0.0f32;
+        for k in 0..num_bins {
+            let p = re[k] * re[k] + im[k] * im[k];
+            let m = p.sqrt();
+            norm_mag[k] = m;
+            power[k] = p;
             if k >= 1 {
                 mag_sum += m;
                 weighted_freq += m * (k as f32 * bin_hz);
+                total_power += p;
+                if p > max_power {
+                    max_power = p;
+                    k_peak = k;
+                }
             }
         }
         let spectral_centroid_hz = if mag_sum > EPS {
@@ -1481,8 +1630,44 @@ fn build_frame_features(
             Some(p) => (p.f0_hz, p.voiced, p.periodicity),
             None => (None, false, 0.0),
         };
-        let voiced =
-            yin_voiced || (periodicity >= 0.62 && mf.spectral_flatness < 0.25 && zcr < 0.25);
+        let voiced = (yin_voiced && zcr < 0.28 && mf.spectral_flatness < 0.32)
+            || (periodicity >= 0.62 && mf.spectral_flatness < 0.25 && zcr < 0.25);
+
+        // Harmonic richness & spectral peak complexity to distinguish speech harmonics from pure sines
+        let (outside_peak_ratio, above_14_f0_ratio, spectral_peak_count) =
+            if total_power > 1e-12 && max_power > 1e-12 {
+                let lo_ex = k_peak.saturating_sub(3).max(1);
+                let hi_ex = (k_peak + 3).min(num_bins - 1);
+                let mut inside_p = 0.0f32;
+                for &p in &power[lo_ex..=hi_ex] {
+                    inside_p += p;
+                }
+                let outside_p = (total_power - inside_p).max(0.0);
+                let out_ratio = (outside_p / total_power).clamp(0.0, 1.0);
+
+                let f_peak = k_peak as f32 * bin_hz;
+                let f_ref = f0_hz.unwrap_or(f_peak).max(40.0);
+                let k_cut = (((1.4 * f_ref) / bin_hz).ceil() as usize).clamp(1, num_bins);
+                let above_p: f32 = power[k_cut..num_bins].iter().sum();
+                let above_ratio = (above_p / total_power).clamp(0.0, 1.0);
+
+                let peak_thresh = max_power * 0.005;
+                let mut peaks_cnt = 0u8;
+                let mut last_pk: Option<usize> = None;
+                for k in 2..(num_bins - 1) {
+                    if power[k] >= peak_thresh
+                        && power[k] >= power[k - 1]
+                        && power[k] >= power[k + 1]
+                        && last_pk.is_none_or(|prev| k - prev >= 2)
+                    {
+                        peaks_cnt = peaks_cnt.saturating_add(1);
+                        last_pk = Some(k);
+                    }
+                }
+                (out_ratio, above_ratio, peaks_cnt.max(1))
+            } else {
+                (0.0, 0.0, 0)
+            };
 
         let (lpc_autocorr, f1_hz, f2_hz, f3_hz) = if mf.rms > 1e-4 {
             let ac = compute_lpc_autocorr(slice);
@@ -1502,7 +1687,14 @@ fn build_frame_features(
             fft_flux,
             spectral_contrast: mf.spectral_contrast,
             spectral_flatness: mf.spectral_flatness,
+            outside_peak_ratio,
+            above_14_f0_ratio,
+            spectral_peak_count,
             log_mel: mf.features.clone(),
+            cmvn_mfcc: mfcc.clone(),
+            delta_mfcc: vec![0.0; mfcc.len()],
+            delta2_mfcc: vec![0.0; mfcc.len()],
+            dynamic_mfcc: mfcc.clone(),
             mfcc,
             lpc_autocorr,
             f0_hz,
@@ -1551,6 +1743,38 @@ fn check_speech_likeness_guard(
         return Some(format!(
             "Insufficient harmonic voicing ({voiced_ratio:.2} < 0.14) for speech."
         ));
+    }
+
+    // Pure-sinusoid / synthetic-beep guard: pure tones concentrate >92% of energy in a single FFT
+    // spike with near-zero harmonic/formant energy above 1.4*F0 and < 2.4 harmonic peaks, whereas
+    // real human/TTS speech and glottal-cascade formant speech carry multi-band harmonic richness.
+    let voiced_active: Vec<usize> = active_indices
+        .iter()
+        .copied()
+        .filter(|&i| frames[i].voiced)
+        .collect();
+    if !voiced_active.is_empty() {
+        let nv = voiced_active.len() as f32;
+        let mean_outside_peak = voiced_active
+            .iter()
+            .map(|&i| frames[i].outside_peak_ratio)
+            .sum::<f32>()
+            / nv;
+        let mean_above_14f0 = voiced_active
+            .iter()
+            .map(|&i| frames[i].above_14_f0_ratio)
+            .sum::<f32>()
+            / nv;
+        let mean_peaks = voiced_active
+            .iter()
+            .map(|&i| f32::from(frames[i].spectral_peak_count))
+            .sum::<f32>()
+            / nv;
+        if mean_outside_peak < 0.08 || mean_above_14f0 < 0.08 || mean_peaks < 2.4 {
+            return Some(format!(
+                "Pure sinusoidal or sparse tonal signal lacks formant/harmonic richness (outside_peak={mean_outside_peak:.3}, above_14f0={mean_above_14f0:.3}, peaks={mean_peaks:.2})."
+            ));
+        }
     }
 
     // Temporal coherence across non-overlapping 30 ms (lag-3) active frames:
@@ -1659,6 +1883,243 @@ fn check_speech_likeness_guard(
 }
 
 // ---------------------------------------------------------------------------
+// Per-Utterance CMVN, Δ/ΔΔ Trajectories & Tonal Analysis
+// ---------------------------------------------------------------------------
+
+fn compute_utterance_cmvn_and_deltas(
+    frames: &mut [FrameFeatures],
+    active: &[bool],
+    active_indices: &[usize],
+) {
+    if frames.is_empty() || active_indices.is_empty() {
+        return;
+    }
+    let dim = frames[0].mfcc.len();
+    if dim == 0 {
+        return;
+    }
+    let n = active_indices.len() as f32;
+    let mut mean = vec![0.0f32; dim];
+    for &idx in active_indices {
+        for (m, &v) in mean.iter_mut().zip(&frames[idx].mfcc) {
+            *m += v;
+        }
+    }
+    for m in &mut mean {
+        *m /= n;
+    }
+
+    let mut var = vec![0.0f32; dim];
+    for &idx in active_indices {
+        for (vr, (&v, &m)) in var.iter_mut().zip(frames[idx].mfcc.iter().zip(&mean)) {
+            let d = v - m;
+            *vr += d * d;
+        }
+    }
+    // Regularized variance floor prevents amplifying micro-jitter in steady monophones
+    let std: Vec<f32> = var.iter().map(|&vr| (vr / n + 0.06).sqrt()).collect();
+
+    for f in frames.iter_mut() {
+        for ((dst, &v), (&m, &s)) in f
+            .cmvn_mfcc
+            .iter_mut()
+            .zip(&f.mfcc)
+            .zip(mean.iter().zip(&std))
+        {
+            *dst = (v - m) / s;
+        }
+    }
+
+    let n_frames = frames.len();
+    let clamp_active = |center: usize, offset: isize| -> usize {
+        let step = if offset >= 0 { 1isize } else { -1isize };
+        let steps = offset.abs();
+        let mut cur = center;
+        for _ in 0..steps {
+            let nxt = cur as isize + step;
+            if nxt >= 0 && (nxt as usize) < n_frames && active[nxt as usize] {
+                cur = nxt as usize;
+            } else {
+                break;
+            }
+        }
+        cur
+    };
+
+    // First-order Δ over CMVN MFCCs using N=2 HTK regression clamped inside active islands
+    let mut deltas = vec![vec![0.0f32; dim]; n_frames];
+    for t in 0..n_frames {
+        if !active[t] {
+            continue;
+        }
+        let m2 = clamp_active(t, -2);
+        let m1 = clamp_active(t, -1);
+        let p1 = clamp_active(t, 1);
+        let p2 = clamp_active(t, 2);
+        for k in 0..dim {
+            deltas[t][k] = ((frames[p1].cmvn_mfcc[k] - frames[m1].cmvn_mfcc[k])
+                + 2.0 * (frames[p2].cmvn_mfcc[k] - frames[m2].cmvn_mfcc[k]))
+                / 10.0;
+        }
+    }
+
+    // Second-order ΔΔ over first-order Δ
+    let mut delta2s = vec![vec![0.0f32; dim]; n_frames];
+    for t in 0..n_frames {
+        if !active[t] {
+            continue;
+        }
+        let m2 = clamp_active(t, -2);
+        let m1 = clamp_active(t, -1);
+        let p1 = clamp_active(t, 1);
+        let p2 = clamp_active(t, 2);
+        for k in 0..dim {
+            delta2s[t][k] =
+                ((deltas[p1][k] - deltas[m1][k]) + 2.0 * (deltas[p2][k] - deltas[m2][k])) / 10.0;
+        }
+    }
+
+    for t in 0..n_frames {
+        frames[t].delta_mfcc = deltas[t].clone();
+        frames[t].delta2_mfcc = delta2s[t].clone();
+        let mut dyn_vec = Vec::with_capacity(dim * 3);
+        dyn_vec.extend_from_slice(&frames[t].cmvn_mfcc);
+        for &d in &frames[t].delta_mfcc {
+            dyn_vec.push(d * 0.55);
+        }
+        for &dd in &frames[t].delta2_mfcc {
+            dyn_vec.push(dd * 0.30);
+        }
+        l2_normalize_inplace(&mut dyn_vec);
+        frames[t].dynamic_mfcc = dyn_vec;
+    }
+}
+
+fn annotate_segment_tones(
+    frames: &[FrameFeatures],
+    active_indices: &[usize],
+    segments: &mut [CandidateSegment],
+) -> (usize, bool) {
+    let speaker_median_f0 = match median_opt(
+        active_indices
+            .iter()
+            .filter_map(|&i| (frames[i].voiced).then_some(frames[i].f0_hz).flatten()),
+    ) {
+        Some(f0) if f0 > 20.0 => f0,
+        _ => {
+            for seg in segments.iter_mut() {
+                seg.tone_label = "-".to_string();
+                seg.tone_level_st = 0.0;
+                seg.tone_slope_st = 0.0;
+            }
+            return (0, false);
+        }
+    };
+
+    for seg in segments.iter_mut() {
+        if !seg.voiced || seg.voiced_prob < 0.50 {
+            seg.tone_label = "-".to_string();
+            seg.tone_level_st = 0.0;
+            seg.tone_slope_st = 0.0;
+            continue;
+        }
+
+        let voiced_pts: Vec<(usize, f32)> = (seg.start_frame..seg.end_frame)
+            .filter_map(|idx| {
+                let f = frames.get(idx)?;
+                let f0 = f.f0_hz?;
+                if f.voiced && f0 > 20.0 {
+                    let st = 12.0 * (f0 / speaker_median_f0).log2();
+                    (st.abs() <= 7.5).then_some((idx, st))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        if voiced_pts.len() < 3 || seg.voiced_prob < 0.50 {
+            seg.tone_label = "-".to_string();
+            seg.tone_level_st = 0.0;
+            seg.tone_slope_st = 0.0;
+            continue;
+        }
+
+        let level_st = median_opt(voiced_pts.iter().map(|&(_, st)| st)).unwrap_or(0.0);
+
+        let first_idx = voiced_pts[0].0 as f32;
+        let last_idx = voiced_pts[voiced_pts.len() - 1].0 as f32;
+        let span = (last_idx - first_idx).max(1.0);
+        let u_pts: Vec<(f32, f32)> = voiced_pts
+            .iter()
+            .map(|&(idx, st)| ((idx as f32 - first_idx) / span, st))
+            .collect();
+        let n_p = u_pts.len() as f32;
+        let u_mean = u_pts.iter().map(|&(u, _)| u).sum::<f32>() / n_p;
+        let st_mean = u_pts.iter().map(|&(_, st)| st).sum::<f32>() / n_p;
+        let mut num = 0.0f32;
+        let mut den = 0.0f32;
+        for &(u, st) in &u_pts {
+            let du = u - u_mean;
+            num += du * (st - st_mean);
+            den += du * du;
+        }
+        let slope_st = if den > EPS { num / den } else { 0.0 };
+
+        seg.tone_level_st = level_st;
+        seg.tone_slope_st = slope_st;
+        seg.tone_label = if slope_st >= 2.15 {
+            "R".to_string()
+        } else if slope_st <= -2.15 {
+            "F".to_string()
+        } else if level_st >= 1.55 {
+            "H".to_string()
+        } else if level_st <= -1.55 {
+            "L".to_string()
+        } else {
+            "M".to_string()
+        };
+    }
+
+    evaluate_tonal_inventory(segments)
+}
+
+fn evaluate_tonal_inventory(segments: &[CandidateSegment]) -> (usize, bool) {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut min_level = f32::INFINITY;
+    let mut max_level = f32::NEG_INFINITY;
+    let mut max_abs_slope = 0.0f32;
+    let mut has_contour = false;
+
+    for seg in segments {
+        if seg.tone_label != "-" {
+            *counts.entry(seg.tone_label.as_str()).or_insert(0) += 1;
+            min_level = min_level.min(seg.tone_level_st);
+            max_level = max_level.max(seg.tone_level_st);
+            max_abs_slope = max_abs_slope.max(seg.tone_slope_st.abs());
+            if seg.tone_label == "R" || seg.tone_label == "F" {
+                has_contour = true;
+            }
+        }
+    }
+
+    let total_tonal: usize = counts.values().sum();
+    let max_class = counts.values().copied().max().unwrap_or(0);
+    let non_majority = total_tonal.saturating_sub(max_class);
+    let inventory_size = counts.len();
+    let level_range = if min_level.is_finite() && max_level.is_finite() {
+        max_level - min_level
+    } else {
+        0.0
+    };
+    let sufficient_minority = (total_tonal <= 4 && non_majority >= 1)
+        || (non_majority >= 2 && non_majority * 6 >= total_tonal);
+    let is_tonal = inventory_size >= 2
+        && sufficient_minority
+        && ((has_contour && max_abs_slope >= 2.5) || level_range >= 2.2);
+    (inventory_size, is_tonal)
+}
+
+// ---------------------------------------------------------------------------
 // Onset & Nucleus Segmentation into Phone-like Units
 // ---------------------------------------------------------------------------
 
@@ -1670,6 +2131,7 @@ fn segment_active_frames(
     let hop_ms = cfg.hop_ms.max(5) as u64;
     let half_frame_ms = (cfg.frame_ms as u64) / 2;
     let min_frames = ((cfg.min_segment_ms / hop_ms) as usize).max(2);
+    let min_onset_frames = 3usize.min(min_frames);
     let max_frames = ((cfg.max_segment_ms / hop_ms) as usize).max(min_frames + 4);
 
     // Collect contiguous active islands (splitting short closure dips <= 60 ms only if clearly unvoiced gap,
@@ -1694,14 +2156,16 @@ fn segment_active_frames(
         return Vec::new();
     }
 
-    // Compute symmetric 2-frame log-Mel delta & spectral boundary score over all frames
+    // Compute symmetric 2-frame raw MFCC delta + spectral boundary score (raw MFCC avoids
+    // amplifying within-vowel harmonic ripples when one vowel dominates a short utterance)
     let mut boundary_score = vec![0.0f32; frames.len()];
     for t in 2..frames.len().saturating_sub(2) {
         if !active[t] {
             continue;
         }
-        let mut left_mean = vec![0.0f32; frames[t].mfcc.len()];
-        let mut right_mean = vec![0.0f32; frames[t].mfcc.len()];
+        let dim = frames[t].mfcc.len();
+        let mut left_mean = vec![0.0f32; dim];
+        let mut right_mean = vec![0.0f32; dim];
         let mut lc = 0usize;
         let mut rc = 0usize;
         for k in [t - 2, t - 1] {
@@ -1734,7 +2198,7 @@ fn segment_active_frames(
         let mfcc_delta = l2_dist(&left_mean, &right_mean);
         let zcr_delta = (frames[t + 1].zcr - frames[t - 1].zcr).abs() * 2.2;
         let voice_flip = if frames[t - 1].voiced != frames[t + 1].voiced {
-            0.30
+            0.34
         } else {
             0.0
         };
@@ -1762,7 +2226,7 @@ fn segment_active_frames(
     } else {
         active_scores[active_scores.len() * 35 / 100]
     };
-    let cut_thresh = (baseline_35 * 1.65).clamp(0.28, 0.52);
+    let cut_thresh = (baseline_35 * 1.75).clamp(0.39, 0.62);
 
     // Utterance active median RMS for speaker/gain-relative loudness normalization
     let mut active_rms_vals: Vec<f32> = active
@@ -1804,19 +2268,31 @@ fn segment_active_frames(
         }
 
         let mut cuts = vec![st];
-        let mut t = st + min_frames;
-        while t + min_frames <= en {
+        let mut t = st + min_onset_frames;
+        while t + min_onset_frames <= en {
+            let prev_cut = *cuts.last().unwrap_or(&st);
+            let span_left = t - prev_cut;
+            let span_right = en - t;
+            let is_voicing_transition = frames[t - 1].voiced != frames[t + 1].voiced;
+            let req_left = if is_voicing_transition {
+                min_onset_frames
+            } else {
+                min_frames
+            };
+            let req_right = if is_voicing_transition {
+                min_onset_frames
+            } else {
+                min_frames
+            };
             let is_local_peak = boundary_score[t] >= cut_thresh
                 && boundary_score[t] >= boundary_score[t - 1]
                 && boundary_score[t] >= boundary_score[t + 1];
-            let prev_cut = *cuts.last().unwrap_or(&st);
-            if is_local_peak && t - prev_cut >= min_frames {
+            if is_local_peak && span_left >= req_left && span_right >= req_right {
                 cuts.push(t);
-                t += min_frames;
+                t += min_onset_frames;
                 continue;
             }
-            if t - prev_cut >= max_frames {
-                // Split overly long span at its highest boundary score in valid window
+            if span_left >= max_frames {
                 let lo = prev_cut + min_frames;
                 let hi = (en - min_frames).min(prev_cut + max_frames);
                 if lo < hi {
@@ -1824,7 +2300,7 @@ fn segment_active_frames(
                         .max_by(|&a, &b| boundary_score[a].total_cmp(&boundary_score[b]))
                         .unwrap_or(t);
                     cuts.push(best_t);
-                    t = best_t + min_frames;
+                    t = best_t + min_onset_frames;
                     continue;
                 }
             }
@@ -1839,7 +2315,7 @@ fn segment_active_frames(
         }
     }
 
-    // Post-merge adjacent sub-segments within the same island/word if their core acoustics are nearly identical
+    // Post-merge adjacent sub-segments within the same island/word if their core CMVN acoustics are nearly identical
     let mut merged_spans: Vec<(usize, usize, usize)> = Vec::new();
     for (st, en, w_idx) in raw_spans {
         if let Some((p_st, p_en, p_w)) = merged_spans.last_mut()
@@ -1852,7 +2328,7 @@ fn segment_active_frames(
             let same_voicing =
                 majority_voiced(&frames[*p_st..*p_en]) == majority_voiced(&frames[st..en]);
             let combined_ms = ((*p_en - *p_st) + (en - st)) as u64 * hop_ms;
-            if sim >= 0.965 && same_voicing && combined_ms <= cfg.max_segment_ms {
+            if sim >= 0.945 && same_voicing && combined_ms <= cfg.max_segment_ms {
                 *p_en = en;
                 continue;
             }
@@ -1864,7 +2340,7 @@ fn segment_active_frames(
         .into_iter()
         .filter(|&(st, en, _)| (en - st) >= 2)
         .map(|(st, en, w_idx)| {
-            build_candidate_segment(st, en, w_idx, frames, hop_ms, half_frame_ms, utt_median_rms)
+            build_candidate_segment(st, en, w_idx, frames, hop_ms, utt_median_rms)
         })
         .collect()
 }
@@ -1901,7 +2377,6 @@ fn build_candidate_segment(
     word_idx: usize,
     frames: &[FrameFeatures],
     hop_ms: u64,
-    half_frame_ms: u64,
     utt_median_rms: f32,
 ) -> CandidateSegment {
     let slice = &frames[st..en];
@@ -1913,15 +2388,24 @@ fn build_candidate_segment(
     };
     let core = &slice[core_lo..core_hi];
 
-    let start_ms = slice[0].time_ms.saturating_sub(half_frame_ms);
-    let end_ms = slice[n - 1].time_ms + hop_ms.max(half_frame_ms);
+    let half_hop = hop_ms / 2;
+    let start_ms = slice[0].time_ms.saturating_sub(half_hop);
+    let end_ms = slice[n - 1].time_ms + (hop_ms - half_hop).max(1);
 
-    let mfcc_dim = slice[0].mfcc.len();
+    let mfcc_dim = slice[0].cmvn_mfcc.len();
     let mel_dim = slice[0].log_mel.len();
     let mut mfcc_summary = vec![0.0f32; mfcc_dim];
+    let mut delta_summary = vec![0.0f32; mfcc_dim];
+    let mut delta2_summary = vec![0.0f32; mfcc_dim];
     let mut log_mel_summary = vec![0.0f32; mel_dim];
     for f in core {
-        for (d, &v) in mfcc_summary.iter_mut().zip(&f.mfcc) {
+        for (d, &v) in mfcc_summary.iter_mut().zip(&f.cmvn_mfcc) {
+            *d += v;
+        }
+        for (d, &v) in delta_summary.iter_mut().zip(&f.delta_mfcc) {
+            *d += v;
+        }
+        for (d, &v) in delta2_summary.iter_mut().zip(&f.delta2_mfcc) {
             *d += v;
         }
         for (d, &v) in log_mel_summary.iter_mut().zip(&f.log_mel) {
@@ -1932,9 +2416,28 @@ fn build_candidate_segment(
     for v in &mut mfcc_summary {
         *v /= core_n;
     }
+    for v in &mut delta_summary {
+        *v /= core_n;
+    }
+    for v in &mut delta2_summary {
+        *v /= core_n;
+    }
     for v in &mut log_mel_summary {
         *v /= core_n;
     }
+
+    // Build combined CMVN + Δ + ΔΔ cepstral block BEFORE L2-normalizing so steady vowels do not
+    // amplify near-zero Δ noise while dynamic consonants retain formant transition trajectories.
+    let mut cepstral_block = Vec::with_capacity(mfcc_dim * 3);
+    cepstral_block.extend_from_slice(&mfcc_summary);
+    for &d in &delta_summary {
+        cepstral_block.push(d * 0.45);
+    }
+    for &dd in &delta2_summary {
+        cepstral_block.push(dd * 0.25);
+    }
+    l2_normalize_inplace(&mut cepstral_block);
+
     l2_normalize_inplace(&mut mfcc_summary);
     l2_normalize_inplace(&mut log_mel_summary);
 
@@ -1965,17 +2468,26 @@ fn build_candidate_segment(
     let rms = slice.iter().map(|f| f.rms).sum::<f32>() / n.max(1) as f32;
     let rel_rms = (rms / utt_median_rms).clamp(0.1, 3.0);
 
-    // Speaker-normalized (F0-invariant, rate-invariant) descriptor vector:
-    // Balanced 50/50 combination of:
-    //   1) L2-normalized MFCC[1..10] spectral envelope block
-    //   2) Explicit phonetic block: Bark F1/F2/F3 (when voiced), ZCR, centroid, voicing, relative RMS
-    let mut mfcc_block = mfcc_summary.clone();
-    l2_normalize_inplace(&mut mfcc_block);
-
-    let formant_w = if voiced { 1.15 } else { 0.15 };
+    // Speaker-normalized (F0-invariant, VTL-invariant, rate-invariant) descriptor vector:
+    //   1) L2-normalized CMVN + Δ/ΔΔ cepstral envelope block
+    //   2) Explicit phonetic block: Bark F1/F2/F3, VTL-invariant log(F2/F1) and log(F3/F2)
+    //      formant ratios, ZCR, centroid, voicing probability, relative RMS
+    let formant_w = if voiced { 1.15 } else { 0.12 };
     let f1_bark = f1_hz.map_or(0.0, |f| (hz_to_bark(f) - 4.0) / 2.2);
     let f2_bark = f2_hz.map_or(0.0, |f| (hz_to_bark(f) - 10.5) / 2.8);
     let f3_bark = f3_hz.map_or(0.0, |f| (hz_to_bark(f) - 14.5) / 2.0);
+    let log_f2_f1 = match (f1_hz, f2_hz) {
+        (Some(f1), Some(f2)) if f1 > 50.0 && f2 > f1 => {
+            (((f2 / f1).ln() - 1.05) / 0.55).clamp(-2.5, 2.5)
+        }
+        _ => 0.0,
+    };
+    let log_f3_f2 = match (f2_hz, f3_hz) {
+        (Some(f2), Some(f3)) if f2 > 50.0 && f3 > f2 => {
+            (((f3 / f2).ln() - 0.70) / 0.35).clamp(-2.5, 2.5)
+        }
+        _ => 0.0,
+    };
     let norm_centroid =
         ((spectral_centroid_hz.max(100.0).ln() - 1600.0f32.ln()) / 0.85).clamp(-2.5, 2.5);
     let norm_zcr = ((zcr - 0.12) / 0.12).clamp(-2.0, 2.5);
@@ -1983,26 +2495,21 @@ fn build_candidate_segment(
         f1_bark * formant_w,
         f2_bark * formant_w,
         f3_bark * formant_w,
+        log_f2_f1 * formant_w * 1.15,
+        log_f3_f2 * formant_w * 1.05,
         norm_centroid * 0.85,
-        norm_zcr * 0.85,
-        (voiced_prob - 0.5) * 1.1,
-        (rel_rms.ln() * 0.55).clamp(-1.0, 1.0),
+        norm_zcr * 0.90,
+        (voiced_prob - 0.5) * 1.2,
+        (rel_rms.ln() * 0.70).clamp(-1.1, 1.1),
     ];
     l2_normalize_inplace(&mut phonetic_block);
 
-    let mut descriptor = Vec::with_capacity(mfcc_dim + phonetic_block.len());
-    descriptor.extend_from_slice(&mfcc_block);
+    let mut descriptor = Vec::with_capacity(cepstral_block.len() + phonetic_block.len());
+    descriptor.extend_from_slice(&cepstral_block);
     descriptor.extend_from_slice(&phonetic_block);
     l2_normalize_inplace(&mut descriptor);
 
-    let mfcc_seq: Vec<Vec<f32>> = slice
-        .iter()
-        .map(|f| {
-            let mut v = f.mfcc.clone();
-            l2_normalize_inplace(&mut v);
-            v
-        })
-        .collect();
+    let mfcc_seq: Vec<Vec<f32>> = slice.iter().map(|f| f.dynamic_mfcc.clone()).collect();
 
     CandidateSegment {
         start_frame: st,
@@ -2023,6 +2530,9 @@ fn build_candidate_segment(
         voiced,
         voiced_prob,
         rms,
+        tone_label: "-".to_string(),
+        tone_level_st: 0.0,
+        tone_slope_st: 0.0,
     }
 }
 
@@ -2040,6 +2550,7 @@ struct ClusteringResult {
 fn cluster_segments_deterministically(
     segments: &[CandidateSegment],
     cfg: &AcousticUnitConfig,
+    tonal_mode: bool,
 ) -> ClusteringResult {
     let n = segments.len();
     if n == 0 {
@@ -2060,21 +2571,39 @@ fn cluster_segments_deterministically(
     }
 
     // Precompute symmetric pairwise distance matrix combining speaker-normalized descriptor cosine
-    // distance + Sakoe-Chiba DTW alignment distance on rate-warped MFCC trajectories.
+    // distance + Sakoe-Chiba DTW alignment distance on rate-warped CMVN+Δ+ΔΔ MFCC trajectories
+    // (+ speaker-normalized tonal contrast when lexical tone contrast exists).
     let mut dist = vec![vec![0.0f32; n]; n];
     for i in 0..n {
         for j in (i + 1)..n {
             let desc_dist = (1.0 - dot(&segments[i].descriptor, &segments[j].descriptor)).max(0.0);
             let voicing_diff = (segments[i].voiced_prob - segments[j].voiced_prob).abs();
             let voicing_pen = if voicing_diff > 0.55 { 0.35 } else { 0.0 };
+            let tone_pen =
+                if tonal_mode && segments[i].tone_label != "-" && segments[j].tone_label != "-" {
+                    let slope_diff =
+                        (segments[i].tone_slope_st - segments[j].tone_slope_st).abs() / 4.5;
+                    let level_diff =
+                        (segments[i].tone_level_st - segments[j].tone_level_st).abs() / 3.0;
+                    let label_bonus = if segments[i].tone_label != segments[j].tone_label {
+                        0.14
+                    } else {
+                        0.0
+                    };
+                    (label_bonus + 0.08 * slope_diff.max(level_diff)).min(0.40)
+                } else {
+                    0.0
+                };
 
-            let d = if desc_dist <= cfg.cluster_merge_distance * 2.2 {
+            let d = if desc_dist <= cfg.cluster_merge_distance * 2.2
+                && tone_pen <= cfg.cluster_merge_distance
+            {
                 let dtw_dist = sakoe_chiba_dtw(&segments[i].mfcc_seq, &segments[j].mfcc_seq, 0.25)
                     .map(|res| (res.normalized_distance * res.normalized_distance * 0.5).min(2.0))
                     .unwrap_or(desc_dist);
-                0.68 * desc_dist + 0.32 * dtw_dist + voicing_pen
+                0.65 * desc_dist + 0.35 * dtw_dist + voicing_pen + tone_pen
             } else {
-                desc_dist + voicing_pen
+                desc_dist + voicing_pen + tone_pen
             };
             dist[i][j] = d;
             dist[j][i] = d;
@@ -2284,10 +2813,13 @@ pub fn discover_acoustic_units(
             is_speech_like: false,
             abstained: true,
             abstention_reason: analyzed.abstention_reason,
+            tone_inventory_size: 0,
+            is_tonal_candidate: false,
         };
     }
 
-    let clust = cluster_segments_deterministically(&analyzed.segments, cfg);
+    let clust =
+        cluster_segments_deterministically(&analyzed.segments, cfg, analyzed.is_tonal_candidate);
     let (units, word_sequences, pseudo_transcript) = build_utterance_tokens(
         &analyzed.segments,
         &clust.cluster_ids,
@@ -2300,6 +2832,7 @@ pub fn discover_acoustic_units(
         &[&clust.cluster_ids],
         &utt_frame_ref,
         cfg,
+        analyzed.is_tonal_candidate,
     );
 
     AcousticDiscoveryReport {
@@ -2315,11 +2848,13 @@ pub fn discover_acoustic_units(
         is_speech_like: true,
         abstained: false,
         abstention_reason: None,
+        tone_inventory_size: analyzed.tone_inventory_size,
+        is_tonal_candidate: analyzed.is_tonal_candidate,
     }
 }
 
 /// Jointly discover acoustic units and recurring multi-unit spoken words across multiple unlabeled
-/// utterances (robust across speaker pitch `+/-15%`, rate `+/-12%`, and noise variations).
+/// utterances (robust across speaker pitch `+/-18%`, rate `+/-15%`, and noise variations).
 pub fn discover_spoken_lexicon(
     utterances: &[&[f32]],
     sample_rate: u32,
@@ -2336,6 +2871,8 @@ pub fn discover_spoken_lexicon(
             is_speech_like: false,
             abstained: true,
             abstention_reason: Some("No utterances provided.".into()),
+            tone_inventory_size: 0,
+            is_tonal_candidate: false,
         };
     }
 
@@ -2379,6 +2916,8 @@ pub fn discover_spoken_lexicon(
             is_speech_like: false,
             abstained: true,
             abstention_reason: Some(first_reason),
+            tone_inventory_size: 0,
+            is_tonal_candidate: false,
         };
     }
 
@@ -2392,7 +2931,8 @@ pub fn discover_spoken_lexicon(
         utt_ranges[u_idx] = (st, en);
     }
 
-    let clust = cluster_segments_deterministically(&pooled_segments, cfg);
+    let (tone_inventory_size, is_tonal_candidate) = evaluate_tonal_inventory(&pooled_segments);
+    let clust = cluster_segments_deterministically(&pooled_segments, cfg, is_tonal_candidate);
 
     let mut utt_transcripts = Vec::with_capacity(analyzed.len());
     let mut seg_slices: Vec<&[CandidateSegment]> = Vec::with_capacity(analyzed.len());
@@ -2439,7 +2979,13 @@ pub fn discover_spoken_lexicon(
         });
     }
 
-    let discovered_words = discover_recurring_words(&seg_slices, &id_slices, &frame_slices, cfg);
+    let discovered_words = discover_recurring_words(
+        &seg_slices,
+        &id_slices,
+        &frame_slices,
+        cfg,
+        is_tonal_candidate,
+    );
     let mean_voiced_ratio = speech_indices
         .iter()
         .map(|&idx| analyzed[idx].voiced_ratio)
@@ -2456,6 +3002,8 @@ pub fn discover_spoken_lexicon(
         is_speech_like: true,
         abstained: false,
         abstention_reason: None,
+        tone_inventory_size,
+        is_tonal_candidate,
     }
 }
 
@@ -2488,6 +3036,7 @@ fn build_utterance_tokens(
             voiced: seg.voiced,
             rms: seg.rms,
             distance_to_medoid: m_dist,
+            tone_label: seg.tone_label.clone(),
         });
     }
 
@@ -2508,6 +3057,7 @@ struct WordSpanCandidate {
     start_ms: u64,
     end_ms: u64,
     units: Vec<String>,
+    tones: Vec<String>,
     mfcc_seq: Vec<Vec<f32>>,
     is_full_word: bool,
 }
@@ -2517,6 +3067,7 @@ fn discover_recurring_words(
     id_slices: &[&[String]],
     frame_slices: &[&[FrameFeatures]],
     cfg: &AcousticUnitConfig,
+    tonal_mode: bool,
 ) -> Vec<DiscoveredWord> {
     let mut cands: Vec<WordSpanCandidate> = Vec::new();
 
@@ -2589,7 +3140,18 @@ fn discover_recurring_words(
             }
             if let Some(dtw) = sakoe_chiba_dtw(&cands[i].mfcc_seq, &cands[j].mfcc_seq, 0.28) {
                 let unit_dist = normalized_edit_distance(&cands[i].units, &cands[j].units);
-                let combined = 0.72 * dtw.normalized_distance + 0.28 * unit_dist;
+                let tone_dist = if tonal_mode {
+                    normalized_edit_distance(&cands[i].tones, &cands[j].tones)
+                } else {
+                    0.0
+                };
+                // Normalize dynamic DTW Euclidean distance onto comparable [0, 1] scale
+                let dtw_norm = (dtw.normalized_distance * dtw.normalized_distance * 0.5).min(2.0);
+                let combined = if tonal_mode {
+                    0.55 * dtw_norm + 0.25 * unit_dist + 0.45 * tone_dist
+                } else {
+                    0.72 * dtw_norm + 0.28 * unit_dist
+                };
                 dist[i][j] = combined;
                 dist[j][i] = combined;
             }
@@ -2675,8 +3237,9 @@ fn discover_recurring_words(
             })
             .collect();
 
+        let any_full_word = members.iter().any(|&idx| cands[idx].is_full_word);
         raw_words.push((
-            members,
+            any_full_word,
             DiscoveredWord {
                 word_id: String::new(),
                 canonical_units: cands[medoid_idx].units.clone(),
@@ -2688,33 +3251,35 @@ fn discover_recurring_words(
         ));
     }
 
-    // Suppress proper sub-ngram clusters covered by a longer coherent cluster with matching occurrences
+    // Rank longer, pause-bounded, multi-utterance motifs first, then deduplicate overlapping
+    // sliding-window spans so a single continuous motif never emits redundant sub-windows.
     raw_words.sort_by(|a, b| {
-        b.1.canonical_units
-            .len()
-            .cmp(&a.1.canonical_units.len())
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.canonical_units.len().cmp(&a.1.canonical_units.len()))
+            .then_with(|| b.1.utterance_count.cmp(&a.1.utterance_count))
             .then_with(|| b.1.occurrences.len().cmp(&a.1.occurrences.len()))
             .then_with(|| a.1.mean_dtw_distance.total_cmp(&b.1.mean_dtw_distance))
     });
 
     let mut kept: Vec<DiscoveredWord> = Vec::new();
-    for (members, word) in raw_words {
-        let subsumed = kept.iter().any(|existing| {
-            let any_full_word = members.iter().any(|&idx| cands[idx].is_full_word);
-            if any_full_word {
-                return false;
-            }
-            word.occurrences.iter().all(|occ| {
-                existing.occurrences.iter().any(|e_occ| {
-                    e_occ.utterance_idx == occ.utterance_idx
-                        && occ.start_ms >= e_occ.start_ms
-                        && occ.end_ms <= e_occ.end_ms
+    for (any_full_word, mut word) in raw_words {
+        if !any_full_word {
+            word.occurrences.retain(|occ| {
+                !kept.iter().any(|existing| {
+                    existing
+                        .occurrences
+                        .iter()
+                        .any(|e_occ| occ_overlap_ratio(occ, e_occ) >= 0.45)
                 })
-            })
-        });
-        if !subsumed {
-            kept.push(word);
+            });
+            if word.occurrences.len() < cfg.min_word_occurrences {
+                continue;
+            }
+            let distinct_utts: BTreeSet<usize> =
+                word.occurrences.iter().map(|o| o.utterance_idx).collect();
+            word.utterance_count = distinct_utts.len();
         }
+        kept.push(word);
     }
 
     kept.sort_by_key(|w| {
@@ -2727,6 +3292,22 @@ fn discover_recurring_words(
         w.word_id = format!("w{idx:02}");
     }
     kept
+}
+
+fn occ_overlap_ratio(a: &WordOccurrence, b: &WordOccurrence) -> f32 {
+    if a.utterance_idx != b.utterance_idx {
+        return 0.0;
+    }
+    let lo = a.start_ms.max(b.start_ms);
+    let hi = a.end_ms.min(b.end_ms);
+    if hi <= lo {
+        return 0.0;
+    }
+    let inter = (hi - lo) as f32;
+    let min_dur = (a.end_ms.saturating_sub(a.start_ms))
+        .min(b.end_ms.saturating_sub(b.start_ms))
+        .max(1) as f32;
+    inter / min_dur
 }
 
 fn make_word_candidate(
@@ -2742,11 +3323,12 @@ fn make_word_candidate(
     let f_hi = segs[hi - 1].end_frame.min(frames.len());
     let mfcc_seq: Vec<Vec<f32>> = frames[f_lo..f_hi]
         .iter()
-        .map(|f| {
-            let mut v = f.mfcc.clone();
-            l2_normalize_inplace(&mut v);
-            v
-        })
+        .map(|f| f.dynamic_mfcc.clone())
+        .collect();
+    let tones: Vec<String> = segs[lo..hi]
+        .iter()
+        .filter(|s| s.tone_label != "-")
+        .map(|s| s.tone_label.clone())
         .collect();
     WordSpanCandidate {
         utterance_idx,
@@ -2755,6 +3337,7 @@ fn make_word_candidate(
         start_ms: segs[lo].start_ms,
         end_ms: segs[hi - 1].end_ms,
         units: ids[lo..hi].to_vec(),
+        tones,
         mfcc_seq,
         is_full_word,
     }
@@ -3052,7 +3635,7 @@ fn compute_lpc_autocorr(frame: &[f32]) -> [f32; LPC_ORDER + 1] {
     let mut pre = Vec::with_capacity(n);
     pre.push(frame[0]);
     for i in 1..n {
-        pre.push(frame[i] - 0.96 * frame[i - 1]);
+        pre.push(frame[i] - 0.92 * frame[i - 1]);
     }
     for (i, v) in pre.iter_mut().enumerate() {
         let w = 0.54 - 0.46 * (2.0 * PI * i as f32 / (n - 1).max(1) as f32).cos();
@@ -3129,7 +3712,7 @@ fn solve_lpc_formants(
             let freq = F_MIN + (idx as f32 + delta) * STEP_HZ;
             let shoulder = env[idx.saturating_sub(2)].min(env[(idx + 2).min(N_PTS - 1)]);
             let prom = env[idx] - shoulder;
-            if prom > 0.008 {
+            if prom > 0.024 {
                 if let Some((last_f, last_e)) = peaks.last_mut()
                     && (freq - *last_f) < 175.0
                 {
@@ -3685,6 +4268,354 @@ mod tests {
         let empty_eval = evaluate_cluster_purity(&empty_rep, &u1.segments);
         assert_eq!(empty_eval.evaluated_ms, 0);
         assert_eq!(empty_eval.cluster_purity, 0.0);
+    }
+
+    #[test]
+    fn pure_sinusoids_and_sequential_beeps_abstain_cleanly() {
+        let sr = 16_000u32;
+        let cfg = AcousticUnitConfig::default();
+
+        // 1. Single sustained 440 Hz pure sinusoid (1.2s)
+        let pure_440: Vec<f32> = (0..(sr as usize * 12 / 10))
+            .map(|i| {
+                let t = i as f32 / sr as f32;
+                let env = (i as f32 / 200.0).min(1.0)
+                    * (((sr as usize * 12 / 10 - i) as f32) / 200.0).min(1.0);
+                0.45 * env * (2.0 * PI * 440.0 * t).sin()
+            })
+            .collect();
+        let rep_440 = discover_acoustic_units(&pure_440, sr, &cfg);
+        assert!(
+            rep_440.abstained && !rep_440.is_speech_like && rep_440.discovered_words.is_empty(),
+            "440 Hz pure sine must abstain, got {:?}",
+            rep_440
+        );
+
+        // 2. Sequential sine-beep fixture matching interview-sample.wav ([320, 440, 520, 380] Hz, 350ms + 80ms gap)
+        let freqs = [320.0f32, 440.0, 520.0, 380.0];
+        let samples_per_tone = (sr as usize * 350) / 1000;
+        let gap_samples = (sr as usize * 80) / 1000;
+        let mut beeps = Vec::new();
+        for &f in &freqs {
+            for i in 0..samples_per_tone {
+                let t = i as f32 / sr as f32;
+                let env = (i as f32 / 200.0).min(1.0)
+                    * (((samples_per_tone - i) as f32) / 200.0).min(1.0);
+                beeps.push(0.45 * env * (2.0 * PI * f * t).sin());
+            }
+            beeps.extend(std::iter::repeat_n(0.0f32, gap_samples));
+        }
+        let rep_beeps = discover_acoustic_units(&beeps, sr, &cfg);
+        assert!(
+            rep_beeps.abstained
+                && !rep_beeps.is_speech_like
+                && rep_beeps.discovered_words.is_empty(),
+            "sequential sine beeps must abstain, got {:?}",
+            rep_beeps
+        );
+
+        // 3. Higher-frequency pure 1000 Hz sine tone
+        let pure_1000: Vec<f32> = (0..(sr as usize))
+            .map(|i| 0.40 * (2.0 * PI * 1000.0 * (i as f32 / sr as f32)).sin())
+            .collect();
+        let rep_1000 = discover_acoustic_units(&pure_1000, sr, &cfg);
+        assert!(
+            rep_1000.abstained && !rep_1000.is_speech_like && rep_1000.discovered_words.is_empty(),
+            "1000 Hz pure sine must abstain, got {:?}",
+            rep_1000
+        );
+
+        let lex_tones = discover_spoken_lexicon(&[&pure_440, &beeps, &pure_1000], sr, &cfg);
+        assert!(
+            lex_tones.abstained
+                && !lex_tones.is_speech_like
+                && lex_tones.discovered_words.is_empty(),
+            "pure sine lexicon must abstain with 0 words"
+        );
+    }
+
+    #[test]
+    fn cross_speaker_cmvn_delta_and_formant_ratios_achieve_high_purity_at_14db() {
+        // Diverse vowel/consonant sequences across extreme speaker pitch (0.82..1.18),
+        // rate (0.85..1.15), and 14 dB SNR additive noise.
+        let seq_a = [
+            "m", "a", "k", "o", " ", "s", "i", "l", "a", " ", "p", "e", "t", "u", " ", "k", "o",
+            "r", "a",
+        ];
+        let seq_b = [
+            "s", "i", "l", "a", " ", "k", "o", "r", "a", " ", "m", "a", "k", "o", " ", "n", "u",
+            "l", "i",
+        ];
+        let seq_c = [
+            "p", "e", "t", "u", " ", "m", "a", "k", "o", " ", "s", "i", "l", "a", " ", "k", "o",
+            "r", "a",
+        ];
+        let seq_d = [
+            "k", "o", "r", "a", " ", "n", "u", "l", "i", " ", "m", "a", "k", "o", " ", "p", "e",
+            "t", "u",
+        ];
+
+        let utt_a = synthesize_phoneme_sequence(
+            &seq_a,
+            &SynthesisConfig {
+                pitch_scale: 0.82,
+                rate_scale: 0.85,
+                noise_snr_db: Some(14.0),
+                seed: 1001,
+                ..SynthesisConfig::default()
+            },
+        )
+        .expect("utt_a");
+        let utt_b = synthesize_phoneme_sequence(
+            &seq_b,
+            &SynthesisConfig {
+                pitch_scale: 1.18,
+                rate_scale: 1.15,
+                noise_snr_db: Some(14.0),
+                seed: 1002,
+                ..SynthesisConfig::default()
+            },
+        )
+        .expect("utt_b");
+        let utt_c = synthesize_phoneme_sequence(
+            &seq_c,
+            &SynthesisConfig {
+                pitch_scale: 0.96,
+                rate_scale: 1.04,
+                noise_snr_db: Some(14.0),
+                seed: 1003,
+                ..SynthesisConfig::default()
+            },
+        )
+        .expect("utt_c");
+        let utt_d = synthesize_phoneme_sequence(
+            &seq_d,
+            &SynthesisConfig {
+                pitch_scale: 1.07,
+                rate_scale: 0.93,
+                noise_snr_db: Some(14.0),
+                seed: 1004,
+                ..SynthesisConfig::default()
+            },
+        )
+        .expect("utt_d");
+
+        let single_rep =
+            discover_acoustic_units(&utt_a.samples, 16_000, &AcousticUnitConfig::default());
+        assert!(single_rep.is_speech_like && !single_rep.abstained);
+        assert!(!single_rep.is_tonal_candidate);
+        let unit_eval = evaluate_cluster_purity(&single_rep, &utt_a.segments);
+
+        let lex_rep = discover_spoken_lexicon(
+            &[
+                &utt_a.samples,
+                &utt_b.samples,
+                &utt_c.samples,
+                &utt_d.samples,
+            ],
+            16_000,
+            &AcousticUnitConfig::default(),
+        );
+        assert!(lex_rep.is_speech_like && !lex_rep.abstained);
+        assert!(!lex_rep.is_tonal_candidate);
+        let lex_eval = evaluate_lexicon_cluster_purity(
+            &lex_rep,
+            &[
+                &utt_a.segments,
+                &utt_b.segments,
+                &utt_c.segments,
+                &utt_d.segments,
+            ],
+        );
+
+        assert!(
+            unit_eval.cluster_purity >= 0.85,
+            "expected 14 dB single-utterance unit_purity >= 0.85, got {:.3} (clusters={}, ref={})",
+            unit_eval.cluster_purity,
+            unit_eval.predicted_clusters,
+            unit_eval.reference_phones
+        );
+        assert!(
+            lex_eval.cluster_purity >= 0.90,
+            "expected cross-speaker 0.82..1.18 / 0.85..1.15 / 14 dB lexicon_purity >= 0.90, got {:.3} (clusters={}, ref={})",
+            lex_eval.cluster_purity,
+            lex_eval.predicted_clusters,
+            lex_eval.reference_phones
+        );
+        assert!(
+            lex_rep.discovered_words.len() >= 3,
+            "expected >= 3 recurring words discovered, got {:?}",
+            lex_rep.discovered_words
+        );
+    }
+
+    #[test]
+    fn tonal_minimal_pairs_recover_tonal_inventory_and_separate_across_speakers() {
+        // Invalid tone suffix returns clean error while untoned syntax remains compatible
+        assert!(synthesize_phoneme_sequence(&["a:XYZ"], &SynthesisConfig::default()).is_err());
+
+        // Untoned syntax remains 100% backward-compatible
+        let untoned =
+            synthesize_phoneme_sequence(&["p", "a", "t", "a"], &SynthesisConfig::default())
+                .expect("untoned");
+        let untoned_phones: Vec<&str> = untoned.segments.iter().map(|s| s.phone.as_str()).collect();
+        assert_eq!(untoned_phones, vec!["p", "a", "t", "a"]);
+
+        // Minimal-pair words across low/high speaker pitch shifts (`0.84` vs `1.16`)
+        let seq = [
+            "b", "a:R", " ", "b", "a:F", " ", "b", "a:L", " ", "m", "a:H", " ", "m", "a:M",
+        ];
+        let sp_low = synthesize_phoneme_sequence(
+            &seq,
+            &SynthesisConfig {
+                pitch_scale: 0.84,
+                rate_scale: 0.92,
+                seed: 2001,
+                ..SynthesisConfig::default()
+            },
+        )
+        .expect("sp_low");
+        let sp_high = synthesize_phoneme_sequence(
+            &seq,
+            &SynthesisConfig {
+                pitch_scale: 1.16,
+                rate_scale: 1.08,
+                seed: 2002,
+                ..SynthesisConfig::default()
+            },
+        )
+        .expect("sp_high");
+
+        let rep_low =
+            discover_acoustic_units(&sp_low.samples, 16_000, &AcousticUnitConfig::default());
+        assert!(rep_low.is_speech_like && !rep_low.abstained);
+        assert!(
+            rep_low.is_tonal_candidate,
+            "expected tonal candidate = true, got {:?}",
+            rep_low
+                .units
+                .iter()
+                .map(|u| (&u.unit_id, &u.tone_label))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            rep_low.tone_inventory_size >= 3,
+            "expected tone_inventory_size >= 3, got {}",
+            rep_low.tone_inventory_size
+        );
+        let tonal_eval = evaluate_cluster_purity(&rep_low, &sp_low.segments);
+        assert!(
+            tonal_eval.cluster_purity >= 0.85,
+            "expected tonal minimal-pair unit purity >= 0.85, got {:.3}",
+            tonal_eval.cluster_purity
+        );
+
+        let lex = discover_spoken_lexicon(
+            &[&sp_low.samples, &sp_high.samples],
+            16_000,
+            &AcousticUnitConfig::default(),
+        );
+        assert!(lex.is_speech_like && !lex.abstained);
+        assert!(lex.is_tonal_candidate);
+        assert!(lex.tone_inventory_size >= 3);
+        let lex_eval =
+            evaluate_lexicon_cluster_purity(&lex, &[&sp_low.segments, &sp_high.segments]);
+        assert!(
+            lex_eval.cluster_purity >= 0.85,
+            "expected cross-speaker tonal minimal-pair lexicon purity >= 0.85, got {:.3}",
+            lex_eval.cluster_purity
+        );
+        // Verify ba:R, ba:F, ba:L vowels get distinct tone_labels and distinct unit_ids
+        let tones_utt0: Vec<&str> = lex.utterances[0]
+            .units
+            .iter()
+            .filter(|u| u.voiced && u.tone_label != "-")
+            .map(|u| u.tone_label.as_str())
+            .collect();
+        assert!(
+            tones_utt0.contains(&"R"),
+            "expected R tone in {tones_utt0:?}"
+        );
+        assert!(
+            tones_utt0.contains(&"F"),
+            "expected F tone in {tones_utt0:?}"
+        );
+        assert!(
+            tones_utt0.contains(&"L"),
+            "expected L tone in {tones_utt0:?}"
+        );
+        let r_unit = lex.utterances[0]
+            .units
+            .iter()
+            .find(|u| u.tone_label == "R")
+            .map(|u| u.unit_id.as_str());
+        let f_unit = lex.utterances[0]
+            .units
+            .iter()
+            .find(|u| u.tone_label == "F")
+            .map(|u| u.unit_id.as_str());
+        let l_unit = lex.utterances[0]
+            .units
+            .iter()
+            .find(|u| u.tone_label == "L")
+            .map(|u| u.unit_id.as_str());
+        assert!(
+            r_unit.is_some()
+                && f_unit.is_some()
+                && l_unit.is_some()
+                && r_unit != f_unit
+                && r_unit != l_unit
+                && f_unit != l_unit,
+            "expected R, F, L minimal pairs to map to distinct unit IDs, got R={r_unit:?} F={f_unit:?} L={l_unit:?}"
+        );
+    }
+
+    #[test]
+    fn continuous_speech_deduplicates_overlapping_word_sliding_windows() {
+        // Long continuous utterances (>7 units without pauses) containing one repeated 4-phone motif
+        // `m a k o` embedded inside distinct surrounding filler context.
+        let cont_a = [
+            "p", "e", "m", "a", "k", "o", "s", "i", "l", "u", "n", "e", "t", "a",
+        ];
+        let cont_b = [
+            "f", "u", "m", "a", "k", "o", "r", "e", "p", "i", "s", "o", "n", "a",
+        ];
+        let ua = synthesize_phoneme_sequence(&cont_a, &SynthesisConfig::default()).expect("ua");
+        let ub = synthesize_phoneme_sequence(
+            &cont_b,
+            &SynthesisConfig {
+                pitch_scale: 1.10,
+                rate_scale: 0.92,
+                seed: 3003,
+                ..SynthesisConfig::default()
+            },
+        )
+        .expect("ub");
+
+        let lex = discover_spoken_lexicon(
+            &[&ua.samples, &ub.samples],
+            16_000,
+            &AcousticUnitConfig::default(),
+        );
+        assert!(lex.is_speech_like && !lex.abstained);
+        // Check that no two emitted DiscoveredWord occurrences substantially overlap on the same utterance
+        for i in 0..lex.discovered_words.len() {
+            for j in (i + 1)..lex.discovered_words.len() {
+                for oi in &lex.discovered_words[i].occurrences {
+                    for oj in &lex.discovered_words[j].occurrences {
+                        let ov = occ_overlap_ratio(oi, oj);
+                        assert!(
+                            ov < 0.45,
+                            "overlapping redundant word windows emitted: w{} ({:?}) vs w{} ({:?}), overlap={ov:.2}",
+                            i,
+                            oi,
+                            j,
+                            oj
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn shuffle_audio_frames(samples: &[f32], sr: u32, chunk_ms: usize, seed: u64) -> Vec<f32> {
