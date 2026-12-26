@@ -1193,31 +1193,65 @@ fn parse_comedy_check_options(args: &[String]) -> UtResult<ut_engine::comedy::Co
     })
 }
 
+fn parse_comedy_guard_options(args: &[String]) -> ut_engine::comedy::ComedyGuardOptions {
+    let split_list = |flag: &str| -> Vec<String> {
+        flag_values(args, flag)
+            .into_iter()
+            .flat_map(|raw| {
+                raw.split([',', '、'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    ut_engine::comedy::ComedyGuardOptions {
+        brief_path: flag_value(args, "--brief").map(PathBuf::from),
+        audience: flag_value(args, "--audience"),
+        protected_facts: split_list("--protected-fact"),
+        pun_sources: split_list("--pun-source"),
+    }
+}
+
 fn cmd_comedy_check(args: &[String], json_mode: bool) -> UtResult<()> {
     let file = positional(args, 0).ok_or_else(|| {
         UtError::Usage("comedy check requires a script or .utset file path.".into())
     })?;
     let opts = parse_comedy_check_options(args)?;
-    let (report, kind) = ut_engine::comedy::check_file(Path::new(&file), &opts)?;
+    let guard_opts = parse_comedy_guard_options(args);
+    let (report, kind) =
+        ut_engine::comedy::check_file_with_guard(Path::new(&file), &opts, &guard_opts)?;
     if json_mode {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         let kind_label = kind.as_deref().unwrap_or("script");
+        let sr = &report.script_report;
         println!(
             "Comedy {kind_label}: {} beats (A={}, B={}, solo={}), ~{:.1} s ({} ms speech + {} ms pauses)",
-            report.beats_count,
-            report.role_a_count,
-            report.role_b_count,
-            report.unassigned_role_count,
-            report.estimated_seconds,
-            report.estimated_speech_ms,
-            report.total_pause_ms,
+            sr.beats_count,
+            sr.role_a_count,
+            sr.role_b_count,
+            sr.unassigned_role_count,
+            sr.estimated_seconds,
+            sr.estimated_speech_ms,
+            sr.total_pause_ms,
         );
-        println!("  {}", report.estimate_note);
-        if report.warnings.is_empty() {
+        println!("  {}", sr.estimate_note);
+        if let Some(bg) = &report.brief_guard {
+            let status = if bg.passed { "passed" } else { "warnings" };
+            println!(
+                "  brief guard ({:?}, audience={}): {status} (missing_facts={}, boundary_violations={})",
+                bg.format,
+                ut_core::sanitize_terminal_text(&bg.audience),
+                bg.missing_protected_facts.len(),
+                bg.boundary_violations.len(),
+            );
+        }
+        if sr.warnings.is_empty() {
             println!("  0 warnings.");
         } else {
-            for w in &report.warnings {
+            for w in &sr.warnings {
                 let beat = w
                     .beat_index
                     .map(|i| format!(" [beat {i}]"))
@@ -3279,6 +3313,9 @@ const VALUE_FLAGS: &[&str] = &[
     "--setup",
     "--target-seconds",
     "--gap-ms",
+    "--brief",
+    "--protected-fact",
+    "--pun-source",
     "-p",
     "--session",
     "--allow-online",
@@ -3336,6 +3373,35 @@ pub(crate) fn flag_value(args: &[String], flag: &str) -> Option<String> {
         i += 1;
     }
     None
+}
+
+pub(crate) fn flag_values(args: &[String], flag: &str) -> Vec<String> {
+    let mut values = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--" {
+            break;
+        }
+        if a == flag {
+            if let Some(v) = args.get(i + 1) {
+                values.push(v.clone());
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(rest) = a.strip_prefix(&format!("{flag}=")) {
+            values.push(rest.to_string());
+            i += 1;
+            continue;
+        }
+        if VALUE_FLAGS.contains(&a.as_str()) {
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    values
 }
 
 pub(crate) fn has_flag(args: &[String], flag: &str) -> bool {
@@ -3408,7 +3474,7 @@ USAGE:
                        [--collision fail|next-available|overwrite] [--mirror-vml-fallback] [--translate-comments] [--no-translate-notes] [--translate-master-text]
                        [--subtitle-mode preserve-cues|resegment-turns] [--bilingual] [--receipt] [--project <id>] [--db <path>] [--json]
   translator batch <input_dir> --to <lang> --out-dir <dir> [--from auto|<lang>] [--preset <file>] [--formality <f>] [--recursive] [--resume] [--limit N] [--strict] [--ext docx,pptx,md] [--backend <spec>] [--json]
-  translator comedy check <file.txt|.utset> [--keep <phrase>] [--setup <phrase>] [--target-seconds <sec>] [--gap-ms <ms>] [--dialogue] [--json]
+  translator comedy check <file.txt|.utset> [--keep <phrase>] [--setup <phrase>] [--target-seconds <sec>] [--gap-ms <ms>] [--dialogue] [--brief <brief.json>] [--audience <register>] [--protected-fact <fact>] [--pun-source <phrase>] [--json]
   translator comedy diff <before.txt|.utset> <after.txt|.utset> [--keep <phrase>] [--setup <phrase>] [--target-seconds <sec>] [--gap-ms <ms>] [--dialogue] [--json]
   translator comedy [text | --file <path>] --to <lang> --audience <room-and-style> --backend ollama:<model> [--format angles|adapt|dialogue|minute|set] [--keep exact-phrase] [--out script.txt] [--json]
   translator joke|tutor [text | --file <document|image.png>] --to <lang> --audience <place-and-style> --backend ollama:<model> [--feedback <request>] [--previous <reply>] [--json]

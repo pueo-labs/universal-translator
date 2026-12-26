@@ -1,9 +1,12 @@
 """Local Parakeet, Silero, Piper and Japanese rehearsal. Only --record, --play and --play-cue use an audio device."""
 import argparse
 import hashlib
+import inspect
 import json
+import math
 from pathlib import Path
 import shutil
+import sys
 import wave
 
 RATE = 16000
@@ -12,6 +15,9 @@ VAD_SHA = "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
 PCM_LIMIT = 30 * 60 * RATE * 4
 VOICES = {"en": "en_US-lessac-medium", "de": "de_DE-thorsten-medium", "fr": "fr_FR-siwis-medium"}
 ASR = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
+DEFAULT_ROLE_B_SEMITONES = -3.0
+DEFAULT_ROLE_B_SPEED = 1.06
+MAX_HTSVOICE_BYTES = 32 * 1024 * 1024
 
 
 def read_wav(path):
@@ -66,15 +72,81 @@ def refine_intervals(coarse, fine):
     return result
 
 
-def japanese(text):
+def _validate_speed(speed, label="speech speed"):
+    if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not math.isfinite(speed) or not 0.5 <= float(speed) <= 2.0:
+        raise ValueError(f"Choose {label} between 0.5 and 2.0.")
+    return float(speed)
+
+
+def _validate_semitones(half_tone):
+    if isinstance(half_tone, bool) or not isinstance(half_tone, (int, float)) or not math.isfinite(half_tone) or not -12.0 <= float(half_tone) <= 12.0:
+        raise ValueError("Choose Japanese pitch shift between -12.0 and 12.0 semitones.")
+    return float(half_tone)
+
+
+def _validate_htsvoice_path(voice_path):
+    if voice_path is None:
+        return None
+    path = Path(voice_path)
+    if path.is_symlink() or not path.is_file() or path.suffix.lower() != ".htsvoice":
+        raise ValueError("Choose a real local .htsvoice file.")
+    size = path.stat().st_size
+    if size <= 0 or size > MAX_HTSVOICE_BYTES:
+        raise ValueError("Choose a valid .htsvoice file up to 32 MiB.")
+    return path
+
+
+def japanese_voice_profile(
+    role="",
+    speed=1.0,
+    role_b_semitones=DEFAULT_ROLE_B_SEMITONES,
+    role_b_speed=DEFAULT_ROLE_B_SPEED,
+    ja_voice_a=None,
+    ja_voice_b=None,
+):
+    """Resolve deterministic Role A vs Role B Japanese vocal profile metadata."""
+    base_speed = _validate_speed(speed, "delivery speed")
+    b_speed = _validate_speed(role_b_speed, "role B speed")
+    b_semitones = _validate_semitones(role_b_semitones)
+    voice_a = _validate_htsvoice_path(ja_voice_a)
+    voice_b = _validate_htsvoice_path(ja_voice_b)
+    is_b = role == "B"
+    eff_speed = round(max(0.5, min(2.0, base_speed * (b_speed if is_b else 1.0))), 4)
+    eff_half_tone = round(b_semitones if is_b else 0.0, 4)
+    resolved_voice = voice_b if is_b else voice_a
+    profile = {
+        "role": role or "solo",
+        "voice": resolved_voice.name if resolved_voice is not None else "mei_normal.htsvoice",
+        "half_tone": eff_half_tone,
+        "speed": eff_speed,
+    }
+    return profile, resolved_voice
+
+
+def japanese(text, speed=1.0, half_tone=0.0, voice_path=None):
     import numpy as np
     from importlib.metadata import version, PackageNotFoundError
+    eff_speed = _validate_speed(speed, "Japanese speech speed")
+    eff_half_tone = _validate_semitones(half_tone)
+    resolved_voice = _validate_htsvoice_path(voice_path)
     try:
         version("pyopenjtalk-plus")
     except PackageNotFoundError as error:
         raise ValueError("Install pyopenjtalk-plus in the voice environment.") from error
     import pyopenjtalk
-    samples, rate = pyopenjtalk.tts(text)
+    if resolved_voice is not None:
+        if not hasattr(pyopenjtalk, "HTSEngine") or not hasattr(pyopenjtalk, "extract_fullcontext"):
+            raise ValueError("Installed pyopenjtalk-plus does not support .htsvoice overrides.")
+        labels = pyopenjtalk.extract_fullcontext(text)
+        hts = pyopenjtalk.HTSEngine(str(resolved_voice).encode("utf-8"))
+        rate = hts.get_sampling_frequency()
+        hts.set_speed(eff_speed)
+        hts.add_half_tone(eff_half_tone)
+        samples = hts.synthesize(labels)
+    elif eff_speed == 1.0 and eff_half_tone == 0.0:
+        samples, rate = pyopenjtalk.tts(text)
+    else:
+        samples, rate = pyopenjtalk.tts(text, speed=eff_speed, half_tone=eff_half_tone)
     if rate != 48000 or not np.isfinite(samples).all() or not np.any(samples):
         raise ValueError("Invalid Japanese audio.")
     # Low-pass before converting the bundled 48 kHz voice to the helper's 16 kHz.
@@ -230,7 +302,7 @@ def diff_bundles(before_dir, after_dir):
     }
 
 
-def previous_take(folder, lang):
+def previous_take(folder, lang, expected_profiles=None):
     """Only use explicitly selected, bounded local audio with matching cues."""
     if folder.is_symlink() or not folder.is_dir():
         raise ValueError("Choose a real local rehearsal folder.")
@@ -281,21 +353,97 @@ def previous_take(folder, lang):
             if len(pcm) != (stop - start) * 2 or hashlib.sha256(pcm).hexdigest() != cue.get("pcm_sha256"):
                 raise ValueError("Rehearsal audio changed.")
             import numpy as np
-            key = (cue["role"], cue["reading"])
-            bank.setdefault(key, []).append(np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32767)
+            saved_profile = cue.get("voice_profile")
+            profile_ok = (
+                expected_profiles is None
+                or saved_profile is None
+                or saved_profile == expected_profiles.get(cue["role"])
+            )
+            if profile_ok:
+                key = (cue["role"], cue["reading"])
+                bank.setdefault(key, []).append(np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32767)
             end = stop
         if end != data["frames"]:
             raise ValueError("Unaccounted audio after the last cue.")
     return bank
 
 
-def rehearse(engine, text, lang, gap, previous=None):
+def _resolve_profile(
+    engine,
+    lang,
+    role,
+    speed=1.0,
+    role_b_semitones=DEFAULT_ROLE_B_SEMITONES,
+    role_b_speed=DEFAULT_ROLE_B_SPEED,
+    ja_voice_a=None,
+    ja_voice_b=None,
+):
+    if hasattr(engine, "profile_for"):
+        return engine.profile_for(lang, role=role, speed=speed)
+    if lang == "ja":
+        profile, _ = japanese_voice_profile(
+            role=role,
+            speed=speed,
+            role_b_semitones=role_b_semitones,
+            role_b_speed=role_b_speed,
+            ja_voice_a=ja_voice_a,
+            ja_voice_b=ja_voice_b,
+        )
+        return profile
+    return {
+        "role": role or "solo",
+        "voice": VOICES.get(lang, lang),
+        "speed": round(_validate_speed(speed, "delivery speed"), 4),
+    }
+
+
+def _call_engine_say(engine, spoken, lang, role, speed, profile):
+    try:
+        sig = inspect.signature(engine.say)
+        params = sig.parameters
+        accepts_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (TypeError, ValueError):
+        params = {}
+        accepts_varkw = False
+    kwargs = {}
+    if accepts_varkw or "role" in params:
+        kwargs["role"] = role
+    if accepts_varkw or "speed" in params:
+        kwargs["speed"] = speed
+    if lang == "ja" and (accepts_varkw or "half_tone" in params):
+        kwargs["half_tone"] = profile.get("half_tone", 0.0)
+    return engine.say(spoken, lang, **kwargs) if kwargs else engine.say(spoken, lang)
+
+
+def rehearse(
+    engine,
+    text,
+    lang,
+    gap,
+    previous=None,
+    *,
+    speed=1.0,
+    role_b_semitones=DEFAULT_ROLE_B_SEMITONES,
+    role_b_speed=DEFAULT_ROLE_B_SPEED,
+    ja_voice_a=None,
+    ja_voice_b=None,
+):
     import numpy as np
     cues, chunks = [], []
     frames = 0
     for pause, role, display, spoken in parse_script(text, gap):
+        profile = _resolve_profile(
+            engine,
+            lang,
+            role,
+            speed=speed,
+            role_b_semitones=role_b_semitones,
+            role_b_speed=role_b_speed,
+            ja_voice_a=ja_voice_a,
+            ja_voice_b=ja_voice_b,
+        )
         takes = previous.get((role, spoken)) if previous else None
-        audio = takes.pop(0) if takes else engine.say(spoken, lang)
+        audio = takes.pop(0) if takes else _call_engine_say(engine, spoken, lang, role, speed, profile)
         if not len(audio) or not np.isfinite(audio).all():
             raise ValueError("Invalid audio.")
         silence = pause * (RATE // 1000)
@@ -307,7 +455,7 @@ def rehearse(engine, text, lang, gap, previous=None):
         pcm = (np.clip(audio, -1, 1) * 32767).round().astype("<i2")
         cues.append(dict(role=role, text=display, reading=spoken, pause_ms=pause,
                          pcm_sha256=hashlib.sha256(pcm.tobytes()).hexdigest(),
-                         start_frame=start, end_frame=frames))
+                         start_frame=start, end_frame=frames, voice_profile=profile))
     return np.concatenate(chunks), cues
 
 
@@ -342,6 +490,13 @@ def bundle(folder, text, lang, audio, cues, gap=180):
                              "Resampled and assembled with pauses.")
     else:
         manifest["voice"] = VOICES[lang]
+    role_profiles = {}
+    for cue in cues:
+        vp = cue.get("voice_profile")
+        if isinstance(vp, dict):
+            role_profiles.setdefault(cue.get("role") or "solo", vp)
+    if role_profiles:
+        manifest["voice_profiles"] = role_profiles
     folder.mkdir()
     try:
         save(folder / "rehearsal.wav", audio)
@@ -355,11 +510,250 @@ def bundle(folder, text, lang, audio, cues, gap=180):
     print(json.dumps({"beats": len(cues), "seconds": len(audio) / RATE}))
 
 
+def _estimate_speech_ms(reading, lang):
+    """Deterministic text-length duration estimate matching ut-engine/src/comedy.rs for offline mode."""
+    if lang == "ja":
+        total = 0
+        for ch in reading:
+            code = ord(ch)
+            if ch.isspace():
+                total += 40
+            elif ch in "ぁぃぅぇぉゃゅょゎァィゥェォャュョヮ":
+                continue
+            elif 0x3041 <= code <= 0x3096 or 0x30A1 <= code <= 0x30FA or ch == "ー":
+                total += 155
+            elif 0x4E00 <= code <= 0x9FFF or 0x3400 <= code <= 0x4DBF:
+                total += 230
+            elif ch in "。？！.?!":
+                total += 160
+            elif ch in "、,":
+                total += 90
+            elif ch.isalnum():
+                total += 65
+            else:
+                total += 80
+        return max(total, 250)
+    words = [tok for tok in reading.split() if tok]
+    punct_ms = sum(160 for ch in reading if ch in ".?!") + sum(90 for ch in reading if ch == ",")
+    return max(len(words) * 340 + punct_ms, 250)
+
+
+def _read_script_input(script_path):
+    if str(script_path) == "-":
+        raw = sys.stdin.buffer.read(64001)
+        if len(raw) > 64000:
+            raise ValueError("Choose up to 64,000 bytes.")
+        return raw.decode("utf-8-sig").strip()
+    path = Path(script_path)
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Choose a real local script or .utset file.")
+    with path.open("rb") as stream:
+        raw = stream.read(128 * 1024 + 1)
+    if len(raw) > 128 * 1024:
+        raise ValueError("Oversized script file.")
+    text = raw.decode("utf-8-sig")
+    if path.suffix.lower() == ".utset":
+        data = json.loads(text)
+        if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("script"), str):
+            raise ValueError("Invalid .utset file.")
+        text = data["script"]
+    text = text.strip()
+    if not text:
+        raise ValueError("Choose a script with spoken lines.")
+    return text
+
+
+def _build_take_summary(
+    text,
+    lang,
+    speed,
+    gap_ms,
+    *,
+    engine=None,
+    role_b_semitones=DEFAULT_ROLE_B_SEMITONES,
+    role_b_speed=DEFAULT_ROLE_B_SPEED,
+    ja_voice_a=None,
+    ja_voice_b=None,
+):
+    beats_info = []
+    if engine is not None:
+        _, cues = rehearse(
+            engine,
+            text,
+            lang,
+            gap_ms,
+            speed=speed,
+            role_b_semitones=role_b_semitones,
+            role_b_speed=role_b_speed,
+            ja_voice_a=ja_voice_a,
+            ja_voice_b=ja_voice_b,
+        )
+        for idx, cue in enumerate(cues, start=1):
+            speech_ms = (cue["end_frame"] - cue["start_frame"]) * 1000 // RATE
+            pause_ms = cue["pause_ms"]
+            beats_info.append({
+                "beat": idx,
+                "role": cue["role"],
+                "text": cue["text"],
+                "reading": cue["reading"],
+                "pause_ms": pause_ms,
+                "speech_ms": speech_ms,
+                "total_ms": pause_ms + speech_ms,
+                "pcm_sha256": cue["pcm_sha256"],
+                "voice_profile": cue.get("voice_profile"),
+            })
+    else:
+        for idx, (pause_ms, role, display, spoken) in enumerate(parse_script(text, gap_ms), start=1):
+            profile = _resolve_profile(
+                None,
+                lang,
+                role,
+                speed=speed,
+                role_b_semitones=role_b_semitones,
+                role_b_speed=role_b_speed,
+                ja_voice_a=ja_voice_a,
+                ja_voice_b=ja_voice_b,
+            )
+            eff_speed = profile["speed"]
+            speech_ms = max(1, round(_estimate_speech_ms(spoken, lang) / eff_speed))
+            beats_info.append({
+                "beat": idx,
+                "role": role,
+                "text": display,
+                "reading": spoken,
+                "pause_ms": pause_ms,
+                "speech_ms": speech_ms,
+                "total_ms": pause_ms + speech_ms,
+                "voice_profile": profile,
+            })
+
+    speech_duration_ms = sum(b["speech_ms"] for b in beats_info)
+    pause_duration_ms = sum(b["pause_ms"] for b in beats_info)
+    total_duration_ms = speech_duration_ms + pause_duration_ms
+    pause_ratio = round(pause_duration_ms / total_duration_ms, 4) if total_duration_ms > 0 else 0.0
+    voice_profiles = {}
+    for b in beats_info:
+        voice_profiles.setdefault(b["role"] or "solo", b["voice_profile"])
+    return {
+        "speed": round(float(speed), 4),
+        "gap_ms": int(gap_ms),
+        "total_duration_ms": total_duration_ms,
+        "speech_duration_ms": speech_duration_ms,
+        "pause_duration_ms": pause_duration_ms,
+        "pause_ratio": pause_ratio,
+        "voice_profiles": list(voice_profiles.values()),
+        "beats": beats_info,
+    }
+
+
+def compare_takes(
+    text,
+    lang,
+    *,
+    engine=None,
+    take_a_speed=1.0,
+    take_b_speed=1.0,
+    take_a_gap=180,
+    take_b_gap=180,
+    role_b_semitones=DEFAULT_ROLE_B_SEMITONES,
+    role_b_speed=DEFAULT_ROLE_B_SPEED,
+    ja_voice_a=None,
+    ja_voice_b=None,
+):
+    """Compare two pacing/speed deliveries of identical words without requiring audio playback."""
+    if lang not in (*VOICES, "ja"):
+        raise ValueError("Choose language ja, en, de, or fr.")
+    _validate_speed(take_a_speed, "take A speed")
+    _validate_speed(take_b_speed, "take B speed")
+    _validate_speed(role_b_speed, "role B speed")
+    _validate_semitones(role_b_semitones)
+    _validate_htsvoice_path(ja_voice_a)
+    _validate_htsvoice_path(ja_voice_b)
+    if not 0 <= int(take_a_gap) <= 5000 or not 0 <= int(take_b_gap) <= 5000:
+        raise ValueError("Choose pause gaps from 0 to 5000 ms.")
+
+    take_a = _build_take_summary(
+        text,
+        lang,
+        take_a_speed,
+        int(take_a_gap),
+        engine=engine,
+        role_b_semitones=role_b_semitones,
+        role_b_speed=role_b_speed,
+        ja_voice_a=ja_voice_a,
+        ja_voice_b=ja_voice_b,
+    )
+    take_b = _build_take_summary(
+        text,
+        lang,
+        take_b_speed,
+        int(take_b_gap),
+        engine=engine,
+        role_b_semitones=role_b_semitones,
+        role_b_speed=role_b_speed,
+        ja_voice_a=ja_voice_a,
+        ja_voice_b=ja_voice_b,
+    )
+    per_beat_deltas = []
+    for ba, bb in zip(take_a["beats"], take_b["beats"], strict=True):
+        if (ba["role"], ba["text"], ba["reading"]) != (bb["role"], bb["text"], bb["reading"]):
+            raise ValueError("Takes must share identical script words.")
+        per_beat_deltas.append({
+            "beat": ba["beat"],
+            "role": ba["role"],
+            "text": ba["text"],
+            "pause_delta_ms": bb["pause_ms"] - ba["pause_ms"],
+            "speech_delta_ms": bb["speech_ms"] - ba["speech_ms"],
+            "total_delta_ms": bb["total_ms"] - ba["total_ms"],
+        })
+    return {
+        "schema_version": 1,
+        "language": lang,
+        "timing_source": "synthesized" if engine is not None else "estimated",
+        "script_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "beat_count": len(per_beat_deltas),
+        "take_a": take_a,
+        "take_b": take_b,
+        "delta_ms": take_b["total_duration_ms"] - take_a["total_duration_ms"],
+        "pause_ratio_delta": round(take_b["pause_ratio"] - take_a["pause_ratio"], 4),
+        "per_beat_deltas": per_beat_deltas,
+    }
+
+
 class Speech:
-    def __init__(self, root):
+    def __init__(
+        self,
+        root,
+        *,
+        role_b_semitones=DEFAULT_ROLE_B_SEMITONES,
+        role_b_speed=DEFAULT_ROLE_B_SPEED,
+        ja_voice_a=None,
+        ja_voice_b=None,
+    ):
         self.root = Path(root)
         self.tts = {}
         self.asr = None
+        self.role_b_semitones = _validate_semitones(role_b_semitones)
+        self.role_b_speed = _validate_speed(role_b_speed, "role B speed")
+        self.ja_voice_a = _validate_htsvoice_path(ja_voice_a)
+        self.ja_voice_b = _validate_htsvoice_path(ja_voice_b)
+
+    def profile_for(self, lang, role="", speed=1.0):
+        if lang == "ja":
+            profile, _ = japanese_voice_profile(
+                role=role,
+                speed=speed,
+                role_b_semitones=self.role_b_semitones,
+                role_b_speed=self.role_b_speed,
+                ja_voice_a=self.ja_voice_a,
+                ja_voice_b=self.ja_voice_b,
+            )
+            return profile
+        return {
+            "role": role or "solo",
+            "voice": VOICES[lang],
+            "speed": round(_validate_speed(speed, "delivery speed"), 4),
+        }
 
     def hear(self, samples):
         import sherpa_onnx as so
@@ -421,19 +815,31 @@ class Speech:
             audio = samples[max(left, start-1600):min(end+1600, right)]
             yield dict(start_ms=start//16, end_ms=end//16, text=self.hear(audio))
 
-    def say(self, text, lang):
+    def say(self, text, lang, role="", speed=1.0, half_tone=None, htsvoice=None):
         import numpy as np
         if not text.strip() or len(text) > 500:
             raise ValueError("Choose 1 to 500 characters.")
+        eff_base_speed = _validate_speed(speed, "speech speed")
         if lang == "ja":
-            return japanese(text)
+            profile, default_voice = japanese_voice_profile(
+                role=role,
+                speed=eff_base_speed,
+                role_b_semitones=self.role_b_semitones,
+                role_b_speed=self.role_b_speed,
+                ja_voice_a=self.ja_voice_a,
+                ja_voice_b=self.ja_voice_b,
+            )
+            eff_half_tone = _validate_semitones(half_tone) if half_tone is not None else profile["half_tone"]
+            eff_voice = _validate_htsvoice_path(htsvoice) if htsvoice is not None else default_voice
+            return japanese(text, speed=profile["speed"], half_tone=eff_half_tone, voice_path=eff_voice)
         if lang not in self.tts:
             name = VOICES[lang]
             d = self.root / ("vits-piper-" + name)
             from piper_tts import PiperVoice
             self.tts[lang] = PiperVoice.load(d / (name + ".onnx"))
         from piper_tts import SynthesisConfig
-        cfg = SynthesisConfig(noise_scale=0, noise_w_scale=0)
+        length_scale = None if eff_base_speed == 1.0 else (1.0 / eff_base_speed)
+        cfg = SynthesisConfig(noise_scale=0, noise_w_scale=0, length_scale=length_scale)
         chunks = list(self.tts[lang].synthesize(text, syn_config=cfg))
         samples = np.concatenate([a.audio_float_array for a in chunks]) if chunks else []
         if not len(samples) or np.max(np.abs(samples)) < 0.001:
@@ -444,7 +850,6 @@ class Speech:
 
 
 if __name__ == "__main__":
-    import sys
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--models", type=Path)
     p.add_argument("--lang", choices=[*VOICES, "ja"])
@@ -452,10 +857,28 @@ if __name__ == "__main__":
     p.add_argument("--practice", choices=("A", "B"), help="Leave this role silent for live practice.")
     p.add_argument("--reuse", type=Path, help="Reuse unchanged lines from a trusted rehearsal folder.")
     p.add_argument("--gap-ms", type=int, default=180)
+    p.add_argument("--role-b-semitones", type=float, default=DEFAULT_ROLE_B_SEMITONES,
+                   help="Pitch shift in semitones for Japanese role B (default: -3.0).")
+    p.add_argument("--role-b-speed", type=float, default=DEFAULT_ROLE_B_SPEED,
+                   help="Speech speed multiplier for Japanese role B (default: 1.06).")
+    p.add_argument("--ja-voice-a", type=Path,
+                   help="Optional local .htsvoice override for Japanese role A or solo voice.")
+    p.add_argument("--ja-voice-b", type=Path,
+                   help="Optional local .htsvoice override for Japanese role B voice.")
+    p.add_argument("--take-a-speed", type=float, default=1.0,
+                   help="Delivery speed multiplier for take A in --compare-takes (default: 1.0).")
+    p.add_argument("--take-b-speed", type=float, default=1.0,
+                   help="Delivery speed multiplier for take B in --compare-takes (default: 1.0).")
+    p.add_argument("--take-a-gap", type=int, default=180,
+                   help="Default inter-beat pause in ms for take A in --compare-takes (default: 180).")
+    p.add_argument("--take-b-gap", type=int, default=180,
+                   help="Default inter-beat pause in ms for take B in --compare-takes (default: 180).")
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check-script", action="store_true", help="Validate script syntax on stdin offline without models.")
     mode.add_argument("--diff", nargs=2, type=Path, metavar=("BEFORE_DIR", "AFTER_DIR"),
                       help="Compare two saved rehearsal folders offline without numpy or models.")
+    mode.add_argument("--compare-takes", type=Path, metavar="SCRIPT",
+                      help="Compare two pacing/speed deliveries of identical words as JSON without audio playback.")
     mode.add_argument("--play-cue", action="store_true", help="Play at most 30 seconds of mono float32 LE audio.")
     mode.add_argument("--segments", action="store_true", help="Read mono float32 LE at 16 kHz from stdin.")
     mode.add_argument("--hear", type=Path)
@@ -487,13 +910,53 @@ if __name__ == "__main__":
         sys.stdout.buffer.write((json.dumps(report, ensure_ascii=False) + "\n").encode("utf-8"))
         sys.stdout.buffer.flush()
         raise SystemExit(0)
+    if args.compare_takes is not None:
+        try:
+            text = _read_script_input(args.compare_takes)
+            lang = args.lang or "ja"
+            engine = None
+            if args.models:
+                engine = Speech(
+                    args.models,
+                    role_b_semitones=args.role_b_semitones,
+                    role_b_speed=args.role_b_speed,
+                    ja_voice_a=args.ja_voice_a,
+                    ja_voice_b=args.ja_voice_b,
+                )
+            report = compare_takes(
+                text,
+                lang,
+                engine=engine,
+                take_a_speed=args.take_a_speed,
+                take_b_speed=args.take_b_speed,
+                take_a_gap=args.take_a_gap,
+                take_b_gap=args.take_b_gap,
+                role_b_semitones=args.role_b_semitones,
+                role_b_speed=args.role_b_speed,
+                ja_voice_a=args.ja_voice_a,
+                ja_voice_b=args.ja_voice_b,
+            )
+        except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError) as error:
+            p.error(str(error))
+        sys.stdout.buffer.write((json.dumps(report, ensure_ascii=False) + "\n").encode("utf-8"))
+        sys.stdout.buffer.flush()
+        raise SystemExit(0)
     if not args.models:
         p.error("--models is required.")
     if args.practice and not (args.rehearse and (args.play or args.speak)):
         p.error("--practice requires --rehearse and either --play or --speak.")
     if args.reuse and not args.bundle:
         p.error("--reuse requires a new --bundle destination.")
-    engine = Speech(args.models)
+    try:
+        engine = Speech(
+            args.models,
+            role_b_semitones=args.role_b_semitones,
+            role_b_speed=args.role_b_speed,
+            ja_voice_a=args.ja_voice_a,
+            ja_voice_b=args.ja_voice_b,
+        )
+    except (OSError, ValueError) as error:
+        p.error(str(error))
     if args.segments or args.play_cue:
         import numpy as np
         limit = 30 * RATE * 4 if args.play_cue else PCM_LIMIT
@@ -525,17 +988,34 @@ if __name__ == "__main__":
             p.error("Choose up to 32,000 bytes.")
         text = raw.decode("utf-8-sig").strip()
         if args.rehearse or args.bundle:
-            previous = previous_take(args.reuse, args.lang) if args.reuse else None
-            audio, cues = rehearse(engine, text, args.lang, args.gap_ms, previous)
-            if args.practice:
-                audio = practice_part(audio, cues, args.practice)
-            if args.play:
-                import sounddevice as sd
-                sd.play(audio, RATE, blocking=True)
-            elif args.bundle:
-                bundle(args.bundle, text, args.lang, audio, cues, args.gap_ms)
-            else:
-                save(args.speak, audio)
+            try:
+                expected_profiles = {
+                    role: engine.profile_for(args.lang, role=role)
+                    for role in ("A", "B", "")
+                }
+                previous = previous_take(args.reuse, args.lang, expected_profiles=expected_profiles) if args.reuse else None
+                audio, cues = rehearse(
+                    engine,
+                    text,
+                    args.lang,
+                    args.gap_ms,
+                    previous,
+                    role_b_semitones=args.role_b_semitones,
+                    role_b_speed=args.role_b_speed,
+                    ja_voice_a=args.ja_voice_a,
+                    ja_voice_b=args.ja_voice_b,
+                )
+                if args.practice:
+                    audio = practice_part(audio, cues, args.practice)
+                if args.play:
+                    import sounddevice as sd
+                    sd.play(audio, RATE, blocking=True)
+                elif args.bundle:
+                    bundle(args.bundle, text, args.lang, audio, cues, args.gap_ms)
+                else:
+                    save(args.speak, audio)
+            except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError) as error:
+                p.error(str(error))
         elif args.play:
             import sounddevice as sd
             if not text or len(text.encode("utf8")) > 32000:
@@ -545,4 +1025,7 @@ if __name__ == "__main__":
                 for chunk in textwrap.wrap(line, width=450):
                     sd.play(engine.say(chunk, args.lang), RATE, blocking=True)
         else:
-            save(args.speak, engine.say(text, args.lang))
+            try:
+                save(args.speak, engine.say(text, args.lang))
+            except (OSError, ValueError) as error:
+                p.error(str(error))

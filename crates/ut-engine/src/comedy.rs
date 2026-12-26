@@ -787,31 +787,164 @@ pub fn check_script(script: &str, opts: &ComedyCheckOptions) -> UtResult<ComedyS
     })
 }
 
-fn load_script_source(
+fn read_bounded_comedy_utf8(
     path: &Path,
-    opts: &ComedyCheckOptions,
-) -> UtResult<(String, ComedyCheckOptions, &'static str)> {
+    missing_msg: &str,
+    too_large_code: &str,
+    too_large_msg: &str,
+) -> UtResult<String> {
     let file = File::open(path)?;
     if !file.metadata()?.is_file() {
-        return Err(UtError::Usage("Choose a script or .utset file.".into()));
+        return Err(UtError::Usage(missing_msg.into()));
     }
     let mut raw = Vec::new();
     file.take(MAX_SCRIPT_FILE_BYTES + 1).read_to_end(&mut raw)?;
     if raw.len() as u64 > MAX_SCRIPT_FILE_BYTES {
         return Err(UtError::SecurityRefusal {
-            code: "COMEDY_FILE_TOO_LARGE".into(),
-            message: "Script file exceeds 128 KiB safety cap.".into(),
+            code: too_large_code.into(),
+            message: too_large_msg.into(),
         });
     }
     let text = String::from_utf8(raw)
-        .map_err(|_| UtError::Usage("Script file must be valid UTF-8.".into()))?;
-    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        .map_err(|_| UtError::Usage("Comedy input file must be valid UTF-8.".into()))?;
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
+}
+
+struct LoadedComedySource {
+    script: String,
+    merged_opts: ComedyCheckOptions,
+    kind: &'static str,
+    embedded_brief: Option<ComedyBrief>,
+    embedded_pun_sources: Vec<String>,
+    utset_audience: Option<String>,
+    utset_format: Option<ComedyFormatKind>,
+}
+
+fn parse_string_list_field(val: &serde_json::Value, label: &str) -> UtResult<Vec<String>> {
+    if val.is_null() {
+        return Ok(Vec::new());
+    }
+    let arr = val
+        .as_array()
+        .ok_or_else(|| UtError::Usage(format!("Comedy brief field '{label}' must be an array.")))?;
+    if arr.len() > MAX_BRIEF_LIST_ITEMS {
+        return Err(UtError::Usage(format!(
+            "Comedy brief lists allow up to {MAX_BRIEF_LIST_ITEMS} items."
+        )));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let s = item.as_str().ok_or_else(|| {
+            UtError::Usage(format!(
+                "Comedy brief field '{label}' entries must be strings."
+            ))
+        })?;
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            out.push(trimmed.to_string());
+        }
+    }
+    Ok(out)
+}
+
+fn parse_comedy_brief_value(
+    val: &serde_json::Value,
+    fallback_format: Option<ComedyFormatKind>,
+    fallback_audience: Option<&str>,
+    allow_desktop_defaults: bool,
+) -> UtResult<ComedyBrief> {
+    let mut obj = val
+        .as_object()
+        .ok_or_else(|| UtError::Usage("Comedy brief JSON must be an object.".into()))?
+        .clone();
+
+    if let Some(boundaries) = obj.get("boundaries").and_then(|v| v.as_str()) {
+        let items: Vec<serde_json::Value> = boundaries
+            .split([',', ';', '\n'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| serde_json::Value::String(s.to_string()))
+            .collect();
+        obj.insert("boundaries".into(), serde_json::Value::Array(items));
+    }
+
+    if !obj.contains_key("language_level")
+        && let Some(aud) = obj.get("audience").and_then(|v| v.as_str())
+    {
+        obj.insert(
+            "language_level".into(),
+            serde_json::Value::String(aud.to_string()),
+        );
+    }
+
+    if !obj.contains_key("format")
+        && let Some(fmt) = fallback_format
+    {
+        obj.insert("format".into(), serde_json::to_value(fmt)?);
+    }
+
+    if allow_desktop_defaults {
+        let fill_if_absent =
+            |map: &mut serde_json::Map<String, serde_json::Value>, key: &str, default_val: &str| {
+                let missing_or_empty = match map.get(key) {
+                    None => true,
+                    Some(serde_json::Value::Null) => true,
+                    Some(serde_json::Value::String(s)) => s.trim().is_empty(),
+                    Some(_) => false,
+                };
+                if missing_or_empty {
+                    map.insert(key.into(), serde_json::Value::String(default_val.into()));
+                }
+            };
+        fill_if_absent(&mut obj, "venue", "stage");
+        fill_if_absent(&mut obj, "relationship", "audience");
+        fill_if_absent(&mut obj, "persona", "performer");
+        fill_if_absent(
+            &mut obj,
+            "language_level",
+            fallback_audience.unwrap_or("unspecified"),
+        );
+        fill_if_absent(&mut obj, "comic_target", "situation");
+        fill_if_absent(&mut obj, "invention_tag", "utset_brief_details");
+    }
+
+    let brief: ComedyBrief = serde_json::from_value(serde_json::Value::Object(obj))
+        .map_err(|e| UtError::Usage(format!("Invalid comedy brief JSON: {e}")))?;
+    validate_comedy_brief(&brief)?;
+    Ok(brief)
+}
+
+/// Load and validate a `ComedyBrief` JSON file with a 128 KiB safety cap.
+pub fn load_brief_file(path: &Path) -> UtResult<ComedyBrief> {
+    let trimmed = read_bounded_comedy_utf8(
+        path,
+        "Choose a valid comedy brief JSON file.",
+        "COMEDY_BRIEF_TOO_LARGE",
+        "Comedy brief file exceeds 128 KiB safety cap.",
+    )?;
+    let val: serde_json::Value = serde_json::from_str(&trimmed)
+        .map_err(|_| UtError::Usage("Invalid comedy brief JSON file.".into()))?;
+    let has_desktop_shape = val.as_object().is_some_and(|m| {
+        !m.contains_key("invention_tag")
+            && m.contains_key("venue")
+            && m.contains_key("language_level")
+    });
+    parse_comedy_brief_value(&val, None, None, has_desktop_shape)
+}
+
+fn load_loaded_source(path: &Path, opts: &ComedyCheckOptions) -> UtResult<LoadedComedySource> {
+    let trimmed = read_bounded_comedy_utf8(
+        path,
+        "Choose a script or .utset file.",
+        "COMEDY_FILE_TOO_LARGE",
+        "Script file exceeds 128 KiB safety cap.",
+    )?;
 
     if path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("utset"))
     {
-        let obj: serde_json::Value = serde_json::from_str(trimmed)
+        let obj: serde_json::Value = serde_json::from_str(&trimmed)
             .map_err(|_| UtError::Usage("Invalid .utset JSON file.".into()))?;
         if obj["version"] != 1 || !matches!(obj["format"].as_u64(), Some(0..=4)) {
             return Err(UtError::Usage(
@@ -828,13 +961,109 @@ fn load_script_source(
         {
             merged.keep = Some(k.to_string());
         }
-        if obj["format"].as_u64() == Some(2) {
+        let fmt_num = obj["format"].as_u64();
+        if fmt_num == Some(2) {
             merged.expect_dialogue = true;
         }
-        return Ok((script.to_string(), merged, "utset"));
+        let utset_format = fmt_num.map(|n| {
+            if n == 2 {
+                ComedyFormatKind::TwoPersonExchange
+            } else {
+                ComedyFormatKind::SoloBit
+            }
+        });
+        let utset_audience = obj["audience"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let embedded_pun_sources = parse_string_list_field(&obj["pun_sources"], "pun_sources")?;
+
+        let embedded_brief = if obj["comedy_brief"].is_object() {
+            Some(parse_comedy_brief_value(
+                &obj["comedy_brief"],
+                utset_format,
+                utset_audience.as_deref(),
+                false,
+            )?)
+        } else if obj["brief"].is_object() {
+            Some(parse_comedy_brief_value(
+                &obj["brief"],
+                utset_format,
+                utset_audience.as_deref(),
+                false,
+            )?)
+        } else if let Some(details) = obj["brief_details"].as_object() {
+            let has_any = [
+                "venue",
+                "relationship",
+                "persona",
+                "language_level",
+                "comic_target",
+                "boundaries",
+            ]
+            .iter()
+            .any(|k| {
+                details
+                    .get(*k)
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.trim().is_empty())
+            }) || details
+                .get("protected_facts")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| !a.is_empty());
+            if has_any {
+                Some(parse_comedy_brief_value(
+                    &obj["brief_details"],
+                    utset_format,
+                    utset_audience.as_deref(),
+                    true,
+                )?)
+            } else {
+                None
+            }
+        } else {
+            let top_facts = parse_string_list_field(&obj["protected_facts"], "protected_facts")?;
+            if top_facts.is_empty() {
+                None
+            } else {
+                Some(parse_comedy_brief_value(
+                    &serde_json::json!({ "protected_facts": top_facts }),
+                    utset_format,
+                    utset_audience.as_deref(),
+                    true,
+                )?)
+            }
+        };
+
+        return Ok(LoadedComedySource {
+            script: script.to_string(),
+            merged_opts: merged,
+            kind: "utset",
+            embedded_brief,
+            embedded_pun_sources,
+            utset_audience,
+            utset_format,
+        });
     }
 
-    Ok((trimmed.to_string(), opts.clone(), "script"))
+    Ok(LoadedComedySource {
+        script: trimmed,
+        merged_opts: opts.clone(),
+        kind: "script",
+        embedded_brief: None,
+        embedded_pun_sources: Vec::new(),
+        utset_audience: None,
+        utset_format: None,
+    })
+}
+
+fn load_script_source(
+    path: &Path,
+    opts: &ComedyCheckOptions,
+) -> UtResult<(String, ComedyCheckOptions, &'static str)> {
+    let loaded = load_loaded_source(path, opts)?;
+    Ok((loaded.script, loaded.merged_opts, loaded.kind))
 }
 
 /// Inspect a `.utset` JSON snapshot or plain script file offline with bounded 128 KiB reads.
@@ -845,6 +1074,124 @@ pub fn check_file(
     let (script, merged, kind) = load_script_source(path, opts)?;
     let report = check_script(&script, &merged)?;
     Ok((report, Some(kind.into())))
+}
+
+/// Inspect a script or `.utset` snapshot offline and optionally enforce `ComedyBrief` /
+/// audience / protected-fact / pun-source guards via `guard_comedy_script`.
+pub fn check_file_with_guard(
+    path: &Path,
+    opts: &ComedyCheckOptions,
+    guard_opts: &ComedyGuardOptions,
+) -> UtResult<(ComedyCheckedReport, Option<String>)> {
+    let loaded = load_loaded_source(path, opts)?;
+    let audience = guard_opts
+        .audience
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let mut cli_facts = Vec::new();
+    for fact in &guard_opts.protected_facts {
+        let trimmed = fact.trim();
+        if !trimmed.is_empty() && !cli_facts.iter().any(|existing| existing == trimmed) {
+            cli_facts.push(trimmed.to_string());
+        }
+    }
+
+    let mut pun_sources = loaded.embedded_pun_sources;
+    for pun in &guard_opts.pun_sources {
+        let trimmed = pun.trim();
+        if !trimmed.is_empty() && !pun_sources.iter().any(|existing| existing == trimmed) {
+            pun_sources.push(trimmed.to_string());
+        }
+    }
+
+    let guard_active = guard_opts.brief_path.is_some()
+        || audience.is_some()
+        || !cli_facts.is_empty()
+        || !pun_sources.is_empty()
+        || loaded.embedded_brief.is_some();
+
+    let script_report = check_script(&loaded.script, &loaded.merged_opts)?;
+    if !guard_active {
+        return Ok((
+            ComedyCheckedReport {
+                script_report,
+                brief_guard: None,
+            },
+            Some(loaded.kind.into()),
+        ));
+    }
+
+    let mut brief = if let Some(brief_path) = &guard_opts.brief_path {
+        load_brief_file(brief_path)?
+    } else if let Some(embedded) = loaded.embedded_brief {
+        embedded
+    } else {
+        let inferred_format = if let Some(fmt) = loaded.utset_format {
+            fmt
+        } else if loaded.merged_opts.expect_dialogue
+            || script_report.role_a_count > 0
+            || script_report.role_b_count > 0
+        {
+            ComedyFormatKind::TwoPersonExchange
+        } else {
+            ComedyFormatKind::SoloBit
+        };
+        ComedyBrief {
+            format: inferred_format,
+            venue: "stage".into(),
+            relationship: "audience".into(),
+            persona: "performer".into(),
+            language_level: audience
+                .clone()
+                .or(loaded.utset_audience)
+                .unwrap_or_else(|| "unspecified".into()),
+            protected_facts: Vec::new(),
+            comic_target: "situation".into(),
+            boundaries: Vec::new(),
+            invention_tag: "cli_check".into(),
+        }
+    };
+
+    if let Some(aud) = audience {
+        brief.language_level = aud;
+    }
+    for fact in cli_facts {
+        if !brief
+            .protected_facts
+            .iter()
+            .any(|existing| existing == &fact)
+        {
+            brief.protected_facts.push(fact);
+        }
+    }
+    validate_comedy_brief(&brief)?;
+
+    let pun_refs: Vec<&str> = pun_sources.iter().map(String::as_str).collect();
+    let guard_report = guard_comedy_script(&loaded.script, &brief, &pun_refs, &loaded.merged_opts)?;
+    let brief_guard = ComedyBriefGuardSummary {
+        schema_version: SCHEMA_VERSION,
+        format: guard_report.format,
+        passed: guard_report.passed,
+        audience: brief.language_level,
+        protected_facts: brief.protected_facts,
+        pun_sources,
+        missing_protected_facts: guard_report.missing_protected_facts,
+        boundary_violations: guard_report.boundary_violations,
+        warnings: guard_report.warnings.clone(),
+    };
+    let mut combined_script_report = guard_report.script_report;
+    combined_script_report.warnings = guard_report.warnings;
+
+    Ok((
+        ComedyCheckedReport {
+            script_report: combined_script_report,
+            brief_guard: Some(brief_guard),
+        },
+        Some(loaded.kind.into()),
+    ))
 }
 
 /// Compare two script drafts beat-by-beat, estimating duration delta, cached `(role, reading)`
@@ -1052,6 +1399,38 @@ pub struct ComedyBriefReport {
     pub script_report: ComedyScriptReport,
 }
 
+/// Optional brief, audience, protected-fact, and source-pun guard inputs for `check_file_with_guard`.
+#[derive(Debug, Clone, Default)]
+pub struct ComedyGuardOptions {
+    pub brief_path: Option<std::path::PathBuf>,
+    pub audience: Option<String>,
+    pub protected_facts: Vec<String>,
+    pub pun_sources: Vec<String>,
+}
+
+/// Compact guard summary included when `guard_comedy_script` runs alongside `check_file_with_guard`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComedyBriefGuardSummary {
+    pub schema_version: u32,
+    pub format: ComedyFormatKind,
+    pub passed: bool,
+    pub audience: String,
+    pub protected_facts: Vec<String>,
+    pub pun_sources: Vec<String>,
+    pub missing_protected_facts: Vec<String>,
+    pub boundary_violations: Vec<String>,
+    pub warnings: Vec<ComedyWarning>,
+}
+
+/// File check report flattening `ComedyScriptReport` keys and attaching optional `brief_guard`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComedyCheckedReport {
+    #[serde(flatten)]
+    pub script_report: ComedyScriptReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brief_guard: Option<ComedyBriefGuardSummary>,
+}
+
 /// Deterministic proof that missing local voice synthesis leaves approved script text and cues intact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MissingVoicePreservationReport {
@@ -1150,6 +1529,39 @@ fn contains_ascii_word(haystack: &str, word: &str) -> bool {
     haystack
         .split(|c: char| !c.is_ascii_alphanumeric())
         .any(|tok| !tok.is_empty() && tok.to_ascii_lowercase() == target)
+}
+
+fn contains_ascii_phrase(haystack: &str, phrase: &str) -> bool {
+    if phrase.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return contains_ascii_word(haystack, phrase);
+    }
+    let norm_phrase: String = phrase
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    if norm_phrase.is_empty() {
+        return false;
+    }
+    let norm_hay = haystack.to_ascii_lowercase();
+    let mut offset = 0usize;
+    while let Some(pos) = norm_hay[offset..].find(&norm_phrase) {
+        let start = offset + pos;
+        let end = start + norm_phrase.len();
+        let prev_ok = norm_hay[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+        let next_ok = norm_hay[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+        if prev_ok && next_ok {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
 }
 
 fn has_japanese_text(text: &str) -> bool {
@@ -1399,7 +1811,9 @@ pub fn guard_comedy_script(
         if script_has_ja {
             for &pun_term in pun_source_terms {
                 let clean = pun_term.trim();
-                if clean.len() >= 3 && clean.is_ascii() && contains_ascii_word(&beat.display, clean)
+                if clean.len() >= 3
+                    && clean.is_ascii()
+                    && contains_ascii_phrase(&beat.display, clean)
                 {
                     warnings.push(ComedyWarning {
                         code: "COMEDY_PUN_LITERAL_FALLBACK".into(),
@@ -1967,5 +2381,117 @@ mod tests {
                 .expect("none dir check");
         assert!(!none_report.voice_available);
         assert!(none_report.text_identical && none_report.cues_identical);
+    }
+
+    #[test]
+    fn check_file_with_guard_handles_brief_files_utset_details_and_multiword_puns() {
+        let example_utset = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("docs")
+            .join("examples")
+            .join("office-lights.utset");
+        let (baseline, kind) = check_file_with_guard(
+            &example_utset,
+            &ComedyCheckOptions::default(),
+            &ComedyGuardOptions::default(),
+        )
+        .expect("baseline utset");
+        assert_eq!(kind.as_deref(), Some("utset"));
+        assert!(baseline.brief_guard.is_none());
+        assert!(baseline.script_report.warnings.is_empty());
+
+        let dir = std::env::temp_dir().join(format!("ut-comedy-guard-{}", ut_core::JobId::new()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let brief = sample_brief(ComedyFormatKind::TwoPersonExchange, "formal polite keigo");
+        let brief_path = dir.join("brief.json");
+        std::fs::write(
+            &brief_path,
+            serde_json::to_string_pretty(&brief).expect("serialize brief"),
+        )
+        .expect("write brief");
+        let loaded_brief = load_brief_file(&brief_path).expect("load brief");
+        assert_eq!(loaded_brief, brief);
+
+        let bad_script = dir.join("bad.txt");
+        std::fs::write(
+            &bad_script,
+            "A: Tanaka-san、なんでやねん、スイッチ買えよ。\n[300] B: light bulbのこと？",
+        )
+        .expect("write bad script");
+        let (guarded, _) = check_file_with_guard(
+            &bad_script,
+            &ComedyCheckOptions::default(),
+            &ComedyGuardOptions {
+                brief_path: Some(brief_path.clone()),
+                audience: None,
+                protected_facts: vec!["電気".into()],
+                pun_sources: vec!["light bulb".into()],
+            },
+        )
+        .expect("guarded");
+        let bg = guarded.brief_guard.expect("brief_guard present");
+        assert!(!bg.passed);
+        assert_eq!(
+            bg.missing_protected_facts,
+            vec![
+                "10分".to_string(),
+                "手を振る".to_string(),
+                "電気".to_string()
+            ]
+        );
+        let codes: Vec<_> = guarded
+            .script_report
+            .warnings
+            .iter()
+            .map(|w| w.code.as_str())
+            .collect();
+        for expected in [
+            "COMEDY_PROTECTED_FACT_MISSING",
+            "COMEDY_AUDIENCE_REGISTER_MISMATCH",
+            "COMEDY_PUN_LITERAL_FALLBACK",
+            "COMEDY_BOUNDARY_VIOLATION",
+        ] {
+            assert!(codes.contains(&expected), "missing {expected} in {codes:?}");
+        }
+
+        // Embedded brief_details in .utset triggers guard automatically without CLI flags.
+        let embedded_utset = dir.join("embedded.utset");
+        let utset_json = serde_json::json!({
+            "version": 1,
+            "format": 2,
+            "source": "en",
+            "target": "ja",
+            "brief": "Office sensor lights",
+            "script": "A: スイッチ押す係です。\n[300] B: そうなんですか。",
+            "audience": "Tokyo formal",
+            "keep": "",
+            "feedback": "",
+            "brief_details": {
+                "venue": "Tokyo office",
+                "relationship": "client formal",
+                "persona": "volunteer",
+                "language_level": "formal polite keigo",
+                "protected_facts": ["10分", "手を振る"],
+                "comic_target": "lighting sensor",
+                "boundaries": "no Kansai stereotype"
+            }
+        });
+        std::fs::write(&embedded_utset, utset_json.to_string()).expect("write utset");
+        let (embedded_rep, _) = check_file_with_guard(
+            &embedded_utset,
+            &ComedyCheckOptions::default(),
+            &ComedyGuardOptions::default(),
+        )
+        .expect("embedded utset check");
+        let embedded_bg = embedded_rep.brief_guard.expect("embedded brief_guard");
+        assert!(!embedded_bg.passed);
+        assert_eq!(
+            embedded_bg.missing_protected_facts,
+            vec!["10分".to_string(), "手を振る".to_string()]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

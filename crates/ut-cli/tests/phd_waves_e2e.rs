@@ -1292,3 +1292,180 @@ fn comedy_brief_audience_pun_guards_and_missing_voice_preserve_script_e2e() {
     assert_eq!(voice_report.preserved_beats[1].pause_ms, 600);
     let _ = fs::remove_dir_all(&missing_voice_dir);
 }
+
+#[test]
+fn comedy_check_cli_enforces_brief_audience_protected_facts_and_pun_sources() {
+    use ut_engine::comedy::{ComedyBrief, ComedyFormatKind};
+
+    let dir = temp_test_dir("comedy-cli-guard");
+    let brief_path = dir.join("brief.json");
+    let bad_script_path = dir.join("bad.txt");
+    let good_script_path = dir.join("good.txt");
+    let embedded_utset_path = dir.join("embedded.utset");
+
+    let brief = ComedyBrief {
+        format: ComedyFormatKind::TwoPersonExchange,
+        venue: "Executive client summit".into(),
+        relationship: "client formal".into(),
+        persona: "new hire".into(),
+        language_level: "formal polite keigo".into(),
+        protected_facts: vec!["10分".into(), "手を振る".into()],
+        comic_target: "motion sensor lights".into(),
+        boundaries: vec!["forbid:Tanaka-san".into(), "no Kansai stereotype".into()],
+        invention_tag: "invented_waving_roster".into(),
+    };
+    fs::write(
+        &brief_path,
+        serde_json::to_string_pretty(&brief).expect("serialize brief"),
+    )
+    .expect("write brief");
+
+    // Drops "10分", leaks "light", uses blunt casual imperative + Kansai + forbidden name.
+    fs::write(
+        &bad_script_path,
+        "A: なんでやねん、Tanaka-sanが手を振るんだよ。\n[300] B: スイッチ買えよ、lightは直訳だから。",
+    )
+    .expect("write bad script");
+
+    fs::write(
+        &good_script_path,
+        "A: {10分|じゅっぷん}ごとに手を振る担当でございます。\n[350] B: スイッチをご購入いただけますでしょうか。",
+    )
+    .expect("write good script");
+
+    // 1. CLI with --brief and --pun-source catches all guard failures in --json output.
+    let flagged = run_cli_json(&[
+        "comedy",
+        "check",
+        bad_script_path.to_str().expect("bad path"),
+        "--brief",
+        brief_path.to_str().expect("brief path"),
+        "--pun-source",
+        "light",
+        "--json",
+    ]);
+    assert_eq!(flagged["beats_count"], 2);
+    assert_eq!(flagged["brief_guard"]["passed"], false);
+    assert_eq!(
+        flagged["brief_guard"]["missing_protected_facts"],
+        serde_json::json!(["10分"])
+    );
+    let codes: Vec<_> = flagged["warnings"]
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .filter_map(|w| w["code"].as_str())
+        .collect();
+    for expected in [
+        "COMEDY_PROTECTED_FACT_MISSING",
+        "COMEDY_AUDIENCE_REGISTER_MISMATCH",
+        "COMEDY_PUN_LITERAL_FALLBACK",
+        "COMEDY_BOUNDARY_VIOLATION",
+    ] {
+        assert!(codes.contains(&expected), "missing {expected} in {codes:?}");
+    }
+
+    // 2. Clean formal script passes --brief check cleanly.
+    let passed = run_cli_json(&[
+        "comedy",
+        "check",
+        good_script_path.to_str().expect("good path"),
+        "--brief",
+        brief_path.to_str().expect("brief path"),
+        "--json",
+    ]);
+    assert_eq!(passed["brief_guard"]["passed"], true, "{passed}");
+    assert_eq!(passed["warnings"].as_array().expect("warnings").len(), 0);
+
+    // 3. Inline --audience + repeatable & comma-separated --protected-fact + --pun-source without --brief.
+    let inline = run_cli_json(&[
+        "comedy",
+        "check",
+        bad_script_path.to_str().expect("bad path"),
+        "--audience",
+        "formal polite keigo",
+        "--protected-fact",
+        "10分,電気",
+        "--protected-fact",
+        "手を振る",
+        "--pun-source",
+        "light",
+        "--json",
+    ]);
+    assert_eq!(inline["brief_guard"]["passed"], false);
+    assert_eq!(
+        inline["brief_guard"]["missing_protected_facts"],
+        serde_json::json!(["10分", "電気"])
+    );
+    let inline_codes: Vec<_> = inline["warnings"]
+        .as_array()
+        .expect("inline warnings")
+        .iter()
+        .filter_map(|w| w["code"].as_str())
+        .collect();
+    assert!(inline_codes.contains(&"COMEDY_PROTECTED_FACT_MISSING"));
+    assert!(inline_codes.contains(&"COMEDY_AUDIENCE_REGISTER_MISMATCH"));
+    assert!(inline_codes.contains(&"COMEDY_PUN_LITERAL_FALLBACK"));
+
+    // Human-readable output surfaces brief guard summary & warnings cleanly.
+    let text_out = run_cli(&[
+        "comedy",
+        "check",
+        bad_script_path.to_str().expect("bad path"),
+        "--audience",
+        "formal polite keigo",
+        "--protected-fact",
+        "10分",
+    ]);
+    assert!(text_out.status.success());
+    let stdout = String::from_utf8_lossy(&text_out.stdout);
+    assert!(stdout.contains("brief guard"), "{stdout}");
+    assert!(stdout.contains("COMEDY_PROTECTED_FACT_MISSING"), "{stdout}");
+
+    // 4. Embedded brief_details in .utset triggers guard without extra CLI flags.
+    let embedded = serde_json::json!({
+        "version": 1,
+        "format": 2,
+        "source": "en",
+        "target": "ja",
+        "brief": "Office sensor lights",
+        "script": "A: 手を振るんです。\n[300] B: そうなんですね。",
+        "audience": "formal polite keigo",
+        "keep": "",
+        "feedback": "",
+        "brief_details": {
+            "venue": "Client summit",
+            "relationship": "client formal",
+            "persona": "volunteer",
+            "language_level": "formal polite keigo",
+            "protected_facts": ["10分"],
+            "comic_target": "lighting sensor",
+            "boundaries": "no Kansai stereotype"
+        }
+    });
+    fs::write(&embedded_utset_path, embedded.to_string()).expect("write embedded utset");
+    let utset_checked = run_cli_json(&[
+        "comedy",
+        "check",
+        embedded_utset_path.to_str().expect("utset"),
+        "--json",
+    ]);
+    assert_eq!(utset_checked["brief_guard"]["passed"], false);
+    assert_eq!(
+        utset_checked["brief_guard"]["missing_protected_facts"],
+        serde_json::json!(["10分"])
+    );
+
+    // 5. Missing --brief file fails cleanly with non-zero exit code.
+    let missing_brief = run_cli(&[
+        "comedy",
+        "check",
+        good_script_path.to_str().expect("good path"),
+        "--brief",
+        dir.join("missing.json").to_str().expect("missing"),
+        "--json",
+    ]);
+    assert!(!missing_brief.status.success());
+
+    let _ = fs::remove_dir_all(&dir);
+}
