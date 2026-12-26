@@ -235,6 +235,31 @@ function Get-Value([IntPtr]$window, [string]$name) {
     return $element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
 }
 
+function Verify-Insert([IntPtr]$handle, [string]$expectedText) {
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $exePath
+    $info.ArgumentList.Add('--verify-insert-from')
+    $info.ArgumentList.Add($handle.ToInt64().ToString())
+    $info.ArgumentList.Add('--expected-text')
+    $info.ArgumentList.Add($expectedText)
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.CreateNoWindow = $true
+    $process = [System.Diagnostics.Process]::Start($info)
+    try {
+        $reader = $process.StandardOutput.ReadToEndAsync()
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while (-not $process.HasExited) {
+            if ($clock.Elapsed.TotalSeconds -gt 60) { $process.Kill(); throw 'The app did not answer within 60 seconds.' }
+            [System.Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 10
+        }
+        $text = $reader.Result
+        if ($process.ExitCode -ne 0) { throw "The app exited with code $($process.ExitCode)." }
+        return $text | ConvertFrom-Json
+    } finally { $process.Dispose() }
+}
+
 $results = New-Object System.Collections.Generic.List[object]
 function Add-Result([string]$name, [string]$expect, [string]$got, [bool]$pass, [string]$note = '') {
     $results.Add([pscustomobject][ordered]@{ case = $name; expected = $expect; got = $got; pass = $pass; note = $note })
@@ -402,6 +427,59 @@ try {
             $ok = $copied -and $changed -and $text -ceq $expected -and -not $close
             return @{ got = $(if ($changed) { 'copied' } else { 'clipboard unchanged' }); pass = [bool]$ok; note = $close }
         }
+    }
+
+    # 8b. Focus-guarded insert verification aborts on focus change or stale selection,
+    #     and passes preflight only when foreground window and selection text match.
+    Invoke-Case 'guarded insert refuses while strip holds focus' 'focus-changed' {
+        $untouched = Get-State $plain
+        $clipboard = [UtStripWindow]::GetClipboardSequenceNumber()
+        $from = (Read-Log $log).Count
+        Send-Shortcut $plain
+        if (-not (Wait-Line $log 'shown' $from)) { return @{ got = 'no result'; pass = $false } }
+        $strip = Get-Strip $app
+        $front = Wait-Until { [UtStripWindow]::GetForegroundWindow() -eq $strip } 3
+        $guard = Verify-Insert $plain.Form.Handle $known
+        $close = Close-Strip $app $log
+        $notes = @()
+        if (-not $front) { $notes += 'The strip did not hold foreground focus.' }
+        if ($guard.allowed -or $guard.mutated_target -or $guard.clipboard_touched) { $notes += 'Guarded insert unexpectedly allowed or mutated state.' }
+        if ((Get-State $plain) -cne $untouched) { $notes += 'The fixture text or selection changed.' }
+        if ([UtStripWindow]::GetClipboardSequenceNumber() -ne $clipboard) { $notes += 'The clipboard changed.' }
+        if ($close) { $notes += $close }
+        return @{ got = [string]$guard.error; pass = ($guard.error -eq 'focus-changed' -and $notes.Count -eq 0); note = ($notes -join ' ') }
+    }
+
+    Invoke-Case 'guarded insert refuses stale write when selection changed' 'selection-changed' {
+        if (-not (Set-Front $plain)) { throw 'The fixture window could not be brought to the front.' }
+        $clipboard = [UtStripWindow]::GetClipboardSequenceNumber()
+        $plain.Box.Select(0, 3)
+        [System.Windows.Forms.Application]::DoEvents()
+        try {
+            if ([UtStripWindow]::GetForegroundWindow() -ne $plain.Form.Handle) { throw "Another window came to the front. $disturbed" }
+            $guard = Verify-Insert $plain.Form.Handle $known
+            $notes = @()
+            if ($guard.allowed -or $guard.mutated_target -or $guard.clipboard_touched) { $notes += 'Guarded insert unexpectedly allowed or mutated state.' }
+            if ($plain.Box.Text -cne ($before + $known + $after)) { $notes += 'The fixture text changed.' }
+            if ([UtStripWindow]::GetClipboardSequenceNumber() -ne $clipboard) { $notes += 'The clipboard changed.' }
+            return @{ got = [string]$guard.error; pass = ($guard.error -eq 'selection-changed' -and $notes.Count -eq 0); note = ($notes -join ' ') }
+        } finally {
+            $plain.Box.Select($before.Length, $known.Length)
+            [System.Windows.Forms.Application]::DoEvents()
+        }
+    }
+
+    Invoke-Case 'guarded insert preflight verifies exact foreground selection without mutating' 'allowed' {
+        if (-not (Set-Front $plain)) { throw 'The fixture window could not be brought to the front.' }
+        $untouched = Get-State $plain
+        $clipboard = [UtStripWindow]::GetClipboardSequenceNumber()
+        if ([UtStripWindow]::GetForegroundWindow() -ne $plain.Form.Handle) { throw "Another window came to the front. $disturbed" }
+        $guard = Verify-Insert $plain.Form.Handle $known
+        $notes = @()
+        if (-not $guard.allowed -or $guard.mutated_target -or $guard.clipboard_touched) { $notes += 'Preflight verification failed or mutated state.' }
+        if ((Get-State $plain) -cne $untouched) { $notes += 'The fixture text or selection changed.' }
+        if ([UtStripWindow]::GetClipboardSequenceNumber() -ne $clipboard) { $notes += 'The clipboard changed.' }
+        return @{ got = $(if ($guard.allowed) { 'allowed' } else { [string]$guard.error }); pass = ($guard.allowed -and $notes.Count -eq 0); note = ($notes -join ' ') }
     }
 
     # 9. A second copy of the app finds the shortcut taken and says so.

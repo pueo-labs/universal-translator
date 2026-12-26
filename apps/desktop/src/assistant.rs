@@ -1,6 +1,179 @@
 use super::*;
 use ut_engine::assistant::{self, AssistantRequest, ComedyFormat, Purpose, TutorTools};
 
+/// Structured desktop comedy brief fields (#13) stored alongside `.utset` snapshots.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DesktopComedyBrief {
+    pub venue: String,
+    pub relationship: String,
+    pub persona: String,
+    pub language_level: String,
+    pub protected_facts: Vec<String>,
+    pub comic_target: String,
+    pub boundaries: String,
+}
+
+fn parse_protected_facts(raw: &str) -> Vec<String> {
+    raw.split([',', '、', ';'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn truncate_utf8(input: &str, max_bytes: usize) -> String {
+    if input.len() <= max_bytes {
+        return input.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    input[..end].to_string()
+}
+
+impl DesktopComedyBrief {
+    /// Read structured brief properties from the desktop window.
+    pub fn from_ui(ui: &MainWindow) -> Self {
+        Self {
+            venue: ui.get_comedy_venue().trim().to_string(),
+            relationship: ui.get_comedy_relationship().trim().to_string(),
+            persona: ui.get_comedy_persona().trim().to_string(),
+            language_level: ui.get_comedy_language_level().trim().to_string(),
+            protected_facts: parse_protected_facts(ui.get_comedy_protected_facts().as_str()),
+            comic_target: ui.get_comedy_target().trim().to_string(),
+            boundaries: ui.get_comedy_boundaries().trim().to_string(),
+        }
+    }
+
+    /// Populate structured brief properties onto the desktop window.
+    pub fn apply_to_ui(&self, ui: &MainWindow) {
+        ui.set_comedy_venue(self.venue.as_str().into());
+        ui.set_comedy_relationship(self.relationship.as_str().into());
+        ui.set_comedy_persona(self.persona.as_str().into());
+        ui.set_comedy_language_level(self.language_level.as_str().into());
+        ui.set_comedy_protected_facts(self.protected_facts.join(", ").into());
+        ui.set_comedy_target(self.comic_target.as_str().into());
+        ui.set_comedy_boundaries(self.boundaries.as_str().into());
+    }
+
+    /// Clear structured brief properties on the desktop window.
+    pub fn clear_ui(ui: &MainWindow) {
+        Self::default().apply_to_ui(ui);
+        ui.set_comedy_brief_open(false);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.venue.is_empty()
+            && self.relationship.is_empty()
+            && self.persona.is_empty()
+            && self.language_level.is_empty()
+            && self.protected_facts.is_empty()
+            && self.comic_target.is_empty()
+            && self.boundaries.is_empty()
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "venue": self.venue,
+            "relationship": self.relationship,
+            "persona": self.persona,
+            "language_level": self.language_level,
+            "protected_facts": self.protected_facts,
+            "comic_target": self.comic_target,
+            "boundaries": self.boundaries,
+        })
+    }
+
+    pub fn from_json(val: &serde_json::Value) -> Self {
+        let str_field = |k: &str| val[k].as_str().unwrap_or_default().trim().to_string();
+        let protected_facts = val["protected_facts"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            venue: str_field("venue"),
+            relationship: str_field("relationship"),
+            persona: str_field("persona"),
+            language_level: str_field("language_level"),
+            protected_facts,
+            comic_target: str_field("comic_target"),
+            boundaries: str_field("boundaries"),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let invalid = "Invalid or oversized comedy brief field.";
+        for value in [
+            &self.venue,
+            &self.relationship,
+            &self.persona,
+            &self.language_level,
+            &self.comic_target,
+            &self.boundaries,
+        ] {
+            if value.len() > 256 || value.chars().any(char::is_control) {
+                return Err(invalid.into());
+            }
+        }
+        if self.protected_facts.len() > 16
+            || self
+                .protected_facts
+                .iter()
+                .any(|f| f.len() > 128 || f.chars().any(char::is_control))
+        {
+            return Err(invalid.into());
+        }
+        Ok(())
+    }
+
+    /// Format a compact 512-byte-bounded audience string for `AssistantRequest`.
+    pub fn compose_audience_summary(&self, fallback_audience: &str) -> String {
+        let fallback = fallback_audience.trim();
+        let mut parts = Vec::new();
+        if !self.venue.is_empty() {
+            parts.push(format!("venue: {}", self.venue));
+        }
+        if !self.relationship.is_empty() {
+            parts.push(format!("relationship: {}", self.relationship));
+        }
+        if !self.persona.is_empty() {
+            parts.push(format!("persona: {}", self.persona));
+        }
+        if !self.language_level.is_empty() {
+            parts.push(format!("level: {}", self.language_level));
+        }
+        if !self.comic_target.is_empty() {
+            parts.push(format!("target: {}", self.comic_target));
+        }
+        if !self.boundaries.is_empty() {
+            parts.push(format!("boundaries: {}", self.boundaries));
+        }
+        if !fallback.is_empty() {
+            parts.push(fallback.to_string());
+        }
+        truncate_utf8(&parts.join("; "), 512)
+    }
+
+    /// Return protected facts absent from both raw script and reading-stripped display text.
+    pub fn missing_protected_facts(&self, script: &str) -> Vec<String> {
+        let stripped = ut_engine::comedy::strip_reading_markup(script);
+        self.protected_facts
+            .iter()
+            .filter(|fact| !script.contains(fact.as_str()) && !stripped.contains(fact.as_str()))
+            .cloned()
+            .collect()
+    }
+}
+
 pub fn submit(
     ui: &MainWindow,
     png: Vec<u8>,
@@ -18,6 +191,24 @@ pub fn submit(
     let comedy = mode == "Comedy";
     let format = ui.get_comedy_format();
     let previous = ui.get_quick_target();
+    let brief = if comedy {
+        DesktopComedyBrief::from_ui(ui)
+    } else {
+        DesktopComedyBrief::default()
+    };
+    let explicit_keep = ui.get_comedy_keep().trim().to_owned();
+    let keep = if !comedy {
+        String::new()
+    } else if !explicit_keep.is_empty() {
+        explicit_keep
+    } else {
+        brief.protected_facts.first().cloned().unwrap_or_default()
+    };
+    let audience = if comedy {
+        brief.compose_audience_summary(ui.get_audience().as_str())
+    } else {
+        ui.get_audience().to_string()
+    };
     let mut tools = TutorTools::default();
     if !joke && !comedy {
         tools.max_calls = match ui.get_tutor_effort() {
@@ -34,11 +225,7 @@ pub fn submit(
     }
     let mut req = AssistantRequest {
         tools,
-        keep: if comedy {
-            ui.get_comedy_keep().trim().to_owned()
-        } else {
-            String::new()
-        },
+        keep,
         purpose: if comedy {
             Purpose::Comedy(match format {
                 0 => ComedyFormat::Angles,
@@ -60,7 +247,7 @@ pub fn submit(
         image: None,
         source: ui.get_source_lang().to_string(),
         target: ui.get_target_lang().to_string(),
-        audience: ui.get_audience().to_string(),
+        audience,
         previous: previous.to_string(),
         feedback: ui.get_feedback().to_string(),
     };
@@ -160,23 +347,30 @@ pub fn project(ui: &MainWindow) -> Result<(), String> {
         let Some(path) = dialog.set_file_name("show.utset").save_file() else {
             return Ok(());
         };
-        let data = serde_json::json!({
+        let brief = DesktopComedyBrief::from_ui(ui);
+        brief.validate()?;
+        let mut payload = serde_json::json!({
             "version":1,"format":ui.get_comedy_format(),"source":ui.get_source_lang().as_str(),
             "target":ui.get_target_lang().as_str(),"brief":ui.get_quick_source().as_str(),
             "script":ui.get_quick_target().as_str(),"audience":ui.get_audience().as_str(),
             "keep":ui.get_comedy_keep().as_str(),"feedback":ui.get_feedback().as_str()
-        })
-        .to_string();
+        });
+        if !brief.is_empty() {
+            payload["brief_details"] = brief.to_json();
+        }
+        let data = payload.to_string();
         validate_project(data.as_bytes())?;
         save_new_file(&path, data.as_bytes()).map_err(|e| e.to_string())?;
         ui.set_comedy_dirty(false);
         ui.set_quick_status("Saved the text and brief. Attachments stay separate.".into());
         return Ok(());
     }
+    let brief = DesktopComedyBrief::from_ui(ui);
     if !ui.get_attachment().is_empty()
         || !ui.get_quick_source().is_empty()
         || !ui.get_audience().is_empty()
         || !ui.get_comedy_keep().is_empty()
+        || !brief.is_empty()
     {
         return Err("Start an empty draft before opening a saved set.".into());
     }
@@ -212,6 +406,13 @@ pub fn open_project(ui: &MainWindow, path: &Path) -> Result<(), String> {
     ui.set_audience(field("audience"));
     ui.set_comedy_keep(field("keep"));
     ui.set_feedback(field("feedback"));
+    if obj["brief_details"].is_object() {
+        let details = DesktopComedyBrief::from_json(&obj["brief_details"]);
+        details.apply_to_ui(ui);
+        ui.set_comedy_brief_open(!details.is_empty());
+    } else {
+        DesktopComedyBrief::clear_ui(ui);
+    }
     ui.set_quick_target(field("script"));
     ui.set_comedy_dirty(false);
     ui.set_quick_result_label("Comedy draft".into());
@@ -222,9 +423,10 @@ pub fn open_project(ui: &MainWindow, path: &Path) -> Result<(), String> {
 
 /// Offline validation and duration estimation for the current Comedy draft.
 pub fn check_script(ui: &MainWindow) -> String {
-    use ut_engine::comedy::{self, ComedyCheckOptions};
+    use ut_engine::comedy::{self, ComedyCheckOptions, ComedyWarning};
     let script = ui.get_quick_target().to_string();
     let keep = ui.get_comedy_keep().trim().to_string();
+    let brief = DesktopComedyBrief::from_ui(ui);
     let opts = ComedyCheckOptions {
         keep: (!keep.is_empty()).then_some(keep.clone()),
         expect_dialogue: ui.get_comedy_format() == 2,
@@ -234,6 +436,17 @@ pub fn check_script(ui: &MainWindow) -> String {
     match comedy::check_script(&script, &opts) {
         Ok(report) => {
             let mut warnings = report.warnings;
+            for missing in brief.missing_protected_facts(&script) {
+                if missing != keep {
+                    warnings.push(ComedyWarning {
+                        code: "COMEDY_PROTECTED_FACT_MISSING".into(),
+                        beat_index: None,
+                        message: format!(
+                            "Protected fact '{missing}' from brief was not found in the script."
+                        ),
+                    });
+                }
+            }
             let prev = ui.get_previous_script().to_string();
             if !prev.is_empty()
                 && !keep.is_empty()
@@ -301,6 +514,14 @@ fn validate_project(bytes: &[u8]) -> Result<serde_json::Value, String> {
             ut_core::validate_lang_code(s, key == "source").map_err(|_| error)?;
         }
     }
+    if !obj["brief_details"].is_null() {
+        if !obj["brief_details"].is_object() {
+            return Err(error.into());
+        }
+        DesktopComedyBrief::from_json(&obj["brief_details"])
+            .validate()
+            .map_err(|_| error)?;
+    }
     Ok(obj)
 }
 
@@ -325,5 +546,55 @@ mod tests {
             assert!(validate_project(obj.to_string().as_bytes()).is_err());
             obj[key] = old;
         }
+    }
+
+    #[test]
+    fn structured_comedy_brief_validates_composes_and_checks_protected_facts() {
+        let brief = DesktopComedyBrief {
+            venue: "Tokyo office party".into(),
+            relationship: "Peers and new hire".into(),
+            persona: "Overeager new employee".into(),
+            language_level: "Conversational Japanese".into(),
+            protected_facts: vec!["10分".into(), "センサー".into()],
+            comic_target: "Automated sensor policy".into(),
+            boundaries: "No real colleagues named".into(),
+        };
+        assert!(brief.validate().is_ok());
+        let summary = brief.compose_audience_summary("Tokyo peers");
+        for part in [
+            "Tokyo office party",
+            "Peers and new hire",
+            "Overeager new employee",
+            "Conversational Japanese",
+            "Automated sensor policy",
+            "No real colleagues named",
+        ] {
+            assert!(summary.contains(part), "missing {part} in {summary}");
+        }
+        assert!(summary.len() <= 512);
+
+        let script = "A: {10分|じゅっぷん}ごとに手を振るんだよ。\n[600] B: スイッチ買えよ。";
+        assert_eq!(
+            brief.missing_protected_facts(script),
+            vec!["センサー".to_string()]
+        );
+
+        let with_brief = serde_json::json!({
+            "version": 1,
+            "format": 2,
+            "source": "en",
+            "target": "ja",
+            "brief": "Office lights",
+            "script": script,
+            "audience": summary,
+            "keep": "10分",
+            "feedback": "",
+            "brief_details": brief.to_json()
+        });
+        let parsed = validate_project(with_brief.to_string().as_bytes()).expect("valid utset");
+        assert_eq!(
+            DesktopComedyBrief::from_json(&parsed["brief_details"]),
+            brief
+        );
     }
 }

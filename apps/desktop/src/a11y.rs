@@ -1760,3 +1760,122 @@ fn desktop_150_200_scaling_and_long_language_names_have_zero_unnamed_controls() 
         }
     }
 }
+
+#[test]
+fn comedy_structured_brief_and_missing_voice_preserve_script_and_a11y_names() {
+    use slint::LogicalSize;
+    use std::sync::{Arc, Mutex};
+
+    let app = window();
+    app.window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+    app.window().dispatch_event(WindowEvent::Resized {
+        size: LogicalSize::new(940.0, 600.0),
+    });
+    app.set_active_tab(3);
+    app.invoke_choose_task("Comedy".into());
+    assert_eq!(app.get_task_mode(), "Comedy");
+
+    // Verify project lock option checkbox in show-options has zero unnamed controls.
+    app.set_show_options(true);
+    tick_ms(16);
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+    let lock_box = ElementHandle::find_by_accessible_label(&app, "Lock project")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Checkbox))
+        .expect("Lock project checkbox");
+    assert!(!app.get_project_locked());
+    click_element(&app, &lock_box);
+    assert!(app.get_project_locked());
+    app.set_show_options(false);
+
+    // Open structured comedy brief details and verify all 7 fields are named & editable.
+    let brief_btn = ElementHandle::find_by_accessible_label(&app, "Brief details")
+        .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+        .expect("Brief details button");
+    brief_btn.invoke_accessible_default_action();
+    tick_ms(16);
+    assert!(app.get_comedy_brief_open());
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+
+    for label in [
+        "Venue",
+        "Relationship",
+        "Persona",
+        "Language level",
+        "Protected facts",
+        "Comic target",
+        "Boundaries",
+    ] {
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&app, label)
+                .filter(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
+                .count(),
+            1,
+            "missing structured brief input: {label}"
+        );
+    }
+
+    let brief = crate::assistant::DesktopComedyBrief {
+        venue: "Tokyo office party".into(),
+        relationship: "Peers and new hire".into(),
+        persona: "Overeager new employee".into(),
+        language_level: "Conversational Japanese".into(),
+        protected_facts: vec!["10分".into(), "センサー".into()],
+        comic_target: "Automated sensor policy".into(),
+        boundaries: "Leave real colleagues out".into(),
+    };
+    brief.apply_to_ui(&app);
+    assert_eq!(crate::assistant::DesktopComedyBrief::from_ui(&app), brief);
+
+    let approved_script = "A: {10分|じゅっぷん}ごとに手を振るんだよ。\n[600] B: スイッチ買えよ。";
+    app.set_comedy_format(2);
+    app.set_comedy_keep("10分".into());
+    app.set_quick_target(approved_script.into());
+    app.set_previous_script("A: 挨拶かと思った。\nB: 違うよ。".into());
+    app.set_comedy_dirty(true);
+    let summary = crate::assistant::check_script(&app);
+    assert!(summary.contains("2 beats"), "{summary}");
+    assert!(
+        app.get_quick_warnings_summary().contains("センサー"),
+        "missing protected fact from brief should warn: {}",
+        app.get_quick_warnings_summary()
+    );
+
+    // Missing/unavailable local voice: zero rehearsal buttons, zero unnamed controls,
+    // and approved script text + lines stay completely intact when rehearsal/export is requested.
+    app.set_voice_ready(false);
+    tick_ms(16);
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Rehearse")
+            .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .count(),
+        0
+    );
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Export rehearsal")
+            .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .count(),
+        0
+    );
+
+    let slot = Arc::new(Mutex::new(None));
+    let session = crate::voice::Session::default();
+    for op in ["listen", "bundle"] {
+        crate::voice::start_with_availability(&app, op, Arc::clone(&slot), &session, false);
+        assert!(!app.get_is_busy());
+        assert_eq!(app.get_quick_status(), "Set up the voice helper first.");
+        assert_eq!(app.get_quick_target(), approved_script);
+        assert_eq!(
+            app.get_previous_script(),
+            "A: 挨拶かと思った。\nB: 違うよ。"
+        );
+        assert!(app.get_comedy_dirty());
+        assert_eq!(crate::assistant::DesktopComedyBrief::from_ui(&app), brief);
+    }
+
+    // With voice ready, controls remain named across all comedy states.
+    app.set_voice_ready(true);
+    tick_ms(16);
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+}

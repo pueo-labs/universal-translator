@@ -417,6 +417,7 @@ pub fn install(
                 reset_result(&ui);
                 ui.set_comedy_keep("".into());
                 ui.set_audience("".into());
+                super::assistant::DesktopComedyBrief::clear_ui(&ui);
             }
             "original" | "listen" | "record" | "bundle" => {
                 super::voice::start(&ui, action.as_str(), slot.clone(), &voice)
@@ -436,6 +437,7 @@ pub fn install(
                     ui.set_quick_source("".into());
                     ui.set_comedy_keep("".into());
                     ui.set_audience("".into());
+                    super::assistant::DesktopComedyBrief::clear_ui(&ui);
                     ui.set_show_options(false);
                     ui.set_restore_composer_focus(false);
                 }

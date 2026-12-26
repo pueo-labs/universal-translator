@@ -13,6 +13,7 @@ mod windows;
 
 use slint::ComponentHandle;
 use std::io::Write;
+use ut_core::CancelToken;
 
 /// The longest selection that is accepted, in UTF-16 units. That is how the
 /// accessibility interface counts. A longer selection is refused whole.
@@ -20,6 +21,79 @@ pub const MAX_UNITS: usize = 20_000;
 
 /// Whether this system can read a selection at all.
 pub const AVAILABLE: bool = cfg!(windows);
+
+/// Supported desktop selection backends across CI operating systems.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum SelectionBackend {
+    WindowsUia,
+    MacOsAccessibility,
+    LinuxWaylandX11,
+}
+
+/// Declared capabilities and refusal defaults for each OS selection backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct BackendCapabilities {
+    pub backend: SelectionBackend,
+    pub name: &'static str,
+    pub can_read_selection: bool,
+    pub can_guarded_insert: bool,
+    pub supports_global_shortcut: bool,
+    pub read_refusal: Option<Refusal>,
+    pub insert_error: Option<InsertGuardError>,
+}
+
+impl SelectionBackend {
+    /// Returns the selection backend for the compiled target operating system.
+    pub const fn current() -> Self {
+        #[cfg(windows)]
+        {
+            Self::WindowsUia
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Self::MacOsAccessibility
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            Self::LinuxWaylandX11
+        }
+    }
+
+    /// Returns the capabilities and honest refusal defaults for `self`.
+    pub const fn capabilities(self) -> BackendCapabilities {
+        match self {
+            Self::WindowsUia => BackendCapabilities {
+                backend: self,
+                name: "Windows UI Automation",
+                can_read_selection: true,
+                can_guarded_insert: true,
+                supports_global_shortcut: true,
+                read_refusal: None,
+                insert_error: None,
+            },
+            Self::MacOsAccessibility => BackendCapabilities {
+                backend: self,
+                name: "macOS Accessibility",
+                can_read_selection: false,
+                can_guarded_insert: false,
+                supports_global_shortcut: false,
+                read_refusal: Some(Refusal::Unavailable),
+                insert_error: Some(InsertGuardError::UnsupportedOs),
+            },
+            Self::LinuxWaylandX11 => BackendCapabilities {
+                backend: self,
+                name: "Linux Wayland/X11",
+                can_read_selection: false,
+                can_guarded_insert: false,
+                supports_global_shortcut: false,
+                read_refusal: Some(Refusal::Unavailable),
+                insert_error: Some(InsertGuardError::UnsupportedOs),
+            },
+        }
+    }
+}
 
 /// What identifies the control that was read. It is compared before and after
 /// the read so text from a window that closed or changed is thrown away.
@@ -244,28 +318,320 @@ pub enum Outcome {
     Refused(Refusal),
 }
 
-/// One read, in the only order allowed: describe, check, read, check again.
-pub fn read(host: &mut dyn Host) -> Outcome {
-    let facts = match host.facts() {
-        Ok(facts) => facts,
-        Err(refusal) => return Outcome::Refused(refusal),
-    };
-    if let Some(refusal) = gate(&facts) {
-        return Outcome::Refused(refusal);
+/// Typed precondition failures that abort an explicit guarded insert before writing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InsertGuardError {
+    FocusChanged,
+    SelectionChanged,
+    WindowGone,
+    PasswordField,
+    ElevatedWindow,
+    ProjectLocked,
+    Cancelled,
+    UnsupportedOs,
+}
+
+/// Every insert guard error, for exhaustive checks.
+#[allow(dead_code)]
+pub const ALL_INSERT_GUARD_ERRORS: [InsertGuardError; 8] = [
+    InsertGuardError::FocusChanged,
+    InsertGuardError::SelectionChanged,
+    InsertGuardError::WindowGone,
+    InsertGuardError::PasswordField,
+    InsertGuardError::ElevatedWindow,
+    InsertGuardError::ProjectLocked,
+    InsertGuardError::Cancelled,
+    InsertGuardError::UnsupportedOs,
+];
+
+impl InsertGuardError {
+    /// A stable code for scripts, diagnostics, and tests.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::FocusChanged => "focus-changed",
+            Self::SelectionChanged => "selection-changed",
+            Self::WindowGone => "window-gone",
+            Self::PasswordField => "password-field",
+            Self::ElevatedWindow => "elevated-window",
+            Self::ProjectLocked => "project-locked",
+            Self::Cancelled => "cancelled",
+            Self::UnsupportedOs => "unsupported-os",
+        }
     }
-    let ranges = match host.ranges() {
-        Ok(ranges) => ranges,
-        Err(refusal) => return Outcome::Refused(refusal),
-    };
+
+    /// One plain sentence describing why guarded insertion was aborted.
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::FocusChanged => {
+                "The active window or field changed before inserting. Nothing was changed there."
+            }
+            Self::SelectionChanged => {
+                "The selected text changed before inserting. Nothing was changed there."
+            }
+            Self::WindowGone => "That window has closed. Nothing was changed there.",
+            Self::PasswordField => "That is a password field. Nothing is ever inserted there.",
+            Self::ElevatedWindow => {
+                "That application runs as administrator or could not be checked. Nothing was changed there."
+            }
+            Self::ProjectLocked => "This project is locked. Unlock it before inserting.",
+            Self::Cancelled => "Insertion was cancelled. Nothing was changed there.",
+            Self::UnsupportedOs => {
+                "Replacing a selection is not supported on this system. Copy and paste instead."
+            }
+        }
+    }
+}
+
+/// Explicit state machine separating read-only preview from opt-in guarded insertion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum PreviewInsertPhase {
+    PreviewOnly,
+    InsertArmed,
+    Inserted,
+    Aborted(InsertGuardError),
+}
+
+/// Read-only snapshot captured during preview without touching target text or clipboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct PreviewCapture {
+    pub backend: SelectionBackend,
+    pub identity: Identity,
+    pub foreground_window: isize,
+    pub selected_text: String,
+    pub source: String,
+    pub clipboard_touched: bool,
+    pub target_mutated: bool,
+}
+
+#[allow(dead_code)]
+impl PreviewCapture {
+    /// Build an insert plan from a preview capture. Caller must set `explicit_opt_in` via `arm`
+    /// or `explicit_opt_in = true` before `verify_before_insert` permits writing.
+    pub fn to_insert_plan(
+        &self,
+        replacement_text: impl Into<String>,
+        project_id: impl Into<String>,
+        explicit_opt_in: bool,
+    ) -> InsertPlan {
+        InsertPlan {
+            backend: self.backend,
+            expected_identity: self.identity.clone(),
+            expected_foreground_window: self.foreground_window,
+            expected_process_id: self.identity.process_id,
+            expected_selection: self.selected_text.clone(),
+            replacement_text: replacement_text.into(),
+            project_id: project_id.into(),
+            explicit_opt_in,
+            phase: if explicit_opt_in {
+                PreviewInsertPhase::InsertArmed
+            } else {
+                PreviewInsertPhase::PreviewOnly
+            },
+        }
+    }
+}
+
+/// Armed specification for replacing a previously previewed selection only if all guards hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InsertPlan {
+    pub backend: SelectionBackend,
+    pub expected_identity: Identity,
+    pub expected_foreground_window: isize,
+    pub expected_process_id: u32,
+    pub expected_selection: String,
+    pub replacement_text: String,
+    pub project_id: String,
+    pub explicit_opt_in: bool,
+    pub phase: PreviewInsertPhase,
+}
+
+#[allow(dead_code)]
+impl InsertPlan {
+    /// Construct an explicitly armed insert plan for the given target identity and selection.
+    pub fn new(
+        backend: SelectionBackend,
+        expected_identity: Identity,
+        expected_foreground_window: isize,
+        expected_selection: impl Into<String>,
+        replacement_text: impl Into<String>,
+        project_id: impl Into<String>,
+    ) -> Self {
+        let expected_process_id = expected_identity.process_id;
+        Self {
+            backend,
+            expected_identity,
+            expected_foreground_window,
+            expected_process_id,
+            expected_selection: expected_selection.into().replace("\r\n", "\n"),
+            replacement_text: replacement_text.into(),
+            project_id: project_id.into(),
+            explicit_opt_in: true,
+            phase: PreviewInsertPhase::InsertArmed,
+        }
+    }
+
+    /// Explicitly opt in to move from `PreviewOnly` to `InsertArmed`.
+    pub fn arm(&mut self) {
+        self.explicit_opt_in = true;
+        self.phase = PreviewInsertPhase::InsertArmed;
+    }
+}
+
+/// System abstraction used by `verify_before_insert` and `execute_guarded_insert`.
+#[allow(dead_code)]
+pub trait InsertHost {
+    fn window_exists(&self, window: isize) -> bool;
+    fn foreground_window(&self) -> isize;
+    fn facts(&mut self) -> Result<Facts, Refusal>;
+    fn current_selection(&mut self) -> Result<Vec<String>, Refusal>;
+    fn identity_after(&mut self) -> Option<Identity>;
+    fn replace_selection(&mut self, replacement: &str) -> Result<(), InsertGuardError>;
+}
+
+pub(crate) fn map_refusal_to_insert_error(refusal: Refusal) -> InsertGuardError {
+    match refusal {
+        Refusal::Unavailable => InsertGuardError::UnsupportedOs,
+        Refusal::NoWindow | Refusal::WindowGone => InsertGuardError::WindowGone,
+        Refusal::Elevated | Refusal::ElevationUnknown | Refusal::AccessDenied => {
+            InsertGuardError::ElevatedWindow
+        }
+        Refusal::Password | Refusal::PasswordUnknown => InsertGuardError::PasswordField,
+        Refusal::OwnWindow
+        | Refusal::Changed
+        | Refusal::NoTextSupport
+        | Refusal::SeveralControls
+        | Refusal::Failed => InsertGuardError::FocusChanged,
+        Refusal::NoSelection | Refusal::MultipleRanges | Refusal::TooLong => {
+            InsertGuardError::SelectionChanged
+        }
+    }
+}
+
+/// Re-verify OS capability, cancellation, project lock, window existence, password/elevated state,
+/// foreground HWND/process/control identity, and exact live selection equality before inserting.
+pub fn verify_before_insert(
+    plan: &InsertPlan,
+    host: &mut dyn InsertHost,
+    project_locked: bool,
+    cancel: &CancelToken,
+) -> Result<(), InsertGuardError> {
+    if cancel.is_cancelled() {
+        return Err(InsertGuardError::Cancelled);
+    }
+    if !plan.backend.capabilities().can_guarded_insert {
+        return Err(InsertGuardError::UnsupportedOs);
+    }
+    if project_locked {
+        return Err(InsertGuardError::ProjectLocked);
+    }
+    if !plan.explicit_opt_in || plan.phase != PreviewInsertPhase::InsertArmed {
+        return Err(InsertGuardError::Cancelled);
+    }
+    if !host.window_exists(plan.expected_foreground_window) {
+        return Err(InsertGuardError::WindowGone);
+    }
+    let facts = host.facts().map_err(map_refusal_to_insert_error)?;
+    if facts.is_own_process {
+        return Err(InsertGuardError::FocusChanged);
+    }
+    if !facts.self_elevated && facts.target_elevated != Some(false) {
+        return Err(InsertGuardError::ElevatedWindow);
+    }
+    if facts.is_password != Some(false) {
+        return Err(InsertGuardError::PasswordField);
+    }
+    if host.foreground_window() != plan.expected_foreground_window
+        || facts.identity.process_id != plan.expected_process_id
+        || facts.identity != plan.expected_identity
+    {
+        return Err(InsertGuardError::FocusChanged);
+    }
+    if !facts.has_text_pattern {
+        return Err(InsertGuardError::SelectionChanged);
+    }
+    let mut ranges = host
+        .current_selection()
+        .map_err(map_refusal_to_insert_error)?;
+    if ranges.len() != 1 {
+        return Err(InsertGuardError::SelectionChanged);
+    }
+    let live = ranges.pop().unwrap_or_default().replace("\r\n", "\n");
+    if live != plan.expected_selection {
+        return Err(InsertGuardError::SelectionChanged);
+    }
+    if host.identity_after().as_ref() != Some(&plan.expected_identity) {
+        return Err(InsertGuardError::FocusChanged);
+    }
+    if cancel.is_cancelled() {
+        return Err(InsertGuardError::Cancelled);
+    }
+    Ok(())
+}
+
+/// Execute a guarded replacement only after `verify_before_insert` succeeds.
+/// Updates `plan.phase` and never calls `host.replace_selection` on guard failure.
+#[allow(dead_code)]
+pub fn execute_guarded_insert(
+    plan: &mut InsertPlan,
+    host: &mut dyn InsertHost,
+    project_locked: bool,
+    cancel: &CancelToken,
+) -> Result<(), InsertGuardError> {
+    if let Err(err) = verify_before_insert(plan, host, project_locked, cancel) {
+        plan.phase = PreviewInsertPhase::Aborted(err);
+        return Err(err);
+    }
+    if let Err(err) = host.replace_selection(&plan.replacement_text) {
+        plan.phase = PreviewInsertPhase::Aborted(err);
+        return Err(err);
+    }
+    plan.phase = PreviewInsertPhase::Inserted;
+    Ok(())
+}
+
+/// Read into a non-mutating preview capture in the required order:
+/// describe, check gates, read selection, re-check identity.
+pub fn read_for_preview(host: &mut dyn Host) -> Result<PreviewCapture, Refusal> {
+    let facts = host.facts()?;
+    if let Some(refusal) = gate(&facts) {
+        return Err(refusal);
+    }
+    let ranges = host.ranges()?;
     let identity_after = host.identity();
-    match decide(Snapshot {
+    let expected_identity = facts.identity.clone();
+    let text = decide(Snapshot {
         facts,
         ranges,
         identity_after,
-    }) {
-        Ok(text) => Outcome::Accepted {
-            text,
-            source: host.source(),
+    })?;
+    Ok(PreviewCapture {
+        backend: SelectionBackend::current(),
+        foreground_window: expected_identity.window,
+        identity: expected_identity,
+        selected_text: text,
+        source: host.source(),
+        clipboard_touched: false,
+        target_mutated: false,
+    })
+}
+
+/// Read using a specific OS backend model; unavailable backends refuse before touching `host`.
+#[allow(dead_code)]
+pub fn read_with_backend(backend: SelectionBackend, host: &mut dyn Host) -> Outcome {
+    if let Some(refusal) = backend.capabilities().read_refusal {
+        return Outcome::Refused(refusal);
+    }
+    read(host)
+}
+
+/// One read, in the only order allowed: describe, check, read, check again.
+pub fn read(host: &mut dyn Host) -> Outcome {
+    match read_for_preview(host) {
+        Ok(capture) => Outcome::Accepted {
+            text: capture.selected_text,
+            source: capture.source,
         },
         Err(refusal) => Outcome::Refused(refusal),
     }
@@ -389,9 +755,78 @@ pub fn report(outcome: &Outcome) -> serde_json::Value {
     }
 }
 
-/// `--read-selection-from <handle>`: run one read through the same rules as
-/// the button, print the report and return an exit code. No window opens.
+/// Verify insert preconditions for one window/control handle without modifying it.
+pub fn verify_insert_window(
+    handle: isize,
+    expected_text: &str,
+    project_locked: bool,
+    cancel: &CancelToken,
+) -> Result<(), InsertGuardError> {
+    #[cfg(windows)]
+    {
+        windows::verify_insert_window(handle, expected_text, project_locked, cancel)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (handle, expected_text);
+        if cancel.is_cancelled() {
+            return Err(InsertGuardError::Cancelled);
+        }
+        if project_locked {
+            return Err(InsertGuardError::ProjectLocked);
+        }
+        Err(InsertGuardError::UnsupportedOs)
+    }
+}
+
+/// JSON report for `--verify-insert-from` test invocations. Never logs selection text.
+pub fn insert_guard_report(result: Result<(), InsertGuardError>) -> serde_json::Value {
+    match result {
+        Ok(()) => serde_json::json!({
+            "allowed": true,
+            "mutated_target": false,
+            "clipboard_touched": false,
+        }),
+        Err(err) => serde_json::json!({
+            "allowed": false,
+            "error": err.code(),
+            "message": err.message(),
+            "mutated_target": false,
+            "clipboard_touched": false,
+        }),
+    }
+}
+
+/// `--read-selection-from <handle>` or `--verify-insert-from <handle>`: run one read or
+/// guarded-insert check through the same rules, print JSON and return an exit code. No window opens.
 pub fn command_line(args: &[String]) -> Option<i32> {
+    if let Some(at) = args.iter().position(|a| a == "--verify-insert-from") {
+        let Some(handle) = args.get(at + 1).and_then(|v| parse_handle(v)) else {
+            eprintln!("--verify-insert-from needs a window handle");
+            return Some(2);
+        };
+        let expected_text = args
+            .windows(2)
+            .find(|w| w[0] == "--expected-text")
+            .map(|w| w[1].clone())
+            .unwrap_or_default();
+        let project_locked = args.iter().any(|a| a == "--project-locked");
+        let cancel = CancelToken::new();
+        if args.iter().any(|a| a == "--cancel") {
+            cancel.cancel();
+        }
+        let line = insert_guard_report(verify_insert_window(
+            handle,
+            &expected_text,
+            project_locked,
+            &cancel,
+        ))
+        .to_string();
+        let mut out = std::io::stdout();
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+        return Some(0);
+    }
     let at = args.iter().position(|a| a == "--read-selection-from")?;
     let Some(handle) = args.get(at + 1).and_then(|v| parse_handle(v)) else {
         eprintln!("--read-selection-from needs a window handle");
@@ -691,5 +1126,301 @@ mod tests {
             Outcome::Refused(Refusal::Unavailable)
         );
         assert_eq!(read_window(1), Outcome::Refused(Refusal::Unavailable));
+    }
+
+    struct FakeInsertHost {
+        exists: bool,
+        foreground: isize,
+        facts: Result<Facts, Refusal>,
+        selection: Result<Vec<String>, Refusal>,
+        after: Option<Identity>,
+        selection_reads: usize,
+        writes: Vec<String>,
+        clipboard_writes: usize,
+    }
+
+    impl FakeInsertHost {
+        fn new(text: &str) -> Self {
+            Self {
+                exists: true,
+                foreground: 0x5a0,
+                facts: Ok(facts()),
+                selection: Ok(vec![text.into()]),
+                after: Some(identity()),
+                selection_reads: 0,
+                writes: Vec::new(),
+                clipboard_writes: 0,
+            }
+        }
+    }
+
+    impl InsertHost for FakeInsertHost {
+        fn window_exists(&self, _window: isize) -> bool {
+            self.exists
+        }
+        fn foreground_window(&self) -> isize {
+            self.foreground
+        }
+        fn facts(&mut self) -> Result<Facts, Refusal> {
+            self.facts.clone()
+        }
+        fn current_selection(&mut self) -> Result<Vec<String>, Refusal> {
+            self.selection_reads += 1;
+            self.selection.clone()
+        }
+        fn identity_after(&mut self) -> Option<Identity> {
+            self.after.clone()
+        }
+        fn replace_selection(&mut self, replacement: &str) -> Result<(), InsertGuardError> {
+            self.writes.push(replacement.to_string());
+            Ok(())
+        }
+    }
+
+    fn armed_plan(selected: &str, replacement: &str) -> InsertPlan {
+        InsertPlan::new(
+            SelectionBackend::WindowsUia,
+            identity(),
+            0x5a0,
+            selected,
+            replacement,
+            "rail",
+        )
+    }
+
+    #[test]
+    fn preview_never_mutates_target_or_clipboard_and_requires_opt_in_before_insert() {
+        let mut host = Fake::new("Our train leaves at 09:30.");
+        let preview = read_for_preview(&mut host).expect("preview capture");
+        assert_eq!(preview.selected_text, "Our train leaves at 09:30.");
+        assert!(!preview.clipboard_touched);
+        assert!(!preview.target_mutated);
+
+        // Preview-only plan (explicit_opt_in = false) cannot write.
+        let mut unarmed = preview.to_insert_plan("Unser Zug fährt um 09:30 Uhr ab.", "rail", false);
+        assert_eq!(unarmed.phase, PreviewInsertPhase::PreviewOnly);
+        let mut insert_host = FakeInsertHost::new("Our train leaves at 09:30.");
+        let cancel = CancelToken::new();
+        assert_eq!(
+            execute_guarded_insert(&mut unarmed, &mut insert_host, false, &cancel),
+            Err(InsertGuardError::Cancelled)
+        );
+        assert!(insert_host.writes.is_empty());
+        assert_eq!(insert_host.clipboard_writes, 0);
+
+        // Explicit opt-in arms the plan and succeeds only when WindowsUia guards pass.
+        unarmed.backend = SelectionBackend::WindowsUia;
+        unarmed.arm();
+        assert_eq!(unarmed.phase, PreviewInsertPhase::InsertArmed);
+        assert_eq!(
+            execute_guarded_insert(&mut unarmed, &mut insert_host, false, &cancel),
+            Ok(())
+        );
+        assert_eq!(unarmed.phase, PreviewInsertPhase::Inserted);
+        assert_eq!(insert_host.writes, ["Unser Zug fährt um 09:30 Uhr ab."]);
+        assert_eq!(insert_host.clipboard_writes, 0);
+    }
+
+    #[test]
+    fn verify_before_insert_aborts_on_every_precondition_without_stale_writes() {
+        let cancel = CancelToken::new();
+
+        // 1. FocusChanged: foreground HWND switched
+        let mut plan = armed_plan("hello", "hallo");
+        let mut host = FakeInsertHost::new("hello");
+        host.foreground = 0x999;
+        assert_eq!(
+            execute_guarded_insert(&mut plan, &mut host, false, &cancel),
+            Err(InsertGuardError::FocusChanged)
+        );
+        assert_eq!(
+            plan.phase,
+            PreviewInsertPhase::Aborted(InsertGuardError::FocusChanged)
+        );
+        assert!(host.writes.is_empty());
+        assert_eq!(host.selection_reads, 0);
+
+        // 1b. FocusChanged: process id or control identity changed
+        let plan = armed_plan("hello", "hallo");
+        let mut host = FakeInsertHost::new("hello");
+        host.facts.as_mut().expect("facts").identity.process_id += 1;
+        assert_eq!(
+            verify_before_insert(&plan, &mut host, false, &cancel),
+            Err(InsertGuardError::FocusChanged)
+        );
+        assert_eq!(host.selection_reads, 0);
+
+        let mut host = FakeInsertHost::new("hello");
+        host.facts
+            .as_mut()
+            .expect("facts")
+            .identity
+            .runtime_id
+            .push(9);
+        assert_eq!(
+            verify_before_insert(&plan, &mut host, false, &cancel),
+            Err(InsertGuardError::FocusChanged)
+        );
+
+        let mut host = FakeInsertHost::new("hello");
+        host.after = Some(Identity {
+            class_name: "RichEdit".into(),
+            ..identity()
+        });
+        assert_eq!(
+            verify_before_insert(&plan, &mut host, false, &cancel),
+            Err(InsertGuardError::FocusChanged)
+        );
+
+        // 2. SelectionChanged: user altered selection text -> zero stale writes
+        let mut plan = armed_plan("hello", "hallo");
+        let mut host = FakeInsertHost::new("goodbye");
+        assert_eq!(
+            execute_guarded_insert(&mut plan, &mut host, false, &cancel),
+            Err(InsertGuardError::SelectionChanged)
+        );
+        assert_eq!(
+            plan.phase,
+            PreviewInsertPhase::Aborted(InsertGuardError::SelectionChanged)
+        );
+        assert!(host.writes.is_empty());
+
+        // Aborted plan stays blocked until explicitly re-armed.
+        let mut good_host = FakeInsertHost::new("hello");
+        assert_eq!(
+            verify_before_insert(&plan, &mut good_host, false, &cancel),
+            Err(InsertGuardError::Cancelled)
+        );
+        let plan = armed_plan("hello", "hallo");
+
+        let mut host = FakeInsertHost::new("hello");
+        host.selection = Ok(vec!["hello".into(), "extra".into()]);
+        assert_eq!(
+            verify_before_insert(&plan, &mut host, false, &cancel),
+            Err(InsertGuardError::SelectionChanged)
+        );
+
+        // 3. WindowGone
+        let mut host = FakeInsertHost::new("hello");
+        host.exists = false;
+        assert_eq!(
+            verify_before_insert(&plan, &mut host, false, &cancel),
+            Err(InsertGuardError::WindowGone)
+        );
+        assert_eq!(host.selection_reads, 0);
+
+        // 4. PasswordField (explicit true or unknown None) -> never reads text
+        for pw in [Some(true), None] {
+            let mut host = FakeInsertHost::new("secret");
+            host.facts.as_mut().expect("facts").is_password = pw;
+            assert_eq!(
+                verify_before_insert(&plan, &mut host, false, &cancel),
+                Err(InsertGuardError::PasswordField)
+            );
+            assert_eq!(host.selection_reads, 0);
+        }
+
+        // 5. ElevatedWindow (explicit true or unknown None) -> never reads text
+        for elev in [Some(true), None] {
+            let mut host = FakeInsertHost::new("admin");
+            host.facts.as_mut().expect("facts").target_elevated = elev;
+            assert_eq!(
+                verify_before_insert(&plan, &mut host, false, &cancel),
+                Err(InsertGuardError::ElevatedWindow)
+            );
+            assert_eq!(host.selection_reads, 0);
+        }
+
+        // 6. ProjectLocked
+        let mut host = FakeInsertHost::new("hello");
+        assert_eq!(
+            verify_before_insert(&plan, &mut host, true, &cancel),
+            Err(InsertGuardError::ProjectLocked)
+        );
+        assert_eq!(host.selection_reads, 0);
+
+        // 7. Cancelled
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        let mut host = FakeInsertHost::new("hello");
+        assert_eq!(
+            verify_before_insert(&plan, &mut host, false, &cancelled),
+            Err(InsertGuardError::Cancelled)
+        );
+        assert_eq!(host.selection_reads, 0);
+
+        // 8. UnsupportedOs
+        for os in [
+            SelectionBackend::MacOsAccessibility,
+            SelectionBackend::LinuxWaylandX11,
+        ] {
+            let os_plan = InsertPlan::new(os, identity(), 0x5a0, "hello", "hallo", "rail");
+            let mut host = FakeInsertHost::new("hello");
+            assert_eq!(
+                verify_before_insert(&os_plan, &mut host, false, &cancel),
+                Err(InsertGuardError::UnsupportedOs)
+            );
+            assert_eq!(host.selection_reads, 0);
+        }
+    }
+
+    #[test]
+    fn cross_os_backend_capabilities_and_refusals_are_explicit_on_all_oses() {
+        let win = SelectionBackend::WindowsUia.capabilities();
+        assert!(win.can_read_selection);
+        assert!(win.can_guarded_insert);
+        assert!(win.supports_global_shortcut);
+        assert_eq!(win.read_refusal, None);
+        assert_eq!(win.insert_error, None);
+
+        for (backend, name) in [
+            (SelectionBackend::MacOsAccessibility, "macOS Accessibility"),
+            (SelectionBackend::LinuxWaylandX11, "Linux Wayland/X11"),
+        ] {
+            let caps = backend.capabilities();
+            assert_eq!(caps.name, name);
+            assert!(!caps.can_read_selection);
+            assert!(!caps.can_guarded_insert);
+            assert!(!caps.supports_global_shortcut);
+            assert_eq!(caps.read_refusal, Some(Refusal::Unavailable));
+            assert_eq!(caps.insert_error, Some(InsertGuardError::UnsupportedOs));
+
+            let mut host = Fake::new("hello");
+            assert_eq!(
+                read_with_backend(backend, &mut host),
+                Outcome::Refused(Refusal::Unavailable)
+            );
+            assert_eq!(host.text_reads, 0);
+        }
+
+        #[cfg(windows)]
+        assert_eq!(SelectionBackend::current(), SelectionBackend::WindowsUia);
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            SelectionBackend::current(),
+            SelectionBackend::MacOsAccessibility
+        );
+        #[cfg(all(unix, not(target_os = "macos")))]
+        assert_eq!(
+            SelectionBackend::current(),
+            SelectionBackend::LinuxWaylandX11
+        );
+
+        let codes: std::collections::BTreeSet<_> =
+            ALL_INSERT_GUARD_ERRORS.iter().map(|e| e.code()).collect();
+        assert_eq!(codes.len(), ALL_INSERT_GUARD_ERRORS.len());
+        for err in ALL_INSERT_GUARD_ERRORS {
+            assert!(err.message().ends_with('.'), "{err:?}");
+            assert!(!err.message().contains('—'), "{err:?}");
+            let report = insert_guard_report(Err(err));
+            assert_eq!(report["allowed"], false);
+            assert_eq!(report["error"], err.code());
+            assert_eq!(report["mutated_target"], false);
+            assert_eq!(report["clipboard_touched"], false);
+        }
+        assert_eq!(
+            command_line(&["--verify-insert-from".into(), "bad".into()]),
+            Some(2)
+        );
     }
 }

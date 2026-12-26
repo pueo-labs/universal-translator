@@ -181,6 +181,24 @@ fn invoke_with_export(
 }
 
 pub fn start(ui: &MainWindow, op: &str, slot: Arc<Mutex<Option<CancelToken>>>, session: &Session) {
+    start_with_availability(ui, op, slot, session, runtime().is_some());
+}
+
+pub(crate) fn start_with_availability(
+    ui: &MainWindow,
+    op: &str,
+    slot: Arc<Mutex<Option<CancelToken>>>,
+    session: &Session,
+    voice_available: bool,
+) {
+    if !voice_available {
+        if op == "reference" {
+            ui.set_cue_error("Set up the voice helper first.".into());
+        } else {
+            ui.set_quick_status("Set up the voice helper first.".into());
+        }
+        return;
+    }
     let export = if op == "bundle" {
         let Some(path) = rfd::FileDialog::new()
             .set_title("Choose a new rehearsal folder name")
@@ -325,5 +343,22 @@ mod tests {
         let (result, status) = rx.try_recv().unwrap();
         assert_eq!(result, Err("Stopped."));
         assert!(!status.unwrap().success());
+    }
+
+    #[test]
+    fn missing_voice_rehearsal_returns_setup_error_without_spawning() {
+        if runtime().is_none() {
+            let cancel = CancelToken::new();
+            let err = invoke_with_export(
+                "rehearse",
+                "ja",
+                "A: {10分|じゅっぷん}ごとに手を振る。\n[600] B: スイッチ買えよ。",
+                &cancel,
+                None,
+                None,
+            )
+            .expect_err("missing voice helper must fail cleanly");
+            assert_eq!(err, "Set up the voice helper first.");
+        }
     }
 }

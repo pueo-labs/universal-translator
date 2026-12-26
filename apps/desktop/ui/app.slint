@@ -303,6 +303,15 @@ export component MainWindow inherits Window {
     in-out property <bool> comedy-dirty;
     in-out property <int> rehearsal-part: 0;
     in-out property <string> comedy-keep;
+    in-out property <bool> comedy-brief-open: false;
+    in-out property <string> comedy-venue;
+    in-out property <string> comedy-relationship;
+    in-out property <string> comedy-persona;
+    in-out property <string> comedy-language-level;
+    in-out property <string> comedy-protected-facts;
+    in-out property <string> comedy-target;
+    in-out property <string> comedy-boundaries;
+    in-out property <bool> project-locked: false;
     public function choose-task(task: string) {
         root.active-tab = 3;
         if root.is-busy || task == root.task-mode { return; }
@@ -1490,8 +1499,29 @@ export component MainWindow inherits Window {
                         current-index <=> root.comedy-format;
                     }
                     if root.task-mode == "Comedy": LineEdit { enabled: !root.is-busy; width: 150px; text <=> root.comedy-keep; accessible-label: "Exact words to keep"; placeholder-text: "Keep exact text"; }
+                    if root.task-mode == "Comedy": Action {
+                        label: root.comedy-brief-open ? "Hide brief" : "Brief details";
+                        enabled: !root.is-busy; framed: true;
+                        clicked => { root.comedy-brief-open = !root.comedy-brief-open; }
+                    }
                     Text { text: root.task-mode == "Tutor" ? "Learning goal" : "Audience"; color: Ink.muted; vertical-alignment: center; }
                     LineEdit { enabled: !root.is-busy; horizontal-stretch: 1; text <=> root.audience; accessible-label: "Audience or goal"; placeholder-text: root.task-mode == "Tutor" ? "Beginner, practice buying tickets, explain in English" : root.task-mode == "Comedy" ? "Tokyo peers, new hire, joke about the system" : "Québec commuters, dry humor, one line in French"; }
+                }
+                if root.task-mode == "Comedy" && root.comedy-brief-open: VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        LineEdit { enabled: !root.is-busy; horizontal-stretch: 1; text <=> root.comedy-venue; accessible-label: "Venue"; placeholder-text: "Venue (e.g. Tokyo office party)"; }
+                        LineEdit { enabled: !root.is-busy; horizontal-stretch: 1; text <=> root.comedy-relationship; accessible-label: "Relationship"; placeholder-text: "Relationship (e.g. Peers and new hire)"; }
+                        LineEdit { enabled: !root.is-busy; horizontal-stretch: 1; text <=> root.comedy-persona; accessible-label: "Persona"; placeholder-text: "Persona (e.g. Overeager new hire)"; }
+                        LineEdit { enabled: !root.is-busy; horizontal-stretch: 1; text <=> root.comedy-language-level; accessible-label: "Language level"; placeholder-text: "Language level (e.g. Conversational)"; }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        LineEdit { enabled: !root.is-busy; horizontal-stretch: 1; text <=> root.comedy-protected-facts; accessible-label: "Protected facts"; placeholder-text: "Protected facts (comma-separated)"; }
+                        LineEdit { enabled: !root.is-busy; horizontal-stretch: 1; text <=> root.comedy-target; accessible-label: "Comic target"; placeholder-text: "Comic target (e.g. Sensor system)"; }
+                        LineEdit { enabled: !root.is-busy; horizontal-stretch: 1; text <=> root.comedy-boundaries; accessible-label: "Boundaries"; placeholder-text: "Boundaries (e.g. Leave real colleagues out)"; }
+                    }
                 }
                 if root.show-options: HorizontalLayout {
                     spacing: 8px;
@@ -1501,6 +1531,7 @@ export component MainWindow inherits Window {
                     LineEdit { text <=> root.project-id; width: 116px; enabled: !root.is-busy; accessible-label: "Project"; }
                     Action { label: "Preset"; enabled: !root.is-busy; clicked => { root.load-preset-clicked(); } }
                     CheckBox { text: "Larger text"; checked <=> root.larger-type; }
+                    CheckBox { text: "Lock project"; checked <=> root.project-locked; }
                 }
                 if root.show-options && root.task-mode == "Tutor": HorizontalLayout {
                     spacing: 8px;

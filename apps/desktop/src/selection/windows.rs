@@ -3,8 +3,12 @@
 //! messages that change the other application, and it never opens the
 //! clipboard. Every failure becomes a `Refusal`.
 
-use super::{Facts, Host, Identity, MAX_UNITS, Outcome, Refusal, process_gate};
+use super::{
+    Facts, Host, Identity, InsertGuardError, InsertHost, InsertPlan, MAX_UNITS, Outcome, Refusal,
+    SelectionBackend, map_refusal_to_insert_error, process_gate,
+};
 use std::ffi::c_void;
+use ut_core::CancelToken;
 use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE, HWND, RPC_E_CHANGED_MODE};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
@@ -27,8 +31,8 @@ use windows::Win32::UI::Accessibility::{
     UIA_IsPasswordPropertyId, UIA_IsTextPatternAvailablePropertyId, UIA_TextPatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindow,
-    GetWindowLongW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    GA_ROOT, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetForegroundWindow,
+    GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{Interface, PWSTR};
@@ -559,4 +563,73 @@ pub fn read_previous_window() -> Outcome {
         Some(window) => read_window(window.0 as isize),
         None => Outcome::Refused(Refusal::NoWindow),
     }
+}
+
+fn top_level_window(window: HWND) -> HWND {
+    // SAFETY: Accepts any HWND; returns null if invalid, in which case `window` is preserved.
+    let root = unsafe { GetAncestor(window, GA_ROOT) };
+    if root.is_invalid() { window } else { root }
+}
+
+struct WindowsVerifyHost {
+    uia: Uia,
+}
+
+impl InsertHost for WindowsVerifyHost {
+    fn window_exists(&self, window: isize) -> bool {
+        exists(hwnd(window))
+    }
+
+    fn foreground_window(&self) -> isize {
+        // SAFETY: No arguments; returns null when no foreground window exists.
+        unsafe { GetForegroundWindow() }.0 as isize
+    }
+
+    fn facts(&mut self) -> Result<Facts, Refusal> {
+        self.uia.facts()
+    }
+
+    fn current_selection(&mut self) -> Result<Vec<String>, Refusal> {
+        self.uia.ranges()
+    }
+
+    fn identity_after(&mut self) -> Option<Identity> {
+        self.uia.identity()
+    }
+
+    fn replace_selection(&mut self, _replacement: &str) -> Result<(), InsertGuardError> {
+        // Pre-insert verification probes never write to target controls.
+        Err(InsertGuardError::UnsupportedOs)
+    }
+}
+
+pub fn verify_insert_window(
+    handle: isize,
+    expected_text: &str,
+    project_locked: bool,
+    cancel: &CancelToken,
+) -> Result<(), InsertGuardError> {
+    if cancel.is_cancelled() {
+        return Err(InsertGuardError::Cancelled);
+    }
+    if project_locked {
+        return Err(InsertGuardError::ProjectLocked);
+    }
+    let target = hwnd(handle);
+    if !exists(target) {
+        return Err(InsertGuardError::WindowGone);
+    }
+    let mut uia = Uia::open(target).map_err(map_refusal_to_insert_error)?;
+    let initial_facts = uia.facts().map_err(map_refusal_to_insert_error)?;
+    let expected_foreground = top_level_window(target).0 as isize;
+    let plan = InsertPlan::new(
+        SelectionBackend::current(),
+        initial_facts.identity,
+        expected_foreground,
+        expected_text,
+        "",
+        "default",
+    );
+    let mut host = WindowsVerifyHost { uia };
+    super::verify_before_insert(&plan, &mut host, project_locked, cancel)
 }

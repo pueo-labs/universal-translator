@@ -28,6 +28,7 @@ using System.Runtime.InteropServices;
 public static class UtSelectionWindow {
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int command);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern IntPtr CreateWindowExW(int ex, string cls, string text, int style, int x, int y, int w, int h,
         IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
@@ -138,9 +139,10 @@ function Get-State([object[]]$watch) {
 }
 
 function Add-Case([string]$name, [string]$expect, [IntPtr]$handle, [object[]]$watch, [string]$text) {
-    $row = [ordered]@{ case = $name; expected = $expect; got = ''; chars = $null; ran = $false; fixture_unchanged = $null; pass = $false; note = '' }
+    $row = [ordered]@{ case = $name; expected = $expect; got = ''; chars = $null; ran = $false; fixture_unchanged = $null; clipboard_unchanged = $null; pass = $false; note = '' }
     try {
         $state = Get-State $watch
+        $clipboard = [UtSelectionWindow]::GetClipboardSequenceNumber()
         $answer = Read-Selection $handle
         $row.ran = $true
         if ($answer.accepted) {
@@ -153,7 +155,53 @@ function Add-Case([string]$name, [string]$expect, [IntPtr]$handle, [object[]]$wa
             $ok = $expect -eq $answer.refusal
         }
         $row.fixture_unchanged = ($state -ceq (Get-State $watch))
-        $row.pass = [bool]($ok -and $row.fixture_unchanged)
+        $row.clipboard_unchanged = ([UtSelectionWindow]::GetClipboardSequenceNumber() -eq $clipboard)
+        $row.pass = [bool]($ok -and $row.fixture_unchanged -and $row.clipboard_unchanged)
+    } catch {
+        $row.note = $_.Exception.Message
+    }
+    $results.Add([pscustomobject]$row)
+}
+
+function Verify-Insert([IntPtr]$handle, [string]$expectedText, [bool]$projectLocked, [bool]$cancelled) {
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $exePath
+    $info.ArgumentList.Add('--verify-insert-from')
+    $info.ArgumentList.Add($handle.ToInt64().ToString())
+    $info.ArgumentList.Add('--expected-text')
+    $info.ArgumentList.Add($expectedText)
+    if ($projectLocked) { $info.ArgumentList.Add('--project-locked') }
+    if ($cancelled) { $info.ArgumentList.Add('--cancel') }
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.CreateNoWindow = $true
+    $process = [System.Diagnostics.Process]::Start($info)
+    try {
+        $reader = $process.StandardOutput.ReadToEndAsync()
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while (-not $process.HasExited) {
+            if ($clock.Elapsed.TotalSeconds -gt 60) { $process.Kill(); throw 'The app did not answer within 60 seconds.' }
+            [System.Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 10
+        }
+        $text = $reader.Result
+        if ($process.ExitCode -ne 0) { throw "The app exited with code $($process.ExitCode)." }
+        return $text | ConvertFrom-Json
+    } finally { $process.Dispose() }
+}
+
+function Add-VerifyCase([string]$name, [string]$expect, [IntPtr]$handle, [object[]]$watch, [string]$expectedText, [bool]$projectLocked = $false, [bool]$cancelled = $false) {
+    $row = [ordered]@{ case = $name; expected = $expect; got = ''; chars = $null; ran = $false; fixture_unchanged = $null; clipboard_unchanged = $null; pass = $false; note = '' }
+    try {
+        $state = Get-State $watch
+        $clipboard = [UtSelectionWindow]::GetClipboardSequenceNumber()
+        $answer = Verify-Insert $handle $expectedText $projectLocked $cancelled
+        $row.ran = $true
+        $row.got = if ($answer.allowed) { 'allowed' } else { [string]$answer.error }
+        $ok = (-not $answer.allowed) -and ($answer.error -eq $expect) -and (-not $answer.mutated_target) -and (-not $answer.clipboard_touched)
+        $row.fixture_unchanged = ($state -ceq (Get-State $watch))
+        $row.clipboard_unchanged = ([UtSelectionWindow]::GetClipboardSequenceNumber() -eq $clipboard)
+        $row.pass = [bool]($ok -and $row.fixture_unchanged -and $row.clipboard_unchanged)
     } catch {
         $row.note = $_.Exception.Message
     }
@@ -248,13 +296,20 @@ try {
 
     # 11. A value that was never a window handle.
     Add-Case 'handle that is not a window' 'window-gone' ([IntPtr]1) @() ''
+
+    # 12. Focus-guarded insert verification refuses without writing or touching clipboard.
+    Add-VerifyCase 'guarded insert refuses background window focus change' 'focus-changed' $plain.Handle @($plain) $known
+    Add-VerifyCase 'guarded insert refuses password field' 'password-field' $system.Handle @($system) $secret
+    Add-VerifyCase 'guarded insert refuses closed window' 'window-gone' $closed @() $known
+    Add-VerifyCase 'guarded insert refuses locked project' 'project-locked' $plain.Handle @($plain) $known $true $false
+    Add-VerifyCase 'guarded insert refuses cancelled token' 'cancelled' $plain.Handle @($plain) $known $false $true
 } finally {
     foreach ($form in $forms) { if (-not $form.IsDisposed) { $form.Close(); $form.Dispose() } }
 }
 
 $json = $results | ConvertTo-Json -Depth 4
 if ($Out) { Set-Content -LiteralPath $Out -Value $json -Encoding utf8 }
-$results | Format-Table case, expected, got, chars, ran, fixture_unchanged, pass, note -AutoSize -Wrap | Out-String | Write-Host
+$results | Format-Table case, expected, got, chars, ran, fixture_unchanged, clipboard_unchanged, pass, note -AutoSize -Wrap | Out-String | Write-Host
 $failed = @($results | Where-Object { -not $_.pass })
 if ($failed.Count) { Write-Error "$($failed.Count) of $($results.Count) selection cases failed."; exit 1 }
 Write-Host "All $($results.Count) selection cases passed. Nothing was written to the fixture."

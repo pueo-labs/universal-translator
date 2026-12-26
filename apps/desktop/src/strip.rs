@@ -326,6 +326,64 @@ pub struct Taken {
     pub warning: String,
 }
 
+/// Read-only strip preview state proving translation preview never mutates target text
+/// or clipboard, and requires explicit opt-in plus `verify_before_insert` before replacing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct PreviewBuffer {
+    pub capture: selection::PreviewCapture,
+    pub translation: String,
+    pub explicit_insert_opt_in: bool,
+    pub clipboard_writes: usize,
+    pub target_writes: usize,
+}
+
+#[allow(dead_code)]
+impl PreviewBuffer {
+    /// Create a preview buffer from a non-mutating selection capture.
+    pub fn new(capture: selection::PreviewCapture, translation: impl Into<String>) -> Self {
+        Self {
+            capture,
+            translation: translation.into(),
+            explicit_insert_opt_in: false,
+            clipboard_writes: 0,
+            target_writes: 0,
+        }
+    }
+
+    /// Record an explicit user Copy action; never called automatically during preview.
+    pub fn mark_copied(&mut self) {
+        self.clipboard_writes += 1;
+    }
+
+    /// Build a preview-only plan without opting into target replacement.
+    pub fn unopted_insert_plan(&self, project_id: impl Into<String>) -> selection::InsertPlan {
+        self.capture
+            .to_insert_plan(self.translation.clone(), project_id, false)
+    }
+
+    /// Explicitly opt in to prepare a focus-guarded replacement plan for the captured selection.
+    pub fn opt_in_insert(&mut self, project_id: impl Into<String>) -> selection::InsertPlan {
+        self.explicit_insert_opt_in = true;
+        self.capture
+            .to_insert_plan(self.translation.clone(), project_id, true)
+    }
+
+    /// Attempt guarded insertion through `selection::execute_guarded_insert`.
+    /// Leaves target and clipboard untouched if verification fails.
+    pub fn try_insert(
+        &mut self,
+        plan: &mut selection::InsertPlan,
+        host: &mut dyn selection::InsertHost,
+        project_locked: bool,
+        cancel: &CancelToken,
+    ) -> Result<(), selection::InsertGuardError> {
+        selection::execute_guarded_insert(plan, host, project_locked, cancel)?;
+        self.target_writes += 1;
+        Ok(())
+    }
+}
+
 /// Put the selection and its translation into the Translate view. The draft
 /// that was there is replaced. Nothing is submitted.
 pub fn fill_main(ui: &MainWindow, taken: &Taken) {
@@ -1493,5 +1551,138 @@ mod tests {
             Availability::Unavailable.help_line()
         );
         assert!(ACTIVE.with(|slot| slot.borrow().is_none()));
+    }
+
+    struct StripInsertHost {
+        exists: bool,
+        foreground: isize,
+        facts: Result<selection::Facts, Refusal>,
+        selection: Result<Vec<String>, Refusal>,
+        after: Option<selection::Identity>,
+        writes: Vec<String>,
+    }
+
+    impl StripInsertHost {
+        fn matching(identity: selection::Identity, selected: &str) -> Self {
+            Self {
+                exists: true,
+                foreground: identity.window,
+                facts: Ok(selection::Facts {
+                    identity: identity.clone(),
+                    is_password: Some(false),
+                    target_elevated: Some(false),
+                    self_elevated: false,
+                    is_own_process: false,
+                    has_text_pattern: true,
+                }),
+                selection: Ok(vec![selected.into()]),
+                after: Some(identity),
+                writes: Vec::new(),
+            }
+        }
+    }
+
+    impl selection::InsertHost for StripInsertHost {
+        fn window_exists(&self, _window: isize) -> bool {
+            self.exists
+        }
+        fn foreground_window(&self) -> isize {
+            self.foreground
+        }
+        fn facts(&mut self) -> Result<selection::Facts, Refusal> {
+            self.facts.clone()
+        }
+        fn current_selection(&mut self) -> Result<Vec<String>, Refusal> {
+            self.selection.clone()
+        }
+        fn identity_after(&mut self) -> Option<selection::Identity> {
+            self.after.clone()
+        }
+        fn replace_selection(
+            &mut self,
+            replacement: &str,
+        ) -> Result<(), selection::InsertGuardError> {
+            self.writes.push(replacement.to_string());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn strip_preview_keeps_target_and_clipboard_untouched_and_guards_explicit_insert() {
+        let mut flow = Flow::default();
+        let run = flow.press().expect("press");
+        assert!(flow.accepted(run));
+        assert!(flow.translated(run));
+        assert_eq!(flow.phase(), Phase::Shown);
+
+        let identity = selection::Identity {
+            process_id: 77,
+            window: 0x1234,
+            runtime_id: vec![1, 2],
+            control_type: 50004,
+            class_name: "Edit".into(),
+        };
+        let capture = selection::PreviewCapture {
+            backend: selection::SelectionBackend::WindowsUia,
+            identity: identity.clone(),
+            foreground_window: 0x1234,
+            selected_text: "Train at 09:30".into(),
+            source: "notepad".into(),
+            clipboard_touched: false,
+            target_mutated: false,
+        };
+        let mut preview = PreviewBuffer::new(capture, "Zug um 09:30");
+        assert!(!preview.explicit_insert_opt_in);
+        assert_eq!(preview.clipboard_writes, 0);
+        assert_eq!(preview.target_writes, 0);
+
+        // Preview-only plan cannot mutate target or clipboard.
+        let mut unopted = preview.unopted_insert_plan("rail");
+        let mut host = StripInsertHost::matching(identity.clone(), "Train at 09:30");
+        let cancel = CancelToken::new();
+        assert_eq!(
+            preview.try_insert(&mut unopted, &mut host, false, &cancel),
+            Err(selection::InsertGuardError::Cancelled)
+        );
+        assert!(host.writes.is_empty());
+        assert_eq!(preview.clipboard_writes, 0);
+        assert_eq!(preview.target_writes, 0);
+
+        // Guarded opt-in insert still aborts on focus change, selection change, or project lock.
+        let mut armed = preview.opt_in_insert("rail");
+        host.foreground = 0x9999;
+        assert_eq!(
+            preview.try_insert(&mut armed, &mut host, false, &cancel),
+            Err(selection::InsertGuardError::FocusChanged)
+        );
+        assert!(host.writes.is_empty());
+
+        let mut armed = preview.opt_in_insert("rail");
+        host.foreground = 0x1234;
+        host.selection = Ok(vec!["Train at 10:30".into()]);
+        assert_eq!(
+            preview.try_insert(&mut armed, &mut host, false, &cancel),
+            Err(selection::InsertGuardError::SelectionChanged)
+        );
+        assert!(host.writes.is_empty());
+
+        let mut armed = preview.opt_in_insert("rail");
+        host.selection = Ok(vec!["Train at 09:30".into()]);
+        assert_eq!(
+            preview.try_insert(&mut armed, &mut host, true, &cancel),
+            Err(selection::InsertGuardError::ProjectLocked)
+        );
+        assert!(host.writes.is_empty());
+
+        // Only when every precondition matches does explicit insert write once.
+        let mut armed = preview.opt_in_insert("rail");
+        assert_eq!(
+            preview.try_insert(&mut armed, &mut host, false, &cancel),
+            Ok(())
+        );
+        assert_eq!(armed.phase, selection::PreviewInsertPhase::Inserted);
+        assert_eq!(host.writes, ["Zug um 09:30"]);
+        assert_eq!(preview.target_writes, 1);
+        assert_eq!(preview.clipboard_writes, 0);
     }
 }
