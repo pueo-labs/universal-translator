@@ -4,9 +4,20 @@ pub mod compositional;
 pub mod contrast;
 pub mod decipher;
 mod encounter;
+pub mod phase2;
 pub mod rsa;
 pub mod schema;
 pub use encounter::{FirstContactSessionFile, load_fc_file};
+pub use phase2::{
+    CATEGORY_OBSERVATION, CATEGORY_POSSIBLE_MEANING, CATEGORY_WE_AGREED, CanonicalForm, CountRule,
+    DemonstrationOutcome, GlyphToneInvarianceCheck, HOtherAbstentionCheck, InterpretationStatus,
+    MAX_PHASE2_DECLINES, MarkerBoundaryHypothesis, ObservationKind, PHASE2_SCHEMA_VERSION,
+    PartnerInterpretation, PartnerSnapshot, Phase2Agreement, Phase2BenchReport, Phase2Observation,
+    Phase2Workspace, PlainAgreement, PlainHypothesis, PlainObservation, RawPosteriorDiagnostics,
+    RuleDemoProposal, RuleEvaluation, RuleOutcome, SaveReopenRetractionCheck, SceneState,
+    SignalForm, SkipNonEvidenceCheck, TwoPartnerControlCheck, WorkbenchView, freq_to_semitone,
+    run_phase2_benchmark, semitone_to_freq,
+};
 
 pub use benchmark::{
     BenchmarkScorecard, ContaminationReport, PolicyKind, run_contamination_controls,

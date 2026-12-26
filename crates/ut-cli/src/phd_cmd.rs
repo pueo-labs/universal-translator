@@ -27,10 +27,10 @@ use ut_engine::morphology_fst::segment_mdl;
 use ut_first_contact::{
     AbstentionReason, CcgCategory, CompositionalConfig, CompositionalGrammar, CompositionalLearner,
     CompositionalObservation, CompositionalOntology, CompositionalOutcome, GraphAnchor,
-    ModifierPosition, OtAlignmentConfig, Polarity as FcPolarity, PolarityPosition, Proposition,
-    RepairContext, RsaConfig, RsaEngine, RsaLexicon, RsaMeaning, RsaTurnResult, RsaUtterance,
-    ScriptEntropyProfile, SignGraph, SlotRole, WordOrderTypology, align_sign_graphs,
-    analyze_script_profile,
+    ModifierPosition, OtAlignmentConfig, Phase2BenchReport, Polarity as FcPolarity,
+    PolarityPosition, Proposition, RepairContext, RsaConfig, RsaEngine, RsaLexicon, RsaMeaning,
+    RsaTurnResult, RsaUtterance, ScriptEntropyProfile, SignGraph, SlotRole, WordOrderTypology,
+    align_sign_graphs, analyze_script_profile, run_phase2_benchmark,
 };
 use ut_ooxml::{OoxmlPolicy, extract_segments_stream};
 use ut_store::StagedOutput;
@@ -1515,5 +1515,46 @@ pub(crate) fn cmd_audio(args: &[String], json_mode: bool) -> UtResult<()> {
         other => Err(UtError::Usage(format!(
             "unknown audio subcommand '{other}' (expected prosody|motifs)"
         ))),
+    }
+}
+
+#[derive(Serialize)]
+struct Phase2BenchOutput {
+    schema_version: u32,
+    #[serde(flatten)]
+    report: Phase2BenchReport,
+}
+
+/// Handle `translator first-contact phase2-bench [--json]`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn cmd_first_contact_phase2_bench(_args: &[String], json_mode: bool) -> UtResult<()> {
+    let report = run_phase2_benchmark();
+    if json_mode {
+        let out = Phase2BenchOutput {
+            schema_version: SCHEMA_VERSION,
+            report,
+        };
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        println!("{}", report.summary());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod phase2_tests {
+    use super::*;
+
+    #[test]
+    fn phase2_bench_command_runs_cleanly_in_json_and_text_modes() {
+        cmd_first_contact_phase2_bench(&[], true).expect("phase2-bench --json");
+        cmd_first_contact_phase2_bench(&[], false).expect("phase2-bench text");
+        let report = run_phase2_benchmark();
+        assert!(report.all_passed);
+        assert!(report.glyph_and_tone_invariance.passed);
+        assert!(report.seventh_rule_h_other_abstention.passed);
+        assert!(report.skip_non_evidence.passed);
+        assert!(report.save_reopen_and_retraction.passed);
+        assert!(report.two_partner_control.passed);
     }
 }
