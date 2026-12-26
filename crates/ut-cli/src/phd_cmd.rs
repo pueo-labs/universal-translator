@@ -1586,7 +1586,6 @@ mod phase2_tests {
     }
 }
 
-#[allow(dead_code)]
 fn parse_bounded_robust_seeds(raw: &str) -> UtResult<usize> {
     let parsed = raw.trim().parse::<usize>().map_err(|_| {
         UtError::Usage(format!(
@@ -1601,7 +1600,6 @@ fn parse_bounded_robust_seeds(raw: &str) -> UtResult<usize> {
     Ok(parsed)
 }
 
-#[allow(dead_code)]
 fn parse_robust_bench_seeds(args: &[String]) -> UtResult<usize> {
     let mut seeds: Option<usize> = None;
     let mut i = 0;
@@ -1634,7 +1632,6 @@ fn parse_robust_bench_seeds(args: &[String]) -> UtResult<usize> {
 }
 
 /// Handle `translator first-contact robust-bench [--seeds <n>] [--json]`.
-#[allow(dead_code)]
 pub fn cmd_first_contact_robust_bench(args: &[String], json_mode: bool) -> UtResult<()> {
     let seeds = parse_robust_bench_seeds(args)?;
     let report = run_robust_benchmark(seeds)?;

@@ -2143,4 +2143,37 @@ fn first_contact_robust_benchmark_and_regime_invariants_pass_end_to_end() {
         (next_prop.action, next_prop.object),
         (prop.action, prop.object)
     );
+
+    // End-to-end CLI subprocess invocation (`translator first-contact robust-bench --seeds 8 --json`).
+    let cli_out = Command::new(translator_bin())
+        .args(["first-contact", "robust-bench", "--seeds", "8", "--json"])
+        .output()
+        .expect("run translator first-contact robust-bench");
+    assert!(
+        cli_out.status.success(),
+        "first-contact robust-bench CLI failed: {}",
+        String::from_utf8_lossy(&cli_out.stderr)
+    );
+    let cli_json: Value =
+        serde_json::from_slice(&cli_out.stdout).expect("parse robust-bench CLI JSON");
+    assert_eq!(cli_json["schema_version"], ROBUST_SCHEMA_VERSION);
+    assert_eq!(cli_json["seeds"], 8);
+    assert_eq!(cli_json["wrong_confident_actions"], 0);
+    assert_eq!(cli_json["negative_controls_passed"], true);
+    assert_eq!(cli_json["all_passed"], true);
+    assert!(cli_json["active_advantage"].as_i64().unwrap_or(0) > 0);
+    assert_eq!(
+        cli_json["regimes"].as_array().map(Vec::len),
+        Some(4),
+        "expected 4 regimes in CLI JSON output"
+    );
+
+    let bad_cli = Command::new(translator_bin())
+        .args(["first-contact", "robust-bench", "--seeds", "0", "--json"])
+        .output()
+        .expect("run translator first-contact robust-bench --seeds 0");
+    assert!(
+        !bad_cli.status.success(),
+        "expected --seeds 0 to exit non-zero"
+    );
 }
