@@ -172,6 +172,63 @@ impl DesktopComedyBrief {
             .cloned()
             .collect()
     }
+
+    /// Convert desktop brief + fallback audience + keep phrase into `ut_engine::comedy::ComedyBrief`.
+    pub fn to_engine_brief(
+        &self,
+        format: i32,
+        fallback_audience: &str,
+        keep: &str,
+    ) -> ut_engine::comedy::ComedyBrief {
+        let non_empty = |val: &str, default: &str| {
+            let trimmed = val.trim();
+            if trimmed.is_empty() {
+                default.to_string()
+            } else {
+                truncate_utf8(trimmed, 256)
+            }
+        };
+        let fallback = fallback_audience.trim();
+        let mut protected_facts = self.protected_facts.clone();
+        let k = keep.trim();
+        if !k.is_empty() && !protected_facts.iter().any(|f| f == k) {
+            protected_facts.push(truncate_utf8(k, 256));
+        }
+        protected_facts.truncate(32);
+        let boundaries = self
+            .boundaries
+            .split([';', ',', '、'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_utf8(s, 256))
+            .take(32)
+            .collect();
+        let rel_default = if fallback.is_empty() {
+            "audience"
+        } else {
+            fallback
+        };
+        let lang_default = if fallback.is_empty() {
+            "standard"
+        } else {
+            fallback
+        };
+        ut_engine::comedy::ComedyBrief {
+            format: if format == 2 {
+                ut_engine::comedy::ComedyFormatKind::TwoPersonExchange
+            } else {
+                ut_engine::comedy::ComedyFormatKind::SoloBit
+            },
+            venue: non_empty(&self.venue, "stage"),
+            relationship: non_empty(&self.relationship, rel_default),
+            persona: non_empty(&self.persona, "performer"),
+            language_level: non_empty(&self.language_level, lang_default),
+            protected_facts,
+            comic_target: non_empty(&self.comic_target, "premise"),
+            boundaries,
+            invention_tag: "desktop_draft".into(),
+        }
+    }
 }
 
 pub fn submit(
@@ -327,6 +384,9 @@ pub fn submit(
                     ui.set_quick_warnings_summary("".into());
                     if comedy {
                         let _ = check_script(&ui);
+                        if !ui.get_agent_privacy_ephemeral() {
+                            let _ = save_autosave(&ui);
+                        }
                     }
                     ui.set_quick_status(if reply.steps.is_empty() {
                         "".into()
@@ -340,6 +400,110 @@ pub fn submit(
     });
 }
 
+fn build_utset_bytes(ui: &MainWindow) -> Result<Vec<u8>, String> {
+    let brief = DesktopComedyBrief::from_ui(ui);
+    brief.validate()?;
+    let mut payload = serde_json::json!({
+        "version":1,"format":ui.get_comedy_format(),"source":ui.get_source_lang().as_str(),
+        "target":ui.get_target_lang().as_str(),"brief":ui.get_quick_source().as_str(),
+        "script":ui.get_quick_target().as_str(),"audience":ui.get_audience().as_str(),
+        "keep":ui.get_comedy_keep().as_str(),"feedback":ui.get_feedback().as_str()
+    });
+    if !brief.is_empty() {
+        payload["brief_details"] = brief.to_json();
+    }
+    let data = payload.to_string().into_bytes();
+    validate_project(&data)?;
+    Ok(data)
+}
+
+fn apply_utset_obj(ui: &MainWindow, obj: &serde_json::Value, dirty: bool) {
+    let field = |key: &str| SharedString::from(obj[key].as_str().unwrap_or_default());
+    ui.set_active_tab(3);
+    ui.set_task_mode("Comedy".into());
+    ui.set_rehearsal_part(0);
+    ui.set_previous_script("".into());
+    ui.set_comedy_format(obj["format"].as_i64().unwrap_or_default() as i32);
+    ui.set_source_lang(field("source"));
+    ui.set_target_lang(field("target"));
+    ui.set_quick_source(field("brief"));
+    ui.set_audience(field("audience"));
+    ui.set_comedy_keep(field("keep"));
+    ui.set_feedback(field("feedback"));
+    if obj["brief_details"].is_object() {
+        let details = DesktopComedyBrief::from_json(&obj["brief_details"]);
+        details.apply_to_ui(ui);
+        ui.set_comedy_brief_open(!details.is_empty());
+    } else {
+        DesktopComedyBrief::clear_ui(ui);
+    }
+    ui.set_quick_target(field("script"));
+    ui.set_comedy_dirty(dirty);
+    ui.set_quick_result_label("Comedy draft".into());
+    let _ = check_script(ui);
+}
+
+pub(crate) fn autosave_path() -> PathBuf {
+    ut_engine::default_db_path().with_extension("utset.autosave")
+}
+
+/// Atomically persist unsaved Comedy edits to `path` for crash recovery (skipped in ephemeral mode).
+pub(crate) fn save_autosave_at(ui: &MainWindow, path: &Path) -> Result<bool, String> {
+    if ui.get_agent_privacy_ephemeral()
+        || ui.get_task_mode() != "Comedy"
+        || ui.get_quick_target().trim().is_empty()
+    {
+        return Ok(false);
+    }
+    let data = build_utset_bytes(ui)?;
+    let staged = ut_store::StagedOutput::write_bytes(path, &ut_core::JobId::new(), &data)
+        .map_err(|e| e.to_string())?;
+    ut_store::commit_staged_file(&staged.staged_path, path, CollisionPolicy::Overwrite)
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// Save unsaved Comedy edits to the default `.utset.autosave` location.
+pub(crate) fn save_autosave(ui: &MainWindow) -> Result<bool, String> {
+    save_autosave_at(ui, &autosave_path())
+}
+
+/// Recover unsaved Comedy edits from `path` if valid, regular non-symlink `.utset.autosave`.
+pub(crate) fn restore_autosave_at(ui: &MainWindow, path: &Path) -> Result<bool, String> {
+    use std::io::Read;
+    if ui.get_agent_privacy_ephemeral() {
+        return Ok(false);
+    }
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Ok(false);
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("Autosave file must be a regular non-symlink file.".into());
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|f| f.take(128001).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    let obj = validate_project(&bytes)?;
+    apply_utset_obj(ui, &obj, true);
+    ui.set_quick_status("Recovered unsaved comedy edits from autosave.".into());
+    Ok(true)
+}
+
+/// Recover unsaved Comedy edits from the default `.utset.autosave` location.
+pub(crate) fn restore_autosave(ui: &MainWindow) -> Result<bool, String> {
+    restore_autosave_at(ui, &autosave_path())
+}
+
+/// Remove the temporary `.utset.autosave` file after saving or discarding a comedy set.
+pub(crate) fn clear_autosave_at(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
+pub(crate) fn clear_autosave() {
+    clear_autosave_at(&autosave_path());
+}
+
 /// A portable snapshot has no model credentials, paths or automatic actions.
 pub fn project(ui: &MainWindow) -> Result<(), String> {
     let dialog = rfd::FileDialog::new().add_filter("Comedy set", &["utset"]);
@@ -347,21 +511,10 @@ pub fn project(ui: &MainWindow) -> Result<(), String> {
         let Some(path) = dialog.set_file_name("show.utset").save_file() else {
             return Ok(());
         };
-        let brief = DesktopComedyBrief::from_ui(ui);
-        brief.validate()?;
-        let mut payload = serde_json::json!({
-            "version":1,"format":ui.get_comedy_format(),"source":ui.get_source_lang().as_str(),
-            "target":ui.get_target_lang().as_str(),"brief":ui.get_quick_source().as_str(),
-            "script":ui.get_quick_target().as_str(),"audience":ui.get_audience().as_str(),
-            "keep":ui.get_comedy_keep().as_str(),"feedback":ui.get_feedback().as_str()
-        });
-        if !brief.is_empty() {
-            payload["brief_details"] = brief.to_json();
-        }
-        let data = payload.to_string();
-        validate_project(data.as_bytes())?;
-        save_new_file(&path, data.as_bytes()).map_err(|e| e.to_string())?;
+        let data = build_utset_bytes(ui)?;
+        save_new_file(&path, &data).map_err(|e| e.to_string())?;
         ui.set_comedy_dirty(false);
+        clear_autosave();
         ui.set_quick_status("Saved the text and brief. Attachments stay separate.".into());
         return Ok(());
     }
@@ -394,50 +547,57 @@ pub fn open_project(ui: &MainWindow, path: &Path) -> Result<(), String> {
         .and_then(|f| f.take(128001).read_to_end(&mut bytes))
         .map_err(|e| e.to_string())?;
     let obj = validate_project(&bytes)?;
-    let field = |key: &str| SharedString::from(obj[key].as_str().unwrap_or_default());
-    ui.set_active_tab(3);
-    ui.set_task_mode("Comedy".into());
-    ui.set_rehearsal_part(0);
-    ui.set_previous_script("".into());
-    ui.set_comedy_format(obj["format"].as_i64().unwrap_or_default() as i32);
-    ui.set_source_lang(field("source"));
-    ui.set_target_lang(field("target"));
-    ui.set_quick_source(field("brief"));
-    ui.set_audience(field("audience"));
-    ui.set_comedy_keep(field("keep"));
-    ui.set_feedback(field("feedback"));
-    if obj["brief_details"].is_object() {
-        let details = DesktopComedyBrief::from_json(&obj["brief_details"]);
-        details.apply_to_ui(ui);
-        ui.set_comedy_brief_open(!details.is_empty());
-    } else {
-        DesktopComedyBrief::clear_ui(ui);
-    }
-    ui.set_quick_target(field("script"));
-    ui.set_comedy_dirty(false);
-    ui.set_quick_result_label("Comedy draft".into());
-    let _ = check_script(ui);
+    apply_utset_obj(ui, &obj, false);
     ui.set_quick_status("Set opened. Review readings and pauses before playback.".into());
     Ok(())
 }
 
-/// Offline validation and duration estimation for the current Comedy draft.
+/// Offline validation, `guard_comedy_script` checks, and duration estimation for the current Comedy draft.
 pub fn check_script(ui: &MainWindow) -> String {
     use ut_engine::comedy::{self, ComedyCheckOptions, ComedyWarning};
     let script = ui.get_quick_target().to_string();
     let keep = ui.get_comedy_keep().trim().to_string();
+    let audience = ui.get_audience().trim().to_string();
+    let format = ui.get_comedy_format();
     let brief = DesktopComedyBrief::from_ui(ui);
     let opts = ComedyCheckOptions {
         keep: (!keep.is_empty()).then_some(keep.clone()),
-        expect_dialogue: ui.get_comedy_format() == 2,
-        target_seconds: (ui.get_comedy_format() == 3).then_some(60),
+        expect_dialogue: format == 2,
+        target_seconds: (format == 3).then_some(60),
         ..Default::default()
     };
     match comedy::check_script(&script, &opts) {
         Ok(report) => {
             let mut warnings = report.warnings;
+            if !brief.is_empty() || !audience.is_empty() || !keep.is_empty() {
+                let engine_brief = brief.to_engine_brief(format, &audience, &keep);
+                match comedy::guard_comedy_script(&script, &engine_brief, &[], &opts) {
+                    Ok(guarded) => {
+                        for w in guarded.warnings {
+                            if !warnings.iter().any(|existing| {
+                                existing.code == w.code
+                                    && existing.beat_index == w.beat_index
+                                    && existing.message == w.message
+                            }) {
+                                warnings.push(w);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        warnings.push(ComedyWarning {
+                            code: "COMEDY_BRIEF_INVALID".into(),
+                            beat_index: None,
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            }
             for missing in brief.missing_protected_facts(&script) {
-                if missing != keep {
+                if missing != keep
+                    && !warnings.iter().any(|w| {
+                        w.code == "COMEDY_PROTECTED_FACT_MISSING" && w.message.contains(&missing)
+                    })
+                {
                     warnings.push(ComedyWarning {
                         code: "COMEDY_PROTECTED_FACT_MISSING".into(),
                         beat_index: None,
@@ -596,5 +756,72 @@ mod tests {
             DesktopComedyBrief::from_json(&parsed["brief_details"]),
             brief
         );
+    }
+
+    #[test]
+    fn guard_comedy_script_and_atomic_autosave_recovery_work_cleanly() {
+        thread_local!(static READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        if !READY.replace(true) {
+            i_slint_backend_testing::init_no_event_loop();
+        }
+        let ui = MainWindow::new().expect("window");
+        ui.set_task_mode("Comedy".into());
+        ui.set_comedy_format(2);
+        ui.set_source_lang("en".into());
+        ui.set_target_lang("ja".into());
+        ui.set_quick_source("Office lights".into());
+        ui.set_comedy_keep("10分".into());
+        let brief = DesktopComedyBrief {
+            venue: "Executive client summit".into(),
+            relationship: "client formal".into(),
+            persona: "volunteer".into(),
+            language_level: "formal polite keigo".into(),
+            protected_facts: vec!["10分".into(), "センサー".into()],
+            comic_target: "lighting automation".into(),
+            boundaries: "no casual slang".into(),
+        };
+        brief.apply_to_ui(&ui);
+
+        // Check script runs guard_comedy_script (catches register mismatch + missing protected fact).
+        ui.set_quick_target(
+            "A: {10分|じゅっぷん}ごとに手を振るんだよ。\n[600] B: スイッチ買えよ。".into(),
+        );
+        let summary = check_script(&ui);
+        assert!(summary.contains("2 beats"), "{summary}");
+        let warn = ui.get_quick_warnings_summary();
+        assert!(
+            warn.contains("casual") || warn.contains("register") || warn.contains("センサー"),
+            "expected guard_comedy_script warning, got: {warn}"
+        );
+
+        // Atomic .utset.autosave crash recovery roundtrip.
+        let dir =
+            std::env::temp_dir().join(format!("ut-comedy-autosave-{}", ut_core::JobId::new()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let autosave = dir.join("draft.utset.autosave");
+        assert!(save_autosave_at(&ui, &autosave).expect("save autosave"));
+        assert!(autosave.is_file());
+        // Zero leftover .ut-tmp.* files in autosave dir.
+        assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 1);
+
+        let recovered = MainWindow::new().expect("recovered window");
+        assert!(restore_autosave_at(&recovered, &autosave).expect("restore"));
+        assert_eq!(recovered.get_task_mode(), "Comedy");
+        assert_eq!(recovered.get_comedy_format(), 2);
+        assert_eq!(recovered.get_quick_source(), "Office lights");
+        assert_eq!(recovered.get_comedy_keep(), "10分");
+        assert!(recovered.get_comedy_dirty());
+        assert_eq!(DesktopComedyBrief::from_ui(&recovered), brief);
+        assert!(recovered.get_quick_status().contains("Recovered"));
+
+        clear_autosave_at(&autosave);
+        assert!(!autosave.exists());
+
+        // Ephemeral mode writes zero bytes to autosave.
+        ui.set_agent_privacy_ephemeral(true);
+        assert!(!save_autosave_at(&ui, &autosave).expect("ephemeral skips"));
+        assert!(!autosave.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

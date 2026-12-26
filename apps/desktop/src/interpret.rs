@@ -25,6 +25,7 @@ pub(crate) struct Request {
     pub project: String,
     pub glossary: String,
     pub formality: String,
+    pub session_terms: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -162,6 +163,165 @@ fn set_field(ui: &MainWindow, side: Side, text: &str) {
     }
 }
 
+/// Parse comma/semicolon/newline-separated session-only names/terms (kept strictly in memory).
+pub(crate) fn parse_session_terms(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for piece in raw.split([',', ';', '、', '\n']) {
+        let trimmed = piece.trim();
+        if !trimmed.is_empty()
+            && trimmed.len() <= 128
+            && !trimmed.chars().any(char::is_control)
+            && !out.iter().any(|existing: &String| existing == trimmed)
+        {
+            out.push(trimmed.to_string());
+            if out.len() >= 32 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Build prompt notes and optional ephemeral in-memory glossary (never persisted to project TM).
+pub(crate) fn session_terms_prompt_payload(
+    terms: &[String],
+    from: &str,
+    to: &str,
+) -> (Vec<String>, Option<ut_core::Glossary>) {
+    if terms.is_empty() {
+        return (Vec::new(), None);
+    }
+    let mut notes = vec![format!(
+        "Session-only names and terms (in-memory only, never save): {}",
+        terms.join(", ")
+    )];
+    let mut pairs = Vec::new();
+    for term in terms {
+        if let Some((src, tgt)) = term.split_once("->").or_else(|| term.split_once('=')) {
+            let src = src.trim();
+            let tgt = tgt.trim();
+            if !src.is_empty() && !tgt.is_empty() {
+                pairs.push(format!("{src}\t{tgt}"));
+                notes.push(format!("Use '{tgt}' for '{src}' in this session."));
+            }
+        }
+    }
+    let glossary = (!pairs.is_empty())
+        .then(|| ut_core::Glossary::from_delimited("session-terms", &pairs.join("\n"), from, to));
+    (notes, glossary)
+}
+
+fn lang_code_from_who(who: &str) -> Option<String> {
+    let label = who
+        .strip_prefix("They said, in ")
+        .or_else(|| who.strip_prefix("You said, in "))?;
+    ut_core::languages::LANGUAGES
+        .iter()
+        .find(|(_, name)| name.eq_ignore_ascii_case(label.trim()))
+        .map(|(code, _)| (*code).to_string())
+}
+
+/// Swap `Their language <-> Your language` while preserving target-language sanity
+/// (`target_lang` never becomes `"auto"` or identical to `source_lang`).
+pub(crate) fn swap_speakers(ui: &MainWindow) -> Result<(), &'static str> {
+    let their = ui.get_source_lang().to_string();
+    let yours = ui.get_target_lang().to_string();
+    if same(&yours, "auto") || yours.trim().is_empty() {
+        return Err("Choose your language first.");
+    }
+    let next_yours = if same(&their, "auto") || their.trim().is_empty() {
+        let draft = ui.get_interpret_a().to_string();
+        let identified = (!draft.trim().is_empty())
+            .then(|| {
+                ut_core::identify_text(&draft)
+                    .source()
+                    .ok()
+                    .map(str::to_owned)
+            })
+            .flatten()
+            .or_else(|| {
+                rows(ui)
+                    .into_iter()
+                    .filter(|r| r.who.starts_with("They said, in "))
+                    .find_map(|r| lang_code_from_who(r.who.as_str()))
+            });
+        let Some(resolved) = identified.filter(|lang| !same(lang, &yours) && !same(lang, "auto"))
+        else {
+            return Err("Choose their language first. Your reply needs a language to go into.");
+        };
+        resolved
+    } else {
+        if same(&their, &yours) {
+            return Err("Both languages are the same. Choose two different languages.");
+        }
+        their
+    };
+    ui.set_source_lang(yours.into());
+    ui.set_target_lang(next_yours.into());
+    let draft_a = ui.get_interpret_a();
+    let draft_b = ui.get_interpret_b();
+    ui.set_interpret_a(draft_b);
+    ui.set_interpret_b(draft_a);
+    Ok(())
+}
+
+/// Derive `(side, their_lang, yours_lang)` for an existing turn so inline correction
+/// keeps the original speaker's direction and target language even after swaps.
+pub(crate) fn turn_request_pair(
+    turn: &TurnRow,
+    current_their: &str,
+    current_yours: &str,
+) -> Result<(Side, String, String), &'static str> {
+    let side = if turn.who.starts_with("You said") {
+        Side::You
+    } else {
+        Side::Them
+    };
+    let turn_target = turn.lang.trim();
+    match side {
+        Side::Them => {
+            let yours = if !turn_target.is_empty() && !same(turn_target, "auto") {
+                turn_target.to_owned()
+            } else {
+                direction(Side::Them, current_their, current_yours)?.1
+            };
+            let their = lang_code_from_who(turn.who.as_str())
+                .filter(|code| !same(code, &yours))
+                .or_else(|| {
+                    (!current_their.trim().is_empty() && !same(current_their, &yours))
+                        .then(|| current_their.trim().to_owned())
+                })
+                .unwrap_or_else(|| "auto".into());
+            direction(Side::Them, &their, &yours)?;
+            Ok((Side::Them, their, yours))
+        }
+        Side::You => {
+            let their = if !turn_target.is_empty() && !same(turn_target, "auto") {
+                turn_target.to_owned()
+            } else {
+                direction(Side::You, current_their, current_yours)?.1
+            };
+            let yours = lang_code_from_who(turn.who.as_str())
+                .filter(|code| !same(code, &their) && !same(code, "auto"))
+                .or_else(|| {
+                    (!current_yours.trim().is_empty()
+                        && !same(current_yours, &their)
+                        && !same(current_yours, "auto"))
+                    .then(|| current_yours.trim().to_owned())
+                })
+                .or_else(|| {
+                    (!current_their.trim().is_empty()
+                        && !same(current_their, &their)
+                        && !same(current_their, "auto"))
+                    .then(|| current_their.trim().to_owned())
+                })
+                .ok_or("Choose both languages first.")?;
+            direction(Side::You, &their, &yours)?;
+            Ok((Side::You, their, yours))
+        }
+    }
+}
+
 fn request(ui: &MainWindow, side: Side, text: String) -> Request {
     Request {
         side,
@@ -172,6 +332,7 @@ fn request(ui: &MainWindow, side: Side, text: String) -> Request {
         project: ui.get_project_id().to_string(),
         glossary: ui.get_glossary_file().to_string(),
         formality: ui.get_formality().to_string(),
+        session_terms: parse_session_terms(ui.get_interpret_session_terms().as_str()),
     }
 }
 
@@ -186,7 +347,8 @@ fn translate(
         Side::Them => req.glossary.as_str(),
         Side::You => "",
     };
-    quick_translate(
+    let (notes, session_glossary) = session_terms_prompt_payload(&req.session_terms, &from, &to);
+    quick_translate_with_notes(
         session,
         &req.project,
         req.text.trim(),
@@ -195,6 +357,8 @@ fn translate(
         &req.backend,
         &req.formality,
         glossary,
+        session_glossary.as_ref(),
+        &notes,
         cancel,
     )
     .map(|result| Done {
@@ -202,6 +366,114 @@ fn translate(
         warnings: result.warnings.into_iter().map(|w| w.message).collect(),
     })
     .map_err(|e| format!("No turn was added. {e}"))
+}
+
+/// Update and re-translate ONLY the selected turn `index`, leaving unrelated turns intact.
+#[cfg(test)]
+pub(crate) fn correct_turn(
+    ui: &MainWindow,
+    index: usize,
+    corrected_text: &str,
+    _session: &Mutex<QuickSession>,
+    cancel: &CancelToken,
+) -> Result<(), String> {
+    let req = prepare_turn_correction(ui, index, corrected_text)?;
+    let result = if cancel.is_cancelled() {
+        Err("Stopped. Turn correction cancelled.".into())
+    } else {
+        tests::translate_in_process(&req).map(|(done, _prompt)| done)
+    };
+    apply_turn_correction(ui, index, &req, cancel.is_cancelled(), result)
+}
+
+fn prepare_turn_correction(
+    ui: &MainWindow,
+    index: usize,
+    corrected_text: &str,
+) -> Result<Request, String> {
+    let all = rows(ui);
+    let Some(turn) = all.get(index) else {
+        return Err("Choose an existing turn to correct.".into());
+    };
+    let trimmed = corrected_text.trim();
+    if trimmed.is_empty() {
+        return Err("Enter the corrected words first.".into());
+    }
+    if trimmed == turn.original.trim() {
+        return Err("Change the words before updating this turn.".into());
+    }
+    let backend = ui.get_backend_spec().to_string();
+    if backend.trim().is_empty() {
+        return Err("Choose a model in Translate first.".into());
+    }
+    let (side, their, yours) = turn_request_pair(
+        turn,
+        ui.get_source_lang().as_str(),
+        ui.get_target_lang().as_str(),
+    )
+    .map_err(str::to_owned)?;
+    let req = Request {
+        side,
+        text: trimmed.to_owned(),
+        their,
+        yours,
+        backend,
+        project: ui.get_project_id().to_string(),
+        glossary: ui.get_glossary_file().to_string(),
+        formality: ui.get_formality().to_string(),
+        session_terms: parse_session_terms(ui.get_interpret_session_terms().as_str()),
+    };
+    ready(&req).map_err(str::to_owned)?;
+    Ok(req)
+}
+
+fn apply_turn_correction(
+    ui: &MainWindow,
+    index: usize,
+    req: &Request,
+    cancelled: bool,
+    result: Result<Done, String>,
+) -> Result<(), String> {
+    if cancelled {
+        if ui.get_status_line() == CANCELLING {
+            ui.set_status_line("".into());
+        }
+        let msg = "Stopped. Turn correction cancelled.";
+        ui.set_interpret_status(msg.into());
+        return Err(msg.into());
+    }
+    let done = match result {
+        Ok(done) if !done.translation.trim().is_empty() => done,
+        Ok(_) => {
+            let msg = "Turn unchanged. The translation came back empty.";
+            ui.set_interpret_status(msg.into());
+            return Err(msg.into());
+        }
+        Err(err) => {
+            let msg = err.replace("No turn was added.", "Turn unchanged.");
+            ui.set_interpret_status(msg.clone().into());
+            return Err(msg);
+        }
+    };
+    let (_, to, spoken) = ready(req).map_err(str::to_owned)?;
+    let mut all = rows(ui);
+    let Some(slot) = all.get_mut(index) else {
+        return Err("That turn is no longer present.".into());
+    };
+    let demo = is_demo(&req.backend);
+    *slot = TurnRow {
+        who: who(req.side, &spoken).into(),
+        original: req.text.trim().into(),
+        translation: done.translation.trim().into(),
+        note: note(demo, &done.warnings).into(),
+        lang: to.as_str().into(),
+    };
+    ui.set_turns(ModelRc::new(VecModel::from(all)));
+    ui.set_interpret_edit_index(-1);
+    ui.set_interpret_edit_text("".into());
+    let pair = format!("{} to {}", language(&spoken), language(&to));
+    ui.set_interpret_status(format!("Updated turn {}, {pair}.", index + 1).into());
+    Ok(())
 }
 
 /// Ends a turn on the event loop. `heard` means the words came from the microphone.
@@ -313,10 +585,11 @@ fn start_turn(
     let slot = Arc::clone(slot);
     let session = Arc::clone(session);
     let cancel = token.clone();
-    let work = move || {
-        let mut heard = false;
-        let result = if listen {
-            match voice::invoke("record", "", "", &cancel) {
+    if listen {
+        // The event loop owns the microphone helper, so closing the window stops it.
+        voice.launch_guarded(token, move |guard, start_ms| {
+            let mut heard = false;
+            let result = match voice::invoke_guarded("record", "", "", &cancel, &guard, start_ms) {
                 Ok(text) => {
                     req.text = text;
                     heard = true;
@@ -331,23 +604,62 @@ fn start_turn(
                     translate(&req, &session, &cancel)
                 }
                 Err(message) => Err(message.to_owned()),
-            }
-        } else {
-            translate(&req, &session, &cancel)
-        };
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                clear_cancel_token(&slot);
+                if let Some(ui) = weak.upgrade() {
+                    complete(&ui, &req, heard, cancel.is_cancelled(), result);
+                }
+            });
+        });
+    } else {
+        thread::spawn(move || {
+            let result = translate(&req, &session, &cancel);
+            let _ = slint::invoke_from_event_loop(move || {
+                clear_cancel_token(&slot);
+                if let Some(ui) = weak.upgrade() {
+                    complete(&ui, &req, false, cancel.is_cancelled(), result);
+                }
+            });
+        });
+    }
+}
+
+fn start_correct_turn(
+    ui: &MainWindow,
+    index: i32,
+    corrected_text: &str,
+    slot: &CancelSlot,
+    session: &Arc<Mutex<QuickSession>>,
+) {
+    let Ok(idx) = usize::try_from(index) else {
+        ui.set_interpret_status("Choose an existing turn to correct.".into());
+        return;
+    };
+    let req = match prepare_turn_correction(ui, idx, corrected_text) {
+        Ok(req) => req,
+        Err(msg) => {
+            ui.set_interpret_status(msg.into());
+            return;
+        }
+    };
+    let token = register_cancel_token(slot);
+    ui.set_is_busy(true);
+    ui.set_interpret_status(format!("Updating turn {}…", idx + 1).into());
+    let weak = ui.as_weak();
+    let slot = Arc::clone(slot);
+    let session = Arc::clone(session);
+    let cancel = token.clone();
+    thread::spawn(move || {
+        let result = translate(&req, &session, &cancel);
         let _ = slint::invoke_from_event_loop(move || {
             clear_cancel_token(&slot);
             if let Some(ui) = weak.upgrade() {
-                complete(&ui, &req, heard, cancel.is_cancelled(), result);
+                ui.set_is_busy(false);
+                let _ = apply_turn_correction(&ui, idx, &req, cancel.is_cancelled(), result);
             }
         });
-    };
-    if listen {
-        // The event loop owns the microphone helper, so closing the window stops it.
-        voice.launch(token, work);
-    } else {
-        thread::spawn(work);
-    }
+    });
 }
 
 fn read_newest(ui: &MainWindow, slot: &CancelSlot, voice: &voice::Session) {
@@ -365,12 +677,14 @@ fn read_newest(ui: &MainWindow, slot: &CancelSlot, voice: &voice::Session) {
     let weak = ui.as_weak();
     let slot = Arc::clone(slot);
     let cancel = token.clone();
-    voice.launch(token, move || {
-        let result = voice::invoke(
+    voice.launch_guarded(token, move |guard, start_ms| {
+        let result = voice::invoke_guarded(
             "play",
             turn.lang.as_str(),
             turn.translation.as_str(),
             &cancel,
+            &guard,
+            start_ms,
         );
         let _ = slint::invoke_from_event_loop(move || {
             clear_cancel_token(&slot);
@@ -425,6 +739,8 @@ pub fn wire(
     voice: Rc<voice::Session>,
 ) {
     let weak = ui.as_weak();
+    let slot_turn = Arc::clone(&slot);
+    let session_turn = Arc::clone(&session);
     ui.on_interpret(move |action| {
         let Some(ui) = weak.upgrade() else {
             return;
@@ -433,18 +749,34 @@ pub fn wire(
             return;
         }
         match action.as_str() {
-            "say-a" => start_turn(&ui, Side::Them, false, &slot, &session, &voice),
-            "say-b" => start_turn(&ui, Side::You, false, &slot, &session, &voice),
-            "hear-a" => start_turn(&ui, Side::Them, true, &slot, &session, &voice),
-            "hear-b" => start_turn(&ui, Side::You, true, &slot, &session, &voice),
-            "read" => read_newest(&ui, &slot, &voice),
+            "say-a" => start_turn(&ui, Side::Them, false, &slot_turn, &session_turn, &voice),
+            "say-b" => start_turn(&ui, Side::You, false, &slot_turn, &session_turn, &voice),
+            "hear-a" => start_turn(&ui, Side::Them, true, &slot_turn, &session_turn, &voice),
+            "hear-b" => start_turn(&ui, Side::You, true, &slot_turn, &session_turn, &voice),
+            "read" => read_newest(&ui, &slot_turn, &voice),
+            "swap" => match swap_speakers(&ui) {
+                Ok(()) => ui.set_interpret_status("Swapped speakers and languages.".into()),
+                Err(msg) => ui.set_interpret_status(msg.into()),
+            },
             "save" => save(&ui),
             "clear" => {
                 ui.set_turns(ModelRc::default());
+                ui.set_interpret_edit_index(-1);
+                ui.set_interpret_edit_text("".into());
                 ui.set_interpret_status("Cleared. Nothing was saved.".into());
             }
             _ => {}
         }
+    });
+    let weak = ui.as_weak();
+    ui.on_correct_interpret_turn(move |index, corrected_text| {
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        if ui.get_is_busy() {
+            return;
+        }
+        start_correct_turn(&ui, index, corrected_text.as_str(), &slot, &session);
     });
 }
 
@@ -472,6 +804,7 @@ mod tests {
             project: String::new(),
             glossary: String::new(),
             formality: String::new(),
+            session_terms: Vec::new(),
         }
     }
 
@@ -560,5 +893,174 @@ mod tests {
              \n2. You said, in English:\nPlatform 7.\nIn German:\nGleis 7.\n"
         );
         assert_eq!(transcript(&[]), "Conversation, oldest turn first.\n");
+    }
+
+    pub(super) fn translate_in_process(req: &Request) -> Result<(Done, String), String> {
+        use ut_core::prompt::{PromptBuilder, PromptConfig, TranslationRequest};
+        use ut_worker::{FakeBackend, WorkerBackend};
+
+        let (from, to, _) = ready(req).map_err(str::to_owned)?;
+        let (notes, session_glossary) =
+            session_terms_prompt_payload(&req.session_terms, &from, &to);
+        let matched_terms = session_glossary
+            .as_ref()
+            .map(|g| g.match_source(req.text.trim(), &from, &to))
+            .unwrap_or_default();
+        let treq = TranslationRequest {
+            job_id: ut_core::JobId::new(),
+            segment_id: "interpret:test".into(),
+            source_lang: from,
+            target_lang: to.clone(),
+            source_wire: req.text.trim().to_string(),
+            matched_terms,
+            style: StyleProfile::default_for(&to),
+            past_context: Vec::new(),
+            fuzzy_examples: Vec::new(),
+            retry_feedback: None,
+            section_heading: None,
+            next_source: None,
+            translator_notes: notes,
+        };
+        let cfg = PromptConfig::default();
+        let (prompt, _, _) = PromptBuilder::build(&treq, &cfg);
+        let (translation, _) = FakeBackend::new("fake")
+            .translate(&treq, &cfg)
+            .map_err(|e| format!("No turn was added. {e}"))?;
+        Ok((
+            Done {
+                translation,
+                warnings: Vec::new(),
+            },
+            prompt,
+        ))
+    }
+
+    #[test]
+    fn session_terms_flow_into_prompt_payload_without_writing_project_tm() {
+        let parsed = parse_session_terms("  Alina , Platform 4=Gleis 4 ; Alina , Koro-Synth  ");
+        assert_eq!(parsed, vec!["Alina", "Platform 4=Gleis 4", "Koro-Synth"]);
+
+        let (notes, session_glossary) = session_terms_prompt_payload(&parsed, "en", "de");
+        assert!(notes.iter().any(|n| n.contains("Alina")));
+        assert!(notes.iter().any(|n| n.contains("Gleis 4")));
+        let gloss = session_glossary.expect("in-memory session glossary");
+        assert_eq!(
+            gloss.match_source("Platform 4", "en", "de").len(),
+            1,
+            "session term pair should match in-memory only"
+        );
+
+        let dir = std::env::temp_dir().join(format!("ut-interpret-tm-{}", ut_core::JobId::new()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db_path = dir.join("interpret-session.utdb");
+        let mut store = UtStore::open(&db_path).expect("open store");
+        let style = StyleProfile::default_for("de");
+        store
+            .ensure_project("rail-session", "Rail", "en", "de", &style)
+            .expect("project");
+
+        let mut req = req(Side::Them, "Meet Alina at Platform 4.", "en", "de");
+        req.project = "rail-session".into();
+        req.session_terms = parsed;
+        let (done, prompt) = translate_in_process(&req).expect("fake translation");
+        assert!(prompt.contains("Alina"));
+        assert!(prompt.contains("Gleis 4"));
+        assert!(prompt.contains("Koro-Synth"));
+        assert!(done.translation.contains("Alina"));
+        assert!(
+            store
+                .list_project_tm("rail-session")
+                .expect("list tm")
+                .is_empty(),
+            "session-only terms must NEVER be written to project TM"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn speaker_swaps_and_per_turn_correction_preserve_target_sanity_and_unrelated_turns() {
+        thread_local!(static READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        if !READY.replace(true) {
+            i_slint_backend_testing::init_no_event_loop();
+        }
+        let ui = MainWindow::new().expect("window");
+        ui.set_backend_spec("fake".into());
+        ui.set_source_lang("auto".into());
+        ui.set_target_lang("en".into());
+        ui.set_interpret_a("".into());
+        ui.set_interpret_b("Hello".into());
+
+        // Swapping while `their` is unresolved `auto` must refuse rather than setting `target_lang = auto`.
+        let err = swap_speakers(&ui).expect_err("must refuse unresolved auto target");
+        assert!(err.contains("Choose their language"), "{err}");
+        assert_eq!(ui.get_target_lang(), "en");
+
+        // Add two alternating turns (older Them de->en, newer You en->de) after setting explicit pair.
+        ui.set_source_lang("de".into());
+        ui.set_target_lang("en".into());
+        let req_them = req(Side::Them, "Wo ist das Gleis?", "de", "en");
+        complete(
+            &ui,
+            &req_them,
+            false,
+            false,
+            Ok(Done {
+                translation: "Where is the platform?".into(),
+                warnings: vec![],
+            }),
+        );
+        let req_you = req(Side::You, "Platform 7.", "de", "en");
+        complete(
+            &ui,
+            &req_you,
+            false,
+            false,
+            Ok(Done {
+                translation: "Gleis 7.".into(),
+                warnings: vec![],
+            }),
+        );
+        assert_eq!(ui.get_turns().row_count(), 2);
+
+        // Swap speaker pickers (`de <-> en`) and drafts.
+        ui.set_interpret_a("Danke".into());
+        ui.set_interpret_b("Welcome".into());
+        swap_speakers(&ui).expect("valid swap");
+        assert_eq!(ui.get_source_lang(), "en");
+        assert_eq!(ui.get_target_lang(), "de");
+        assert_eq!(ui.get_interpret_a(), "Welcome");
+        assert_eq!(ui.get_interpret_b(), "Danke");
+
+        // Correct ONLY turn 1 (older Them turn: German -> English), keeping turn 0 untouched.
+        let before_turn0 = ui.get_turns().row_data(0).expect("turn 0");
+        ui.set_interpret_session_terms("Alina".into());
+        let session = Mutex::new(QuickSession::default());
+        let cancel = CancelToken::new();
+        correct_turn(&ui, 1, "Wo ist Alina jetzt?", &session, &cancel).expect("correct turn 1");
+
+        let after_turn0 = ui.get_turns().row_data(0).expect("turn 0 unchanged");
+        let after_turn1 = ui.get_turns().row_data(1).expect("turn 1 updated");
+        assert_eq!(after_turn0.who, before_turn0.who);
+        assert_eq!(after_turn0.original, before_turn0.original);
+        assert_eq!(after_turn0.translation, before_turn0.translation);
+        assert_eq!(after_turn0.lang, before_turn0.lang);
+        assert_eq!(after_turn1.who, "They said, in German");
+        assert_eq!(after_turn1.original, "Wo ist Alina jetzt?");
+        assert_eq!(after_turn1.lang, "en");
+        assert!(after_turn1.translation.starts_with("[en] "));
+
+        // Empty or out-of-range or cancelled corrections fail cleanly without mutating turns.
+        assert!(correct_turn(&ui, 99, "Other", &session, &cancel).is_err());
+        assert!(correct_turn(&ui, 0, "   ", &session, &cancel).is_err());
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        assert!(correct_turn(&ui, 0, "Platform 8.", &session, &cancelled).is_err());
+        assert_eq!(
+            ui.get_turns()
+                .row_data(0)
+                .expect("turn 0 still intact")
+                .original,
+            "Platform 7."
+        );
     }
 }

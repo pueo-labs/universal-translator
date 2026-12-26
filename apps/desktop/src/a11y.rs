@@ -388,6 +388,7 @@ fn interpret_request(side: crate::interpret::Side, text: &str) -> crate::interpr
         project: String::new(),
         glossary: String::new(),
         formality: String::new(),
+        session_terms: Vec::new(),
     }
 }
 
@@ -638,7 +639,10 @@ fn every_interpret_control_has_a_name_when_there_are_turns() {
     app.set_is_busy(false);
     for name in [
         "Their language",
+        "Swap their and your languages",
         "Your language",
+        "Session names and terms",
+        "Correct turn 1",
         "What they said",
         "What you want to say",
         "Listen to them for five seconds",
@@ -646,6 +650,23 @@ fn every_interpret_control_has_a_name_when_there_are_turns() {
         "Read aloud",
         "Save the conversation",
         "Clear the conversation",
+    ] {
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&app, name)
+                .filter(interactive)
+                .count(),
+            1,
+            "{name}"
+        );
+    }
+    // Open inline turn editor and confirm zero unnamed controls in editing state too.
+    app.set_interpret_edit_index(0);
+    app.set_interpret_edit_text("Wo ist das Gleis?".into());
+    assert!(unnamed(&app).is_empty(), "{:#?}", unnamed(&app));
+    for name in [
+        "Edit turn 1 text",
+        "Apply correction for turn 1",
+        "Cancel correction for turn 1",
     ] {
         assert_eq!(
             ElementHandle::find_by_accessible_label(&app, name)
@@ -1759,6 +1780,21 @@ fn desktop_150_200_scaling_and_long_language_names_have_zero_unnamed_controls() 
             assert!(controls.len() > 3, "{name}: expected interactive controls");
         }
     }
+
+    // Verify product-"preview" wording is replaced with "Try sample" on Media demo button.
+    app.set_active_tab(2);
+    app.set_track_mode(false);
+    app.set_backend_spec("fake".into());
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Preview demo").count(),
+        0
+    );
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&app, "Try sample")
+            .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .count(),
+        1
+    );
 }
 
 #[test]

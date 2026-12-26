@@ -46,6 +46,24 @@ pub fn install(ui: &MainWindow) {
     });
 }
 
+/// Suggest the highest-information-gain next question for the encounter status line.
+pub(crate) fn suggest_next_question(ws: &FirstContactSessionFile) -> Option<String> {
+    let proposal = ExactBoedAdapter::default().propose_next_experiment(&ws.bundle, &ws.ontology)?;
+    Some(format!(
+        "Next question: try '{}' '{}' — {}",
+        proposal.action, proposal.object, proposal.rationale
+    ))
+}
+
+fn with_next_question(base: impl Into<String>, ws: &FirstContactSessionFile) -> String {
+    let mut msg = base.into();
+    if let Some(hint) = suggest_next_question(ws) {
+        msg.push(' ');
+        msg.push_str(&hint);
+    }
+    msg
+}
+
 fn act(
     ui: &MainWindow,
     ws: &mut FirstContactSessionFile,
@@ -85,13 +103,16 @@ fn act(
             ui.set_fc_signal("".into());
             ui.set_fc_action(ws.ontology.actions[0].clone().into());
             ui.set_fc_object(ws.ontology.objects[0].clone().into());
-            format!(
-                "Local session. Export {}.",
-                if ws.bundle.consent.allow_export {
-                    "allowed"
-                } else {
-                    "restricted"
-                }
+            with_next_question(
+                format!(
+                    "Local session. Export {}.",
+                    if ws.bundle.consent.allow_export {
+                        "allowed"
+                    } else {
+                        "restricted"
+                    }
+                ),
+                ws,
             )
         }
         "save" => {
@@ -147,25 +168,32 @@ fn act(
             ws.bundle.inference_snapshot = None;
             ws.validate()?;
             ui.set_fc_event(id.to_string().into());
-            format!("Observation {id} recorded. Confirm a meaning separately.")
+            with_next_question(
+                format!("Observation {id} recorded. Confirm a meaning separately."),
+                ws,
+            )
         }
         "confirm" => {
             ws.confirm(event()?, token, ui.get_fc_meaning().trim().into())?;
-            "Agreement recorded for this encounter.".into()
+            with_next_question("Agreement recorded for this encounter.", ws)
         }
         "retract" => {
             ws.retract(&token)?;
-            "Agreement retracted. The observation remains.".into()
+            with_next_question("Agreement retracted. The observation remains.", ws)
         }
-        "skip" => "Skipped. No evidence recorded.".into(),
+        "skip" => with_next_question("Skipped. No evidence recorded.", ws),
         "test" => {
             match ExactBoedAdapter::default().interpret_inbound(&ws.bundle, &ws.ontology, &tokens) {
-                PredictionOutcome::Confident { prediction, .. } => {
-                    format!("Possible meaning    {prediction}. Confirm with the partner.")
-                }
-                PredictionOutcome::Abstain { equivalence_class } => format!(
-                    "Not enough evidence. Alternatives    {}",
-                    equivalence_class.competing_interpretations.join(", ")
+                PredictionOutcome::Confident { prediction, .. } => with_next_question(
+                    format!("Possible meaning    {prediction}. Confirm with the partner."),
+                    ws,
+                ),
+                PredictionOutcome::Abstain { equivalence_class } => with_next_question(
+                    format!(
+                        "Not enough evidence. Alternatives    {}.",
+                        equivalence_class.competing_interpretations.join(", ")
+                    ),
+                    ws,
                 ),
             }
         }
@@ -201,4 +229,37 @@ fn act(
         _ => return Err(UtError::Usage("Unknown encounter command.".into())),
     };
     Ok(Some(status))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggest_next_question_proposes_minimal_pair_and_updates_status_hint() {
+        thread_local!(static READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        if !READY.replace(true) {
+            i_slint_backend_testing::init_no_event_loop();
+        }
+        let ui = MainWindow::new().expect("window");
+        let mut ws = fresh("practice", false);
+        let initial_hint = suggest_next_question(&ws).expect("initial proposal");
+        assert!(
+            initial_hint.contains("Next question: try"),
+            "{initial_hint}"
+        );
+
+        ui.set_fc_signal("KA LU".into());
+        ui.set_fc_action("give".into());
+        ui.set_fc_object("cup".into());
+        let status = act(&ui, &mut ws, "observe")
+            .expect("observe ok")
+            .expect("status");
+        assert!(status.contains("Observation 1 recorded."));
+        assert!(status.contains("Next question: try"), "{status}");
+
+        let skip_status = act(&ui, &mut ws, "skip").expect("skip ok").expect("status");
+        assert!(skip_status.contains("Skipped."));
+        assert!(skip_status.contains("Next question: try"), "{skip_status}");
+    }
 }

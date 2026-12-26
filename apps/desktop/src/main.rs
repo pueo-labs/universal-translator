@@ -250,17 +250,53 @@ fn quick_translate(
     gloss_path: &str,
     cancel: &CancelToken,
 ) -> ut_core::UtResult<ut_engine::QuickResult> {
-    let glossary = load_glossary_auto(gloss_path, src_lang, tgt_lang);
+    quick_translate_with_notes(
+        session,
+        project,
+        text,
+        src_lang,
+        tgt_lang,
+        backend,
+        formality,
+        gloss_path,
+        None,
+        &[],
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn quick_translate_with_notes(
+    session: &Mutex<QuickSession>,
+    project: &str,
+    text: &str,
+    src_lang: &str,
+    tgt_lang: &str,
+    backend: &str,
+    formality: &str,
+    gloss_path: &str,
+    extra_glossary: Option<&Glossary>,
+    translator_notes: &[String],
+    cancel: &CancelToken,
+) -> ut_core::UtResult<ut_engine::QuickResult> {
+    let mut glossary = load_glossary_auto(gloss_path, src_lang, tgt_lang);
     let style = style_from_ui(tgt_lang, formality);
     if !gloss_path.is_empty() && glossary.is_none() {
         return Err(ut_core::UtError::Usage(
             "Cannot read the selected glossary. Check the file in Files.".into(),
         ));
     }
+    if let Some(extra) = extra_glossary {
+        if let Some(base) = glossary.as_mut() {
+            base.concepts.extend(extra.concepts.iter().cloned());
+        } else {
+            glossary = Some(extra.clone());
+        }
+    }
     session
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
-        .translate(
+        .translate_with_notes(
             project,
             text,
             src_lang,
@@ -269,6 +305,7 @@ fn quick_translate(
             &TranslateJobOptions::default_worker_exe(),
             glossary.as_ref(),
             &style,
+            translator_notes,
             cancel,
         )
 }
@@ -1072,10 +1109,14 @@ fn main() {
     }
 
     // Cancel active job cleanly
+    let req_seq = composer::RequestSeq::default();
+    let detect_seq = composer::RequestSeq::default();
     {
         let ui_weak = ui.as_weak();
         let cancel_slot = Arc::clone(&active_cancel);
+        let req_seq_cancel = req_seq.clone();
         ui.on_cancel_clicked(move || {
+            req_seq_cancel.advance();
             if let Ok(guard) = cancel_slot.lock()
                 && let Some(tok) = guard.as_ref()
             {
@@ -1319,7 +1360,7 @@ fn main() {
             let formality = ui.get_formality().to_string();
             ui.set_is_busy(true);
             ui.set_review_status(SharedString::from(
-                "Computing zero-LLM glossary & formality impact preview…",
+                "Checking zero-LLM glossary & formality impact…",
             ));
             let ui_cb = ui_weak.clone();
             thread::spawn(move || {
@@ -1351,12 +1392,12 @@ fn main() {
                                     })
                                     .unwrap_or_default();
                                 ui.set_review_status(SharedString::from(format!(
-                                    "Impact Preview (0 LLM calls): {}/{} locked, {} would reopen{g_info}",
+                                    "Impact check (0 LLM calls): {}/{} locked, {} would reopen{g_info}",
                                     rep.locked_reused, rep.total_segments, rep.reopened_count
                                 )));
                             }
                             Err(e) => ui.set_review_status(SharedString::from(format!(
-                                "Impact preview error: {e}"
+                                "Impact check error: {e}"
                             ))),
                         }
                     }
@@ -1684,87 +1725,31 @@ fn main() {
 
     {
         let ui_weak = ui.as_weak();
+        let detect_seq_cb = detect_seq.clone();
         ui.on_detect_quick_lang(move || {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
-            ui.set_span_original(ui.get_quick_source());
-            ui.set_span_index(-1);
-            ui.set_span_rows(ModelRc::default());
-            ui.set_source_choices(ModelRc::default());
-            ui.set_source_unknown(false);
-            let input = ui.get_quick_source();
-            let message = match ut_engine::identify_route(
-                ut_core::identify_text(input.as_str()),
-                ui.get_source_lang().as_str(),
-                Some(ui.get_target_lang().as_str()),
-                ui.get_backend_spec().as_str(),
-            ) {
-                Ok(r) => {
-                    if r.spans.len() > 1 {
-                        let rows = r
-                            .spans
-                            .iter()
-                            .enumerate()
-                            .map(|(i, span)| SpanRow {
-                                script: format!(
-                                    "{}   {}",
-                                    span.script,
-                                    span.candidate.as_deref().map(language).unwrap_or("Unknown")
-                                )
-                                .into(),
-                                content: {
-                                    // Keep punctuation, amounts and times between script spans.
-                                    let start = if i == 0 { 0 } else { span.start };
-                                    let end = r.spans.get(i + 1).map_or(
-                                        if r.truncated { span.end } else { input.len() },
-                                        |next| next.start,
-                                    );
-                                    input.as_str()[start..end].trim_end().into()
-                                },
-                            })
-                            .collect::<Vec<_>>();
-                        ui.set_span_rows(ModelRc::new(VecModel::from(rows)));
-                    }
-                    use ut_core::IdentificationStatus::*;
-                    ui.set_source_unknown(r.status == Unknown && !r.truncated);
-                    let source = language(&r.detection.lang);
-                    let mut message = match (r.pair_support, r.status) {
-                        ("missing_pack", _) => format!(
-                            "No installed pack for this selection ({source} to {}). Import it in Models or choose another model.",
-                            language(ui.get_target_lang().as_str())
-                        ),
-                        ("unsupported", _) => format!(
-                            "This model has no setup for {source} to {}. Choose another model or language.",
-                            language(ui.get_target_lang().as_str())
-                        ),
-                        (_, Explicit) => format!("Using {source} as selected."),
-                        (_, Identified) => format!("The text looks like {source}."),
-                        (_, Insufficient) => "Choose the source language or add more text.".into(),
-                        (_, Unknown) => "Choose the source language or open Explore to study the text.".into(),
-                        (_, Mixed) => "Select a passage below or choose a language for the whole text.".into(),
-                        (_, Ambiguous) => {
-                            let choices = r.candidates.iter().take(3).map(|tag| SourceChoice {
-                                code: tag.as_str().into(), name: language(tag).into(),
-                            }).collect::<Vec<_>>();
-                            if !r.truncated {
-                                ui.set_source_choices(ModelRc::new(VecModel::from(choices)));
-                            }
-                            "Choose the source language, or add more context.".into()
-                        }
-                    };
-                    if r.truncated {
-                        message.push_str(" Only part of the text was checked.");
-                    }
-                    message
-                }
-                Err(e) => e.to_string(),
-            };
-            // Slint can deliver a picker change after this callback in the same frame.
-            ui.set_identification_source(ui.get_source_lang());
-            ui.set_identification_target(ui.get_target_lang());
-            ui.set_identification_note(message.as_str().into());
-            ui.set_quick_status(message.into());
+            let seq = detect_seq_cb.advance();
+            let input = ui.get_quick_source().to_string();
+            let source_lang = ui.get_source_lang().to_string();
+            let target_lang = ui.get_target_lang().to_string();
+            let backend = ui.get_backend_spec().to_string();
+            let outcome = ut_engine::identify_route(
+                ut_core::identify_text(&input),
+                &source_lang,
+                Some(&target_lang),
+                &backend,
+            );
+            composer::apply_guarded_detect_outcome(
+                &ui,
+                &detect_seq_cb,
+                seq,
+                &input,
+                &source_lang,
+                &target_lang,
+                outcome,
+            );
         });
     }
 
@@ -1774,6 +1759,8 @@ fn main() {
         quick_session.clone(),
         voice_session.clone(),
         headless_window.is_none(),
+        req_seq.clone(),
+        detect_seq.clone(),
     );
     interpret::wire(
         &ui,
@@ -1811,19 +1798,21 @@ fn main() {
     {
         let ui_weak = ui.as_weak();
         let cancel_slot = Arc::clone(&active_cancel);
+        let req_seq_tx = req_seq.clone();
+        let detect_seq_tx = detect_seq.clone();
         ui.on_translate_text_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
             let started = std::time::Instant::now();
-            let whole = ui.get_quick_source();
-            let selected = ui.get_span_text();
+            let whole = ui.get_quick_source().to_string();
+            let selected = ui.get_span_text().to_string();
             let src = if selected.is_empty() {
-                whole.to_string()
+                whole.clone()
             } else {
-                selected.to_string()
+                selected.clone()
             };
-            let previous = ui.get_quick_target();
+            let previous = ui.get_quick_target().to_string();
             let queue = std::time::Instant::now();
             let src_lang = ui.get_source_lang().to_string();
             let tgt_lang = ui.get_target_lang().to_string();
@@ -1841,6 +1830,9 @@ fn main() {
                 }
                 return;
             }
+            detect_seq_tx.advance();
+            let seq = req_seq_tx.advance();
+            let req_seq_done = req_seq_tx.clone();
             let project = ui.get_project_id().to_string();
             let session = Arc::clone(&quick_session);
             let cancel = register_cancel_token(&cancel_slot);
@@ -1867,30 +1859,20 @@ fn main() {
                         return;
                     };
                     clear_cancel_token(&cancel_done);
-                    ui.set_is_busy(false);
-                    if cancel.is_cancelled()
-                        || ui.get_quick_target() != previous
-                        || ui.get_quick_source() != whole
-                        || ui.get_span_text() != selected
-                        || ui.get_source_lang().as_str() != src_lang
-                        || ui.get_target_lang().as_str() != tgt_lang
-                        || ui.get_formality().as_str() != formality
-                        || ui.get_backend_spec().as_str() != backend
-                        || ui.get_project_id().as_str() != project
-                        || ui.get_glossary_file().as_str() != gloss_path
-                    {
-                        ui.set_quick_status(
-                            "Canceled or input changed. Previous result kept.".into(),
-                        );
-                        return;
-                    }
-                    apply_quick_translate_result(
+                    composer::apply_guarded_translate_outcome(
                         &ui,
-                        &src,
+                        &req_seq_done,
+                        seq,
+                        &cancel,
+                        &whole,
                         &selected,
+                        &previous,
                         &src_lang,
                         &tgt_lang,
+                        &formality,
                         &backend,
+                        &project,
+                        &gloss_path,
                         started.elapsed().as_millis(),
                         queue_ms,
                         res,
@@ -2517,6 +2499,18 @@ fn main() {
             }
             ui.set_quick_status(e.into());
         }
+    }
+    if headless_window.is_none()
+        && !ephemeral
+        && ui.get_quick_source().is_empty()
+        && ui.get_quick_target().is_empty()
+        && arg_val("--tab").is_none()
+        && arg_val("--open-set").is_none()
+        && arg_val("--open").is_none()
+        && arg_val("--rev").is_none()
+        && arg_val("--recording").is_none()
+    {
+        let _ = assistant::restore_autosave(&ui);
     }
     ui.invoke_sync_model();
     if let (Some(sw), Some(out_png)) = (headless_window, render_shot_path) {

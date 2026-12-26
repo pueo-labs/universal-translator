@@ -4,12 +4,15 @@
 //! clipboard. Every failure becomes a `Refusal`.
 
 use super::{
-    Facts, Host, Identity, InsertGuardError, InsertHost, InsertPlan, MAX_UNITS, Outcome, Refusal,
-    SelectionBackend, map_refusal_to_insert_error, process_gate,
+    Facts, Host, Identity, InsertGuardError, InsertHost, InsertPlan, MAX_UNITS, Outcome,
+    PreviewCapture, PreviewInsertPhase, Refusal, SelectionBackend, map_refusal_to_insert_error,
+    process_gate,
 };
 use std::ffi::c_void;
 use ut_core::CancelToken;
-use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE, HWND, RPC_E_CHANGED_MODE};
+use windows::Win32::Foundation::{
+    CloseHandle, E_ACCESSDENIED, HANDLE, HWND, LPARAM, RPC_E_CHANGED_MODE, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Com::{
@@ -30,15 +33,23 @@ use windows::Win32::UI::Accessibility::{
     TreeScope_Descendants, TreeScope_Subtree, UIA_HasKeyboardFocusPropertyId,
     UIA_IsPasswordPropertyId, UIA_IsTextPatternAvailablePropertyId, UIA_TextPatternId,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetForegroundWindow,
-    GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GA_ROOT, GUITHREADINFO, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW,
+    GetForegroundWindow, GetGUIThreadInfo, GetWindow, GetWindowLongW, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible, SendMessageW, WS_DISABLED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
 };
 use windows::core::{Interface, PWSTR};
 
 /// The edit-control style bit that hides typed characters.
 const ES_PASSWORD: u32 = 0x20;
+/// The edit-control style bit that marks a control read-only.
+const ES_READONLY: u32 = 0x0800;
+/// Win32 edit message to read current selection `[start, end)` bounds.
+const EM_GETSEL: u32 = 0x00B0;
+/// Win32 edit message to replace ONLY the active selection (never touches clipboard).
+const EM_REPLACESEL: u32 = 0x00C2;
 /// How many text controls in one window are examined at most.
 const MAX_CANDIDATES: i32 = 200;
 /// How far up from the focused control a text container is looked for.
@@ -558,6 +569,13 @@ pub fn read_window(handle: isize) -> Outcome {
     }
 }
 
+pub fn read_window_capture(handle: isize) -> Result<PreviewCapture, Refusal> {
+    let mut host = Uia::open(hwnd(handle))?;
+    let mut capture = super::read_for_preview(&mut host)?;
+    capture.foreground_window = top_level_window(hwnd(capture.identity.window)).0 as isize;
+    Ok(capture)
+}
+
 pub fn read_previous_window() -> Outcome {
     match previous_window() {
         Some(window) => read_window(window.0 as isize),
@@ -632,4 +650,220 @@ pub fn verify_insert_window(
     );
     let mut host = WindowsVerifyHost { uia };
     super::verify_before_insert(&plan, &mut host, project_locked, cancel)
+}
+
+fn is_edit_hwnd(window: HWND) -> bool {
+    let cls = class_of(window).to_ascii_lowercase();
+    cls == "edit"
+        || cls.starts_with("richedit")
+        || cls.contains(".edit.")
+        || cls.contains(".richedit")
+}
+
+/// Separate write-capable host used ONLY after explicit user opt-in (`InsertArmed`)
+/// and full `verify_before_insert` guard verification. Never touches the clipboard.
+struct WindowsReplaceHost {
+    uia: Uia,
+    root_window: HWND,
+    cancel: CancelToken,
+}
+
+impl InsertHost for WindowsReplaceHost {
+    fn window_exists(&self, window: isize) -> bool {
+        exists(hwnd(window))
+    }
+
+    fn foreground_window(&self) -> isize {
+        // SAFETY: No arguments; returns null when no foreground window exists.
+        unsafe { GetForegroundWindow() }.0 as isize
+    }
+
+    fn facts(&mut self) -> Result<Facts, Refusal> {
+        self.uia.facts()
+    }
+
+    fn current_selection(&mut self) -> Result<Vec<String>, Refusal> {
+        self.uia.ranges()
+    }
+
+    fn identity_after(&mut self) -> Option<Identity> {
+        self.uia.identity()
+    }
+
+    fn replace_selection(&mut self, replacement: &str) -> Result<(), InsertGuardError> {
+        if replacement.contains('\0') {
+            return Err(InsertGuardError::UnsupportedOs);
+        }
+        if self.cancel.is_cancelled() {
+            return Err(InsertGuardError::Cancelled);
+        }
+        if !exists(self.root_window) {
+            return Err(InsertGuardError::WindowGone);
+        }
+        // SAFETY: Reads active foreground HWND without mutating window state.
+        if unsafe { GetForegroundWindow() } != self.root_window {
+            return Err(InsertGuardError::FocusChanged);
+        }
+
+        // SAFETY: `GetWindowThreadProcessId` accepts a valid HWND and optional out pointer.
+        let tid = unsafe { GetWindowThreadProcessId(self.root_window, None) };
+        let mut gui = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `cbSize` is initialized to `size_of::<GUITHREADINFO>()` and `gui` is valid.
+        let gui_focus = (tid != 0 && unsafe { GetGUIThreadInfo(tid, &mut gui) }.is_ok())
+            .then_some(gui.hwndFocus)
+            .filter(|&h| !h.is_invalid() && exists(h) && top_level_window(h) == self.root_window);
+
+        // SAFETY: COM call on live UIA element when present.
+        let uia_native = self
+            .uia
+            .element
+            .as_ref()
+            .and_then(|el| unsafe { el.CurrentNativeWindowHandle() }.ok())
+            .filter(|&h| !h.is_invalid() && exists(h) && top_level_window(h) == self.root_window);
+
+        if let (Some(gh), Some(uh)) = (gui_focus, uia_native)
+            && gh != uh
+        {
+            return Err(InsertGuardError::FocusChanged);
+        }
+
+        let edit_hwnd = gui_focus
+            .filter(|&h| is_edit_hwnd(h))
+            .or_else(|| uia_native.filter(|&h| is_edit_hwnd(h)))
+            .ok_or(InsertGuardError::UnsupportedOs)?;
+
+        if !exists(edit_hwnd) {
+            return Err(InsertGuardError::WindowGone);
+        }
+        if process_of(edit_hwnd) != Some(self.uia.process_id) {
+            return Err(InsertGuardError::FocusChanged);
+        }
+        // SAFETY: `IsWindowEnabled` reads window state only.
+        if unsafe { !IsWindowEnabled(edit_hwnd).as_bool() }
+            || (style(edit_hwnd, false) & WS_DISABLED.0) != 0
+            || (style(edit_hwnd, false) & ES_READONLY) != 0
+        {
+            return Err(InsertGuardError::UnsupportedOs);
+        }
+        if (style(edit_hwnd, false) & ES_PASSWORD) != 0 {
+            return Err(InsertGuardError::PasswordField);
+        }
+
+        let mut start: u32 = 0;
+        let mut end: u32 = 0;
+        // SAFETY: `start` and `end` are valid `u32` out pointers for `EM_GETSEL`.
+        unsafe {
+            SendMessageW(
+                edit_hwnd,
+                EM_GETSEL,
+                Some(WPARAM((&raw mut start) as usize)),
+                Some(LPARAM((&raw mut end) as isize)),
+            );
+        }
+        if start >= end {
+            return Err(InsertGuardError::SelectionChanged);
+        }
+        if self.cancel.is_cancelled() {
+            return Err(InsertGuardError::Cancelled);
+        }
+        // SAFETY: Re-verify foreground right before dispatching `EM_REPLACESEL`.
+        if unsafe { GetForegroundWindow() } != self.root_window {
+            return Err(InsertGuardError::FocusChanged);
+        }
+
+        let wide_nul: Vec<u16> = replacement
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `wide_nul` is NUL-terminated UTF-16 valid for synchronous `SendMessageW`.
+        // `WPARAM(1)` keeps the edit undoable; clipboard is never touched.
+        unsafe {
+            SendMessageW(
+                edit_hwnd,
+                EM_REPLACESEL,
+                Some(WPARAM(1)),
+                Some(LPARAM(wide_nul.as_ptr() as isize)),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Guarded live selection replacement for one window/control handle.
+pub fn replace_insert_window(
+    handle: isize,
+    expected_text: &str,
+    replacement: &str,
+    project_locked: bool,
+    cancel: &CancelToken,
+) -> Result<(), InsertGuardError> {
+    if cancel.is_cancelled() {
+        return Err(InsertGuardError::Cancelled);
+    }
+    if project_locked {
+        return Err(InsertGuardError::ProjectLocked);
+    }
+    let target = hwnd(handle);
+    if !exists(target) {
+        return Err(InsertGuardError::WindowGone);
+    }
+    let mut uia = Uia::open(target).map_err(map_refusal_to_insert_error)?;
+    let initial_facts = uia.facts().map_err(map_refusal_to_insert_error)?;
+    let expected_foreground = top_level_window(target).0 as isize;
+    let mut plan = InsertPlan::new(
+        SelectionBackend::current(),
+        initial_facts.identity,
+        expected_foreground,
+        expected_text,
+        replacement,
+        "default",
+    );
+    let mut host = WindowsReplaceHost {
+        uia,
+        root_window: hwnd(expected_foreground),
+        cancel: cancel.clone(),
+    };
+    super::execute_guarded_insert(&mut plan, &mut host, project_locked, cancel)
+}
+
+/// Guarded live selection replacement using an explicitly armed `InsertPlan`.
+pub fn replace_with_plan(
+    plan: &mut InsertPlan,
+    project_locked: bool,
+    cancel: &CancelToken,
+) -> Result<(), InsertGuardError> {
+    if cancel.is_cancelled() {
+        plan.phase = PreviewInsertPhase::Aborted(InsertGuardError::Cancelled);
+        return Err(InsertGuardError::Cancelled);
+    }
+    if !plan.backend.capabilities().can_guarded_insert {
+        plan.phase = PreviewInsertPhase::Aborted(InsertGuardError::UnsupportedOs);
+        return Err(InsertGuardError::UnsupportedOs);
+    }
+    if project_locked {
+        plan.phase = PreviewInsertPhase::Aborted(InsertGuardError::ProjectLocked);
+        return Err(InsertGuardError::ProjectLocked);
+    }
+    let target = hwnd(plan.expected_identity.window);
+    if !exists(target) {
+        plan.phase = PreviewInsertPhase::Aborted(InsertGuardError::WindowGone);
+        return Err(InsertGuardError::WindowGone);
+    }
+    let uia = match Uia::open(target) {
+        Ok(uia) => uia,
+        Err(refusal) => {
+            let err = map_refusal_to_insert_error(refusal);
+            plan.phase = PreviewInsertPhase::Aborted(err);
+            return Err(err);
+        }
+    };
+    let mut host = WindowsReplaceHost {
+        uia,
+        root_window: hwnd(plan.expected_foreground_window),
+        cancel: cancel.clone(),
+    };
+    super::execute_guarded_insert(plan, &mut host, project_locked, cancel)
 }

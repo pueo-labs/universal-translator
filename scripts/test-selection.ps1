@@ -29,6 +29,21 @@ public static class UtSelectionWindow {
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int command);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint process);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    public static void Front(IntPtr h) {
+        uint process;
+        uint other = GetWindowThreadProcessId(GetForegroundWindow(), out process);
+        uint me = GetCurrentThreadId();
+        bool joined = other != 0 && other != me && AttachThreadInput(me, other, true);
+        BringWindowToTop(h);
+        SetForegroundWindow(h);
+        if (joined) AttachThreadInput(me, other, false);
+    }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern IntPtr CreateWindowExW(int ex, string cls, string text, int style, int x, int y, int w, int h,
         IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
@@ -208,6 +223,87 @@ function Add-VerifyCase([string]$name, [string]$expect, [IntPtr]$handle, [object
     $results.Add([pscustomobject]$row)
 }
 
+function Replace-Selection([IntPtr]$handle, [string]$expectedText, [string]$replacementText, [bool]$projectLocked, [bool]$cancelled) {
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $exePath
+    $info.ArgumentList.Add('--replace-selection-from')
+    $info.ArgumentList.Add($handle.ToInt64().ToString())
+    $info.ArgumentList.Add('--expected')
+    $info.ArgumentList.Add($expectedText)
+    $info.ArgumentList.Add('--replacement')
+    $info.ArgumentList.Add($replacementText)
+    if ($projectLocked) { $info.ArgumentList.Add('--project-locked') }
+    if ($cancelled) { $info.ArgumentList.Add('--cancel') }
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.CreateNoWindow = $true
+    $process = [System.Diagnostics.Process]::Start($info)
+    try {
+        $reader = $process.StandardOutput.ReadToEndAsync()
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while (-not $process.HasExited) {
+            if ($clock.Elapsed.TotalSeconds -gt 60) { $process.Kill(); throw 'The app did not answer within 60 seconds.' }
+            [System.Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 10
+        }
+        $text = $reader.Result
+        if ($process.ExitCode -ne 0) { throw "The app exited with code $($process.ExitCode)." }
+        return $text | ConvertFrom-Json
+    } finally { $process.Dispose() }
+}
+
+function Set-FrontControl([System.Windows.Forms.Form]$form, [System.Windows.Forms.Control]$control) {
+    $handle = $form.Handle
+    foreach ($attempt in 1..6) {
+        $form.Activate()
+        [UtSelectionWindow]::Front($handle)
+        $control.Focus() | Out-Null
+        [System.Windows.Forms.Application]::DoEvents()
+        if ([UtSelectionWindow]::GetForegroundWindow() -eq $handle) { return $true }
+        Start-Sleep -Milliseconds 30
+    }
+    return ([UtSelectionWindow]::GetForegroundWindow() -eq $handle)
+}
+
+function Add-ReplaceRefusalCase([string]$name, [string]$expect, [IntPtr]$handle, [object[]]$watch, [string]$expectedText, [string]$replacementText, [bool]$projectLocked = $false, [bool]$cancelled = $false) {
+    $row = [ordered]@{ case = $name; expected = $expect; got = ''; chars = $null; ran = $false; fixture_unchanged = $null; clipboard_unchanged = $null; pass = $false; note = '' }
+    try {
+        $state = Get-State $watch
+        $clipboard = [UtSelectionWindow]::GetClipboardSequenceNumber()
+        $answer = Replace-Selection $handle $expectedText $replacementText $projectLocked $cancelled
+        $row.ran = $true
+        $row.got = if ($answer.allowed) { 'allowed' } else { [string]$answer.error }
+        $ok = (-not $answer.allowed) -and ($answer.error -eq $expect) -and (-not $answer.mutated_target) -and (-not $answer.clipboard_touched)
+        $row.fixture_unchanged = ($state -ceq (Get-State $watch))
+        $row.clipboard_unchanged = ([UtSelectionWindow]::GetClipboardSequenceNumber() -eq $clipboard)
+        $row.pass = [bool]($ok -and $row.fixture_unchanged -and $row.clipboard_unchanged)
+    } catch {
+        $row.note = $_.Exception.Message
+    }
+    $results.Add([pscustomobject]$row)
+}
+
+function Add-ReplaceSuccessCase([string]$name, [System.Windows.Forms.Form]$form, [System.Windows.Forms.TextBox]$box, [string]$expectedText, [string]$replacementText, [string]$expectedFullTextAfter) {
+    $row = [ordered]@{ case = $name; expected = 'replaced-first-only'; got = ''; chars = $replacementText.Length; ran = $false; fixture_unchanged = $null; clipboard_unchanged = $null; pass = $false; note = '' }
+    try {
+        if (-not (Set-FrontControl $form $box)) { throw 'Could not bring fixture window to foreground.' }
+        $clipboard = [UtSelectionWindow]::GetClipboardSequenceNumber()
+        $answer = Replace-Selection $form.Handle $expectedText $replacementText $false $false
+        [System.Windows.Forms.Application]::DoEvents()
+        $row.ran = $true
+        $row.got = if ($answer.allowed -and $answer.mutated_target) { 'replaced-first-only' } else { [string]$answer.error }
+        $exactMatch = ($box.Text -ceq $expectedFullTextAfter)
+        $row.fixture_unchanged = $exactMatch
+        $row.clipboard_unchanged = ([UtSelectionWindow]::GetClipboardSequenceNumber() -eq $clipboard)
+        $ok = [bool]($answer.allowed -and ($null -eq $answer.error) -and $answer.mutated_target -and (-not $answer.clipboard_touched) -and $exactMatch)
+        if (-not $exactMatch) { $row.note = "Text mismatch after replace: got '$($box.Text)'" }
+        $row.pass = [bool]($ok -and $row.clipboard_unchanged)
+    } catch {
+        $row.note = $_.Exception.Message
+    }
+    $results.Add([pscustomobject]$row)
+}
+
 $forms = New-Object System.Collections.Generic.List[object]
 try {
     # 1. One field with a known selection, read by the field's handle.
@@ -303,6 +399,31 @@ try {
     Add-VerifyCase 'guarded insert refuses closed window' 'window-gone' $closed @() $known
     Add-VerifyCase 'guarded insert refuses locked project' 'project-locked' $plain.Handle @($plain) $known $true $false
     Add-VerifyCase 'guarded insert refuses cancelled token' 'cancelled' $plain.Handle @($plain) $known $false $true
+
+    # 13. Live WinForms TextBox --replace-selection-from tests (24..29):
+    #     duplicate occurrence fixture proves ONLY the first selected occurrence is replaced
+    #     while the identical second occurrence and clipboard stay untouched.
+    $dupPrefix = 'Alpha '
+    $dupMid = ' middle '
+    $dupSuffix = ' omega'
+    $dupReplacement = 'Der Zug nach Berlin.'
+    $dupText = $dupPrefix + $known + $dupMid + $known + $dupSuffix
+    $dupExpectedAfter = $dupPrefix + $dupReplacement + $dupMid + $known + $dupSuffix
+    $dupBox = New-Box $dupText $dupPrefix.Length $known.Length
+    $dupBox.HideSelection = $false
+    $dupForm = Show-Fixture @($dupBox); $forms.Add($dupForm)
+
+    Add-ReplaceRefusalCase 'replace-selection refuses background focus change' 'focus-changed' $dupForm.Handle @($dupBox) $known $dupReplacement
+    Add-ReplaceRefusalCase 'replace-selection refuses password field' 'password-field' $system.Handle @($system) $secret $dupReplacement
+
+    if (-not (Set-FrontControl $dupForm $dupBox)) { throw 'Could not focus duplicate-occurrence fixture for live replace tests.' }
+    $dupBox.Select($dupPrefix.Length, $known.Length)
+    [System.Windows.Forms.Application]::DoEvents()
+
+    Add-ReplaceRefusalCase 'replace-selection refuses wrong expected selection' 'selection-changed' $dupForm.Handle @($dupBox) 'Mismatch text' $dupReplacement
+    Add-ReplaceRefusalCase 'replace-selection refuses locked project' 'project-locked' $dupForm.Handle @($dupBox) $known $dupReplacement $true $false
+    Add-ReplaceSuccessCase 'replace-selection replaces only first selected occurrence' $dupForm $dupBox $known $dupReplacement $dupExpectedAfter
+    Add-ReplaceRefusalCase 'replace-selection refuses stale re-run after replacement' 'selection-changed' $dupForm.Handle @($dupBox) $known $dupReplacement
 } finally {
     foreach ($form in $forms) { if (-not $form.IsDisposed) { $form.Close(); $form.Dispose() } }
 }

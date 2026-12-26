@@ -5,11 +5,12 @@ import { Ink } from "ink.slint";
 
 component StripButton inherits Rectangle {
     in property <string> label;
+    in property <string> name;
     in property <bool> primary;
     in property <bool> enabled: true;
     callback clicked();
     accessible-role: button;
-    accessible-label: label;
+    accessible-label: name != "" ? name : label;
     accessible-enabled: enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
     height: 32px;
@@ -63,16 +64,25 @@ export component TranslationStrip inherits Window {
     in property <string> warning;
     // Whether the main window can take the text over.
     in property <bool> can-open;
+    // Whether the captured selection is eligible for explicit opt-in replacement.
+    in property <bool> can-replace;
+    in-out property <bool> replace-armed;
+    in-out property <bool> replaced;
     in-out property <bool> copied;
     out property <bool> dark: Ink.dark;
     // Copy has already written the translation to the clipboard when this runs.
     callback copy-clicked();
+    callback replace-clicked();
     callback open-clicked();
     callback close-clicked();
     public function apply-theme(mode: string) {
         Palette.color-scheme = mode == "Dark" ? ColorScheme.dark : mode == "Light" ? ColorScheme.light : ColorScheme.unknown;
     }
-    changed translation => { root.copied = false; }
+    changed translation => {
+        root.copied = false;
+        root.replaced = false;
+        root.replace-armed = false;
+    }
 
     keys := FocusScope {
         capture-key-pressed(event) => {
@@ -121,7 +131,7 @@ export component TranslationStrip inherits Window {
             HorizontalLayout {
                 spacing: 8px;
                 Text {
-                    text: root.warning != "" ? root.warning : root.copied ? "Copied." : "";
+                    text: root.warning != "" ? root.warning : root.replaced ? "Replaced selection." : root.copied ? "Copied." : "";
                     color: root.warning != "" ? Ink.warning : Ink.muted;
                     font-size: 13px;
                     overflow: elide;
@@ -138,6 +148,15 @@ export component TranslationStrip inherits Window {
                         field.clear-selection();
                         root.copied = true;
                         root.copy-clicked();
+                    }
+                }
+                StripButton {
+                    label: "Replace";
+                    name: "Replace selection";
+                    enabled: root.can-replace && root.translation != "" && !root.replaced;
+                    clicked => {
+                        root.replace-armed = true;
+                        root.replace-clicked();
                     }
                 }
                 StripButton {

@@ -7,6 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use ut_engine::live_captions::{
+    AsrDecision, EchoSuppressionConfig, SpeechSessionGuard, Spoken, SpokenKind, TtsPlaybackWindow,
+};
 use ut_engine::speech::runtime;
 
 pub fn available() -> bool {
@@ -15,18 +18,81 @@ pub fn available() -> bool {
 
 /// The event loop owns this session. A detached thread could leave a microphone
 /// or playback helper running when the last window closes.
-#[derive(Default)]
 pub struct Session {
     task: RefCell<Option<(CancelToken, thread::JoinHandle<()>)>>,
+    guard: RefCell<Arc<Mutex<SpeechSessionGuard>>>,
+    origin: Instant,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            task: RefCell::new(None),
+            guard: RefCell::new(Arc::new(Mutex::new(SpeechSessionGuard::new(
+                EchoSuppressionConfig::default(),
+            )))),
+            origin: Instant::now(),
+        }
+    }
 }
 
 impl Session {
-    pub fn launch(&self, token: CancelToken, work: impl FnOnce() + Send + 'static) {
+    pub(crate) fn elapsed_ms(&self) -> u64 {
+        self.origin.elapsed().as_millis() as u64
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_guard(&self) -> Arc<Mutex<SpeechSessionGuard>> {
+        Arc::clone(&self.guard.borrow())
+    }
+
+    /// Snapshot prior playback windows (for echo suppression across consecutive turns),
+    /// stop any active helper cleanly, and install a fresh session guard for a new turn.
+    pub(crate) fn launch_guarded(
+        &self,
+        token: CancelToken,
+        work: impl FnOnce(Arc<Mutex<SpeechSessionGuard>>, u64) + Send + 'static,
+    ) {
         self.stop();
-        self.task.replace(Some((token, thread::spawn(work))));
+        let now_ms = self.elapsed_ms();
+        let prior_windows: Vec<TtsPlaybackWindow> = self
+            .guard
+            .borrow()
+            .lock()
+            .ok()
+            .map(|g| {
+                let tail = g.config().tail_margin_ms;
+                g.playback_windows()
+                    .iter()
+                    .filter(|w| w.end_ms.saturating_add(tail) >= now_ms)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut next_guard = SpeechSessionGuard::new(EchoSuppressionConfig::default());
+        for w in prior_windows {
+            let _ = next_guard.record_playback_window(
+                w.cue_id,
+                w.revision,
+                w.start_ms,
+                w.end_ms,
+                &w.normalized_text,
+            );
+        }
+        let guard_arc = Arc::new(Mutex::new(next_guard));
+        self.guard.replace(Arc::clone(&guard_arc));
+        let handle = thread::spawn(move || work(guard_arc, now_ms));
+        self.task.replace(Some((token, handle)));
+    }
+
+    pub fn launch(&self, token: CancelToken, work: impl FnOnce() + Send + 'static) {
+        self.launch_guarded(token, move |_, _| work());
     }
 
     pub fn stop(&self) {
+        if let Ok(mut guard) = self.guard.borrow().lock() {
+            guard.stop_on_close();
+        }
         if let Some((token, handle)) = self.task.take() {
             token.cancel();
             let _ = handle.join();
@@ -65,13 +131,24 @@ fn wait_for_helper(
     }
 }
 
-pub(crate) fn invoke(
+pub(crate) fn invoke_guarded(
     action: &str,
     lang: &str,
     value: &str,
     cancel: &CancelToken,
+    guard: &Mutex<SpeechSessionGuard>,
+    start_ms: u64,
 ) -> Result<String, &'static str> {
-    invoke_with_export(action, lang, value, cancel, None, None)
+    invoke_with_export_guarded(
+        action,
+        lang,
+        value,
+        cancel,
+        None,
+        None,
+        Some(guard),
+        start_ms,
+    )
 }
 
 fn invoke_with_export(
@@ -81,6 +158,20 @@ fn invoke_with_export(
     cancel: &CancelToken,
     export: Option<&Path>,
     practice: Option<&str>,
+) -> Result<String, &'static str> {
+    invoke_with_export_guarded(action, lang, value, cancel, export, practice, None, 0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn invoke_with_export_guarded(
+    action: &str,
+    lang: &str,
+    value: &str,
+    cancel: &CancelToken,
+    export: Option<&Path>,
+    practice: Option<&str>,
+    guard: Option<&Mutex<SpeechSessionGuard>>,
+    start_ms: u64,
 ) -> Result<String, &'static str> {
     let (exe, dir, script) = runtime().ok_or("Set up the voice helper first.")?;
     let mut cmd = Command::new(exe);
@@ -129,14 +220,48 @@ fn invoke_with_export(
         _ => return Err("Unknown voice action."),
     };
     if cancel.is_cancelled() {
+        if let Some(g) = guard
+            && let Ok(mut g) = g.lock()
+        {
+            g.sync_cancel_token(cancel);
+        }
         return Err("Stopped.");
     }
+    let est_ms = (value.chars().count() as u64)
+        .saturating_mul(75)
+        .clamp(800, 120_000);
+    if playing
+        && export.is_none()
+        && let Some(g) = guard
+        && let Ok(mut g) = g.lock()
+    {
+        if g.sync_cancel_token(cancel) || g.is_stopped() {
+            return Err("Stopped.");
+        }
+        let spoken = Spoken {
+            kind: SpokenKind::Cue,
+            cue_id: format!("voice-{start_ms}"),
+            revision: 1,
+            text: value.to_owned(),
+        };
+        if !g.begin_tts_playback(spoken, start_ms, start_ms.saturating_add(est_ms)) {
+            return Err("Stopped.");
+        }
+    }
+    let call_started = Instant::now();
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| error)?;
+        .map_err(|_| {
+            if let Some(g) = guard
+                && let Ok(mut g) = g.lock()
+            {
+                g.stop_on_device_loss();
+            }
+            error
+        })?;
     let limit = if playing { 1800 } else { 90 };
     let mut stdin = child.stdin.take().ok_or(error)?;
     let writer = if playing {
@@ -157,9 +282,36 @@ fn invoke_with_export(
     if let Some(w) = writer {
         let _ = w.join();
     }
-    wait_res?;
+    if let Err(wait_err) = wait_res {
+        if let Some(g) = guard
+            && let Ok(mut g) = g.lock()
+        {
+            if cancel.is_cancelled() {
+                g.sync_cancel_token(cancel);
+            } else {
+                g.stop_on_device_loss();
+            }
+        }
+        return Err(wait_err);
+    }
+    let end_ms = start_ms.saturating_add((call_started.elapsed().as_millis() as u64).max(1));
     let out = output.join().map_err(|_| error)?.map_err(|_| error)?;
     if playing && export.is_none() {
+        if let Some(g) = guard
+            && let Ok(mut g) = g.lock()
+        {
+            if g.is_stopped() {
+                return Err("Stopped.");
+            }
+            let _ = g.finish_active_playback(end_ms.max(start_ms.saturating_add(est_ms)));
+            let _ = g.record_playback_window(
+                format!("voice-actual-{start_ms}"),
+                1,
+                start_ms,
+                end_ms,
+                value,
+            );
+        }
         return Ok(if action == "rehearse" {
             "Rehearsal finished.".to_string()
         } else {
@@ -177,6 +329,18 @@ fn invoke_with_export(
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .ok_or("No speech recognized.")?;
+    if action == "record"
+        && let Some(g) = guard
+        && let Ok(mut g) = g.lock()
+    {
+        match g.handle_asr_pass(start_ms, end_ms, text) {
+            AsrDecision::IgnoredStopped => return Err("Stopped."),
+            AsrDecision::SuppressedEcho => {
+                return Err("Ignored speaker echo. Try listening again.");
+            }
+            AsrDecision::BargeInInterruptedPlayback | AsrDecision::Accepted => {}
+        }
+    }
     Ok(text.to_string())
 }
 
@@ -360,5 +524,67 @@ mod tests {
             .expect_err("missing voice helper must fail cleanly");
             assert_eq!(err, "Set up the voice helper first.");
         }
+    }
+
+    #[test]
+    fn speech_session_guard_tracks_echo_and_blocks_post_stop_playback() {
+        use ut_engine::live_captions::SessionStopReason;
+
+        let mut guard = SpeechSessionGuard::new(EchoSuppressionConfig::default());
+        let spoken = Spoken {
+            kind: SpokenKind::Cue,
+            cue_id: "turn-1".into(),
+            revision: 1,
+            text: "Gleis sieben.".into(),
+        };
+        assert!(guard.begin_tts_playback(spoken.clone(), 1000, 2200));
+        // Echo inside playback window + tail margin is suppressed cleanly.
+        assert_eq!(
+            guard.handle_asr_pass(1100, 2400, "Gleis sieben."),
+            AsrDecision::SuppressedEcho
+        );
+        assert_eq!(guard.suppressed_echo_count(), 1);
+        // Distinct speaker barge-in interrupts active playback cleanly.
+        assert_eq!(
+            guard.handle_asr_pass(1500, 1900, "Wait, platform four instead."),
+            AsrDecision::BargeInInterruptedPlayback
+        );
+        assert!(guard.active_playback().is_none());
+
+        // Stopping via cancel, device loss, or close blocks all post-stop playback.
+        for (reason, expected) in [
+            ("cancel", SessionStopReason::Cancelled),
+            ("device_loss", SessionStopReason::DeviceLost),
+            ("close", SessionStopReason::Closed),
+        ] {
+            let mut g = SpeechSessionGuard::new(EchoSuppressionConfig::default());
+            match reason {
+                "cancel" => {
+                    let c = CancelToken::new();
+                    c.cancel();
+                    assert!(g.sync_cancel_token(&c));
+                }
+                "device_loss" => g.stop_on_device_loss(),
+                _ => g.stop_on_close(),
+            }
+            assert_eq!(g.stopped_reason(), Some(expected));
+            assert!(!g.begin_tts_playback(spoken.clone(), 100, 500));
+            assert!(!g.record_playback_window("turn-2", 1, 100, 500, "Post stop"));
+            assert_eq!(
+                g.handle_asr_pass(200, 400, "Hello"),
+                AsrDecision::IgnoredStopped
+            );
+            assert!(g.emitted_spoken().is_empty());
+            assert_eq!(g.blocked_post_stop_attempts(), 2);
+        }
+
+        // Session::stop transitions active guard to Closed.
+        let session = Session::default();
+        let active = session.current_guard();
+        session.stop();
+        assert_eq!(
+            active.lock().expect("guard").stopped_reason(),
+            Some(SessionStopReason::Closed)
+        );
     }
 }

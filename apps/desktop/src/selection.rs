@@ -649,6 +649,19 @@ pub fn read_previous_window() -> Outcome {
     }
 }
 
+/// Read one window or control into a non-mutating `PreviewCapture`.
+pub fn read_window_capture(handle: isize) -> Result<PreviewCapture, Refusal> {
+    #[cfg(windows)]
+    {
+        windows::read_window_capture(handle)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = handle;
+        Err(Refusal::Unavailable)
+    }
+}
+
 /// Read from one window or control named by its handle. Test entry only.
 pub fn read_window(handle: isize) -> Outcome {
     #[cfg(windows)]
@@ -779,6 +792,57 @@ pub fn verify_insert_window(
     }
 }
 
+/// Guarded live selection replacement for one window/control handle.
+pub fn replace_insert_window(
+    handle: isize,
+    expected_text: &str,
+    replacement: &str,
+    project_locked: bool,
+    cancel: &CancelToken,
+) -> Result<(), InsertGuardError> {
+    #[cfg(windows)]
+    {
+        windows::replace_insert_window(handle, expected_text, replacement, project_locked, cancel)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (handle, expected_text, replacement);
+        if cancel.is_cancelled() {
+            return Err(InsertGuardError::Cancelled);
+        }
+        if project_locked {
+            return Err(InsertGuardError::ProjectLocked);
+        }
+        Err(InsertGuardError::UnsupportedOs)
+    }
+}
+
+/// Guarded live selection replacement using an explicitly armed `InsertPlan`.
+pub fn replace_with_plan(
+    plan: &mut InsertPlan,
+    project_locked: bool,
+    cancel: &CancelToken,
+) -> Result<(), InsertGuardError> {
+    #[cfg(windows)]
+    {
+        windows::replace_with_plan(plan, project_locked, cancel)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = project_locked;
+        if cancel.is_cancelled() {
+            plan.phase = PreviewInsertPhase::Aborted(InsertGuardError::Cancelled);
+            return Err(InsertGuardError::Cancelled);
+        }
+        if project_locked {
+            plan.phase = PreviewInsertPhase::Aborted(InsertGuardError::ProjectLocked);
+            return Err(InsertGuardError::ProjectLocked);
+        }
+        plan.phase = PreviewInsertPhase::Aborted(InsertGuardError::UnsupportedOs);
+        Err(InsertGuardError::UnsupportedOs)
+    }
+}
+
 /// JSON report for `--verify-insert-from` test invocations. Never logs selection text.
 pub fn insert_guard_report(result: Result<(), InsertGuardError>) -> serde_json::Value {
     match result {
@@ -797,18 +861,64 @@ pub fn insert_guard_report(result: Result<(), InsertGuardError>) -> serde_json::
     }
 }
 
-/// `--read-selection-from <handle>` or `--verify-insert-from <handle>`: run one read or
-/// guarded-insert check through the same rules, print JSON and return an exit code. No window opens.
+/// JSON report for `--replace-selection-from` test invocations. Never logs selection or replacement text.
+pub fn replace_guard_report(result: Result<(), InsertGuardError>) -> serde_json::Value {
+    match result {
+        Ok(()) => serde_json::json!({
+            "allowed": true,
+            "error": serde_json::Value::Null,
+            "mutated_target": true,
+            "clipboard_touched": false,
+        }),
+        Err(err) => serde_json::json!({
+            "allowed": false,
+            "error": err.code(),
+            "message": err.message(),
+            "mutated_target": false,
+            "clipboard_touched": false,
+        }),
+    }
+}
+
+/// `--read-selection-from <handle>`, `--verify-insert-from <handle>`, or
+/// `--replace-selection-from <handle>`: run one read, guarded-insert check,
+/// or guarded replacement through the same rules, print JSON and return an exit code. No window opens.
 pub fn command_line(args: &[String]) -> Option<i32> {
+    let flag = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
+    if let Some(at) = args.iter().position(|a| a == "--replace-selection-from") {
+        let Some(handle) = args.get(at + 1).and_then(|v| parse_handle(v)) else {
+            eprintln!("--replace-selection-from needs a window handle");
+            return Some(2);
+        };
+        let expected_text = flag("--expected")
+            .or_else(|| flag("--expected-text"))
+            .unwrap_or_default();
+        let replacement = flag("--replacement").unwrap_or_default();
+        let project_locked = args.iter().any(|a| a == "--project-locked");
+        let cancel = CancelToken::new();
+        if args.iter().any(|a| a == "--cancel") {
+            cancel.cancel();
+        }
+        let line = replace_guard_report(replace_insert_window(
+            handle,
+            &expected_text,
+            &replacement,
+            project_locked,
+            &cancel,
+        ))
+        .to_string();
+        let mut out = std::io::stdout();
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+        return Some(0);
+    }
     if let Some(at) = args.iter().position(|a| a == "--verify-insert-from") {
         let Some(handle) = args.get(at + 1).and_then(|v| parse_handle(v)) else {
             eprintln!("--verify-insert-from needs a window handle");
             return Some(2);
         };
-        let expected_text = args
-            .windows(2)
-            .find(|w| w[0] == "--expected-text")
-            .map(|w| w[1].clone())
+        let expected_text = flag("--expected-text")
+            .or_else(|| flag("--expected"))
             .unwrap_or_default();
         let project_locked = args.iter().any(|a| a == "--project-locked");
         let cancel = CancelToken::new();
@@ -1422,5 +1532,20 @@ mod tests {
             command_line(&["--verify-insert-from".into(), "bad".into()]),
             Some(2)
         );
+        assert_eq!(
+            command_line(&["--replace-selection-from".into(), "bad".into()]),
+            Some(2)
+        );
+        let ok_rep = replace_guard_report(Ok(()));
+        assert_eq!(ok_rep["allowed"], true);
+        assert!(ok_rep["error"].is_null());
+        assert_eq!(ok_rep["mutated_target"], true);
+        assert_eq!(ok_rep["clipboard_touched"], false);
+        let err_rep = replace_guard_report(Err(InsertGuardError::FocusChanged));
+        assert_eq!(err_rep["allowed"], false);
+        assert_eq!(err_rep["error"], "focus-changed");
+        assert_eq!(err_rep["mutated_target"], false);
+        assert_eq!(err_rep["clipboard_touched"], false);
+        assert!(!err_rep.to_string().contains("hello"));
     }
 }

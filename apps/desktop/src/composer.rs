@@ -10,6 +10,167 @@ use std::{
 type Session = Arc<Mutex<QuickSession>>;
 type Slot = Arc<Mutex<Option<CancelToken>>>;
 
+/// Monotonic request sequence counter preventing stale async completions from
+/// overwriting newer composer inputs, detection choices, or translations.
+#[derive(Clone, Default)]
+pub(crate) struct RequestSeq(Arc<std::sync::atomic::AtomicU64>);
+
+impl RequestSeq {
+    pub(crate) fn advance(&self) -> u64 {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+    }
+
+    pub(crate) fn is_current(&self, seq: u64) -> bool {
+        seq != 0 && self.0.load(std::sync::atomic::Ordering::SeqCst) == seq
+    }
+}
+
+/// Apply language-identification choices/spans ONLY if `detect_seq` is still current
+/// and the composer source/pair still match the input that triggered detection.
+pub(crate) fn apply_guarded_detect_outcome(
+    ui: &MainWindow,
+    detect_seq: &RequestSeq,
+    seq: u64,
+    input: &str,
+    source_lang: &str,
+    target_lang: &str,
+    outcome: ut_core::UtResult<ut_core::Identification>,
+) -> bool {
+    if !detect_seq.is_current(seq)
+        || ui.get_quick_source().as_str() != input
+        || ui.get_source_lang().as_str() != source_lang
+        || ui.get_target_lang().as_str() != target_lang
+    {
+        return false;
+    }
+    ui.set_span_original(input.into());
+    ui.set_span_index(-1);
+    ui.set_span_rows(ModelRc::default());
+    ui.set_source_choices(ModelRc::default());
+    ui.set_source_unknown(false);
+    let message = match outcome {
+        Ok(r) => {
+            if r.spans.len() > 1 {
+                let rows =
+                    r.spans
+                        .iter()
+                        .enumerate()
+                        .map(|(i, span)| SpanRow {
+                            script: format!(
+                                "{}   {}",
+                                span.script,
+                                span.candidate.as_deref().map(language).unwrap_or("Unknown")
+                            )
+                            .into(),
+                            content: {
+                                let start = if i == 0 { 0 } else { span.start };
+                                let end = r.spans.get(i + 1).map_or(
+                                    if r.truncated { span.end } else { input.len() },
+                                    |next| next.start,
+                                );
+                                input[start..end].trim_end().into()
+                            },
+                        })
+                        .collect::<Vec<_>>();
+                ui.set_span_rows(ModelRc::new(VecModel::from(rows)));
+            }
+            use ut_core::IdentificationStatus::*;
+            ui.set_source_unknown(r.status == Unknown && !r.truncated);
+            let source = language(&r.detection.lang);
+            let mut message = match (r.pair_support, r.status) {
+                ("missing_pack", _) => format!(
+                    "No installed pack for this selection ({source} to {}). Import it in Models or choose another model.",
+                    language(target_lang)
+                ),
+                ("unsupported", _) => format!(
+                    "This model has no setup for {source} to {}. Choose another model or language.",
+                    language(target_lang)
+                ),
+                (_, Explicit) => format!("Using {source} as selected."),
+                (_, Identified) => format!("The text looks like {source}."),
+                (_, Insufficient) => "Choose the source language or add more text.".into(),
+                (_, Unknown) => {
+                    "Choose the source language or open Explore to study the text.".into()
+                }
+                (_, Mixed) => {
+                    "Select a passage below or choose a language for the whole text.".into()
+                }
+                (_, Ambiguous) => {
+                    let choices = r
+                        .candidates
+                        .iter()
+                        .take(3)
+                        .map(|tag| SourceChoice {
+                            code: tag.as_str().into(),
+                            name: language(tag).into(),
+                        })
+                        .collect::<Vec<_>>();
+                    if !r.truncated {
+                        ui.set_source_choices(ModelRc::new(VecModel::from(choices)));
+                    }
+                    "Choose the source language, or add more context.".into()
+                }
+            };
+            if r.truncated {
+                message.push_str(" Only part of the text was checked.");
+            }
+            message
+        }
+        Err(e) => e.to_string(),
+    };
+    ui.set_identification_source(source_lang.into());
+    ui.set_identification_target(target_lang.into());
+    ui.set_identification_note(message.as_str().into());
+    ui.set_quick_status(message.into());
+    true
+}
+
+/// Apply a finished quick-translation result ONLY if `req_seq` is still current
+/// and none of the composer inputs/settings have changed since dispatch.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_guarded_translate_outcome(
+    ui: &MainWindow,
+    req_seq: &RequestSeq,
+    seq: u64,
+    cancel: &CancelToken,
+    whole: &str,
+    selected: &str,
+    previous: &str,
+    src_lang: &str,
+    tgt_lang: &str,
+    formality: &str,
+    backend: &str,
+    project: &str,
+    gloss_path: &str,
+    elapsed_ms: u128,
+    queue_ms: u128,
+    res: ut_core::UtResult<ut_engine::QuickResult>,
+) -> bool {
+    if !req_seq.is_current(seq) {
+        return false;
+    }
+    ui.set_is_busy(false);
+    if cancel.is_cancelled()
+        || ui.get_quick_target().as_str() != previous
+        || ui.get_quick_source().as_str() != whole
+        || ui.get_span_text().as_str() != selected
+        || ui.get_source_lang().as_str() != src_lang
+        || ui.get_target_lang().as_str() != tgt_lang
+        || ui.get_formality().as_str() != formality
+        || ui.get_backend_spec().as_str() != backend
+        || ui.get_project_id().as_str() != project
+        || ui.get_glossary_file().as_str() != gloss_path
+    {
+        ui.set_quick_status("Canceled or input changed. Previous result kept.".into());
+        return false;
+    }
+    let src = if selected.is_empty() { whole } else { selected };
+    apply_quick_translate_result(
+        ui, src, selected, src_lang, tgt_lang, backend, elapsed_ms, queue_ms, res,
+    );
+    true
+}
+
 pub(super) fn choices() -> Vec<String> {
     let mut values = vec!["fake".to_string()];
     if let Ok(spec) = std::env::var("UT_CHAT_BACKEND")
@@ -264,7 +425,13 @@ fn attach(ui: &MainWindow, path: &Path, image: &RefCell<Vec<u8>>) -> Result<(), 
     Ok(())
 }
 
-fn translate_image(ui: &MainWindow, png: Vec<u8>, slot: Slot, session: Session) {
+fn translate_image(
+    ui: &MainWindow,
+    png: Vec<u8>,
+    slot: Slot,
+    session: Session,
+    req_seq: &RequestSeq,
+) {
     let backend = ui.get_backend_spec().to_string();
     if !(backend.starts_with("index:") || backend.starts_with("ollama:")) {
         ui.set_show_options(true);
@@ -275,6 +442,8 @@ fn translate_image(ui: &MainWindow, png: Vec<u8>, slot: Slot, session: Session) 
     }
     let from = ui.get_source_lang().to_string();
     let to = ui.get_target_lang().to_string();
+    let seq = req_seq.advance();
+    let req_seq = req_seq.clone();
     let token = register_cancel_token(&slot);
     let weak = ui.as_weak();
     ui.set_is_busy(true);
@@ -298,6 +467,9 @@ fn translate_image(ui: &MainWindow, png: Vec<u8>, slot: Slot, session: Session) 
             let Some(ui) = weak.upgrade() else {
                 return;
             };
+            if !req_seq.is_current(seq) {
+                return;
+            }
             ui.set_is_busy(false);
             if token.is_cancelled()
                 || ui.get_source_lang().as_str() != from
@@ -331,6 +503,8 @@ pub fn install(
     session: Session,
     voice: Rc<super::voice::Session>,
     native: bool,
+    req_seq: RequestSeq,
+    detect_seq: RequestSeq,
 ) {
     ui.set_voice_ready(super::voice::available());
     let translation_model = RefCell::new(String::new());
@@ -367,17 +541,33 @@ pub fn install(
     });
     let weak = ui.as_weak();
     let bytes = image.clone();
+    let attach_req_seq = req_seq.clone();
+    let attach_detect_seq = detect_seq.clone();
     ui.on_compose_attach(move |file| {
         let Some(ui) = weak.upgrade().filter(|u| !u.get_is_busy()) else {
             return;
         };
+        attach_req_seq.advance();
+        attach_detect_seq.advance();
         ui.set_active_tab(3);
         if let Err(e) = attach(&ui, Path::new(file.as_str()), &bytes) {
             ui.set_quick_status(e.into());
         }
     });
     let weak = ui.as_weak();
+    let action_req_seq = req_seq.clone();
+    let action_detect_seq = detect_seq.clone();
     ui.on_compose_action(move |action| {
+        if action == "comedy-edited" {
+            if let Some(ui) = weak.upgrade().filter(|u| !u.get_is_busy())
+                && native
+                && ui.get_task_mode() == "Comedy"
+                && !ui.get_agent_privacy_ephemeral()
+            {
+                let _ = super::assistant::save_autosave(&ui);
+            }
+            return;
+        }
         let Some(ui) = weak.upgrade().filter(|u| !u.get_is_busy()) else {
             return;
         };
@@ -389,6 +579,9 @@ pub fn install(
                 ui.set_previous_script(ui.get_quick_target());
                 ui.set_quick_target(other);
                 let _ = super::assistant::check_script(&ui);
+                if native && !ui.get_agent_privacy_ephemeral() {
+                    let _ = super::assistant::save_autosave(&ui);
+                }
                 ui.set_quick_status("Swapped drafts. Compare again to switch back.".into());
             }
             "check-script" if ui.get_task_mode() == "Comedy" => {
@@ -401,6 +594,8 @@ pub fn install(
                 }
             }
             "mode" => {
+                action_req_seq.advance();
+                action_detect_seq.advance();
                 if ui.get_task_mode() == "Translate" {
                     let previous = translation_model.take();
                     if !previous.is_empty() {
@@ -431,6 +626,8 @@ pub fn install(
                 {
                     return;
                 }
+                action_req_seq.advance();
+                action_detect_seq.advance();
                 detach(&ui, &image);
                 ui.set_active_tab(3);
                 if action == "new" {
@@ -438,6 +635,9 @@ pub fn install(
                     ui.set_comedy_keep("".into());
                     ui.set_audience("".into());
                     super::assistant::DesktopComedyBrief::clear_ui(&ui);
+                    if native {
+                        super::assistant::clear_autosave();
+                    }
                     ui.set_show_options(false);
                     ui.set_restore_composer_focus(false);
                 }
@@ -500,9 +700,13 @@ pub fn install(
                     ui.set_track_mode(false);
                     ui.set_active_tab(2);
                 }
-                "image" => {
-                    translate_image(&ui, image.borrow().clone(), slot.clone(), session.clone())
-                }
+                "image" => translate_image(
+                    &ui,
+                    image.borrow().clone(),
+                    slot.clone(),
+                    session.clone(),
+                    &action_req_seq,
+                ),
                 "document" => {
                     if let Ok(mut s) = session.try_lock() {
                         s.clear();
@@ -589,5 +793,138 @@ pub fn install(
             }
             EventResult::Propagate
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start_platform() {
+        thread_local!(static READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        if !READY.replace(true) {
+            i_slint_backend_testing::init_no_event_loop();
+        }
+    }
+
+    fn fake_result(text: &str) -> ut_core::UtResult<ut_engine::QuickResult> {
+        Ok(ut_engine::QuickResult {
+            translation: text.into(),
+            model: ut_core::ModelExecutionInfo {
+                backend_id: "fake".into(),
+                model_id: "fake".into(),
+                model_sha256: None,
+                execution_mode: "deterministic_fake".into(),
+                network_egress: "denied".into(),
+            },
+            warnings: vec![],
+            timing: ut_engine::QuickTiming {
+                reused: false,
+                startup_ms: 0,
+                compute_ms: 1,
+                total_ms: 1,
+            },
+        })
+    }
+
+    #[test]
+    fn request_seq_drops_stale_translation_and_detection_completions() {
+        start_platform();
+        let ui = MainWindow::new().expect("window");
+        let req_seq = RequestSeq::default();
+        let detect_seq = RequestSeq::default();
+        let cancel = CancelToken::new();
+
+        // 1. Dispatch request 1 for input A, then supersede with request 2 for input B.
+        let seq1 = req_seq.advance();
+        ui.set_quick_source("Second sentence.".into());
+        ui.set_source_lang("en".into());
+        ui.set_target_lang("de".into());
+        ui.set_backend_spec("fake".into());
+        ui.set_quick_target("Zweiter Satz.".into());
+        ui.set_is_busy(true);
+        let seq2 = req_seq.advance();
+        assert_ne!(seq1, seq2);
+
+        // Late completion from seq1 MUST NOT overwrite newer target or clear seq2's `is_busy`.
+        let applied_stale = apply_guarded_translate_outcome(
+            &ui,
+            &req_seq,
+            seq1,
+            &cancel,
+            "First sentence.",
+            "",
+            "",
+            "en",
+            "de",
+            "default",
+            "fake",
+            "desktop",
+            "",
+            12,
+            1,
+            fake_result("Erster Satz."),
+        );
+        assert!(!applied_stale);
+        assert!(
+            ui.get_is_busy(),
+            "stale completion must not clear active busy state"
+        );
+        assert_eq!(ui.get_quick_target(), "Zweiter Satz.");
+
+        // Current seq2 completion applies cleanly.
+        let applied_fresh = apply_guarded_translate_outcome(
+            &ui,
+            &req_seq,
+            seq2,
+            &cancel,
+            "Second sentence.",
+            "",
+            "Zweiter Satz.",
+            "en",
+            "de",
+            "default",
+            "fake",
+            "desktop",
+            "",
+            10,
+            1,
+            fake_result("Neuer Satz."),
+        );
+        assert!(applied_fresh);
+        assert!(!ui.get_is_busy());
+        assert_eq!(ui.get_quick_target(), "Neuer Satz.");
+
+        // 2. Late detection completion from older seq must never overwrite newer choices/source.
+        let d_seq1 = detect_seq.advance();
+        let d_seq2 = detect_seq.advance();
+        ui.set_quick_source("Bonjour tout le monde.".into());
+        ui.set_source_lang("fr".into());
+        ui.set_target_lang("en".into());
+
+        let old_nordic = ut_core::identify_text("Vi har en god dag i dag.").with_source("auto");
+        assert!(!apply_guarded_detect_outcome(
+            &ui,
+            &detect_seq,
+            d_seq1,
+            "Vi har en god dag i dag.",
+            "auto",
+            "en",
+            old_nordic,
+        ));
+        assert_eq!(ui.get_source_lang(), "fr");
+        assert_eq!(ui.get_source_choices().row_count(), 0);
+
+        let fresh_fr = ut_core::identify_text("Bonjour tout le monde.").with_source("fr");
+        assert!(apply_guarded_detect_outcome(
+            &ui,
+            &detect_seq,
+            d_seq2,
+            "Bonjour tout le monde.",
+            "fr",
+            "en",
+            fresh_fr,
+        ));
+        assert!(ui.get_quick_status().contains("French"));
     }
 }

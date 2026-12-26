@@ -292,8 +292,12 @@ export component MainWindow inherits Window {
     in-out property <[TurnRow]> turns;
     in-out property <string> interpret-a;
     in-out property <string> interpret-b;
+    in-out property <string> interpret-session-terms;
+    in-out property <int> interpret-edit-index: -1;
+    in-out property <string> interpret-edit-text;
     in-out property <string> interpret-status: "Choose both languages. Nothing here is saved unless you choose Save.";
     callback interpret(string);
+    callback correct-interpret-turn(int, string);
     in-out property <bool> dragging;
     in-out property <string> task-mode: "Translate";
     in-out property <string> audience;
@@ -1251,7 +1255,7 @@ export component MainWindow inherits Window {
                             selected(_) => { root.compose-model(self.current-index); }
                         }
                         Action {
-                            label: root.demo ? "Preview demo" : root.caption-ready ? "Refresh" : root.had-preview ? "Update captions" : "Translate captions";
+                            label: root.demo ? "Try sample" : root.caption-ready ? "Refresh" : root.had-preview ? "Update captions" : "Translate captions";
                             primary: !root.caption-ready && root.caption-rows.length > 0;
                             enabled: !root.is-busy && root.caption-rows.length > 0;
                             clicked => { root.translate-audio-subtitles-clicked(); }
@@ -1275,7 +1279,7 @@ export component MainWindow inherits Window {
                                     Text { text: row.stamp; color: Ink.muted; font-size: 13px; vertical-alignment: center; }
                                     Text { text: row.changed ? "Edited" : (root.scope-valid && row.warning != "") ? row.warning : row.can_suggest ? "Suggestion: " + row.suggestion_label : ""; color: Ink.warning; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
                                     if row.editable && row.can_suggest: Action { label: "Use suggestion"; size: 28px; enabled: !root.is-busy; accessible-label: "Use suggested reading " + row.stamp + " " + row.suggestion_label; clicked => { root.cue-action("suggest",i); } }
-                                    if row.editable && row.can_undo_suggestion: Action { label: "Undo suggestion"; size: 28px; enabled: !root.is-busy; accessible-label: "Preview undo suggestion " + row.stamp; clicked => { root.cue-action("undo-preview",i); } }
+                                    if row.editable && row.can_undo_suggestion: Action { label: "Undo suggestion"; size: 28px; enabled: !root.is-busy; accessible-label: "Inspect undo suggestion " + row.stamp; clicked => { root.cue-action("undo-preview",i); } }
                                     if row.editable: Action { label: "Timing"; size: 28px; enabled: !root.is-busy; accessible-label: "Adjust timing " + row.stamp; clicked => { root.cue-action("retime",i); } }
                                     if row.editable: Action { label: "Split"; size: 28px; enabled: !root.is-busy; accessible-label: "Split " + row.stamp; clicked => { root.cue-action("split",i); } }
                                     if row.editable && root.scope-valid && row.target != "": Action { label: "Practice"; size: 28px; enabled: !root.is-busy; accessible-label: "Practice " + row.stamp; clicked => { root.cue-action("practice",i); } }
@@ -1423,7 +1427,12 @@ export component MainWindow inherits Window {
                                 locked: root.is-busy; text <=> root.quick-target;
                                 label: root.task-mode == "Comedy" ? "Editable comedy script" : "Translation";
                                 large: root.larger-type; vertical-stretch: 1;
-                                edited => { if root.task-mode == "Comedy" && !root.is-busy { root.comedy-dirty = true; } }
+                                edited => {
+                                    if root.task-mode == "Comedy" && !root.is-busy {
+                                        root.comedy-dirty = true;
+                                        root.compose-action("comedy-edited");
+                                    }
+                                }
                             }
                             HorizontalLayout {
                                 height: 40px; spacing: 6px;
@@ -1573,8 +1582,19 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     alignment: center; spacing: 12px; height: 36px;
                     LanguagePicker { source: true; code <=> root.source-lang; enabled: !root.is-busy; label: "Their language"; }
-                    Text { text: "and"; color: Ink.muted; vertical-alignment: center; }
+                    Action { name: "Swap their and your languages"; icon: "M3 7 H20 L15 2 M21 17 H4 L9 22"; size: 36px; enabled: !root.is-busy; clicked => { root.interpret("swap"); } }
                     LanguagePicker { code <=> root.target-lang; enabled: !root.is-busy; label: "Your language"; }
+                }
+                HorizontalLayout {
+                    spacing: 8px; height: 34px;
+                    Text { text: "Session terms"; color: Ink.muted; font-size: 13px; vertical-alignment: center; }
+                    LineEdit {
+                        text <=> root.interpret-session-terms;
+                        enabled: !root.is-busy;
+                        horizontal-stretch: 1;
+                        accessible-label: "Session names and terms";
+                        placeholder-text: "Session-only names or terms (comma-separated, never saved)";
+                    }
                 }
                 Rectangle {
                     vertical-stretch: 1; min-height: 200px;
@@ -1587,9 +1607,50 @@ export component MainWindow inherits Window {
                     if root.turns.length > 0: ListView {
                         x: 6px; y: 8px; width: parent.width - 12px; height: parent.height - 16px;
                         for turn[i] in root.turns: VerticalLayout {
-                            padding: 14px; padding-bottom: 8px; spacing: 3px;
-                            Text { text: turn.who; color: Ink.muted; font-size: 12px; font-weight: 600; }
+                            padding: 14px; padding-bottom: 8px; spacing: 4px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: turn.who; color: Ink.muted; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                Action {
+                                    label: "Correct";
+                                    name: "Correct turn " + (i + 1);
+                                    size: 26px;
+                                    enabled: !root.is-busy;
+                                    clicked => {
+                                        root.interpret-edit-index = i;
+                                        root.interpret-edit-text = turn.original;
+                                    }
+                                }
+                            }
                             Text { text: turn.original; color: Ink.muted; font-size: 15px; wrap: word-wrap; }
+                            if root.interpret-edit-index == i: HorizontalLayout {
+                                spacing: 6px;
+                                LineEdit {
+                                    text <=> root.interpret-edit-text;
+                                    enabled: !root.is-busy;
+                                    horizontal-stretch: 1;
+                                    accessible-label: "Edit turn " + (i + 1) + " text";
+                                    accepted => { root.correct-interpret-turn(i, root.interpret-edit-text); }
+                                }
+                                Action {
+                                    label: "Update";
+                                    name: "Apply correction for turn " + (i + 1);
+                                    primary: true;
+                                    size: 28px;
+                                    enabled: !root.is-busy;
+                                    clicked => { root.correct-interpret-turn(i, root.interpret-edit-text); }
+                                }
+                                Action {
+                                    label: "Cancel";
+                                    name: "Cancel correction for turn " + (i + 1);
+                                    size: 28px;
+                                    enabled: !root.is-busy;
+                                    clicked => {
+                                        root.interpret-edit-index = -1;
+                                        root.interpret-edit-text = "";
+                                    }
+                                }
+                            }
                             Text { text: turn.translation; color: Ink.text; font-size: i == 0 ? 24px : 18px; wrap: word-wrap; }
                             if turn.note != "": Text { text: turn.note; color: Ink.warning; font-size: 13px; wrap: word-wrap; }
                         }

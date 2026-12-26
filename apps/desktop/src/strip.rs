@@ -187,6 +187,8 @@ pub struct View {
     pub warning: String,
     /// Whether Open in app has text to take over.
     pub can_open: bool,
+    /// Whether the explicit opt-in Replace action can be attempted.
+    pub can_replace: bool,
 }
 
 impl View {
@@ -221,11 +223,13 @@ impl View {
     }
 
     pub fn shown(heading: String, translation: String, warnings: &[String]) -> Self {
+        let can_replace = !translation.is_empty();
         Self {
             heading,
             translation,
             warning: warning_line(warnings),
             can_open: true,
+            can_replace,
             ..Self::default()
         }
     }
@@ -286,7 +290,34 @@ fn apply(strip: &TranslationStrip, view: &View) {
     strip.set_notice(view.notice.as_str().into());
     strip.set_warning(view.warning.as_str().into());
     strip.set_can_open(view.can_open);
+    strip.set_can_replace(view.can_replace);
+    strip.set_replace_armed(false);
+    strip.set_replaced(false);
     strip.set_copied(false);
+}
+
+/// Apply the result of an explicit opt-in Replace attempt on the strip.
+/// On refusal, leaves `translation` and `can_open` intact so Copy/Open remain usable.
+fn apply_replace_outcome(
+    strip: &TranslationStrip,
+    buffer: Option<&mut PreviewBuffer>,
+    outcome: Result<(), selection::InsertGuardError>,
+) {
+    strip.set_replace_armed(false);
+    match outcome {
+        Ok(()) => {
+            if let Some(buf) = buffer {
+                buf.target_writes += 1;
+            }
+            strip.set_replaced(true);
+            strip.set_can_replace(false);
+            strip.set_warning("".into());
+        }
+        Err(err) => {
+            strip.set_replaced(false);
+            strip.set_warning(format!("{} Use Copy or Open in app.", err.message()).into());
+        }
+    }
 }
 
 /// The settings of the Translate view at one moment.
@@ -459,6 +490,8 @@ struct Controller {
     strip: TranslationStrip,
     flow: RefCell<Flow>,
     taken: RefCell<Option<Taken>>,
+    capture: RefCell<Option<selection::PreviewCapture>>,
+    preview: RefCell<Option<PreviewBuffer>>,
     session: Arc<Mutex<QuickSession>>,
     cancel: CancelSlot,
     log: Option<PathBuf>,
@@ -557,6 +590,8 @@ impl Controller {
             return;
         };
         *self.taken.borrow_mut() = None;
+        *self.capture.borrow_mut() = None;
+        *self.preview.borrow_mut() = None;
         if ui.get_is_busy() || ui.get_selection_busy() {
             self.refuse(run, "busy", &View::notice(BUSY));
             return;
@@ -572,14 +607,29 @@ impl Controller {
             .name("strip-selection".into())
             .spawn(move || {
                 let outcome = if window == 0 {
-                    Outcome::Refused(Refusal::NoWindow)
+                    Err(Refusal::NoWindow)
                 } else {
-                    selection::read_window(window)
+                    selection::read_window_capture(window)
                 };
-                on_ui(move |controller| controller.read(run, outcome));
+                on_ui(move |controller| controller.read_capture(run, outcome));
             });
         if spawned.is_err() {
             self.refuse(run, "refused", &View::refused(Refusal::Failed));
+        }
+    }
+
+    fn read_capture(&self, run: u64, capture: Result<selection::PreviewCapture, Refusal>) {
+        match capture {
+            Ok(cap) => {
+                let text = cap.selected_text.clone();
+                let source = cap.source.clone();
+                *self.capture.borrow_mut() = Some(cap);
+                self.read(run, Outcome::Accepted { text, source });
+            }
+            Err(refusal) => {
+                *self.capture.borrow_mut() = None;
+                self.read(run, Outcome::Refused(refusal));
+            }
         }
     }
 
@@ -697,7 +747,15 @@ impl Controller {
                     self.record("dropped", serde_json::json!({}));
                     return;
                 }
-                let view = View::shown(heading, translation, &warnings);
+                let mut view = View::shown(heading, translation.clone(), &warnings);
+                let cap_opt = self.capture.borrow().clone();
+                if let Some(cap) = cap_opt {
+                    *self.preview.borrow_mut() = Some(PreviewBuffer::new(cap, translation));
+                    view.can_replace = true;
+                } else {
+                    *self.preview.borrow_mut() = None;
+                    view.can_replace = false;
+                }
                 *self.taken.borrow_mut() = Some(Taken {
                     source: text,
                     heading: view.heading.clone(),
@@ -730,9 +788,68 @@ impl Controller {
             cancel.cancel();
         }
         *self.taken.borrow_mut() = None;
+        *self.capture.borrow_mut() = None;
+        *self.preview.borrow_mut() = None;
         let _ = self.strip.hide();
         apply(&self.strip, &View::default());
         self.record("closed", serde_json::json!({}));
+    }
+
+    fn replace_selection(&self) {
+        if !self.strip.get_replace_armed() {
+            return;
+        }
+        let Some(ui) = self.ui.upgrade() else {
+            self.strip.set_replace_armed(false);
+            return;
+        };
+        let project_id = ui.get_project_id().to_string();
+        let project_locked = ui.get_project_locked();
+        let mut plan = {
+            let mut guard = self.preview.borrow_mut();
+            let Some(buffer) = guard.as_mut() else {
+                self.strip.set_replace_armed(false);
+                return;
+            };
+            buffer.opt_in_insert(project_id)
+        };
+        let cancel = CancelToken::new();
+        let spawned = std::thread::Builder::new()
+            .name("strip-replace".into())
+            .spawn(move || {
+                let outcome = selection::replace_with_plan(&mut plan, project_locked, &cancel);
+                on_ui(move |controller| {
+                    let mut guard = controller.preview.borrow_mut();
+                    apply_replace_outcome(&controller.strip, guard.as_mut(), outcome);
+                    match outcome {
+                        Ok(()) => controller.record(
+                            "replaced",
+                            serde_json::json!({
+                                "allowed": true,
+                                "mutated_target": true,
+                                "clipboard_touched": false,
+                            }),
+                        ),
+                        Err(err) => controller.record(
+                            "replace-refused",
+                            serde_json::json!({
+                                "allowed": false,
+                                "error": err.code(),
+                                "mutated_target": false,
+                                "clipboard_touched": false,
+                            }),
+                        ),
+                    }
+                });
+            });
+        if spawned.is_err() {
+            let mut guard = self.preview.borrow_mut();
+            apply_replace_outcome(
+                &self.strip,
+                guard.as_mut(),
+                Err(selection::InsertGuardError::Cancelled),
+            );
+        }
     }
 
     fn open_in_app(&self) {
@@ -836,6 +953,8 @@ pub fn install(
             strip,
             flow: RefCell::new(Flow::default()),
             taken: RefCell::new(None),
+            capture: RefCell::new(None),
+            preview: RefCell::new(None),
             session,
             cancel,
             log,
@@ -854,6 +973,14 @@ pub fn install(
             move || {
                 if let Some(controller) = weak.upgrade() {
                     controller.open_in_app();
+                }
+            }
+        });
+        controller.strip.on_replace_clicked({
+            let weak = weak.clone();
+            move || {
+                if let Some(controller) = weak.upgrade() {
+                    controller.replace_selection();
                 }
             }
         });
@@ -1306,10 +1433,12 @@ mod tests {
     }
 
     #[test]
-    fn every_control_has_a_name_in_every_state_and_there_are_three_buttons() {
+    fn every_control_has_a_name_in_every_state_and_there_are_four_buttons() {
         let strip = strip();
         for (name, view) in states() {
             apply(&strip, &view);
+            assert!(!strip.get_replace_armed(), "{name}: never auto-armed");
+            assert!(!strip.get_replaced(), "{name}: never auto-replaced");
             let unnamed: Vec<_> = controls(&strip)
                 .into_iter()
                 .filter(|e| e.accessible_label().is_none_or(|l| l.trim().is_empty()))
@@ -1318,10 +1447,10 @@ mod tests {
             assert!(unnamed.is_empty(), "{name}: without a name: {unnamed:#?}");
             assert_eq!(
                 buttons(&strip),
-                ["Copy", "Open in app", "Close"],
+                ["Copy", "Replace selection", "Open in app", "Close"],
                 "{name}: exactly these buttons"
             );
-            for label in ["Copy", "Open in app", "Close"] {
+            for label in ["Copy", "Replace selection", "Open in app", "Close"] {
                 button(&strip, label);
             }
             let field = if view.translation.is_empty() {
@@ -1684,5 +1813,71 @@ mod tests {
         assert_eq!(host.writes, ["Zug um 09:30"]);
         assert_eq!(preview.target_writes, 1);
         assert_eq!(preview.clipboard_writes, 0);
+    }
+
+    #[test]
+    fn strip_replace_button_arms_opt_in_and_falls_back_safely_on_refusal() {
+        let strip = strip();
+        apply(&strip, &shown());
+        assert!(!strip.get_replace_armed());
+        assert!(!strip.get_replaced());
+        assert!(strip.get_can_replace());
+
+        let replaced_clicks = count(&strip, |strip, seen| {
+            strip.on_replace_clicked(move || seen.set(seen.get() + 1));
+        });
+        button(&strip, "Replace selection").invoke_accessible_default_action();
+        assert_eq!(replaced_clicks.get(), 1);
+        assert!(strip.get_replace_armed());
+
+        let identity = selection::Identity {
+            process_id: 77,
+            window: 0x1234,
+            runtime_id: vec![1, 2],
+            control_type: 50004,
+            class_name: "Edit".into(),
+        };
+        let capture = selection::PreviewCapture {
+            backend: selection::SelectionBackend::WindowsUia,
+            identity,
+            foreground_window: 0x1234,
+            selected_text: "Train at 09:30".into(),
+            source: "notepad".into(),
+            clipboard_touched: false,
+            target_mutated: false,
+        };
+        let mut buffer = PreviewBuffer::new(capture, "Der Zug fährt um 09:30 von Gleis 4.");
+
+        // On refusal (e.g. FocusChanged), translation and Copy/Open stay available.
+        apply_replace_outcome(
+            &strip,
+            Some(&mut buffer),
+            Err(selection::InsertGuardError::FocusChanged),
+        );
+        assert!(!strip.get_replace_armed());
+        assert!(!strip.get_replaced());
+        assert!(strip.get_can_open());
+        assert_eq!(
+            strip.get_translation(),
+            "Der Zug fährt um 09:30 von Gleis 4."
+        );
+        assert!(strip.get_warning().contains("Use Copy or Open in app."));
+        assert_eq!(buffer.target_writes, 0);
+        assert_eq!(buffer.clipboard_writes, 0);
+
+        // Copy still works as safe fallback.
+        let copied = count(&strip, |strip, seen| {
+            strip.on_copy_clicked(move || seen.set(seen.get() + 1));
+        });
+        button(&strip, "Copy").invoke_accessible_default_action();
+        assert_eq!(copied.get(), 1);
+        assert!(strip.get_copied());
+
+        // On success, replaced flips true and target_writes increments without touching clipboard.
+        apply_replace_outcome(&strip, Some(&mut buffer), Ok(()));
+        assert!(strip.get_replaced());
+        assert!(!strip.get_can_replace());
+        assert_eq!(buffer.target_writes, 1);
+        assert_eq!(buffer.clipboard_writes, 0);
     }
 }
