@@ -8,6 +8,7 @@ pub mod phase2;
 pub mod robust;
 pub mod rsa;
 pub mod schema;
+pub mod visual_script;
 pub use encounter::{FirstContactSessionFile, load_fc_file};
 pub use phase2::{
     CATEGORY_OBSERVATION, CATEGORY_POSSIBLE_MEANING, CATEGORY_WE_AGREED, CanonicalForm, CountRule,
@@ -50,4 +51,12 @@ pub use schema::{
     AbstentionReason, ConsentManifest, Contradiction, Direction, EpistemicStatus, EquivalenceClass,
     ExchangeEvent, ExperimentProposal, GroundedContext, Hypothesis, InferenceState,
     PartnerCommitment, PartnerFeedback, Provenance, SessionBundle, SignalAnchor,
+};
+pub use visual_script::{
+    GlyphBox, GlyphSpec, GlyphStroke, GrayImage, HorizontalReadingOrder, InkPolarity, LineMode,
+    MAX_IMAGE_DIM, MAX_IMAGE_PIXELS, PgmFormat, RenderSheetConfig, RenderedGlyphTruth,
+    RenderedSheet, ScriptClassEstimate, ScriptClassEstimator, ScriptDirection,
+    VisualClusteringEval, VisualLine, VisualScriptConfig, VisualScriptReport, VisualWord,
+    WordBoundaryEval, analyze_visual_script, default_glyph_inventory, evaluate_visual_clustering,
+    evaluate_word_boundaries, render_glyph_sheet,
 };
