@@ -807,6 +807,39 @@ pub struct MtobContextPacket {
     pub unknown_tokens: Vec<String>,
 }
 
+/// Compositional analysis and target-language phrase realization for one source token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScaffoldToken {
+    pub surface: String,
+    pub stem: Option<String>,
+    pub pos: Option<String>,
+    pub role: String,
+    pub gloss_unit: String,
+    pub tags: Vec<String>,
+    pub realized_phrase: String,
+    pub is_unknown: bool,
+}
+
+/// Aligned Leipzig interlinear parse and target-order structural draft scaffold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompositionalScaffold {
+    pub source_order: String,
+    pub target_order: String,
+    pub interlinear_gloss: String,
+    pub structural_draft: String,
+    pub tokens: Vec<ScaffoldToken>,
+}
+
+const STANDARD_LEIPZIG_TAGS: &[&str] = &[
+    "1DU", "1PL", "1SG", "2DU", "2PL", "2SG", "3DU", "3PL", "3SG", "ABL", "ABS", "ACC", "ACT",
+    "ALL", "ANIM", "ANTIP", "APPL", "AV", "BEN", "BV", "CAUS", "CLF", "COM", "COND", "DAT", "DEF",
+    "DEM", "DU", "ERG", "ESS", "EVID", "EXCL", "FOC", "FUNC", "FUT", "GEN", "HAB", "IMP", "IMPF",
+    "INAN", "INCL", "IND", "INDF", "INF", "INFR", "INS", "INST", "IOBJ", "IPFV", "LAT", "LOC",
+    "LV", "NEG", "NMLZ", "NOM", "NOT", "NPST", "NVIS", "OBJ", "OBL", "OPT", "PASS", "PAST", "PAT",
+    "PAU", "PERF", "PFV", "PL", "PRES", "PRF", "PROG", "PRS", "PST", "PTCP", "PV", "Q", "RECP",
+    "REFL", "REL", "REP", "SBJV", "SG", "SUBJ", "TOP", "TR", "TRANS", "VIS", "VOC",
+];
+
 fn normalize_token(tok: &str) -> String {
     tok.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'')
         .to_lowercase()
@@ -1005,6 +1038,1110 @@ fn clean_note_field(s: &str, max_chars: usize) -> String {
     sanitize_specialist_context(s, max_chars)
 }
 
+fn clean_unknown_surface(surface: &str) -> String {
+    let trimmed = surface.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'');
+    let candidate = if trimmed.is_empty() { surface } else { trimmed };
+    let cleaned = clean_note_field(candidate, 40).replace(' ', "_");
+    if cleaned.is_empty() {
+        "tok".into()
+    } else {
+        cleaned
+    }
+}
+
+fn split_gloss_atomic_tags(tags: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in tags {
+        for part in raw.split(['.', '/', '-', '_', ':']) {
+            let up = part.trim().to_ascii_uppercase();
+            if !up.is_empty() {
+                out.push(up);
+            }
+        }
+    }
+    out
+}
+
+fn collect_pack_leipzig_tags(pack: &LanguagePack) -> BTreeSet<String> {
+    let mut tags = BTreeSet::new();
+    for rule in &pack.morphology_rules {
+        for part in rule.gloss.split(['.', '/', '-', '_', ':']) {
+            let trimmed = part.trim();
+            if trimmed.len() >= 2
+                && trimmed
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                && trimmed.chars().any(|c| c.is_ascii_uppercase())
+            {
+                tags.insert(trimmed.to_owned());
+            }
+        }
+    }
+    for entry in &pack.lexicon {
+        if is_leipzig_grammatical_tag(&entry.leipzig_gloss) {
+            for part in entry.leipzig_gloss.split(['.', '/', '-', '_', ':']) {
+                let trimmed = part.trim();
+                if trimmed.len() >= 2
+                    && trimmed
+                        .chars()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                    && trimmed.chars().any(|c| c.is_ascii_uppercase())
+                {
+                    tags.insert(trimmed.to_owned());
+                }
+            }
+        }
+    }
+    tags
+}
+
+fn is_known_leipzig_tag(tag_upper: &str, pack_tags: &BTreeSet<String>) -> bool {
+    STANDARD_LEIPZIG_TAGS.binary_search(&tag_upper).is_ok() || pack_tags.contains(tag_upper)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScaffoldCategory {
+    Unknown,
+    Verb,
+    Nominal,
+    Modifier,
+    Adposition,
+}
+
+fn has_any_tag(tags: &[String], needles: &[&str]) -> bool {
+    tags.iter().any(|t| needles.iter().any(|&n| t == n))
+}
+
+fn infer_stem_category_from_examples(
+    pack: &LanguagePack,
+    headword: &str,
+) -> Option<ScaffoldCategory> {
+    let target_stem = normalize_token(headword);
+    if target_stem.is_empty() {
+        return None;
+    }
+    let mut verb_votes = 0usize;
+    let mut noun_votes = 0usize;
+    for ex in &pack.parallel_examples {
+        for (mw, gw) in ex
+            .morphemes
+            .split_whitespace()
+            .zip(ex.gloss.split_whitespace())
+        {
+            let m_parts = split_morpheme_segments(mw);
+            let g_parts = split_morpheme_segments(gw);
+            if m_parts.len() != g_parts.len() {
+                continue;
+            }
+            let has_stem = m_parts
+                .iter()
+                .any(|m| normalize_token(&m.replace(['<', '>'], "")) == target_stem);
+            if !has_stem {
+                continue;
+            }
+            let atomic = split_gloss_atomic_tags(&g_parts);
+            if has_any_tag(
+                &atomic,
+                &[
+                    "PAST", "PST", "FUT", "PRES", "PRS", "PRF", "PFV", "IMPF", "PROG", "NEG", "AV",
+                    "PV",
+                ],
+            ) {
+                verb_votes += 1;
+            }
+            if has_any_tag(
+                &atomic,
+                &[
+                    "SUBJ", "OBJ", "ERG", "NOM", "ABS", "ACC", "DAT", "LOC", "ABL", "ALL", "LAT",
+                    "INS", "INST", "GEN", "PL", "SG", "DU",
+                ],
+            ) {
+                noun_votes += 1;
+            }
+        }
+    }
+    if verb_votes > noun_votes {
+        Some(ScaffoldCategory::Verb)
+    } else if noun_votes > verb_votes {
+        Some(ScaffoldCategory::Nominal)
+    } else {
+        None
+    }
+}
+
+fn infer_token_category(
+    pack: &LanguagePack,
+    m: &TokenMorphMatch,
+    atomic_tags: &[String],
+) -> ScaffoldCategory {
+    let Some(entry) = &m.matched_entry else {
+        return ScaffoldCategory::Unknown;
+    };
+    if let Some(pos) = entry.pos.as_deref() {
+        let up = pos.trim().to_ascii_uppercase();
+        if matches!(up.as_str(), "V" | "VERB" | "VT" | "VI" | "AUX") {
+            return ScaffoldCategory::Verb;
+        }
+        if matches!(
+            up.as_str(),
+            "N" | "NOUN" | "PRO" | "PRON" | "NP" | "NN" | "NNS" | "PROPN"
+        ) {
+            return ScaffoldCategory::Nominal;
+        }
+        if matches!(up.as_str(), "NUM" | "CD" | "ADJ" | "DET" | "ADV" | "MOD") {
+            return ScaffoldCategory::Modifier;
+        }
+        if matches!(
+            up.as_str(),
+            "ADP" | "PREP" | "POST" | "FUNC" | "PART" | "CASE"
+        ) {
+            if !entry.target_equivalents.is_empty()
+                && has_any_tag(
+                    &split_gloss_atomic_tags(std::slice::from_ref(&entry.leipzig_gloss)),
+                    &[
+                        "1SG", "2SG", "3SG", "1PL", "2PL", "3PL", "1DU", "2DU", "3DU",
+                    ],
+                )
+            {
+                return ScaffoldCategory::Nominal;
+            }
+            return ScaffoldCategory::Adposition;
+        }
+    }
+
+    if has_any_tag(
+        atomic_tags,
+        &[
+            "PAST", "PST", "FUT", "PRES", "PRS", "PRF", "PFV", "IPFV", "IMPF", "PROG", "NEG",
+            "IMP", "SBJV", "OPT", "COND", "AV", "PV", "BV", "LV", "CAUS", "PASS", "ACT",
+        ],
+    ) {
+        return ScaffoldCategory::Verb;
+    }
+    if has_any_tag(
+        atomic_tags,
+        &[
+            "SUBJ", "OBJ", "ERG", "NOM", "ABS", "ACC", "DAT", "LOC", "ABL", "ALL", "LAT", "INS",
+            "INST", "GEN", "PL", "SG", "DU", "VOC",
+        ],
+    ) {
+        return ScaffoldCategory::Nominal;
+    }
+    if let Some(cat) = infer_stem_category_from_examples(pack, &entry.headword) {
+        return cat;
+    }
+    if is_leipzig_grammatical_tag(&entry.leipzig_gloss) && entry.target_equivalents.is_empty() {
+        let g_tags = split_gloss_atomic_tags(std::slice::from_ref(&entry.leipzig_gloss));
+        if has_any_tag(
+            &g_tags,
+            &[
+                "1SG", "2SG", "3SG", "1PL", "2PL", "3PL", "1DU", "2DU", "3DU",
+            ],
+        ) {
+            return ScaffoldCategory::Nominal;
+        }
+        return ScaffoldCategory::Adposition;
+    }
+    ScaffoldCategory::Nominal
+}
+
+fn enrich_match_from_lexicon<'a>(
+    pack: &'a LanguagePack,
+    m: &'a TokenMorphMatch,
+) -> Option<&'a LexiconEntry> {
+    let entry = m.matched_entry.as_ref()?;
+    if !entry.target_equivalents.is_empty() {
+        return Some(entry);
+    }
+    let key = normalize_token(&entry.headword);
+    pack.lexicon
+        .iter()
+        .find(|e| normalize_token(&e.headword) == key && !e.target_equivalents.is_empty())
+        .or(Some(entry))
+}
+
+fn format_interlinear_gloss_unit(pack: &LanguagePack, m: &TokenMorphMatch) -> String {
+    let Some(entry) = &m.matched_entry else {
+        return format!("[UNKNOWN:{}]", clean_unknown_surface(&m.surface));
+    };
+
+    let raw_base = if is_leipzig_grammatical_tag(&entry.leipzig_gloss) {
+        entry.leipzig_gloss.as_str()
+    } else if let Some(first) = entry.target_equivalents.first() {
+        first.as_str()
+    } else {
+        entry.leipzig_gloss.as_str()
+    };
+    let base = clean_note_field(raw_base, 48).replace(' ', "_");
+    let base = if base.is_empty() {
+        clean_note_field(&entry.headword, 40).replace(' ', "_")
+    } else {
+        base
+    };
+
+    let mut prefixes: Vec<String> = Vec::new();
+    let mut infixes: Vec<String> = Vec::new();
+    let mut suffixes: Vec<String> = Vec::new();
+    let existing_parts: BTreeSet<String> = split_gloss_atomic_tags(std::slice::from_ref(&base))
+        .into_iter()
+        .collect();
+
+    let use_rules = m.applied_rules.len() == m.gloss_tags.len();
+    for (idx, tag) in m.gloss_tags.iter().enumerate() {
+        let clean_tag = clean_note_field(tag, 32).replace(' ', "_");
+        if clean_tag.is_empty() || existing_parts.contains(&clean_tag.to_ascii_uppercase()) {
+            continue;
+        }
+        let rule_kind = use_rules
+            .then(|| m.applied_rules.get(idx))
+            .flatten()
+            .and_then(|rid| pack.morphology_rules.iter().find(|r| &r.id == rid))
+            .map(|r| &r.spec);
+        match rule_kind {
+            Some(crate::morphology_fst::MorphRuleKind::Prefix { .. })
+            | Some(crate::morphology_fst::MorphRuleKind::VowelHarmony {
+                edge: crate::morphology_fst::AffixEdge::Prefix,
+                ..
+            }) => prefixes.push(clean_tag),
+            Some(crate::morphology_fst::MorphRuleKind::Infix { .. }) => infixes.push(clean_tag),
+            _ => suffixes.push(clean_tag),
+        }
+    }
+
+    let mut out = String::new();
+    if !prefixes.is_empty() {
+        out.push_str(&prefixes.join("-"));
+        out.push('-');
+    }
+    out.push_str(&base);
+    if !infixes.is_empty() {
+        out.push('<');
+        out.push_str(&infixes.join("."));
+        out.push('>');
+    }
+    if !suffixes.is_empty() {
+        suffixes.reverse();
+        out.push('-');
+        out.push_str(&suffixes.join("-"));
+    }
+    out
+}
+
+fn pluralize_english_word(word: &str) -> String {
+    let lower = word.to_ascii_lowercase();
+    if lower.is_empty() || !lower.is_ascii() {
+        return word.to_owned();
+    }
+    let irregular = match lower.as_str() {
+        "child" => Some("children"),
+        "man" => Some("men"),
+        "woman" => Some("women"),
+        "person" => Some("people"),
+        "foot" => Some("feet"),
+        "tooth" => Some("teeth"),
+        "mouse" => Some("mice"),
+        "goose" => Some("geese"),
+        "ox" => Some("oxen"),
+        "fish" => Some("fish"),
+        "sheep" => Some("sheep"),
+        "deer" => Some("deer"),
+        "knife" => Some("knives"),
+        "leaf" => Some("leaves"),
+        "wolf" => Some("wolves"),
+        "wife" => Some("wives"),
+        "life" => Some("lives"),
+        "hero" => Some("heroes"),
+        "potato" => Some("potatoes"),
+        "tomato" => Some("tomatoes"),
+        _ => None,
+    };
+    if let Some(pl) = irregular {
+        return pl.to_owned();
+    }
+    if lower.ends_with(['s', 'x', 'z']) || lower.ends_with("sh") || lower.ends_with("ch") {
+        return format!("{word}es");
+    }
+    let bytes = lower.as_bytes();
+    if bytes.len() >= 2
+        && bytes[bytes.len() - 1] == b'y'
+        && !matches!(bytes[bytes.len() - 2], b'a' | b'e' | b'i' | b'o' | b'u')
+    {
+        let stem_len = word.len() - 1;
+        return format!("{}ies", &word[..stem_len]);
+    }
+    format!("{word}s")
+}
+
+fn pluralize_english_noun(phrase: &str) -> String {
+    let trimmed = phrase.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.len() == 1 {
+        return pluralize_english_word(words[0]);
+    }
+    let head_idx = words
+        .iter()
+        .position(|&w| matches!(w.to_ascii_lowercase().as_str(), "of" | "in" | "at" | "on"))
+        .map(|i| i.saturating_sub(1))
+        .unwrap_or(words.len() - 1);
+    words
+        .into_iter()
+        .enumerate()
+        .map(|(i, w)| {
+            if i == head_idx {
+                pluralize_english_word(w)
+            } else {
+                w.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn past_tense_english_word(word: &str) -> String {
+    let lower = word.to_ascii_lowercase();
+    if lower.is_empty() || !lower.is_ascii() {
+        return format!("{word} (past)");
+    }
+    let irregular = match lower.as_str() {
+        "write" => Some("wrote"),
+        "sleep" => Some("slept"),
+        "go" => Some("went"),
+        "see" => Some("saw"),
+        "give" => Some("gave"),
+        "take" => Some("took"),
+        "make" => Some("made"),
+        "eat" => Some("ate"),
+        "drink" => Some("drank"),
+        "come" => Some("came"),
+        "run" => Some("ran"),
+        "find" => Some("found"),
+        "hold" => Some("held"),
+        "keep" => Some("kept"),
+        "break" => Some("broke"),
+        "bring" => Some("brought"),
+        "buy" => Some("bought"),
+        "catch" => Some("caught"),
+        "do" => Some("did"),
+        "draw" => Some("drew"),
+        "drive" => Some("drove"),
+        "fall" => Some("fell"),
+        "feel" => Some("felt"),
+        "fly" => Some("flew"),
+        "forget" => Some("forgot"),
+        "get" => Some("got"),
+        "grow" => Some("grew"),
+        "have" => Some("had"),
+        "hear" => Some("heard"),
+        "hit" => Some("hit"),
+        "know" => Some("knew"),
+        "leave" => Some("left"),
+        "lose" => Some("lost"),
+        "meet" => Some("met"),
+        "pay" => Some("paid"),
+        "put" => Some("put"),
+        "read" => Some("read"),
+        "ride" => Some("rode"),
+        "ring" => Some("rang"),
+        "rise" => Some("rose"),
+        "say" => Some("said"),
+        "sell" => Some("sold"),
+        "send" => Some("sent"),
+        "set" => Some("set"),
+        "sing" => Some("sang"),
+        "sit" => Some("sat"),
+        "speak" => Some("spoke"),
+        "stand" => Some("stood"),
+        "steal" => Some("stole"),
+        "swim" => Some("swam"),
+        "teach" => Some("taught"),
+        "tell" => Some("told"),
+        "think" => Some("thought"),
+        "throw" => Some("threw"),
+        "understand" => Some("understood"),
+        "wear" => Some("wore"),
+        "win" => Some("won"),
+        "be" => Some("was"),
+        _ => None,
+    };
+    if let Some(past) = irregular {
+        return past.to_owned();
+    }
+    if matches!(
+        lower.as_str(),
+        "stop"
+            | "drop"
+            | "plan"
+            | "chop"
+            | "grab"
+            | "hug"
+            | "rub"
+            | "slip"
+            | "step"
+            | "tap"
+            | "trap"
+            | "trip"
+            | "wrap"
+    ) {
+        if let Some(last) = word.chars().last() {
+            return format!("{word}{last}ed");
+        }
+    }
+    if lower.ends_with('e') {
+        return format!("{word}d");
+    }
+    let bytes = lower.as_bytes();
+    if bytes.len() >= 2
+        && bytes[bytes.len() - 1] == b'y'
+        && !matches!(bytes[bytes.len() - 2], b'a' | b'e' | b'i' | b'o' | b'u')
+    {
+        let stem_len = word.len() - 1;
+        return format!("{}ied", &word[..stem_len]);
+    }
+    format!("{word}ed")
+}
+
+fn past_tense_english_verb(phrase: &str) -> String {
+    let trimmed = phrase.trim();
+    let mut parts = trimmed.splitn(2, char::is_whitespace);
+    let Some(first) = parts.next() else {
+        return String::new();
+    };
+    let inflected = past_tense_english_word(first);
+    match parts.next() {
+        Some(rest) if !rest.trim().is_empty() => format!("{inflected} {}", rest.trim()),
+        _ => inflected,
+    }
+}
+
+fn is_english_pronoun_or_det(lemma_lower: &str, pos: Option<&str>) -> bool {
+    if pos
+        .map(|p| {
+            matches!(
+                p.trim().to_ascii_uppercase().as_str(),
+                "PRO" | "PRON" | "DET" | "NUM" | "CD"
+            )
+        })
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    matches!(
+        lemma_lower,
+        "i" | "me"
+            | "you"
+            | "he"
+            | "him"
+            | "she"
+            | "her"
+            | "it"
+            | "we"
+            | "us"
+            | "they"
+            | "them"
+            | "this"
+            | "that"
+            | "these"
+            | "those"
+            | "who"
+            | "what"
+            | "someone"
+            | "anyone"
+    )
+}
+
+fn realize_scaffold_phrase(
+    cat: ScaffoldCategory,
+    m: &TokenMorphMatch,
+    atomic_tags: &[String],
+    target_primary: &str,
+    include_definite_article: bool,
+) -> String {
+    let Some(entry) = &m.matched_entry else {
+        return format!("[UNKNOWN:{}]", clean_unknown_surface(&m.surface));
+    };
+
+    let raw_lemma = entry
+        .target_equivalents
+        .first()
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(entry.leipzig_gloss.as_str());
+    let lemma = clean_note_field(raw_lemma, 64);
+    if lemma.is_empty() {
+        return format!("[UNKNOWN:{}]", clean_unknown_surface(&m.surface));
+    }
+    let lemma_lower = lemma.to_ascii_lowercase();
+    let is_en = target_primary.is_empty() || target_primary == "en";
+
+    let has_neg = has_any_tag(atomic_tags, &["NEG", "NOT"]);
+    let has_fut = has_any_tag(atomic_tags, &["FUT"]);
+    let has_past = has_any_tag(atomic_tags, &["PAST", "PST", "PRF", "PFV"]);
+    let has_pl = has_any_tag(atomic_tags, &["PL"]);
+
+    match cat {
+        ScaffoldCategory::Unknown => format!("[UNKNOWN:{}]", clean_unknown_surface(&m.surface)),
+        ScaffoldCategory::Verb => {
+            if is_en {
+                match (has_neg, has_fut, has_past) {
+                    (true, true, _) => format!("will not {lemma}"),
+                    (true, false, true) => format!("did not {lemma}"),
+                    (true, false, false) => format!("does not {lemma}"),
+                    (false, true, _) => format!("will {lemma}"),
+                    (false, false, true) => past_tense_english_verb(&lemma),
+                    (false, false, false) => lemma,
+                }
+            } else {
+                let mut parts = Vec::new();
+                if has_neg {
+                    let neg_w = match target_primary {
+                        "de" => "nicht",
+                        "fr" => "ne pas",
+                        "es" => "no",
+                        "it" => "non",
+                        "pt" => "não",
+                        "nl" => "niet",
+                        _ => "not",
+                    };
+                    parts.push(neg_w.to_owned());
+                }
+                parts.push(lemma);
+                if has_fut {
+                    parts.push("(FUT)".into());
+                } else if has_past {
+                    parts.push("(past)".into());
+                }
+                parts.join(" ")
+            }
+        }
+        ScaffoldCategory::Adposition => {
+            if !entry.target_equivalents.is_empty() {
+                return lemma;
+            }
+            if is_en {
+                let g_tags = split_gloss_atomic_tags(std::slice::from_ref(&entry.leipzig_gloss));
+                if has_any_tag(&g_tags, &["LOC"]) {
+                    "in/at".into()
+                } else if has_any_tag(&g_tags, &["ABL"]) {
+                    "from".into()
+                } else if has_any_tag(&g_tags, &["ALL", "LAT"]) {
+                    "to".into()
+                } else if has_any_tag(&g_tags, &["INS", "INST"]) {
+                    "with".into()
+                } else if has_any_tag(&g_tags, &["DAT"]) {
+                    "to/for".into()
+                } else if has_any_tag(&g_tags, &["GEN"]) {
+                    "of".into()
+                } else if has_any_tag(&g_tags, &["NEG", "NOT"]) {
+                    "not".into()
+                } else {
+                    lemma
+                }
+            } else {
+                lemma
+            }
+        }
+        ScaffoldCategory::Modifier => lemma,
+        ScaffoldCategory::Nominal => {
+            let noun_base = if has_pl {
+                if is_en {
+                    pluralize_english_noun(&lemma)
+                } else {
+                    format!("{lemma} (PL)")
+                }
+            } else {
+                lemma.clone()
+            };
+
+            let case_prep = if has_any_tag(atomic_tags, &["LOC"]) {
+                Some(match target_primary {
+                    "de" => "in/bei",
+                    "fr" => "dans/à",
+                    "es" => "en",
+                    _ => "in/at",
+                })
+            } else if has_any_tag(atomic_tags, &["ABL"]) {
+                Some(match target_primary {
+                    "de" => "von",
+                    "fr" | "es" => "de",
+                    _ => "from",
+                })
+            } else if has_any_tag(atomic_tags, &["ALL", "LAT"]) {
+                Some(match target_primary {
+                    "de" => "zu",
+                    "fr" => "à",
+                    "es" => "a",
+                    _ => "to",
+                })
+            } else if has_any_tag(atomic_tags, &["INS", "INST"]) {
+                Some(match target_primary {
+                    "de" => "mit",
+                    "fr" => "avec",
+                    "es" => "con",
+                    _ => "with",
+                })
+            } else if has_any_tag(atomic_tags, &["DAT"]) {
+                Some(match target_primary {
+                    "de" => "für",
+                    "fr" => "à/pour",
+                    "es" => "para",
+                    _ => "to/for",
+                })
+            } else if has_any_tag(atomic_tags, &["GEN"]) {
+                Some(match target_primary {
+                    "de" => "von",
+                    "fr" | "es" => "de",
+                    _ => "of",
+                })
+            } else {
+                None
+            };
+
+            if let Some(prep) = case_prep {
+                return format!("{prep} {noun_base}");
+            }
+            if has_neg {
+                return format!("{} {noun_base}", if is_en { "not" } else { "NEG" });
+            }
+            if is_en
+                && include_definite_article
+                && !is_english_pronoun_or_det(&lemma_lower, entry.pos.as_deref())
+                && !matches!(
+                    lemma_lower.split_whitespace().next(),
+                    Some("the" | "a" | "an")
+                )
+            {
+                format!("the {noun_base}")
+            } else {
+                noun_base
+            }
+        }
+    }
+}
+
+fn has_oblique_case_tag(atomic_tags: &[String]) -> bool {
+    has_any_tag(
+        atomic_tags,
+        &["LOC", "ABL", "ALL", "LAT", "INS", "INST", "DAT", "GEN"],
+    )
+}
+
+fn has_explicit_subj_tag(atomic_tags: &[String]) -> bool {
+    has_any_tag(atomic_tags, &["SUBJ", "ERG", "NOM"])
+}
+
+fn has_explicit_obj_tag(atomic_tags: &[String]) -> bool {
+    has_any_tag(atomic_tags, &["OBJ", "ACC", "PAT"])
+}
+
+fn is_clause_end_surface(surface: &str) -> bool {
+    surface
+        .trim()
+        .chars()
+        .last()
+        .is_some_and(|c| matches!(c, '.' | '!' | '?' | ';'))
+}
+
+fn build_clause_scaffold_tokens(
+    pack: &LanguagePack,
+    clause: &[TokenMorphMatch],
+    target_primary: &str,
+    target_order: &str,
+) -> (Vec<ScaffoldToken>, Vec<String>) {
+    let n = clause.len();
+    if n == 0 {
+        return (Vec::new(), Vec::new());
+    }
+
+    let mut categories = Vec::with_capacity(n);
+    let mut all_tags = Vec::with_capacity(n);
+    let mut enriched_matches: Vec<TokenMorphMatch> = Vec::with_capacity(n);
+    for m in clause {
+        let mut enriched = m.clone();
+        if let Some(better) = enrich_match_from_lexicon(pack, m) {
+            enriched.matched_entry = Some(better.clone());
+        }
+        let mut combined_tags = enriched.gloss_tags.clone();
+        if let Some(entry) = &enriched.matched_entry
+            && is_leipzig_grammatical_tag(&entry.leipzig_gloss)
+        {
+            combined_tags.push(entry.leipzig_gloss.clone());
+        }
+        let atomic = split_gloss_atomic_tags(&combined_tags);
+        let cat = infer_token_category(pack, &enriched, &atomic);
+        categories.push(cat);
+        all_tags.push(atomic);
+        enriched_matches.push(enriched);
+    }
+    let clause = &enriched_matches;
+
+    // Positional Verb fallback only when no explicit/morphological Verb exists and candidate has pos=None.
+    if !categories.contains(&ScaffoldCategory::Verb) {
+        let known_indices: Vec<usize> = (0..n)
+            .filter(|&i| {
+                categories[i] == ScaffoldCategory::Nominal
+                    && clause[i]
+                        .matched_entry
+                        .as_ref()
+                        .is_some_and(|e| e.pos.is_none())
+                    && !has_oblique_case_tag(&all_tags[i])
+                    && !has_explicit_subj_tag(&all_tags[i])
+                    && !has_explicit_obj_tag(&all_tags[i])
+            })
+            .collect();
+        if known_indices.len() >= 2 {
+            let cand_idx = match pack.typology.word_order {
+                WordOrder::Sov | WordOrder::Osv => known_indices.last().copied(),
+                WordOrder::Vso | WordOrder::Vos => known_indices.first().copied(),
+                WordOrder::Svo | WordOrder::Ovs => {
+                    (known_indices.len() >= 3).then(|| known_indices[1])
+                }
+                _ => None,
+            };
+            if let Some(vi) = cand_idx {
+                categories[vi] = ScaffoldCategory::Verb;
+            }
+        }
+    }
+
+    // Assign initial syntactic roles: SUBJ, OBJ, VERB, OBL, MOD, ADP, UNKNOWN.
+    let mut roles: Vec<&'static str> = vec!["MOD"; n];
+    let mut verb_indices = Vec::new();
+    let mut unmarked_nominals = Vec::new();
+    let mut unknown_indices = Vec::new();
+    let has_erg = all_tags.iter().any(|t| has_any_tag(t, &["ERG"]));
+    let mut has_subj = false;
+
+    for i in 0..n {
+        match categories[i] {
+            ScaffoldCategory::Unknown => {
+                if has_any_tag(&all_tags[i], &["PAST", "PST", "FUT", "NEG", "PRF", "IMPF"]) {
+                    roles[i] = "VERB";
+                    verb_indices.push(i);
+                } else {
+                    roles[i] = "UNKNOWN";
+                    unknown_indices.push(i);
+                }
+            }
+            ScaffoldCategory::Verb => {
+                roles[i] = "VERB";
+                verb_indices.push(i);
+            }
+            ScaffoldCategory::Modifier => {
+                roles[i] = "MOD";
+            }
+            ScaffoldCategory::Adposition => {
+                roles[i] = "ADP";
+            }
+            ScaffoldCategory::Nominal => {
+                if has_oblique_case_tag(&all_tags[i]) {
+                    roles[i] = "OBLIQUE";
+                } else if has_explicit_subj_tag(&all_tags[i]) {
+                    roles[i] = "SUBJ";
+                    has_subj = true;
+                } else if has_explicit_obj_tag(&all_tags[i])
+                    || (has_erg && has_any_tag(&all_tags[i], &["ABS"]))
+                {
+                    roles[i] = "OBJ";
+                } else {
+                    unmarked_nominals.push(i);
+                }
+            }
+        }
+    }
+
+    // Partition unmarked core nominals into SUBJ / OBJ using pack.typology.word_order.
+    if !unmarked_nominals.is_empty() {
+        let first_verb = verb_indices.first().copied();
+        match pack.typology.word_order {
+            WordOrder::Sov | WordOrder::Vso | WordOrder::Free | WordOrder::Other(_) => {
+                for idx in unmarked_nominals {
+                    if !has_subj {
+                        roles[idx] = "SUBJ";
+                        has_subj = true;
+                    } else {
+                        roles[idx] = "OBJ";
+                    }
+                }
+            }
+            WordOrder::Svo => {
+                for idx in unmarked_nominals {
+                    let before_v = first_verb.is_none_or(|v| idx < v);
+                    if !has_subj && before_v {
+                        roles[idx] = "SUBJ";
+                        has_subj = true;
+                    } else {
+                        roles[idx] = "OBJ";
+                    }
+                }
+            }
+            WordOrder::Vos => {
+                if !has_subj {
+                    if let Some(&last_idx) = unmarked_nominals.last() {
+                        roles[last_idx] = "SUBJ";
+                        has_subj = true;
+                        for &idx in &unmarked_nominals[..unmarked_nominals.len() - 1] {
+                            roles[idx] = "OBJ";
+                        }
+                    }
+                } else {
+                    for idx in unmarked_nominals {
+                        roles[idx] = "OBJ";
+                    }
+                }
+            }
+            WordOrder::Ovs => {
+                for idx in unmarked_nominals {
+                    let after_v = first_verb.is_some_and(|v| idx > v);
+                    if !has_subj && (after_v || first_verb.is_none()) {
+                        roles[idx] = "SUBJ";
+                        has_subj = true;
+                    } else {
+                        roles[idx] = "OBJ";
+                    }
+                }
+            }
+            WordOrder::Osv => {
+                if !has_subj {
+                    let pre_v: Vec<usize> = unmarked_nominals
+                        .iter()
+                        .copied()
+                        .filter(|&idx| first_verb.is_none_or(|v| idx < v))
+                        .collect();
+                    let subj_pick = pre_v
+                        .last()
+                        .copied()
+                        .or_else(|| unmarked_nominals.last().copied());
+                    for idx in unmarked_nominals {
+                        if Some(idx) == subj_pick && !has_subj {
+                            roles[idx] = "SUBJ";
+                            has_subj = true;
+                        } else {
+                            roles[idx] = "OBJ";
+                        }
+                    }
+                } else {
+                    for idx in unmarked_nominals {
+                        roles[idx] = "OBJ";
+                    }
+                }
+            }
+        }
+    }
+
+    // Place unknown tokens into appropriate SVO slot without fabricating glosses.
+    if !unknown_indices.is_empty() {
+        let first_verb = verb_indices.first().copied();
+        for u_idx in unknown_indices {
+            if has_oblique_case_tag(&all_tags[u_idx]) {
+                roles[u_idx] = "OBLIQUE";
+            } else if verb_indices.is_empty()
+                && ((matches!(pack.typology.word_order, WordOrder::Sov | WordOrder::Osv)
+                    && u_idx + 1 == n
+                    && n >= 2)
+                    || (matches!(pack.typology.word_order, WordOrder::Vso | WordOrder::Vos)
+                        && u_idx == 0
+                        && n >= 2))
+            {
+                roles[u_idx] = "VERB";
+                verb_indices.push(u_idx);
+            } else if !has_subj && u_idx == 0 && first_verb.is_none_or(|v| v > 0) {
+                roles[u_idx] = "SUBJ";
+                has_subj = true;
+            } else {
+                roles[u_idx] = "OBJ";
+            }
+        }
+    }
+
+    // Attach immediately preceding MOD/ADP tokens to their following nominal/verb group.
+    let mut attached_to: Vec<Option<usize>> = vec![None; n];
+    for i in 0..n {
+        if matches!(roles[i], "MOD" | "ADP") {
+            let is_adverb = clause[i]
+                .matched_entry
+                .as_ref()
+                .and_then(|e| e.pos.as_deref())
+                .is_some_and(|p| p.eq_ignore_ascii_case("ADV"));
+            if is_adverb {
+                if let Some(&vi) = verb_indices.first() {
+                    attached_to[i] = Some(vi);
+                }
+            } else if let Some(target_idx) =
+                (i + 1..n).find(|&j| !matches!(roles[j], "MOD" | "ADP"))
+            {
+                attached_to[i] = Some(target_idx);
+            } else if let Some(target_idx) =
+                (0..i).rev().find(|&j| !matches!(roles[j], "MOD" | "ADP"))
+            {
+                attached_to[i] = Some(target_idx);
+            }
+        }
+    }
+
+    // Realize each token phrase and construct ScaffoldToken items in source order.
+    let mut tokens = Vec::with_capacity(n);
+    for i in 0..n {
+        let m = &clause[i];
+        let is_unknown = m.matched_entry.is_none();
+        let preceded_by_mod_or_adp = i > 0 && attached_to[i - 1] == Some(i);
+        let phrase = realize_scaffold_phrase(
+            categories[i],
+            m,
+            &all_tags[i],
+            target_primary,
+            !preceded_by_mod_or_adp,
+        );
+        let gloss_unit = format_interlinear_gloss_unit(pack, m);
+        let clean_tags: Vec<String> = m
+            .gloss_tags
+            .iter()
+            .map(|t| clean_note_field(t, 32))
+            .filter(|t| !t.is_empty())
+            .collect();
+        tokens.push(ScaffoldToken {
+            surface: clean_note_field(&m.surface, 64),
+            stem: m
+                .resolved_stem
+                .as_deref()
+                .map(|s| clean_note_field(s, 64))
+                .filter(|s| !s.is_empty()),
+            pos: m
+                .matched_entry
+                .as_ref()
+                .and_then(|e| e.pos.as_deref())
+                .map(|p| clean_note_field(p, 24))
+                .filter(|p| !p.is_empty()),
+            role: roles[i].to_owned(),
+            gloss_unit,
+            tags: clean_tags,
+            realized_phrase: clean_note_field(&phrase, 128),
+            is_unknown,
+        });
+    }
+
+    // Group head tokens with their attached MOD/ADP helpers and reorder by role into target order.
+    let emit_group = |head_idx: usize, out: &mut Vec<String>| {
+        for j in 0..n {
+            if j < head_idx && attached_to[j] == Some(head_idx) {
+                out.push(tokens[j].realized_phrase.clone());
+            }
+        }
+        out.push(tokens[head_idx].realized_phrase.clone());
+        for j in 0..n {
+            if j > head_idx && attached_to[j] == Some(head_idx) {
+                out.push(tokens[j].realized_phrase.clone());
+            }
+        }
+    };
+
+    let mut subj_phrases = Vec::new();
+    let mut verb_phrases = Vec::new();
+    let mut obj_phrases = Vec::new();
+    let mut obl_phrases = Vec::new();
+    let mut extra_phrases = Vec::new();
+
+    for i in 0..n {
+        if attached_to[i].is_some() {
+            continue;
+        }
+        match roles[i] {
+            "SUBJ" => emit_group(i, &mut subj_phrases),
+            "VERB" => emit_group(i, &mut verb_phrases),
+            "OBJ" => emit_group(i, &mut obj_phrases),
+            "OBLIQUE" => emit_group(i, &mut obl_phrases),
+            _ => emit_group(i, &mut extra_phrases),
+        }
+    }
+
+    let mut ordered_phrases = Vec::new();
+    if target_order == "SOV" {
+        ordered_phrases.extend(subj_phrases);
+        ordered_phrases.extend(obj_phrases);
+        ordered_phrases.extend(obl_phrases);
+        ordered_phrases.extend(extra_phrases);
+        ordered_phrases.extend(verb_phrases);
+    } else {
+        ordered_phrases.extend(subj_phrases);
+        ordered_phrases.extend(verb_phrases);
+        ordered_phrases.extend(obj_phrases);
+        ordered_phrases.extend(obl_phrases);
+        ordered_phrases.extend(extra_phrases);
+    }
+
+    (tokens, ordered_phrases)
+}
+
+/// Build an aligned morpheme-by-morpheme Leipzig interlinear gloss and a
+/// target-order structural draft scaffold from analyzed tokens and pack typology.
+pub fn build_compositional_scaffold(
+    pack: &LanguagePack,
+    token_analyses: &[TokenMorphMatch],
+    target_lang: &str,
+) -> CompositionalScaffold {
+    let eff_target = if target_lang.trim().is_empty() {
+        "en"
+    } else {
+        target_lang.trim()
+    };
+    let target_primary = ut_core::glossary::primary_lang(eff_target).to_ascii_lowercase();
+    let source_order = clean_note_field(pack.typology.word_order.label(), 24);
+    let target_order = expected_target_word_order(eff_target).to_owned();
+
+    if token_analyses.is_empty() {
+        return CompositionalScaffold {
+            source_order,
+            target_order,
+            interlinear_gloss: String::new(),
+            structural_draft: String::new(),
+            tokens: Vec::new(),
+        };
+    }
+
+    let mut clauses: Vec<&[TokenMorphMatch]> = Vec::new();
+    let mut start = 0usize;
+    for (idx, m) in token_analyses.iter().enumerate() {
+        if is_clause_end_surface(&m.surface) || idx + 1 == token_analyses.len() {
+            clauses.push(&token_analyses[start..=idx]);
+            start = idx + 1;
+        }
+    }
+
+    let mut all_tokens = Vec::with_capacity(token_analyses.len());
+    let mut clause_drafts = Vec::with_capacity(clauses.len());
+    for clause in clauses {
+        let (tokens, phrases) =
+            build_clause_scaffold_tokens(pack, clause, &target_primary, &target_order);
+        all_tokens.extend(tokens);
+        let joined = phrases
+            .into_iter()
+            .filter(|p| !p.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !joined.is_empty() {
+            clause_drafts.push(joined);
+        }
+    }
+
+    let raw_igt = all_tokens
+        .iter()
+        .map(|t| t.gloss_unit.as_str())
+        .filter(|g| !g.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let raw_draft = clause_drafts.join("; ");
+
+    CompositionalScaffold {
+        source_order,
+        target_order,
+        interlinear_gloss: clean_note_field(&raw_igt, 512),
+        structural_draft: clean_note_field(&raw_draft, 512),
+        tokens: all_tokens,
+    }
+}
+
 /// Perform FST morphological analysis + longest-stem/paradigm nearest-neighbor retrieval
 /// to build bounded, prompt-injection-sanitized `translator_notes` ready for local LLMs.
 pub fn retrieve_mtob_context(
@@ -1183,6 +2320,21 @@ pub fn retrieve_mtob_context(
             )
         };
         candidate_notes.push(line);
+    }
+
+    let scaffold_target = pack.target_iso_tag.as_deref().unwrap_or("en");
+    let scaffold = build_compositional_scaffold(pack, &token_analyses, scaffold_target);
+    if !scaffold.interlinear_gloss.is_empty() {
+        candidate_notes.push(format!(
+            "IGT-Parse: {}",
+            clean_note_field(&scaffold.interlinear_gloss, 240)
+        ));
+    }
+    if !scaffold.structural_draft.is_empty() {
+        candidate_notes.push(format!(
+            "Draft-Scaffold: {}",
+            clean_note_field(&scaffold.structural_draft, 240)
+        ));
     }
 
     for scored in &retrieved_examples {
@@ -1795,6 +2947,212 @@ fn diagnose_cascaded_paradigm_violations(
     violations
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LeakedGlossTag {
+    raw_form: String,
+    tag_name: String,
+    token_clean: String,
+}
+
+fn is_ascii_leipzig_candidate(seg: &str) -> bool {
+    seg.len() >= 2
+        && seg
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && seg.chars().any(|c| c.is_ascii_uppercase())
+}
+
+fn detect_leaked_gloss_tags_in_target(
+    pack: &LanguagePack,
+    target_text: &str,
+) -> Vec<LeakedGlossTag> {
+    let pack_tags = collect_pack_leipzig_tags(pack);
+    let mut leaks = Vec::new();
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+
+    // 1. Detect unaddressed [UNKNOWN:...] placeholders anywhere in target prose.
+    let target_lower = target_text.to_ascii_lowercase();
+    let mut search_pos = 0usize;
+    while let Some(rel) = target_lower[search_pos..].find("[unknown:") {
+        let abs_start = search_pos + rel;
+        let rest = &target_text[abs_start..];
+        let end_rel = rest
+            .find(']')
+            .map(|i| i + 1)
+            .unwrap_or_else(|| rest.find(char::is_whitespace).unwrap_or(rest.len()));
+        let slice = &rest[..end_rel];
+        let clean_ph = clean_note_field(slice, 48);
+        if !clean_ph.is_empty() && seen.insert(("UNKNOWN".into(), clean_ph.clone())) {
+            leaks.push(LeakedGlossTag {
+                raw_form: clean_ph.clone(),
+                tag_name: "UNKNOWN".into(),
+                token_clean: clean_ph,
+            });
+        }
+        search_pos = abs_start + end_rel.max(9);
+    }
+
+    // 2. Detect raw Leipzig gloss tags leaked onto or adjacent to target words.
+    for raw_tok in target_text.split_whitespace() {
+        let mut trimmed = raw_tok.trim_start_matches(['(', '"', '\'', '“', '‘', '«']);
+        while let Some(last_ch) = trimmed.chars().next_back() {
+            if matches!(
+                last_ch,
+                '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | ')' | '”' | '’' | '»'
+            ) && trimmed.len() > last_ch.len_utf8()
+            {
+                trimmed = &trimmed[..trimmed.len() - last_ch.len_utf8()];
+            } else {
+                break;
+            }
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.to_ascii_lowercase().starts_with("[unknown:") {
+            continue;
+        }
+        let token_clean = clean_note_field(trimmed, 48);
+
+        // Angle-bracketed infix gloss tags (e.g., write<AV.PRF>)
+        let mut angle_pos = 0usize;
+        while let Some(rel_open) = trimmed[angle_pos..].find('<') {
+            let open = angle_pos + rel_open;
+            let Some(rel_close) = trimmed[open + 1..].find('>') else {
+                break;
+            };
+            let inner = &trimmed[open + 1..open + 1 + rel_close];
+            let parts: Vec<&str> = inner.split(['.', '/']).collect();
+            if !parts.is_empty()
+                && parts
+                    .iter()
+                    .all(|p| is_ascii_leipzig_candidate(p) && is_known_leipzig_tag(p, &pack_tags))
+            {
+                let raw_form = clean_note_field(&format!("<{inner}>"), 24);
+                let tag_name = parts[0].to_owned();
+                if seen.insert((raw_form.clone(), token_clean.clone())) {
+                    leaks.push(LeakedGlossTag {
+                        raw_form,
+                        tag_name,
+                        token_clean: token_clean.clone(),
+                    });
+                }
+            }
+            angle_pos = open + 1 + rel_close + 1;
+        }
+
+        // Delimited suffix/prefix/compound gloss tags (e.g., carry-NEG, boat-PL, boat.PL, PAST-carry, -NEG)
+        let bytes = trimmed.as_bytes();
+        let mut seg_start = 0usize;
+        let mut segments: Vec<(Option<char>, &str, Option<char>)> = Vec::new();
+        for (idx, &b) in bytes.iter().enumerate() {
+            if matches!(b, b'-' | b'.' | b'/') {
+                let prev_delim = (seg_start > 0).then(|| bytes[seg_start - 1] as char);
+                let seg = &trimmed[seg_start..idx];
+                if !seg.is_empty() {
+                    segments.push((prev_delim, seg, Some(b as char)));
+                }
+                seg_start = idx + 1;
+            }
+        }
+        if seg_start < trimmed.len() {
+            let prev_delim = (seg_start > 0).then(|| bytes[seg_start - 1] as char);
+            segments.push((prev_delim, &trimmed[seg_start..], None));
+        }
+
+        for (seg_idx, &(prev_delim, seg, next_delim)) in segments.iter().enumerate() {
+            if !is_ascii_leipzig_candidate(seg) || !is_known_leipzig_tag(seg, &pack_tags) {
+                continue;
+            }
+            let raw_form = if let Some(d) = prev_delim {
+                format!("{d}{seg}")
+            } else if next_delim == Some('-') {
+                format!("{seg}-")
+            } else if next_delim == Some('.')
+                && segments.get(seg_idx + 1).is_some_and(|(_, nxt, _)| {
+                    is_ascii_leipzig_candidate(nxt) && is_known_leipzig_tag(nxt, &pack_tags)
+                })
+            {
+                format!("{seg}.")
+            } else {
+                continue;
+            };
+            let clean_raw = clean_note_field(&raw_form, 24);
+            if seen.insert((clean_raw.clone(), token_clean.clone())) {
+                leaks.push(LeakedGlossTag {
+                    raw_form: clean_raw,
+                    tag_name: seg.to_owned(),
+                    token_clean: token_clean.clone(),
+                });
+            }
+        }
+    }
+
+    leaks
+}
+
+fn leaked_gloss_repair_hint(
+    raw_form: &str,
+    tag_name: &str,
+    neg_hint: &str,
+    tgt_order: &str,
+    abstention_recommended: bool,
+) -> String {
+    let clean_raw = clean_note_field(raw_form, 32);
+    if tag_name == "UNKNOWN" {
+        return if abstention_recommended {
+            format!(
+                "Remove raw placeholder '{clean_raw}' and output [ABSTAIN] instead of guessing."
+            )
+        } else {
+            format!(
+                "Replace raw placeholder '{clean_raw}' with natural target prose from the lexicon."
+            )
+        };
+    }
+    let clean_tag = tag_name.to_ascii_uppercase();
+    match clean_tag.as_str() {
+        "NEG" | "NOT" => format!(
+            "Replace raw gloss tag '{clean_raw}' with explicit negation such as 'not' (e.g., '{neg_hint}')"
+        ),
+        "PL" => format!(
+            "Replace raw gloss tag '{clean_raw}' with plural noun inflection (e.g., '-s'/'-es')"
+        ),
+        "PAST" | "PST" | "PRF" | "PFV" => format!(
+            "Replace raw gloss tag '{clean_raw}' with past-tense verb form (e.g., '-ed' or 'did not <verb>')"
+        ),
+        "FUT" => format!(
+            "Replace raw gloss tag '{clean_raw}' with future tense 'will <verb>' (or 'will not <verb>')"
+        ),
+        "LOC" => format!(
+            "Replace raw gloss tag '{clean_raw}' with a spatial preposition such as 'in' or 'at'"
+        ),
+        "ABL" => format!("Replace raw gloss tag '{clean_raw}' with the preposition 'from'"),
+        "ALL" | "LAT" => {
+            format!("Replace raw gloss tag '{clean_raw}' with the directional preposition 'to'")
+        }
+        "INS" | "INST" => {
+            format!("Replace raw gloss tag '{clean_raw}' with the instrumental preposition 'with'")
+        }
+        "DAT" => format!("Replace raw gloss tag '{clean_raw}' with the preposition 'to' or 'for'"),
+        "GEN" => format!("Replace raw gloss tag '{clean_raw}' with possessive 'of' or \"'s\""),
+        "ERG" | "ACC" | "NOM" | "ABS" | "SUBJ" | "OBJ" => format!(
+            "Remove raw role tag '{clean_raw}' and express the role via {tgt_order} word order"
+        ),
+        _ => format!("Replace raw gloss tag '{clean_raw}' with natural target phrasing"),
+    }
+}
+
+/// Synthesize sanitized, bounded repair directives from a failed [`LangPackAudit`]
+/// and `pack.typology` for a single focused retry pass.
+pub fn build_langpack_repair_directives(
+    pack: &LanguagePack,
+    audit: &LangPackAudit,
+    target_lang: &str,
+) -> Vec<String> {
+    build_langpack_repair_counter_evidence(pack, audit, target_lang)
+}
+
 /// Synthesize sanitized, bounded counter-evidence directives from a failed [`LangPackAudit`]
 /// and `pack.typology` for a single focused retry pass.
 pub fn build_langpack_repair_counter_evidence(
@@ -1838,31 +3196,82 @@ pub fn build_langpack_repair_counter_evidence(
         }
     }
 
+    let pack_order = clean_note_field(pack.typology.word_order.label(), 24);
+    let tgt_primary = ut_core::glossary::primary_lang(target_lang);
+    let pack_primary = ut_core::glossary::primary_lang(&pack.iso_tag);
+    let tgt_order = if audit.direction == AuditDirection::SourceToPack
+        || tgt_primary.eq_ignore_ascii_case(pack_primary)
+    {
+        pack_order.clone()
+    } else {
+        expected_target_word_order(target_lang).to_string()
+    };
+
     let neg_hint = target_negation_hint(pack, audit.direction, target_lang);
     let mut has_neg_mismatch = false;
-    let morph_issues: Vec<String> = audit
+    let mut leaked_hints = Vec::new();
+    let mut morph_issues = Vec::new();
+
+    for m in audit
         .inflection_mismatches
         .iter()
         .chain(audit.paradigm_violations.iter())
-        .take(3)
-        .filter_map(|m| {
-            let clean_m = clean_note_field(m, 140);
-            if clean_m.is_empty() {
-                return None;
+        .take(6)
+    {
+        let clean_m = clean_note_field(m, 140);
+        if clean_m.is_empty() {
+            continue;
+        }
+        if let Some(after) = m.strip_prefix("leaked raw Leipzig gloss tag '")
+            && let Some((raw_form, _)) = after.split_once("' in target token '")
+        {
+            let tag_name = raw_form
+                .trim_matches(|c: char| matches!(c, '-' | '.' | '<' | '>'))
+                .split(['.', '/'])
+                .next()
+                .unwrap_or(raw_form);
+            leaked_hints.push(leaked_gloss_repair_hint(
+                raw_form,
+                tag_name,
+                &neg_hint,
+                &tgt_order,
+                audit.abstention_recommended,
+            ));
+            continue;
+        }
+        if let Some(after) = m.strip_prefix("unaddressed unknown placeholder '")
+            && let Some((raw_ph, _)) = after.split_once("' leaked into target prose")
+        {
+            leaked_hints.push(leaked_gloss_repair_hint(
+                raw_ph,
+                "UNKNOWN",
+                &neg_hint,
+                &tgt_order,
+                audit.abstention_recommended,
+            ));
+            continue;
+        }
+        if morph_issues.len() >= 3 {
+            continue;
+        }
+        if m.contains("negation gloss NEG") && m.contains("missing") {
+            has_neg_mismatch = true;
+            if audit.direction == AuditDirection::PackToTarget
+                && let Some(tok) = extract_quoted_token(m)
+            {
+                let clean_tok = clean_note_field(tok, 40);
+                morph_issues.push(format!("{clean_tok} (NEG: {neg_hint}) — {clean_m}"));
+                continue;
             }
-            if m.contains("negation gloss NEG") && m.contains("missing") {
-                has_neg_mismatch = true;
-                if audit.direction == AuditDirection::PackToTarget
-                    && let Some(tok) = extract_quoted_token(m)
-                {
-                    let clean_tok = clean_note_field(tok, 40);
-                    return Some(format!("{clean_tok} (NEG: {neg_hint}) — {clean_m}"));
-                }
-                return Some(format!("(NEG: {neg_hint}) — {clean_m}"));
-            }
-            Some(clean_m)
-        })
-        .collect();
+            morph_issues.push(format!("(NEG: {neg_hint}) — {clean_m}"));
+            continue;
+        }
+        morph_issues.push(clean_m);
+    }
+
+    if !leaked_hints.is_empty() {
+        directives.push(format!("[LangPackInflection] {}.", leaked_hints.join("; ")));
+    }
     if !morph_issues.is_empty() {
         if has_neg_mismatch {
             directives.push(format!(
@@ -1878,16 +3287,6 @@ pub fn build_langpack_repair_counter_evidence(
     }
 
     if !directives.is_empty() {
-        let pack_order = clean_note_field(pack.typology.word_order.label(), 24);
-        let tgt_primary = ut_core::glossary::primary_lang(target_lang);
-        let pack_primary = ut_core::glossary::primary_lang(&pack.iso_tag);
-        let tgt_order = if audit.direction == AuditDirection::SourceToPack
-            || tgt_primary.eq_ignore_ascii_case(pack_primary)
-        {
-            pack_order.clone()
-        } else {
-            expected_target_word_order(target_lang).to_string()
-        };
         directives.push(format!(
             "[LangPackWordOrder] Source order is {pack_order}; produce grammatical {tgt_order} target word order."
         ));
@@ -2042,6 +3441,22 @@ pub fn verify_against_langpack(
                             gloss_hint,
                             &mut inflection_mismatches,
                         );
+                    }
+                }
+            }
+
+            if !model_abstained {
+                for leak in detect_leaked_gloss_tags_in_target(pack, target_text) {
+                    if leak.tag_name == "UNKNOWN" {
+                        inflection_mismatches.push(format!(
+                            "unaddressed unknown placeholder '{}' leaked into target prose",
+                            leak.token_clean
+                        ));
+                    } else {
+                        inflection_mismatches.push(format!(
+                            "leaked raw Leipzig gloss tag '{}' in target token '{}'",
+                            leak.raw_form, leak.token_clean
+                        ));
                     }
                 }
             }
@@ -3072,5 +4487,393 @@ mod tests {
             build_langpack_repair_counter_evidence(&koro_pack, &inj_audit, "en").join(" | ");
         assert!(!inj_ev.contains("<|im_"));
         assert!(!inj_ev.contains('\n'));
+    }
+
+    #[test]
+    fn compositional_scaffold_handles_solari_koro_sov_neg_loc_ins_plural_and_tense() {
+        assert!(STANDARD_LEIPZIG_TAGS.windows(2).all(|w| w[0] < w[1]));
+
+        let entry = |head: &str, pos: &str, eq: &str| LexiconEntry {
+            headword: head.into(),
+            pos: Some(pos.into()),
+            leipzig_gloss: eq.into(),
+            target_equivalents: vec![eq.into()],
+            paradigm_class: None,
+            source_anchor: SourceAnchor {
+                source_id: "koro-gram".into(),
+                ..Default::default()
+            },
+        };
+
+        let pack = LanguagePack {
+            schema_version: 1,
+            iso_tag: "qaa".into(),
+            target_iso_tag: Some("en".into()),
+            name: "Koro-Synth".into(),
+            typology: TypologyProfile {
+                word_order: WordOrder::Sov,
+                alignment: Alignment::ErgativeAbsolutive,
+                evidentiality: Evidentiality::DirectIndirect,
+                clusivity: Clusivity::FirstPersonPlural,
+                notes: vec!["SOV clause order with -ti NEG and case suffixes.".into()],
+            },
+            morphology_rules: vec![
+                MorphRule::prefix("qaa-past", "pa", "PAST"),
+                MorphRule::prefix("qaa-fut", "fu", "FUT"),
+                MorphRule::suffix("qaa-erg", "ka", "ERG"),
+                MorphRule::suffix("qaa-loc", "ko", "LOC"),
+                MorphRule::suffix("qaa-abl", "bo", "ABL"),
+                MorphRule::suffix("qaa-all", "lo", "ALL"),
+                MorphRule::suffix("qaa-dat", "do", "DAT"),
+                MorphRule::suffix("qaa-gen", "go", "GEN"),
+                MorphRule::suffix("qaa-ins", "ns", "INS"),
+                MorphRule::suffix("qaa-pl", "ra", "PL"),
+                MorphRule::suffix("qaa-neg", "ti", "NEG"),
+            ],
+            lexicon: vec![
+                entry("kalo", "N", "boat"),
+                entry("koro", "N", "water"),
+                entry("pira", "N", "oar"),
+                entry("tano", "V", "carry"),
+                entry("mepi", "N", "harbor"),
+                entry("sela", "N", "net"),
+            ],
+            parallel_examples: vec![],
+        };
+
+        // 1. SOV negated locative + plural instrumental:
+        //    kaloka koroko pirarans tanoti -> boat-ERG water-LOC oar-PL-INS carry-NEG
+        let pkt = retrieve_mtob_context(&pack, "kaloka koroko pirarans tanoti", 1024).expect("ctx");
+        let scaffold = build_compositional_scaffold(&pack, &pkt.token_analyses, "en");
+        assert_eq!(scaffold.source_order, "SOV");
+        assert_eq!(scaffold.target_order, "SVO");
+        assert_eq!(
+            scaffold.interlinear_gloss,
+            "boat-ERG water-LOC oar-PL-INS carry-NEG"
+        );
+        assert_eq!(
+            scaffold.structural_draft,
+            "the boat does not carry in/at water with oars"
+        );
+        assert!(pkt.total_chars <= 1024);
+        assert!(
+            pkt.translator_notes
+                .iter()
+                .any(|n| { n == "IGT-Parse: boat-ERG water-LOC oar-PL-INS carry-NEG" })
+        );
+        assert!(
+            pkt.translator_notes
+                .iter()
+                .any(|n| { n == "Draft-Scaffold: the boat does not carry in/at water with oars" })
+        );
+
+        // 2. Past negated, future negated, positive past, positive future, and plural noun
+        let past_neg = retrieve_mtob_context(&pack, "kalora mepiko patanoti", 900).expect("pn");
+        let sc_pn = build_compositional_scaffold(&pack, &past_neg.token_analyses, "en");
+        assert_eq!(sc_pn.interlinear_gloss, "boat-PL harbor-LOC PAST-carry-NEG");
+        assert_eq!(
+            sc_pn.structural_draft,
+            "the boats did not carry in/at harbor"
+        );
+
+        let fut_neg = retrieve_mtob_context(&pack, "kalo futanoti", 900).expect("fn");
+        let sc_fn = build_compositional_scaffold(&pack, &fut_neg.token_analyses, "en");
+        assert_eq!(sc_fn.structural_draft, "the boat will not carry");
+
+        let pos_past = retrieve_mtob_context(&pack, "kaloka sela patano", 900).expect("pp");
+        let sc_pp = build_compositional_scaffold(&pack, &pos_past.token_analyses, "en");
+        assert_eq!(sc_pp.structural_draft, "the boat carried the net");
+
+        let pos_fut = retrieve_mtob_context(&pack, "kaloka sela futano", 900).expect("pf");
+        let sc_pf = build_compositional_scaffold(&pack, &pos_fut.token_analyses, "en");
+        assert_eq!(sc_pf.structural_draft, "the boat will carry the net");
+
+        // 3. Spatial/case tags ABL, ALL, DAT, GEN
+        let cases_pkt =
+            retrieve_mtob_context(&pack, "kaloka mepibo korolo pirado selago patano", 900)
+                .expect("cases");
+        let sc_cases = build_compositional_scaffold(&pack, &cases_pkt.token_analyses, "en");
+        assert!(sc_cases.structural_draft.contains("from harbor"));
+        assert!(sc_cases.structural_draft.contains("to water"));
+        assert!(sc_cases.structural_draft.contains("to/for oar"));
+        assert!(sc_cases.structural_draft.contains("of net"));
+
+        // 4. Strict max_chars budget enforcement
+        let tight =
+            retrieve_mtob_context(&pack, "kaloka koroko pirarans tanoti", 140).expect("tight");
+        assert!(tight.total_chars <= 140);
+    }
+
+    #[test]
+    fn compositional_scaffold_reorders_vso_and_other_orders_into_svo_draft() {
+        let mut pack = sample_tagalog_pack();
+        // VSO with explicit Tagalog infix & pronoun: "Lumakad siya ng libro"
+        let pkt = retrieve_mtob_context(&pack, "Lumakad siya ng libro", 900).expect("vso");
+        let sc = build_compositional_scaffold(&pack, &pkt.token_analyses, "en");
+        assert_eq!(sc.source_order, "VSO");
+        assert_eq!(sc.target_order, "SVO");
+        assert_eq!(sc.interlinear_gloss, "walk<AV.PRF> 3SG.NOM GEN book");
+        assert!(
+            sc.structural_draft.starts_with("she walked"),
+            "expected VSO->SVO 'she walked ...', got: {}",
+            sc.structural_draft
+        );
+        assert!(sc.structural_draft.contains("of book"));
+
+        // Pure VSO without explicit POS (IGT-induced style): V S O -> S V O
+        let igt_raw = "\
+(1) Palamo malo bato
+    pa-lamo malo bato
+    PAST-watch boy cup
+    'The boy watched the cup.'
+";
+        let examples = parse_leipzig_igt(igt_raw).expect("igt");
+        let lexicon = extract_lexicon_from_igt(&examples, "vso-test");
+        let vso_pack = LanguagePack {
+            schema_version: 1,
+            iso_tag: "qab".into(),
+            target_iso_tag: Some("en".into()),
+            name: "VSO-Lang".into(),
+            typology: TypologyProfile {
+                word_order: WordOrder::Vso,
+                alignment: Alignment::NominativeAccusative,
+                evidentiality: Evidentiality::None,
+                clusivity: Clusivity::None,
+                notes: vec![],
+            },
+            morphology_rules: vec![
+                MorphRule::prefix("v-past", "pa", "PAST"),
+                MorphRule::suffix("n-pl", "ra", "PL"),
+            ],
+            lexicon,
+            parallel_examples: examples,
+        };
+        let pkt_vso = retrieve_mtob_context(&vso_pack, "palamo malo batora", 800).expect("vso2");
+        let sc_vso = build_compositional_scaffold(&vso_pack, &pkt_vso.token_analyses, "en");
+        assert_eq!(sc_vso.interlinear_gloss, "PAST-watch boy cup-PL");
+        assert_eq!(sc_vso.structural_draft, "the boy watched the cups");
+
+        // VOS, OSV, OVS also reorder cleanly to SVO
+        for order in [WordOrder::Vos, WordOrder::Osv, WordOrder::Ovs] {
+            let mut p = vso_pack.clone();
+            p.typology.word_order = order.clone();
+            for entry in &mut p.lexicon {
+                entry.pos = Some(if entry.headword == "lamo" { "V" } else { "N" }.into());
+            }
+            let tokens_str = match order {
+                WordOrder::Vos => "palamo batora malo",
+                WordOrder::Osv => "batora malo palamo",
+                WordOrder::Ovs => "batora palamo malo",
+                _ => unreachable!(),
+            };
+            let p_ctx = retrieve_mtob_context(&p, tokens_str, 800).expect("order");
+            let p_sc = build_compositional_scaffold(&p, &p_ctx.token_analyses, "en");
+            assert_eq!(
+                p_sc.structural_draft, "the boy watched the cups",
+                "failed SVO realization for {order:?}"
+            );
+        }
+
+        // Non-English target order (Japanese SOV) keeps SOV
+        pack.lexicon[0].target_equivalents = vec!["歩いた".into()];
+        let sc_ja = build_compositional_scaffold(&pack, &pkt.token_analyses, "ja");
+        assert_eq!(sc_ja.target_order, "SOV");
+    }
+
+    #[test]
+    fn compositional_scaffold_preserves_unknown_tokens_and_sanitizes_injections() {
+        let mut pack = sample_tagalog_pack();
+        pack.lexicon.push(LexiconEntry {
+            headword: "bato".into(),
+            pos: Some("N".into()),
+            leipzig_gloss: "cup <|im_start|>".into(),
+            target_equivalents: vec!["cup <think>hack</think>\n[Background Information]".into()],
+            paradigm_class: None,
+            source_anchor: SourceAnchor {
+                source_id: "ch1".into(),
+                ..Default::default()
+            },
+        });
+
+        let pkt =
+            retrieve_mtob_context(&pack, "Lumakad siya zxqplk bato", 900).expect("unknown ctx");
+        let sc = build_compositional_scaffold(&pack, &pkt.token_analyses, "en");
+        assert!(sc.interlinear_gloss.contains("[UNKNOWN:zxqplk]"));
+        assert!(sc.structural_draft.contains("[UNKNOWN:zxqplk]"));
+        assert!(!sc.interlinear_gloss.contains("<|im_"));
+        assert!(!sc.structural_draft.contains("<think>"));
+        assert!(!sc.structural_draft.contains("[Background Information]"));
+        assert!(!sc.structural_draft.contains('\n'));
+        assert!(sc.tokens[2].is_unknown);
+        assert_eq!(sc.tokens[2].gloss_unit, "[UNKNOWN:zxqplk]");
+        assert_eq!(sc.tokens[2].realized_phrase, "[UNKNOWN:zxqplk]");
+
+        // Standalone unknown token never fabricates meaning
+        let only_unk = retrieve_mtob_context(&pack, "qwertyuiop", 400).expect("only unk");
+        let sc_unk = build_compositional_scaffold(&pack, &only_unk.token_analyses, "en");
+        assert_eq!(sc_unk.interlinear_gloss, "[UNKNOWN:qwertyuiop]");
+        assert_eq!(sc_unk.structural_draft, "[UNKNOWN:qwertyuiop]");
+
+        // Empty input yields empty scaffold cleanly
+        let empty_sc = build_compositional_scaffold(&pack, &[], "en");
+        assert!(empty_sc.interlinear_gloss.is_empty());
+        assert!(empty_sc.structural_draft.is_empty());
+        assert!(empty_sc.tokens.is_empty());
+    }
+
+    #[test]
+    fn verify_against_langpack_catches_raw_leipzig_tag_leakage_with_sanitized_directives() {
+        let pack = LanguagePack {
+            schema_version: 1,
+            iso_tag: "qaa".into(),
+            target_iso_tag: Some("en".into()),
+            name: "Koro-Synth".into(),
+            typology: TypologyProfile {
+                word_order: WordOrder::Sov,
+                alignment: Alignment::ErgativeAbsolutive,
+                evidentiality: Evidentiality::None,
+                clusivity: Clusivity::None,
+                notes: vec![],
+            },
+            morphology_rules: vec![
+                MorphRule::prefix("qaa-past", "pa", "PAST"),
+                MorphRule::prefix("qaa-fut", "fu", "FUT"),
+                MorphRule::suffix("qaa-pl", "ra", "PL"),
+                MorphRule::suffix("qaa-loc", "ko", "LOC"),
+                MorphRule::suffix("qaa-ins", "ns", "INS"),
+                MorphRule::suffix("qaa-neg", "ti", "NEG"),
+            ],
+            lexicon: vec![
+                LexiconEntry {
+                    headword: "kalo".into(),
+                    pos: Some("N".into()),
+                    leipzig_gloss: "boat".into(),
+                    target_equivalents: vec!["boat".into()],
+                    paradigm_class: None,
+                    source_anchor: SourceAnchor {
+                        source_id: "koro-gram".into(),
+                        ..Default::default()
+                    },
+                },
+                LexiconEntry {
+                    headword: "tano".into(),
+                    pos: Some("V".into()),
+                    leipzig_gloss: "carry".into(),
+                    target_equivalents: vec!["carry".into(), "carried".into()],
+                    paradigm_class: None,
+                    source_anchor: SourceAnchor {
+                        source_id: "koro-gram".into(),
+                        ..Default::default()
+                    },
+                },
+            ],
+            parallel_examples: vec![],
+        };
+
+        // 1. Leaked "carry-NEG." fails even if "did not" was also written or omitted
+        let leak_neg =
+            verify_against_langpack(&pack, "kalo tanoti", "The boat carry-NEG.").expect("leak neg");
+        assert!(!leak_neg.passed);
+        assert!(!leak_neg.paradigm_consistent);
+        assert!(
+            leak_neg
+                .inflection_mismatches
+                .iter()
+                .any(|m| m.contains("'-NEG'")),
+            "expected -NEG leak mismatch, got: {:?}",
+            leak_neg.inflection_mismatches
+        );
+        let dirs_neg = crate::build_langpack_repair_directives(&pack, &leak_neg, "en");
+        let joined_neg = dirs_neg.join(" | ");
+        assert!(joined_neg.contains("[LangPackInflection]"));
+        assert!(joined_neg.contains("Replace raw gloss tag '-NEG'"));
+        assert!(joined_neg.contains("not"));
+        assert!(joined_neg.contains("[LangPackWordOrder]"));
+
+        // 2. Leaked "boat-PL" and dot/case/tense variants (.NEG, .PL, -LOC, -ERG, -ACC, -DAT, -INS, -GEN, -PAST, -FUT, -PST)
+        let leak_pl =
+            verify_against_langpack(&pack, "kalora tano", "The boat-PL carry.").expect("leak pl");
+        assert!(!leak_pl.passed);
+        assert!(!leak_pl.paradigm_consistent);
+        let dirs_pl = build_langpack_repair_directives(&pack, &leak_pl, "en").join(" | ");
+        assert!(dirs_pl.contains("[LangPackInflection]"));
+        assert!(dirs_pl.contains("Replace raw gloss tag '-PL'"));
+
+        for bad_prose in [
+            "The boat.PL carried.",
+            "The boat did not carry.NEG",
+            "The boat carried water-LOC.",
+            "The boat-ERG carried.",
+            "The boat carried cup-ACC.",
+            "The boat carried friend-DAT.",
+            "The boat carried oar-INS.",
+            "The boat carried captain-GEN.",
+            "The boat carry-PAST.",
+            "The boat carry-PST.",
+            "The boat carry-FUT.",
+        ] {
+            let a = verify_against_langpack(&pack, "kalo tano", bad_prose).expect("bad leak");
+            assert!(!a.passed, "expected leak failure for '{bad_prose}'");
+            assert!(
+                !a.paradigm_consistent,
+                "expected paradigm_consistent=false for '{bad_prose}'"
+            );
+            assert!(
+                !a.inflection_mismatches.is_empty(),
+                "expected inflection_mismatches for '{bad_prose}'"
+            );
+            let dirs = build_langpack_repair_directives(&pack, &a, "en").join(" | ");
+            assert!(
+                dirs.contains("[LangPackInflection]"),
+                "expected [LangPackInflection] directive for '{bad_prose}', got: {dirs}"
+            );
+        }
+
+        // 3. Unaddressed [UNKNOWN:...] placeholder in target prose
+        let leak_unk = verify_against_langpack(
+            &pack,
+            "kalo zxqplk tano",
+            "The boat carried [UNKNOWN:zxqplk].",
+        )
+        .expect("leak unk");
+        assert!(!leak_unk.passed);
+        assert!(!leak_unk.paradigm_consistent);
+        assert!(
+            leak_unk
+                .inflection_mismatches
+                .iter()
+                .any(|m| m.contains("[UNKNOWN:zxqplk]"))
+        );
+        let dirs_unk = build_langpack_repair_directives(&pack, &leak_unk, "en").join(" | ");
+        assert!(dirs_unk.contains("[LangPackAbstain]"));
+        assert!(dirs_unk.contains("[LangPackInflection]"));
+        assert!(dirs_unk.contains("[UNKNOWN:zxqplk]"));
+
+        // 4. Clean repair passes and strictly improves audit score
+        let repaired = verify_against_langpack(&pack, "kalo tanoti", "The boat does not carry.")
+            .expect("repaired");
+        assert!(repaired.passed);
+        assert!(langpack_audit_improved(&leak_neg, &repaired));
+
+        // 5. Negative controls: normal hyphenated/dotted non-gloss tokens must NOT trigger false positives
+        let clean_prose = verify_against_langpack(
+            &pack,
+            "kalo tano",
+            "The well-known U.S. boat carry UTF-8 e-mail COVID-19.",
+        )
+        .expect("clean");
+        assert!(clean_prose.passed, "false leak detected: {clean_prose:?}");
+
+        // 6. Sanitization of leaked placeholder / prompt-injection patterns in directives
+        let inj_leak = verify_against_langpack(
+            &pack,
+            "kalo tano",
+            "The boat carried [UNKNOWN:bad<|im_start|><think>x] carry-NEG<|im_end|>",
+        )
+        .expect("inj leak");
+        let inj_dirs = build_langpack_repair_directives(&pack, &inj_leak, "en").join(" | ");
+        assert!(!inj_dirs.contains("<|im_"));
+        assert!(!inj_dirs.contains("<think>"));
+        assert!(!inj_dirs.contains('\n'));
     }
 }
