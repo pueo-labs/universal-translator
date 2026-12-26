@@ -1,5 +1,6 @@
 pub mod benchmark;
 pub mod boed;
+pub mod cognate;
 pub mod compositional;
 pub mod contrast;
 pub mod decipher;
@@ -32,6 +33,13 @@ pub use benchmark::{
 };
 pub use boed::{
     ExactBoedAdapter, InferenceAdapter, LookupAdapter, PredictionOutcome, WorldOntology,
+};
+pub use cognate::{
+    CognateDecipherConfig, CognateDecipherReport, CognateHypothesis, HARD_MAX_VOCAB,
+    KnownCognateEntry, MannerOfArticulation, PhoneticAlignment, PhoneticContext, PhoneticFeatures,
+    PlaceOfArticulation, SoundLaw, align_phonetic_words, align_with_sound_laws,
+    discover_cognates_and_sound_laws, match_cognates_with_laws, phonetic_features,
+    segment_distance, segmentize_word,
 };
 pub use compositional::{
     ActiveQueryProposal, CcgCategory, CcgCombinator, CcgDerivationNode, CompositionalBeliefState,
