@@ -270,7 +270,7 @@ pub fn discover_nonconcatenative_rules(
     }
 
     // 2. Check circumfix hypotheses (`prefix + s0 + suffix == t0` with non-empty prefix and suffix).
-    if let Some(stem_byte) = t0.find(s0) {
+    for (stem_byte, _) in t0.match_indices(s0) {
         let pref = &t0[..stem_byte];
         let suf = &t0[stem_byte + s0.len()..];
         if !pref.is_empty()
@@ -285,6 +285,7 @@ pub fn discover_nonconcatenative_rules(
                     .all(|&(s, t)| ana.synthesize(s).iter().any(|out| out.surface == t))
             {
                 out.push(cand);
+                break;
             }
         }
     }
@@ -1098,5 +1099,45 @@ mod tests {
                 }
             )
         }));
+    }
+
+    #[test]
+    fn non_finnish_circumfix_and_agglutinative_holdouts_abstain_on_conflicts_and_damage() {
+        // Family A (synthetic agglutinative suffix): unseen held-out stems generalize, damaged/conflict abstain
+        let agg = assess(
+            "kalo kaloru\nmepi mepiru\nsana sanaru",
+            "tano\nkal?\nsana",
+            "tano tanoru",
+        );
+        assert_eq!(agg.predictions[0].proposed.as_deref(), Some("tanoru"));
+        assert_eq!(agg.predictions[0].check, "match");
+        assert_eq!(agg.predictions[1].status, "unreadable");
+        assert_eq!(agg.predictions[1].proposed, None);
+        assert_eq!(agg.predictions[2].check, "excluded");
+        assert_eq!(agg.wrong, 0);
+
+        // Contradictory alignment stops guessing (0 wrong confident predictions)
+        let conflicted = assess(
+            "kalo kaloru\nmepi mepiru\nkalo kalota",
+            "tano\nsana",
+            "tano tanoru\nsana sanaru",
+        );
+        assert_eq!(conflicted.wrong, 0);
+        assert_eq!(conflicted.abstained, 2);
+
+        // Family B (synthetic circumfix even when stem overlaps prefix substring): ma-...-it
+        let circ_rules =
+            discover_nonconcatenative_rules(&[("maba", "mamabait"), ("zafar", "mazafarit")]);
+        let ana = crate::morphology_fst::MorphAnalyzer::compile(&circ_rules).expect("compile");
+        assert!(
+            ana.synthesize("badag")
+                .iter()
+                .any(|s| s.surface == "mabadagit")
+        );
+        assert!(
+            ana.analyze("mamabait")
+                .iter()
+                .any(|a| a.stem_or_root == "maba")
+        );
     }
 }

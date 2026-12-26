@@ -5,6 +5,8 @@
 use crate::morphology_fst::{MorphAnalyzer, MorphRule};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+use std::path::Path;
 use unicode_segmentation::UnicodeSegmentation;
 use ut_core::prompt::sanitize_specialist_context;
 use ut_core::{UtError, UtResult, validate_lang_code};
@@ -304,6 +306,41 @@ impl LanguagePack {
         pack.validate()?;
         Ok(pack)
     }
+}
+
+/// Load and validate a portable `LanguagePack` JSON file with symlink and byte-limit guards.
+pub fn load_language_pack_file(path: &Path) -> UtResult<LanguagePack> {
+    if !path.exists() {
+        return Err(UtError::UnsupportedInput {
+            code: "FILE_NOT_FOUND".into(),
+            message: format!("LanguagePack file does not exist: {}", path.display()),
+        });
+    }
+    let meta = crate::discovery::study::plain(path)?;
+    if !meta.is_file() {
+        return Err(UtError::UnsupportedInput {
+            code: "FILE_NOT_REGULAR".into(),
+            message: format!(
+                "LanguagePack path must be a regular file: {}",
+                path.display()
+            ),
+        });
+    }
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take((MAX_LANGPACK_INPUT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_LANGPACK_INPUT_BYTES {
+        return Err(UtError::SecurityRefusal {
+            code: "LANGPACK_TOO_LARGE".into(),
+            message: format!("LanguagePack exceeds {MAX_LANGPACK_INPUT_BYTES}-byte safety limit"),
+        });
+    }
+    let raw = String::from_utf8(bytes).map_err(|_| UtError::UnsupportedInput {
+        code: "INVALID_UTF8".into(),
+        message: format!("LanguagePack must be valid UTF-8: {}", path.display()),
+    })?;
+    LanguagePack::from_json_str(&raw)
 }
 
 fn validate_bounded_text(raw: &str, label: &str) -> UtResult<String> {
@@ -1080,7 +1117,7 @@ pub fn retrieve_mtob_context(
                 .notes
                 .iter()
                 .take(3)
-                .map(|n| clean_note_field(n, 64))
+                .map(|n| clean_note_field(n, 240))
                 .filter(|n| !n.is_empty())
                 .collect::<Vec<_>>()
                 .join("; ");
@@ -1879,5 +1916,44 @@ mod tests {
         };
         let (prompt, _, _) = ut_core::PromptBuilder::build(&req, &ut_core::PromptConfig::default());
         assert!(prompt.contains("NOTE: Grammar Kalamang (kgv)"));
+    }
+
+    #[test]
+    fn load_language_pack_file_enforces_bounds_and_preserves_long_typology_notes() {
+        let dir = std::env::temp_dir().join(format!("ut-langpack-file-{}", ut_core::JobId::new()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        // Directory path refused cleanly
+        assert!(load_language_pack_file(&dir).is_err());
+
+        // Missing file refused cleanly
+        assert!(load_language_pack_file(&dir.join("missing.json")).is_err());
+
+        // Oversized (> 4 MiB) refused cleanly
+        let huge = dir.join("huge.json");
+        std::fs::write(&huge, vec![b' '; MAX_LANGPACK_INPUT_BYTES + 16]).expect("write huge");
+        assert!(matches!(
+            load_language_pack_file(&huge),
+            Err(UtError::SecurityRefusal { ref code, .. }) if code == "LANGPACK_TOO_LARGE"
+        ));
+
+        // Valid pack with >200-char typology note loads and retrieves intact up to budget
+        let mut pack = sample_tagalog_pack();
+        let long_typ_note = "Actor-voice infix -um- triggers after initial consonant onset while patient-voice uses -in- and clusivity distinguishes inclusive tayo from exclusive kami across narrative clauses.";
+        assert!(long_typ_note.chars().count() > 170);
+        pack.typology.notes = vec![long_typ_note.into()];
+        let pack_path = dir.join("tl.pack.json");
+        std::fs::write(&pack_path, pack.to_json_pretty().expect("json")).expect("write pack");
+
+        let loaded = load_language_pack_file(&pack_path).expect("load pack");
+        let pkt = retrieve_mtob_context(&loaded, "Lumakad siya", 1050).expect("ctx");
+        assert!(
+            pkt.translator_notes[0].chars().count() > 220,
+            "expected full >200-char typology note, got {:?}",
+            pkt.translator_notes[0]
+        );
+        assert!(pkt.translator_notes[0].contains(long_typ_note));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

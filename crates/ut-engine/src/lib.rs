@@ -583,6 +583,7 @@ struct WorkerSegmentBridge<'a> {
     style_hash: String,
     job_id: JobId,
     glossary: Option<&'a Glossary>,
+    langpack: Option<&'a langpack::LanguagePack>,
     style: StyleProfile,
     prompt_cfg: PromptConfig,
     cancel: CancelToken,
@@ -595,7 +596,39 @@ struct WorkerSegmentBridge<'a> {
     worker_calls: usize,
 }
 
+fn plain_for_mtob(text: &str) -> String {
+    if text.contains("<g") || text.contains("<x") {
+        SegmentIr::from_wire_input(text)
+            .map(|ir| ir.plain_text())
+            .unwrap_or_else(|_| text.to_owned())
+    } else {
+        text.to_owned()
+    }
+}
+
 impl<'a> WorkerSegmentBridge<'a> {
+    fn with_langpack(mut self, langpack: Option<&'a langpack::LanguagePack>) -> Self {
+        self.langpack = langpack;
+        self
+    }
+
+    fn build_translator_notes(&self, seg_plain: &str, existing_note: Option<&str>) -> Vec<String> {
+        let mut notes = Vec::new();
+        if let Some(n) = existing_note.filter(|s| !s.trim().is_empty()) {
+            notes.push(n.to_owned());
+        }
+        if let Some(pack) = self.langpack {
+            let used: usize = notes.iter().map(|n| n.chars().count()).sum();
+            let budget = 1050usize.saturating_sub(used);
+            if budget > 0
+                && let Ok(pkt) = langpack::retrieve_mtob_context(pack, seg_plain, budget)
+            {
+                notes.extend(pkt.translator_notes);
+            }
+        }
+        notes
+    }
+
     fn push_past_context(&mut self, source: String, target: String) {
         // Keep Past-K (K=3) sliding document context window (Hu et al., EMNLP 2025)
         self.past_context.push(ContextPair { source, target });
@@ -811,7 +844,7 @@ impl<'a> WorkerSegmentBridge<'a> {
                     retry_feedback: None,
                     section_heading: None,
                     next_source: None,
-                    translator_notes: vec![],
+                    translator_notes: self.build_translator_notes(&segment.source_plain, None),
                 },
                 effective_cfg,
             ));
@@ -861,12 +894,10 @@ impl<'a> WorkerSegmentBridge<'a> {
                     if is_repair {
                         cfg.mode = PromptMode::FuzzyMatchRepair;
                     }
-                    let translator_notes = ctx
-                        .translator_note
-                        .as_ref()
-                        .filter(|n| !n.trim().is_empty())
-                        .map(|n| vec![n.clone()])
-                        .unwrap_or_default();
+                    let translator_notes = self.build_translator_notes(
+                        &plain_for_mtob(text),
+                        ctx.translator_note.as_deref(),
+                    );
                     (
                         TranslationRequest {
                             job_id: self.job_id.clone(),
@@ -921,11 +952,10 @@ impl<'a> WorkerSegmentBridge<'a> {
         if is_repair {
             cfg.mode = PromptMode::FuzzyMatchRepair;
         }
-        let translator_notes = ctx
-            .and_then(|c| c.translator_note.as_ref())
-            .filter(|n| !n.trim().is_empty())
-            .map(|n| vec![n.clone()])
-            .unwrap_or_default();
+        let translator_notes = self.build_translator_notes(
+            &plain_for_mtob(text),
+            ctx.and_then(|c| c.translator_note.as_deref()),
+        );
         let req = TranslationRequest {
             job_id: self.job_id.clone(),
             segment_id: seg_id.to_string(),
@@ -1164,7 +1194,7 @@ impl SegmentTranslator for WorkerSegmentBridge<'_> {
             retry_feedback: retry_feedback.map(ToString::to_string),
             section_heading: None,
             next_source: None,
-            translator_notes: vec![],
+            translator_notes: self.build_translator_notes(&segment.source_plain, None),
         };
         let (out, _, _) = if retry_feedback.is_none()
             && let Some(prefetched) = self.prefetched_segments.remove(&segment.id)
@@ -1382,7 +1412,19 @@ pub fn translate_file(
     opts: &TranslateJobOptions,
     cancel: &CancelToken,
 ) -> UtResult<TranslationReceipt> {
-    translate_file_internal(opts, None, None, cancel)
+    translate_file_internal(opts, None, None, None, cancel)
+}
+
+/// Unified end-to-end file translation engine with an optional portable MTOB `LanguagePack`.
+pub fn translate_file_with_langpack(
+    opts: &TranslateJobOptions,
+    langpack_path: Option<&Path>,
+    cancel: &CancelToken,
+) -> UtResult<TranslationReceipt> {
+    let loaded = langpack_path
+        .map(langpack::load_language_pack_file)
+        .transpose()?;
+    translate_file_internal(opts, None, loaded, None, cancel)
 }
 
 /// Resume an interrupted/failed job from its SQLite segment checkpoints without re-translating finished segments!
@@ -1414,6 +1456,10 @@ pub fn resume_job(
     }
     check_source(Path::new(&job.source_path), &job.source_sha256)?;
     let settings = saved_settings(&store, &job)?;
+    let saved_langpack = store
+        .latest_job_event(job.job_id.as_str(), "langpack_v1")?
+        .map(|raw| langpack::LanguagePack::from_json_str(&raw))
+        .transpose()?;
     let opts = TranslateJobOptions {
         input_path: PathBuf::from(&job.source_path),
         output_path: job.output_path.map(PathBuf::from),
@@ -1438,7 +1484,7 @@ pub fn resume_job(
         concurrency: settings.concurrency.clamp(1, 8),
     };
     drop(store);
-    translate_file_internal(&opts, Some(job.job_id), None, cancel)
+    translate_file_internal(&opts, Some(job.job_id), saved_langpack, None, cancel)
 }
 
 #[derive(Default)]
@@ -1616,7 +1662,8 @@ pub fn run_batch(
             if published >= limit {
                 return Ok(None);
             }
-            let rec = translate_file_internal(&job_opts, None, Some(&mut shared_worker), cancel)?;
+            let rec =
+                translate_file_internal(&job_opts, None, None, Some(&mut shared_worker), cancel)?;
             if let Some(run) = &state {
                 run.record(&job_opts, &rec)?;
             }
@@ -1738,11 +1785,16 @@ fn collect_batch_files(
 fn translate_file_internal(
     opts: &TranslateJobOptions,
     resume_job_id: Option<JobId>,
+    langpack: Option<langpack::LanguagePack>,
     mut shared_worker: Option<&mut SharedBatchWorker>,
     cancel: &CancelToken,
 ) -> UtResult<TranslationReceipt> {
     ut_core::validate_lang_code(&opts.source_lang, true)?;
     ut_core::validate_lang_code(&opts.target_lang, false)?;
+    if let Some(ref pack) = langpack {
+        pack.validate()?;
+        let _ = pack.compile_fst()?;
+    }
     let started = Instant::now();
     if !opts.input_path.exists() {
         return Err(UtError::UnsupportedInput {
@@ -1803,7 +1855,16 @@ fn translate_file_internal(
         } else {
             identify_file(&effective_opts.input_path)?
         };
-        effective_opts.source_lang = report.source()?.to_owned();
+        effective_opts.source_lang = match report.source() {
+            Ok(lang) => lang.to_owned(),
+            Err(err) => {
+                if let Some(ref pack) = langpack {
+                    pack.iso_tag.clone()
+                } else {
+                    return Err(err);
+                }
+            }
+        };
         if let Some(g) = effective_opts.glossary.as_mut() {
             g.bind_auto_source_locale(&effective_opts.source_lang);
         }
@@ -1883,6 +1944,9 @@ fn translate_file_internal(
         "settings_v1",
         &serde_json::to_value(SavedSettings::from(opts))?,
     )?;
+    if let Some(ref pack) = langpack {
+        store.append_job_event(&job_id, "langpack_v1", &serde_json::to_value(pack)?)?;
+    }
     let project_tm = store.list_project_tm(&opts.project_id)?;
     let style_hash = opts.style.hash().0;
 
@@ -2013,6 +2077,7 @@ fn translate_file_internal(
                     style_hash,
                     job_id: job_id.clone(),
                     glossary: opts.glossary.as_ref(),
+                    langpack: langpack.as_ref(),
                     style: opts.style.clone(),
                     prompt_cfg,
                     cancel: cancel.clone(),
@@ -2069,7 +2134,8 @@ fn translate_file_internal(
                     opts,
                     prompt_cfg,
                     cancel,
-                );
+                )
+                .with_langpack(langpack.as_ref());
                 let qa_cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
                 let mut coverage = Coverage::default();
                 let mut warnings = Vec::new();
@@ -2153,7 +2219,8 @@ fn translate_file_internal(
                     opts,
                     prompt_cfg,
                     cancel,
-                );
+                )
+                .with_langpack(langpack.as_ref());
                 let qa_cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
                 let mut coverage = Coverage::default();
                 let mut warnings = Vec::new();
@@ -2182,7 +2249,8 @@ fn translate_file_internal(
                     opts,
                     prompt_cfg,
                     cancel,
-                );
+                )
+                .with_langpack(langpack.as_ref());
                 let qa_cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
                 let mut coverage = Coverage::default();
                 let mut warnings = Vec::new();
@@ -2210,7 +2278,8 @@ fn translate_file_internal(
                     opts,
                     prompt_cfg,
                     cancel,
-                );
+                )
+                .with_langpack(langpack.as_ref());
                 let qa_cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
                 let mut coverage = Coverage::default();
                 let mut warnings = Vec::new();
@@ -2239,7 +2308,8 @@ fn translate_file_internal(
                     opts,
                     prompt_cfg,
                     cancel,
-                );
+                )
+                .with_langpack(langpack.as_ref());
                 let qa_cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
                 let mut coverage = Coverage::default();
                 let mut warnings = Vec::new();
@@ -2267,7 +2337,8 @@ fn translate_file_internal(
                     opts,
                     prompt_cfg,
                     cancel,
-                );
+                )
+                .with_langpack(langpack.as_ref());
                 let qa_cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
                 let mut coverage = Coverage::default();
                 let mut warnings = Vec::new();
@@ -2295,7 +2366,8 @@ fn translate_file_internal(
                     opts,
                     prompt_cfg,
                     cancel,
-                );
+                )
+                .with_langpack(langpack.as_ref());
                 let qa_cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
                 let mut coverage = Coverage::default();
                 let mut warnings = Vec::new();
@@ -2324,7 +2396,8 @@ fn translate_file_internal(
                     opts,
                     prompt_cfg,
                     cancel,
-                );
+                )
+                .with_langpack(langpack.as_ref());
                 let qa_cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
                 let mut coverage = Coverage::default();
                 let mut warnings = Vec::new();
@@ -2359,7 +2432,8 @@ fn translate_file_internal(
                     opts,
                     prompt_cfg,
                     cancel,
-                );
+                )
+                .with_langpack(langpack.as_ref());
                 let qa_cfg = QaConfig::new(&opts.source_lang, &opts.target_lang);
                 let mut coverage = Coverage::default();
                 let mut warnings = Vec::new();
@@ -2515,7 +2589,8 @@ fn translate_file_internal(
                     opts,
                     prompt_cfg,
                     cancel,
-                );
+                )
+                .with_langpack(langpack.as_ref());
                 let mut rendered = String::with_capacity(src.len());
                 let mut coverage = Coverage::default();
                 let mut warnings = Vec::new();
@@ -2673,7 +2748,8 @@ fn translate_file_internal(
                     opts,
                     prompt_cfg,
                     cancel,
-                );
+                )
+                .with_langpack(langpack.as_ref());
                 let (rendered, cov, warns, out_ext) = translate_transcript_to_subtitles(
                     transcript,
                     &target_output,
@@ -2699,7 +2775,8 @@ fn translate_file_internal(
                     opts,
                     prompt_cfg,
                     cancel,
-                );
+                )
+                .with_langpack(langpack.as_ref());
                 let (rendered, cov, warns, out_ext) = translate_transcript_to_subtitles(
                     transcript,
                     &target_output,
@@ -2927,6 +3004,7 @@ fn make_plain_bridge<'a>(
         style_hash,
         job_id: job_id.clone(),
         glossary: opts.glossary.as_ref(),
+        langpack: None,
         style: opts.style.clone(),
         prompt_cfg,
         cancel: cancel.clone(),
@@ -3397,6 +3475,13 @@ pub fn retry_review_segment(
     let project = revision_project(&store, &doc_rev)?;
     let saved = revision_glossary(&store, &doc_rev)?;
     let glossary = glossary.or(saved.as_ref());
+    let saved_langpack = match doc_rev_id.strip_prefix("rev:") {
+        Some(job_id_str) => store
+            .latest_job_event(job_id_str, "langpack_v1")?
+            .map(|raw| langpack::LanguagePack::from_json_str(&raw))
+            .transpose()?,
+        None => None,
+    };
     let stored = find_stored_segment(&store, doc_rev_id, seg_id)?;
     let prev = store.load_active_revision(&stored.seg_id)?;
 
@@ -3416,6 +3501,13 @@ pub fn retry_review_segment(
             )
         })
         .unwrap_or_default();
+    let translator_notes = saved_langpack
+        .as_ref()
+        .and_then(|pack| {
+            langpack::retrieve_mtob_context(pack, &stored.segment.source_plain, 1050).ok()
+        })
+        .map(|pkt| pkt.translator_notes)
+        .unwrap_or_default();
     let req = TranslationRequest {
         job_id: JobId::new(),
         segment_id: stored.segment.id.clone(),
@@ -3429,7 +3521,7 @@ pub fn retry_review_segment(
         retry_feedback: feedback.map(ToString::to_string),
         section_heading: None,
         next_source: None,
-        translator_notes: vec![],
+        translator_notes,
     };
     let (raw_out, _, _) = sup.translate(
         req,
@@ -4059,6 +4151,125 @@ mod bounded_io_tests {
             err,
             UtError::SecurityRefusal { ref code, .. } if code == "MODEL_DIGEST_MISMATCH"
         ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn translate_file_with_langpack_rejects_bad_pack_and_persists_langpack_v1_event() {
+        let dir = std::env::temp_dir().join(format!("ut-langpack-persist-{}", JobId::new()));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let input = dir.join("sample.txt");
+        fs::write(&input, "lumakad siya").expect("write input");
+        let missing_pack = dir.join("missing.pack.json");
+
+        let opts = TranslateJobOptions {
+            input_path: input.clone(),
+            output_path: Some(dir.join("out.txt")),
+            source_lang: "tl".into(),
+            target_lang: "en".into(),
+            backend_spec: "fake".into(),
+            asr_spec: "fake".into(),
+            worker_exe: TranslateJobOptions::default_worker_exe(),
+            project_id: "tl-proj".into(),
+            db_path: Some(dir.join("jobs.utdb")),
+            glossary: None,
+            style: StyleProfile::default_for("en"),
+            collision: CollisionPolicy::Fail,
+            allow_ffmpeg: false,
+            bilingual_subtitles: false,
+            subtitle_mode: SubtitleMode::PreserveCues,
+            write_receipt_file: false,
+            ooxml_policy: OoxmlPolicy::default(),
+            revise_from_doc_rev_id: None,
+            concurrency: 1,
+        };
+        assert!(
+            translate_file_with_langpack(&opts, Some(&missing_pack), &CancelToken::new()).is_err()
+        );
+
+        let pack = langpack::LanguagePack {
+            schema_version: 1,
+            iso_tag: "tl".into(),
+            target_iso_tag: Some("en".into()),
+            name: "Tagalog".into(),
+            typology: langpack::TypologyProfile {
+                word_order: langpack::WordOrder::Vso,
+                alignment: langpack::Alignment::SymmetricalVoice,
+                evidentiality: langpack::Evidentiality::None,
+                clusivity: langpack::Clusivity::FirstPersonPlural,
+                notes: vec![
+                    "Actor-voice infix -um- inserts after the initial consonant onset while maintaining VSO constituent order across declarative clauses and preserves clusivity distinctions.".into(),
+                ],
+            },
+            morphology_rules: vec![crate::morphology_fst::MorphRule::infix(
+                "tl-um",
+                "um",
+                crate::morphology_fst::InfixAnchor::AfterInitialOnset,
+                "AV.PRF",
+            )],
+            lexicon: vec![langpack::LexiconEntry {
+                headword: "lakad".into(),
+                pos: Some("V".into()),
+                leipzig_gloss: "walk".into(),
+                target_equivalents: vec!["walk".into(), "walked".into()],
+                paradigm_class: None,
+                source_anchor: langpack::SourceAnchor {
+                    source_id: "tl-gram".into(),
+                    page: Some(42),
+                    ..Default::default()
+                },
+            }],
+            parallel_examples: vec![],
+        };
+        let pack_json = pack.to_json_pretty().expect("json");
+        let pack_path = dir.join("tl.pack.json");
+        fs::write(&pack_path, &pack_json).expect("write pack");
+
+        let loaded = langpack::load_language_pack_file(&pack_path).expect("load");
+        let pkt =
+            langpack::retrieve_mtob_context(&loaded, &plain_for_mtob("<g1>lumakad</g1>"), 1050)
+                .expect("ctx");
+        assert!(pkt.translator_notes[0].chars().count() > 200);
+        assert!(pkt.translator_notes.iter().any(|n| n.contains("lakad")));
+
+        let mut store = UtStore::open_in_memory().expect("mem store");
+        let jid = JobId::new();
+        store
+            .ensure_project(
+                "tl-proj",
+                "tl-proj",
+                "tl",
+                "en",
+                &StyleProfile::default_for("en"),
+            )
+            .expect("proj");
+        store
+            .create_job(
+                &jid,
+                "tl-proj",
+                "file_translate",
+                &input.display().to_string(),
+                &sha256_bytes(b"lumakad siya"),
+                None,
+                "tl",
+                "en",
+                "fake",
+            )
+            .expect("job");
+        store
+            .append_job_event(
+                &jid,
+                "langpack_v1",
+                &serde_json::to_value(&loaded).expect("val"),
+            )
+            .expect("append");
+        let restored = store
+            .latest_job_event(jid.as_str(), "langpack_v1")
+            .expect("load")
+            .map(|s| langpack::LanguagePack::from_json_str(&s).expect("parse"))
+            .expect("some");
+        assert_eq!(restored, loaded);
 
         let _ = fs::remove_dir_all(&dir);
     }

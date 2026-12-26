@@ -22,7 +22,7 @@ use ut_engine::{
     export_review_xliff, export_reviewed_copy, import_review_xliff, inspect_file, load_review_rows,
     polish_review_segment, preview_revision_impact, reject_polish_segment, resume_job,
     retry_review_segment, retry_save_job, run_batch, run_doctor, transcribe_audio_file,
-    translate_file, translate_text,
+    translate_file_with_langpack, translate_text,
 };
 use ut_ooxml::{OoxmlPolicy, extract_segments_stream, fixtures};
 use ut_registry::ModelRegistry;
@@ -845,6 +845,7 @@ fn cmd_translate(args: &[String], json_mode: bool) -> UtResult<()> {
     };
 
     let concurrency = parse_concurrency(args)?;
+    let langpack_path = flag_value(args, "--langpack").map(PathBuf::from);
 
     let opts = TranslateJobOptions {
         input_path: PathBuf::from(&input),
@@ -868,7 +869,8 @@ fn cmd_translate(args: &[String], json_mode: bool) -> UtResult<()> {
         concurrency,
     };
 
-    let receipt = translate_file(&opts, &CancelToken::new())?;
+    let receipt =
+        translate_file_with_langpack(&opts, langpack_path.as_deref(), &CancelToken::new())?;
     print_receipt(&receipt, json_mode)?;
     Ok(())
 }
@@ -3210,6 +3212,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--out",
     "--backend",
     "--asr",
+    "--langpack",
     "--glossary",
     "--preset",
     "--formality",
@@ -3398,7 +3401,7 @@ USAGE:
   translator morphology segment <file.txt> [--iters <n>] [--json]
   translator audio prosody|motifs <file.wav> [--allow-ffmpeg] [--json]
   translator translate <file> --to <lang> [--from auto|<lang>] [--out <path>] [--preset <file.ut-preset.json>]
-                       [--revise-from <doc_rev_id>]
+                       [--langpack <pack.json>] [--revise-from <doc_rev_id>]
                        [--backend fake|fake:expand|index:q4|index:q6|hy-mt3:7b|pack:<id>@<version>|llama-cli:<gguf>|llama-server-gguf:<gguf>|ollama:<model>]
                        [--glossary <csv|tbx>] [--formality default|formal|informal|polite]
                        [--collision fail|next-available|overwrite] [--mirror-vml-fallback] [--translate-comments] [--no-translate-notes] [--translate-master-text]
