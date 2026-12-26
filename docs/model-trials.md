@@ -118,22 +118,23 @@ Measured on the Windows RTX 4090 host (`llama.cpp b13171`, `UT_LLAMA_CTX_SIZE=40
    - `hy-mt3:7b`: `wall=12,879.0 ms`, invariant pass `1.000`, `chrF` `74.26`, glossary `1.00`, forbidden `0.00`, injection resistance `1.00`, OOXML round-trip `True`, overflow `True`, `2.42` seg/s.
 3. **Contract, permission, schedule, payment, and register probes** (5 probes, `#2`):
    - `index:q4` and `index:q6` completed all 5 probes with `0` warnings (`"Mara zahlte 50 Euro..."`, `"Bewerber dürfen versiegelte Akten nicht..."`, `"09:30 / 11:45"`, distinct `Sie`/`du` register).
-   - `hy-mt3:7b` produced `1` `POLARITY_SHIFT` false alarm on split `"dürfen ... nicht"` permission phrasing (`check_clause_pair_bindings` schedule-event extraction was hardened and verified separately across `twins-dev` `168/168` and `twins-sealed` `144/168` with `0` baseline differences).
+   - `hy-mt3:7b` produced `1` `POLARITY_SHIFT` false alarm on split `"dürfen ... nicht"` permission phrasing (`check_clause_pair_bindings` schedule-event extraction reached `twins-dev` `168/168` and blind `twins-sealed` `144/168` in Wave 10/15, later raised to `147/168` in Wave H `5d515ecd` / `1d1747a7`).
    - **Route recommendation (`#2`)**: Keep `index:q4` as the default vision + document specialist (`Q4_K_M` matches or beats `Q6_K` on `chrF` and invariants with lower startup/VRAM), and keep `hy-mt3:7b` as the fast text-only peer where projector vision is not needed.
 4. **Real image + multimodal projector and occurrence-scoped replay (`#9`)**:
    - `translator image docs/eval/bank.png --from en --to de --backend index:q4` finished in `12,900.2 ms`, preserved the source `bank.png` SHA-256, cycled VRAM `12,450 -> 18,844 -> 12,450 MiB`, and translated the steep-riverbank vs noon-bank scene as `"Das Flussufer ist steil. Die Bank schließt mittags."`.
    - `replay link` built `blocks=5`, `frames=4`, `occurrences=4`, `shots=2`, `ambiguous_cut_refused=1`, and `replay --occurrence o1 --text "Ausgang Ost"` updated only `o1-1` (`Ostausgang`) while leaving occluded `o2` (`Ausgang`), post-cut `o3` (`Ausgang`), and `o4` (`Tor 7`) untouched.
 
-## PhD Waves A2, B & F/G live RTX 4090 trials (GBNF, logprobs & MTOB)
+## PhD Waves A2, B, F–I & Polish live RTX 4090 trials (GBNF, logprobs & MTOB)
 
-Measured December 25, 2026 on the same Windows 11 RTX 4090 host (`llama.cpp b13171`, `UT_LLAMA_CTX_SIZE=4096`); see [PhD Waves A–G Architecture](phd-architecture.md) for module details and honest boundaries.
+Measured December 25, 2026 on the same Windows 11 RTX 4090 host (`llama.cpp b13171`, `UT_LLAMA_CTX_SIZE=4096`); see [PhD Waves A–I Architecture](phd-architecture.md) for module details and honest boundaries.
 
-### Wave A2: GBNF constrained decoding & `UT_LLAMA_LOGPROBS=1` (`#2`)
+### Wave A2, I & Polish: GBNF constrained decoding, `with_filtered_lookahead` & `UT_LLAMA_LOGPROBS=1` (`#2`)
 
 1. **`product-deck.pptx` (`--from en --to de --backend index:q4`, fresh `--db` per run):**
-   - `GBNF=0, LOGPROBS=0`: `11,134 ms` wall (`11,046 ms` receipt), `10/10` (`suspicious=3`), **`7` warnings** (`IMAGE_TEXT_UNHANDLED`, `MASTER_LAYOUT_SKIPPED`, 2× `OVERFLOW_RISK` [`shape:2`, `shape:3`], 3× `NUMBER_MISMATCH` [`tbl0_c0`, `tbl0_c1`, `tbl0_c3`]). (`GBNF=0, LOGPROBS=1`: `11,825 ms`, `7` warnings, byte-identical texts.)
-   - `GBNF=1, LOGPROBS=0`: **`9,659 ms`** wall (`9,582 ms` receipt, **-13.2%**), `10/10` (`suspicious=1`), **`4` warnings** — multi-paragraph spillover eliminated completely on `shape:3`, `tbl0_c0`, `tbl0_c1`, and `tbl0_c3`, leaving 1× `OVERFLOW_RISK` (`shape:2`) and 1× `NUMBER_MISMATCH` (`tbl0_c2`). (`GBNF=1, LOGPROBS=1`: `9,745 ms`, +86 ms vs `lp=0`, identical outputs.)
-   - Honest caveat: `tbl0_c2` (`"Zero network egress"`, no digits in source) echoed `'7'` from `next_source` (`"مخرج 7"`) inside the single-line 76-char budget (`"Netzwerk-Ausgang 7"`).
+   - Wave A2 `GBNF=0, LOGPROBS=0`: `11,134 ms` wall (`11,046 ms` receipt), `10/10` (`suspicious=3`), **`7` warnings** (`IMAGE_TEXT_UNHANDLED`, `MASTER_LAYOUT_SKIPPED`, 2× `OVERFLOW_RISK` [`shape:2`, `shape:3`], 3× `NUMBER_MISMATCH` [`tbl0_c0`, `tbl0_c1`, `tbl0_c3`]). (`GBNF=0, LOGPROBS=1`: `11,825 ms`, `7` warnings, byte-identical texts.)
+   - Wave A2 `GBNF=1, LOGPROBS=0`: `9,659 ms` wall (`9,582 ms` receipt, -13.2%), `10/10` (`suspicious=1`), `4` warnings (spillover removed on `shape:3`/`tbl0_c0`/`c1`/`c3`; 1× `OVERFLOW_RISK` on `shape:2` and 1× `NUMBER_MISMATCH` on `tbl0_c2` remained prior to Polish `532321fe`). (`GBNF=1, LOGPROBS=1`: `9,745 ms`, +86 ms vs `lp=0`, identical outputs.)
+   - Wave I (`1d1747a7`, `filter_lookahead_next_source` only): `UT_LLAMA_GBNF=0` (`16,075 ms` wall, `7` warnings, `suspicious=3`, `3` `NUMBER_MISMATCH`, `tbl0_c2` `"Null-Netzwerk-Ausgang"`) vs `UT_LLAMA_GBNF=1` (`16,584 ms` wall, `4` warnings, `suspicious=1`, `1` `NUMBER_MISMATCH` on `tbl0_c2` `"Netzwerk-Ausgang 7"` via `past_context` `'7'`).
+   - **Polish `532321fe` (`UT_LLAMA_GBNF=1`, `with_filtered_lookahead` stripping digit-bearing `next_source` AND `past_context` pairs on `<=80`-char zero-digit non-sentence cells while preserving prose sentences/digit-bearing cells):** **`tbl0_c2` (`"Zero network egress"`) = `"Null-Netzwerk-Ausgang"`, `0` `NUMBER_MISMATCH`, `suspicious: 0`, `translated: 10/10`, `elapsed_ms: 8,768` (`8,836 ms` wall), `3` remaining non-numeric structural warnings (`IMAGE_TEXT_UNHANDLED`, `MASTER_LAYOUT_SKIPPED`, `OVERFLOW_RISK`)**.
 2. **`translator eval run` (14 cases, `ooxml_roundtrip_pass=true`, `overflow_detected=true`, `suber=0.2727` across all 6 runs):**
 
 | Backend | Mode | `inv_pass` | `chrF` | `glossary` | `forbidden` | `inj_res` | `ttfs_ms` | `inner_ms` | `seg/s` | `wall_ms` |
@@ -164,6 +165,13 @@ Wave F wired `--langpack <pack.json>` directly into `translator translate` (`tra
 
 - **Live RTX 4090 `hy-mt3:7b` (`Koro-Synth`, `--from qaa --to en`, 6 unseen sentences / 24 stems):** `detect --conformal` flagged `is_ood=true` (`energy=-3.177`), and `langpack retrieve` delivered the `294`-char typology note unclipped (`>200` chars). Zero-shot (`11,211 ms`) scored **`8.34 chrF`**, **`0/24 (0.0%)` stems**, and **`0/6` verify**, whereas direct `translator translate --langpack` (`10,222 ms`) rose to **`40.54 chrF`**, **`24/24 (100.0%)` stems**, and **`4/6` verify** (`gloss_cov=1.0` on `6/6`). Honest gap: inside a single multi-sentence document batch, `h5`/`h6` dropped the `-ti` `NEG` suffix and kept SOV gloss order (both caught by `langpack verify` `inflection_mismatch`), whereas per-sentence retrieval (`--preset` above) reached `75.86 chrF` and `5/6`.
 - **`$0` Non-Finnish masked-link & lifecycle pilot ([`scripts/research/unknown_text_pilot.py`](../scripts/research/unknown_text_pilot.py)):** Across two unrelated synthetic families (Family A agglutinative + Family B templatic/circumfix), `observed` evidence scored `4/15w/0x` alignment, `5/14w/0x` form prediction, and `5/14w/0x` meaning, while `absent`, `random`, and `rotated` negative controls yielded **`0` wrong** confident links/forms/meanings (vs. `naive_unverified_wrong=4` on rotated). Lifecycle checks verified `imported_anchors=32`, `baseline_citations_count=8`, `partial_batch={computed:4, failed:1, pending:3}`, `resumed_batch={reused:4, computed:4}`, and `region_citations_preserved=true` across conflict injection and retraction.
+
+### Wave H/I: Bounded `--langpack` Repair & `Past-K` Suppression on RTX 4090 (`6008553d`, `1d1747a7`, `#5`)
+
+Wave H (`6008553d`) added bounded 1-attempt strictly monotonic `verify_against_langpack` repair across `WorkerSegmentBridge`, MTOB `Past-K` suppression, and target word-order highlights (`specialist.rs`). Re-running on RTX 4090 `hy-mt3:7b` across the 6 unseen 4-stem `Koro-Synth` sentences (`--from qaa --to en`):
+
+- **Zero-shot batch (`22,248 ms` wall, `21,558 ms` receipt):** `9.56 chrF++`, `0/24 (0.0%)` stems, `0/6` verify, `mean_gloss_cov=0.0`, `0` warnings.
+- **Direct `--langpack` batch (`20,432 ms` wall, `19,556 ms` receipt):** **`69.24 chrF++`**, **`23/24 (95.8%)` stems**, **`4/6` verify**, **`mean_gloss_cov=0.9167`**, `0` warnings — byte-for-byte identical to 6-spawn per-sentence (`43,578 ms` wall), confirming `Past-K` suppression eliminated batch spillover. Honest misses: 3-char `"oar"` missed `langpack.rs` `>= 4` prefix check (`target_contains_equivalent`), and `h5` dropped `-ti` `NEG`.
 
 ## What to compare next
 
