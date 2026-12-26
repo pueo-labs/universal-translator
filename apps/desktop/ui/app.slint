@@ -1890,6 +1890,20 @@ export component MainWindow inherits Window {
                         Button { text: "Save copy…"; enabled: root.archive-output != ""; clicked => { root.archive("save"); } }
                         Button { text: "Export…"; enabled: root.archive-output != ""; clicked => { root.archive("export"); } }
                     }
+                    HorizontalBox {
+                        padding-top: 0px;
+                        padding-bottom: 0px;
+                        spacing: 8px;
+                        Action { label: "Inspect image"; framed: true; enabled: !root.is-busy; clicked => { root.archive("inspect-image"); } }
+                        Action { label: "Inspect audio"; framed: true; enabled: !root.is-busy; clicked => { root.archive("inspect-audio"); } }
+                        Text {
+                            text: "Offline visual & WAV inspection (PNG/PGM/JSON or WAV) · read-only";
+                            color: Ink.muted;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                    }
                     Text { text: root.archive-status; wrap: word-wrap; }
                     TextEdit { text: root.archive-output; font-size: 16px; read-only: true; vertical-stretch: 1; accessible-label: "Original lines, possible readings and evidence"; }
                     HorizontalBox {
