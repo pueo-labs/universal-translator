@@ -1691,3 +1691,319 @@ fn discover_multimodal_solari_bench_artifacts_and_translate_langpack_work_end_to
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn vaelor_stress_bench_bank_card_fixtures_decipher_cognates_and_langpack_draft_e2e() {
+    let dir = temp_test_dir("vaelor-p2");
+    let fixtures_dir = dir.join("fixtures");
+    let arts_dir = dir.join("vaelor-arts");
+    let cog_pack_path = dir.join("cognate-pack.json");
+
+    // 1. Real bank.png visual discovery
+    let bank_png = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("docs")
+        .join("eval")
+        .join("bank.png");
+    let bank_vis = run_cli_json(&[
+        "discover",
+        "visual",
+        bank_png.to_str().expect("bank.png path"),
+        "--json",
+    ]);
+    assert_eq!(bank_vis["abstained"], false, "{bank_vis}");
+    assert!(
+        bank_vis["glyph_count"].as_u64().unwrap_or(0) >= 30,
+        "{bank_vis}"
+    );
+    assert!(
+        bank_vis["word_count"].as_u64().unwrap_or(0) >= 8,
+        "{bank_vis}"
+    );
+
+    // 2. Generated fixtures pure-sine interview-sample.wav abstains cleanly
+    let gen_out = run_cli(&[
+        "fixtures",
+        "generate",
+        fixtures_dir.to_str().expect("fixtures dir"),
+    ]);
+    assert!(
+        gen_out.status.success(),
+        "fixtures generate failed: {}",
+        String::from_utf8_lossy(&gen_out.stderr)
+    );
+    let sine_wav = fixtures_dir.join("interview-sample.wav");
+    assert!(sine_wav.is_file());
+    let sine_aud = run_cli_json(&[
+        "discover",
+        "audio",
+        sine_wav.to_str().expect("sine wav"),
+        "--json",
+    ]);
+    assert_eq!(sine_aud["is_speech_like"], false, "{sine_aud}");
+    assert_eq!(sine_aud["abstained"], true, "{sine_aud}");
+
+    // 3. `translator discover stress-bench --seeds 2 --export-artifacts <tmp> --json`
+    let stress = run_cli_json(&[
+        "discover",
+        "stress-bench",
+        "--seeds",
+        "2",
+        "--export-artifacts",
+        arts_dir.to_str().expect("arts dir"),
+        "--json",
+    ]);
+    assert_eq!(stress["all_passed"], true, "{stress}");
+    assert_eq!(stress["iso_tag"], "qav");
+    assert_eq!(stress["cognate_iso_tag"], "qao");
+    assert_eq!(stress["visual_rtl_all_detected"], true);
+    assert!(stress["visual_abs_skew_deg_min"].as_f64().unwrap_or(0.0) >= 3.0);
+    assert_eq!(stress["audio_tonal_all_detected"], true);
+    assert!(
+        stress["audio_min_tone_inventory_size"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2
+    );
+    assert_eq!(stress["cognate_all_shifts_recovered"], true);
+    assert_eq!(stress["negative_controls_passed"], true);
+    assert_eq!(stress["negative_control_wrong_links"], 0);
+    assert_eq!(stress["induced_pack_valid"], true);
+
+    let expected_artifacts = [
+        "vaelor-pack.json",
+        "vaelor-corpus.txt",
+        "vaelor-heldout.txt",
+        "vaelor-reference-en.txt",
+        "vaelor-sample.wav",
+        "vaelor-sample.png",
+        "vaelor-unknown-words.txt",
+        "old-vaeloric-known.json",
+    ];
+    for name in expected_artifacts {
+        let p = arts_dir.join(name);
+        assert!(p.is_file(), "missing artifact {}", p.display());
+        assert!(fs::metadata(&p).expect("meta").len() > 0, "empty {name}");
+    }
+
+    let vaelor_vis = run_cli_json(&[
+        "discover",
+        "visual",
+        arts_dir.join("vaelor-sample.png").to_str().expect("png"),
+        "--json",
+    ]);
+    assert_eq!(vaelor_vis["abstained"], false, "{vaelor_vis}");
+    assert_eq!(vaelor_vis["reading_direction"], "right_to_left");
+    assert!(
+        vaelor_vis["estimated_skew_deg"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .abs()
+            >= 3.0
+    );
+
+    let vaelor_aud = run_cli_json(&[
+        "discover",
+        "audio",
+        arts_dir.join("vaelor-sample.wav").to_str().expect("wav"),
+        "--json",
+    ]);
+    assert_eq!(vaelor_aud["is_speech_like"], true, "{vaelor_aud}");
+    assert_eq!(vaelor_aud["abstained"], false, "{vaelor_aud}");
+    assert_eq!(vaelor_aud["is_tonal_candidate"], true, "{vaelor_aud}");
+    assert!(
+        vaelor_aud["tone_inventory_size"].as_u64().unwrap_or(0) >= 2,
+        "{vaelor_aud}"
+    );
+
+    // 4. `translator decipher cognates` on Vaelor + Old Vaeloric and negative random control
+    let cog = run_cli_json(&[
+        "decipher",
+        "cognates",
+        arts_dir
+            .join("vaelor-unknown-words.txt")
+            .to_str()
+            .expect("unk"),
+        "--known",
+        arts_dir
+            .join("old-vaeloric-known.json")
+            .to_str()
+            .expect("known"),
+        "--export-pack",
+        cog_pack_path.to_str().expect("export pack"),
+        "--json",
+    ]);
+    assert_eq!(cog["abstained"], false, "{cog}");
+    let laws = cog["sound_laws"].as_array().expect("sound_laws");
+    for (u_seg, k_seg) in [("p", "v"), ("t", "r"), ("k", "x"), ("a", "o")] {
+        assert!(
+            laws.iter()
+                .any(|l| l["unknown_seg"] == u_seg && l["known_seg"] == k_seg),
+            "missing shift {u_seg}->{k_seg} in {laws:?}"
+        );
+    }
+    assert!(cog["cognates"].as_array().expect("cognates").len() >= 18);
+    assert!(cog_pack_path.is_file());
+    let induced_cog_pack =
+        ut_engine::langpack::load_language_pack_file(&cog_pack_path).expect("load cognate pack");
+    assert!(!induced_cog_pack.lexicon.is_empty());
+
+    // Negative control: unrelated random vocabulary cleanly abstains
+    let neg_unk = dir.join("neg-unk.txt");
+    let neg_known = dir.join("neg-known.json");
+    let mut rng = 0xCAFE_1234_5678_9ABCu64;
+    let mut gen_rand_words = |n: usize| -> Vec<String> {
+        let cs = [
+            'b', 'd', 'g', 'm', 'n', 's', 'f', 'l', 'w', 'z', 'p', 't', 'k',
+        ];
+        let vs = ['a', 'e', 'i', 'o', 'u'];
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let mut w = String::new();
+            for _ in 0..(2 + (i % 2)) {
+                rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+                w.push(cs[((rng >> 32) as usize) % cs.len()]);
+                rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+                w.push(vs[((rng >> 32) as usize) % vs.len()]);
+            }
+            out.push(w);
+        }
+        out
+    };
+    let unk_rand = gen_rand_words(24);
+    let known_rand: Vec<Value> = gen_rand_words(24)
+        .into_iter()
+        .enumerate()
+        .map(|(i, w)| serde_json::json!({"word": w, "gloss": format!("g_{i}")}))
+        .collect();
+    fs::write(&neg_unk, unk_rand.join("\n")).expect("write neg unk");
+    fs::write(
+        &neg_known,
+        serde_json::to_string_pretty(&known_rand).expect("json"),
+    )
+    .expect("write neg known");
+    let cog_neg = run_cli_json(&[
+        "decipher",
+        "cognates",
+        neg_unk.to_str().expect("neg unk"),
+        "--known",
+        neg_known.to_str().expect("neg known"),
+        "--json",
+    ]);
+    assert_eq!(cog_neg["abstained"], true, "{cog_neg}");
+    assert_eq!(
+        cog_neg["cognates"].as_array().expect("cognates").len(),
+        0,
+        "{cog_neg}"
+    );
+
+    // 5. `translator langpack draft <pack.json> <text> --to en --json`
+    let heldout_first = fs::read_to_string(arts_dir.join("vaelor-heldout.txt"))
+        .expect("read heldout")
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .expect("non-empty heldout")
+        .to_string();
+    let draft = run_cli_json(&[
+        "langpack",
+        "draft",
+        arts_dir
+            .join("vaelor-pack.json")
+            .to_str()
+            .expect("vaelor pack"),
+        &heldout_first,
+        "--to",
+        "en",
+        "--json",
+    ]);
+    assert_eq!(draft["iso_tag"], "qav", "{draft}");
+    assert_eq!(draft["language_name"], "Vaelor", "{draft}");
+    assert_eq!(draft["target_lang"], "en", "{draft}");
+    assert_eq!(draft["word_order"], "VSO", "{draft}");
+    assert_eq!(draft["target_order"], "SVO", "{draft}");
+    assert_eq!(draft["coverage_ratio"], 1.0, "{draft}");
+    assert!(!draft["interlinear_gloss"].as_str().unwrap_or("").is_empty());
+    let sd = draft["structural_draft"].as_str().unwrap_or("");
+    assert!(!sd.is_empty() && !sd.contains("[UNKNOWN:"), "{draft}");
+    assert!(
+        !draft["translator_notes"]
+            .as_array()
+            .expect("notes")
+            .is_empty()
+    );
+    assert!(
+        draft["unknown_tokens"]
+            .as_array()
+            .expect("unknown_tokens")
+            .is_empty()
+    );
+
+    // Unknown token check + readable text mode + help coverage
+    let draft_unk = run_cli_json(&[
+        "langpack",
+        "draft",
+        arts_dir
+            .join("vaelor-pack.json")
+            .to_str()
+            .expect("vaelor pack"),
+        "zutapenzi palmisa zxqplk",
+        "--to",
+        "en",
+        "--json",
+    ]);
+    assert!(
+        draft_unk["unknown_tokens"]
+            .as_array()
+            .expect("unk")
+            .iter()
+            .any(|t| t == "zxqplk"),
+        "{draft_unk}"
+    );
+    assert!(
+        draft_unk["structural_draft"]
+            .as_str()
+            .unwrap_or("")
+            .contains("[UNKNOWN:zxqplk]"),
+        "{draft_unk}"
+    );
+
+    let hr_stress = run_cli(&["discover", "stress-bench", "--seeds", "1"]);
+    assert!(hr_stress.status.success());
+    assert!(
+        String::from_utf8_lossy(&hr_stress.stdout)
+            .contains("Discover Vaelor (qav/qao) Stress Bench")
+    );
+
+    let hr_draft = run_cli(&[
+        "langpack",
+        "draft",
+        arts_dir
+            .join("vaelor-pack.json")
+            .to_str()
+            .expect("vaelor pack"),
+        &heldout_first,
+        "--to",
+        "en",
+    ]);
+    assert!(hr_draft.status.success());
+    assert!(String::from_utf8_lossy(&hr_draft.stdout).contains("LangPack Draft"));
+
+    let help = run_cli(&["--help"]);
+    assert!(help.status.success());
+    let help_text = String::from_utf8(help.stdout).expect("utf8 help");
+    for expected in [
+        "translator langpack draft",
+        "translator discover stress-bench",
+        "translator decipher cognates",
+    ] {
+        assert!(help_text.contains(expected), "help missing '{expected}'");
+    }
+
+    let bad_stress_seeds = run_cli(&["discover", "stress-bench", "--seeds", "0", "--json"]);
+    assert_eq!(bad_stress_seeds.status.code(), Some(2));
+    let bad_decipher = run_cli(&["decipher", "cognates", neg_unk.to_str().expect("u")]);
+    assert_eq!(bad_decipher.status.code(), Some(2));
+
+    let _ = fs::remove_dir_all(&dir);
+}

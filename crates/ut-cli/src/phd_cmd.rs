@@ -20,23 +20,26 @@ use ut_core::{
 };
 use ut_engine::langpack::{
     Alignment, Clusivity, Evidentiality, LangPackAudit, LanguagePack, MAX_LANGPACK_INPUT_BYTES,
-    MtobContextPacket, TypologyProfile, WordOrder, extract_lexicon_from_igt, parse_leipzig_igt,
-    retrieve_mtob_context, verify_against_langpack,
+    MtobContextPacket, ScaffoldToken, TypologyProfile, WordOrder, build_compositional_scaffold,
+    extract_lexicon_from_igt, parse_leipzig_igt, retrieve_mtob_context, verify_against_langpack,
 };
 use ut_engine::live_captions::{SpeechSessionBenchReport, run_speech_session_benchmark};
 use ut_engine::morphology_fst::segment_mdl;
 use ut_engine::multimodal_discover::{
-    DEFAULT_SOLARI_BENCH_SEEDS, MAX_SOLARI_BENCH_SEEDS, discover_audio_wav, discover_text_file,
-    discover_visual_image, run_solari_multimodal_bench,
+    DEFAULT_SOLARI_BENCH_SEEDS, DEFAULT_VAELOR_STRESS_SEEDS, MAX_SOLARI_BENCH_SEEDS,
+    MAX_VAELOR_STRESS_SEEDS, build_cognate_induced_pack, discover_audio_wav, discover_text_file,
+    discover_visual_image, run_solari_multimodal_bench, run_vaelor_stress_bench,
+    write_bytes_atomically,
 };
 use ut_first_contact::{
-    AbstentionReason, CcgCategory, CompositionalConfig, CompositionalGrammar, CompositionalLearner,
-    CompositionalObservation, CompositionalOntology, CompositionalOutcome, DEFAULT_ROBUST_SEEDS,
-    GraphAnchor, MAX_ROBUST_SEEDS, ModifierPosition, OtAlignmentConfig, Phase2BenchReport,
+    AbstentionReason, CcgCategory, CognateDecipherConfig, CognateDecipherReport,
+    CompositionalConfig, CompositionalGrammar, CompositionalLearner, CompositionalObservation,
+    CompositionalOntology, CompositionalOutcome, DEFAULT_ROBUST_SEEDS, GraphAnchor, HARD_MAX_VOCAB,
+    KnownCognateEntry, MAX_ROBUST_SEEDS, ModifierPosition, OtAlignmentConfig, Phase2BenchReport,
     Polarity as FcPolarity, PolarityPosition, Proposition, RepairContext, RsaConfig, RsaEngine,
     RsaLexicon, RsaMeaning, RsaTurnResult, RsaUtterance, ScriptEntropyProfile, SignGraph, SlotRole,
-    WordOrderTypology, align_sign_graphs, analyze_script_profile, run_phase2_benchmark,
-    run_robust_benchmark,
+    WordOrderTypology, align_sign_graphs, analyze_script_profile, discover_cognates_and_sound_laws,
+    run_phase2_benchmark, run_robust_benchmark,
 };
 use ut_ooxml::{OoxmlPolicy, extract_segments_stream};
 use ut_store::StagedOutput;
@@ -411,8 +414,9 @@ pub(crate) fn cmd_langpack(args: &[String], json_mode: bool) -> UtResult<()> {
         "ingest-igt" => cmd_langpack_ingest_igt(&args[1..], json_mode),
         "retrieve" => cmd_langpack_retrieve(&args[1..], json_mode),
         "verify" => cmd_langpack_verify(&args[1..], json_mode),
+        "draft" => cmd_langpack_draft(&args[1..], json_mode),
         other => Err(UtError::Usage(format!(
-            "unknown langpack subcommand '{other}' (expected ingest-igt|retrieve|verify)"
+            "unknown langpack subcommand '{other}' (expected ingest-igt|retrieve|verify|draft)"
         ))),
     }
 }
@@ -590,6 +594,98 @@ fn cmd_langpack_verify(args: &[String], json_mode: bool) -> UtResult<()> {
         }
         if !audit.paradigm_violations.is_empty() {
             println!("  paradigm_violations: {:?}", audit.paradigm_violations);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct LangpackDraftOutput {
+    schema_version: u32,
+    iso_tag: String,
+    language_name: String,
+    target_lang: String,
+    word_order: String,
+    target_order: String,
+    interlinear_gloss: String,
+    structural_draft: String,
+    coverage_ratio: f64,
+    unknown_tokens: Vec<String>,
+    translator_notes: Vec<String>,
+    tokens: Vec<ScaffoldToken>,
+}
+
+fn cmd_langpack_draft(args: &[String], json_mode: bool) -> UtResult<()> {
+    let pack_path = positional(args, 0).ok_or_else(|| {
+        UtError::Usage("langpack draft requires <pack.json> <text> [--to <lang>] [--json]".into())
+    })?;
+    let text = positional(args, 1)
+        .or_else(|| flag_value(args, "--text"))
+        .ok_or_else(|| {
+            UtError::Usage(
+                "langpack draft requires <pack.json> <text> [--to <lang>] [--json]".into(),
+            )
+        })?;
+    if positional(args, 2).is_some() {
+        return Err(UtError::Usage(
+            "langpack draft accepts <pack.json> <text> [--to <lang>] [--json]".into(),
+        ));
+    }
+    if text.trim().is_empty() || text.contains('\0') {
+        return Err(UtError::Usage(
+            "langpack draft <text> must be non-empty valid UTF-8 text.".into(),
+        ));
+    }
+
+    let pack = load_bounded_langpack(&pack_path)?;
+    let target_lang = match flag_value(args, "--to") {
+        Some(t) => {
+            validate_lang_code(&t, false)?;
+            t
+        }
+        None => pack
+            .target_iso_tag
+            .clone()
+            .unwrap_or_else(|| "en".to_string()),
+    };
+
+    let packet = retrieve_mtob_context(&pack, &text, 4096)?;
+    let scaffold = build_compositional_scaffold(&pack, &packet.token_analyses, &target_lang);
+
+    let out = LangpackDraftOutput {
+        schema_version: SCHEMA_VERSION,
+        iso_tag: packet.iso_tag,
+        language_name: packet.language_name,
+        target_lang,
+        word_order: scaffold.source_order,
+        target_order: scaffold.target_order,
+        interlinear_gloss: scaffold.interlinear_gloss,
+        structural_draft: scaffold.structural_draft,
+        coverage_ratio: packet.coverage_ratio,
+        unknown_tokens: packet.unknown_tokens,
+        translator_notes: packet.translator_notes,
+        tokens: scaffold.tokens,
+    };
+
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        println!(
+            "LangPack Draft [{} / {} -> {} ({} -> {})]: cov={:.1}%",
+            sanitize_terminal_text(&out.language_name),
+            out.iso_tag,
+            out.target_lang,
+            out.word_order,
+            out.target_order,
+            out.coverage_ratio * 100.0
+        );
+        println!(
+            "  IGT:   {}",
+            sanitize_terminal_text(&out.interlinear_gloss)
+        );
+        println!("  Draft: {}", sanitize_terminal_text(&out.structural_draft));
+        if !out.unknown_tokens.is_empty() {
+            println!("  Unknown: {:?}", out.unknown_tokens);
         }
     }
     Ok(())
@@ -1696,15 +1792,15 @@ fn parse_single_discover_file(args: &[String], usage_msg: &str) -> UtResult<Path
         .ok_or_else(|| UtError::Usage(usage_msg.to_string()))
 }
 
-fn parse_bounded_solari_seeds(raw: &str) -> UtResult<usize> {
+fn parse_bounded_bench_seeds(raw: &str, max_seeds: usize, label: &str) -> UtResult<usize> {
     let parsed = raw.trim().parse::<usize>().map_err(|_| {
         UtError::Usage(format!(
-            "Use an integer between 1 and {MAX_SOLARI_BENCH_SEEDS} for --seeds (got '{raw}')."
+            "Use an integer between 1 and {max_seeds} for --seeds in {label} (got '{raw}')."
         ))
     })?;
-    if parsed == 0 || parsed > MAX_SOLARI_BENCH_SEEDS {
+    if parsed == 0 || parsed > max_seeds {
         return Err(UtError::Usage(format!(
-            "Use --seeds between 1 and {MAX_SOLARI_BENCH_SEEDS} (got {parsed})."
+            "Use --seeds between 1 and {max_seeds} in {label} (got {parsed})."
         )));
     }
     Ok(parsed)
@@ -1716,8 +1812,14 @@ struct DiscoverBenchOpts {
     export_artifacts: Option<PathBuf>,
 }
 
-fn parse_discover_bench_opts(args: &[String]) -> UtResult<DiscoverBenchOpts> {
-    let mut seeds = DEFAULT_SOLARI_BENCH_SEEDS;
+fn parse_discover_bench_opts(
+    args: &[String],
+    default_seeds: usize,
+    max_seeds: usize,
+    allow_export_pack: bool,
+    sub_name: &str,
+) -> UtResult<DiscoverBenchOpts> {
+    let mut seeds = default_seeds;
     let mut export_pack: Option<PathBuf> = None;
     let mut export_artifacts: Option<PathBuf> = None;
     let mut i = 0;
@@ -1730,19 +1832,19 @@ fn parse_discover_bench_opts(args: &[String]) -> UtResult<DiscoverBenchOpts> {
         if arg == "--seeds" {
             let Some(val) = args.get(i + 1) else {
                 return Err(UtError::Usage(format!(
-                    "discover bench requires a value after --seeds (1..={MAX_SOLARI_BENCH_SEEDS})."
+                    "discover {sub_name} requires a value after --seeds (1..={max_seeds})."
                 )));
             };
-            seeds = parse_bounded_solari_seeds(val)?;
+            seeds = parse_bounded_bench_seeds(val, max_seeds, sub_name)?;
             i += 2;
             continue;
         }
         if let Some(val) = arg.strip_prefix("--seeds=") {
-            seeds = parse_bounded_solari_seeds(val)?;
+            seeds = parse_bounded_bench_seeds(val, max_seeds, sub_name)?;
             i += 1;
             continue;
         }
-        if arg == "--export-pack" {
+        if allow_export_pack && arg == "--export-pack" {
             let Some(val) = args.get(i + 1) else {
                 return Err(UtError::Usage(
                     "discover bench requires a file path after --export-pack.".into(),
@@ -1752,16 +1854,16 @@ fn parse_discover_bench_opts(args: &[String]) -> UtResult<DiscoverBenchOpts> {
             i += 2;
             continue;
         }
-        if let Some(val) = arg.strip_prefix("--export-pack=") {
+        if allow_export_pack && let Some(val) = arg.strip_prefix("--export-pack=") {
             export_pack = Some(PathBuf::from(val));
             i += 1;
             continue;
         }
         if arg == "--export-artifacts" {
             let Some(val) = args.get(i + 1) else {
-                return Err(UtError::Usage(
-                    "discover bench requires a directory path after --export-artifacts.".into(),
-                ));
+                return Err(UtError::Usage(format!(
+                    "discover {sub_name} requires a directory path after --export-artifacts."
+                )));
             };
             export_artifacts = Some(PathBuf::from(val));
             i += 2;
@@ -1773,7 +1875,7 @@ fn parse_discover_bench_opts(args: &[String]) -> UtResult<DiscoverBenchOpts> {
             continue;
         }
         return Err(UtError::Usage(format!(
-            "unknown discover bench option '{arg}' (expected [--seeds 1..={MAX_SOLARI_BENCH_SEEDS}] [--export-pack <pack.json>] [--export-artifacts <dir>] [--json])"
+            "unknown discover {sub_name} option '{arg}'"
         )));
     }
     Ok(DiscoverBenchOpts {
@@ -1783,7 +1885,7 @@ fn parse_discover_bench_opts(args: &[String]) -> UtResult<DiscoverBenchOpts> {
     })
 }
 
-/// Handle `translator discover text|audio|visual|bench ...`.
+/// Handle `translator discover text|audio|visual|bench|stress-bench ...`.
 pub(crate) fn cmd_discover(args: &[String], json_mode: bool) -> UtResult<()> {
     let sub = args.first().map(String::as_str).unwrap_or("");
     match sub {
@@ -1834,13 +1936,15 @@ pub(crate) fn cmd_discover(args: &[String], json_mode: bool) -> UtResult<()> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 println!(
-                    "Discover Audio [{}]: {} ms @ {} Hz | speech_like={} abstained={} clusters={} voiced={:.1}% silhouette={:.3} spans={} words={}",
+                    "Discover Audio [{}]: {} ms @ {} Hz | speech_like={} abstained={} clusters={} tones={} tonal={} voiced={:.1}% silhouette={:.3} spans={} words={}",
                     sanitize_terminal_text(&report.decoder_used),
                     report.duration_ms,
                     report.sample_rate,
                     report.is_speech_like,
                     report.abstained,
                     report.cluster_count,
+                    report.tone_inventory_size,
+                    report.is_tonal_candidate,
                     report.voiced_ratio * 100.0,
                     report.mean_silhouette,
                     report.spans.len(),
@@ -1868,11 +1972,13 @@ pub(crate) fn cmd_discover(args: &[String], json_mode: bool) -> UtResult<()> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 println!(
-                    "Discover Visual [{} {}x{}]: dir={:?} class={:?} lines={} words={} glyphs={} clusters={} H1={:.3} H2|1={:.3} zipf={:.3} abstained={}",
+                    "Discover Visual [{} {}x{}]: dir={:?} skew={:+.2}deg bin={} class={:?} lines={} words={} glyphs={} clusters={} H1={:.3} H2|1={:.3} zipf={:.3} abstained={}",
                     report.format,
                     report.width,
                     report.height,
                     report.reading_direction,
+                    report.estimated_skew_deg,
+                    sanitize_terminal_text(&report.binarization_mode),
                     report.script_class,
                     report.line_count,
                     report.word_count,
@@ -1890,7 +1996,13 @@ pub(crate) fn cmd_discover(args: &[String], json_mode: bool) -> UtResult<()> {
             Ok(())
         }
         "bench" => {
-            let opts = parse_discover_bench_opts(&args[1..])?;
+            let opts = parse_discover_bench_opts(
+                &args[1..],
+                DEFAULT_SOLARI_BENCH_SEEDS,
+                MAX_SOLARI_BENCH_SEEDS,
+                true,
+                "bench",
+            )?;
             let report = run_solari_multimodal_bench(
                 opts.seeds,
                 opts.export_pack.as_deref(),
@@ -1918,10 +2030,227 @@ pub(crate) fn cmd_discover(args: &[String], json_mode: bool) -> UtResult<()> {
             }
             Ok(())
         }
+        "stress-bench" => {
+            let opts = parse_discover_bench_opts(
+                &args[1..],
+                DEFAULT_VAELOR_STRESS_SEEDS,
+                MAX_VAELOR_STRESS_SEEDS,
+                false,
+                "stress-bench",
+            )?;
+            let report = run_vaelor_stress_bench(opts.seeds, opts.export_artifacts.as_deref())?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Discover Vaelor ({}/{}) Stress Bench [seeds={}]: all_passed={} | vis_rtl={} skew_min={:.2}deg vis_purity={:.3} word_f1={:.3} tonal={} tones>={} aud_unit={:.3} aud_lex={:.3} cog_laws={} cog_acc={:.3} heldout_cog={:.3} mdl_f1={:.3} neg_wrong={} svo_draft={}/{} heldout={}/{}",
+                    report.iso_tag,
+                    report.cognate_iso_tag,
+                    report.seeds_run,
+                    report.all_passed,
+                    report.visual_rtl_all_detected,
+                    report.visual_abs_skew_deg_min,
+                    report.visual_cluster_purity,
+                    report.visual_word_boundary_f1,
+                    report.audio_tonal_all_detected,
+                    report.audio_min_tone_inventory_size,
+                    report.audio_unit_purity,
+                    report.audio_lexicon_purity,
+                    report.cognate_all_shifts_recovered,
+                    report.cognate_accuracy,
+                    report.cognate_heldout_accuracy,
+                    report.text_mdl_affix_f1,
+                    report.negative_control_wrong_links,
+                    report.heldout_scaffold_svo_ok,
+                    report.heldout_sentences,
+                    report.heldout_verified_passed,
+                    report.heldout_sentences
+                );
+            }
+            Ok(())
+        }
         other => Err(UtError::Usage(format!(
-            "unknown discover subcommand '{other}' (expected text|audio|visual|bench)"
+            "unknown discover subcommand '{other}' (expected text|audio|visual|bench|stress-bench)"
         ))),
     }
+}
+
+#[derive(Serialize)]
+struct DecipherCognatesOutput {
+    schema_version: u32,
+    unknown_count: usize,
+    known_count: usize,
+    #[serde(flatten)]
+    report: CognateDecipherReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exported_pack_path: Option<String>,
+}
+
+fn parse_decipher_cognate_tokens(raw: &str) -> UtResult<Vec<String>> {
+    if raw.contains('\0') {
+        return Err(UtError::Usage(
+            "Unknown words file cannot contain NUL bytes.".into(),
+        ));
+    }
+    let mut tokens = Vec::new();
+    for tok in raw.split_whitespace() {
+        let cleaned = tok.trim_matches(|c: char| {
+            matches!(
+                c,
+                '.' | ',' | ';' | ':' | '!' | '?' | '"' | '(' | ')' | '[' | ']' | '{' | '}' | '/'
+            )
+        });
+        if cleaned.is_empty() {
+            continue;
+        }
+        tokens.push(cleaned.to_string());
+        if tokens.len() > HARD_MAX_VOCAB {
+            return Err(UtError::Usage(format!(
+                "Unknown words input exceeds HARD_MAX_VOCAB ({HARD_MAX_VOCAB}) token limit."
+            )));
+        }
+    }
+    if tokens.is_empty() {
+        return Err(UtError::Usage(
+            "Unknown words file contained no valid word tokens.".into(),
+        ));
+    }
+    Ok(tokens)
+}
+
+/// Handle `translator decipher cognates <unknown_words.txt> --known <known_lexicon.json> [--export-pack <pack.json>] [--json]`.
+pub(crate) fn cmd_decipher(args: &[String], json_mode: bool) -> UtResult<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("");
+    if sub != "cognates" {
+        return Err(UtError::Usage(format!(
+            "unknown decipher subcommand '{sub}' (expected cognates)"
+        )));
+    }
+    let sub_args = &args[1..];
+    let unknown_str = positional(sub_args, 0).ok_or_else(|| {
+        UtError::Usage(
+            "decipher cognates requires <unknown_words.txt> --known <known_lexicon.json> [--export-pack <pack.json>] [--json]".into(),
+        )
+    })?;
+    if positional(sub_args, 1).is_some() {
+        return Err(UtError::Usage(
+            "decipher cognates accepts a single <unknown_words.txt> positional argument.".into(),
+        ));
+    }
+    let known_str = flag_value(sub_args, "--known").ok_or_else(|| {
+        UtError::Usage("decipher cognates requires --known <known_lexicon.json>".into())
+    })?;
+    let export_pack = flag_value(sub_args, "--export-pack").map(PathBuf::from);
+
+    // Reject unknown flags cleanly while allowing --known, --export-pack, --json.
+    let mut i = 0;
+    while i < sub_args.len() {
+        let a = &sub_args[i];
+        if a == "--" {
+            break;
+        }
+        if a == "--json" {
+            i += 1;
+            continue;
+        }
+        if matches!(a.as_str(), "--known" | "--export-pack") {
+            i += 2;
+            continue;
+        }
+        if a.starts_with("--known=") || a.starts_with("--export-pack=") {
+            i += 1;
+            continue;
+        }
+        if a.starts_with("--") {
+            return Err(UtError::Usage(format!(
+                "unknown decipher cognates flag '{a}'"
+            )));
+        }
+        i += 1;
+    }
+
+    let unknown_path = Path::new(&unknown_str);
+    let known_path = Path::new(&known_str);
+    let unknown_raw = read_bounded_utf8_file(unknown_path, MAX_CORPUS_BYTES, "Unknown words file")?;
+    let known_raw = read_bounded_utf8_file(
+        known_path,
+        MAX_LANGPACK_INPUT_BYTES as u64,
+        "Known lexicon JSON",
+    )?;
+    if known_raw.contains('\0') {
+        return Err(UtError::Usage(
+            "Known lexicon JSON cannot contain NUL bytes.".into(),
+        ));
+    }
+
+    let unknown_words = parse_decipher_cognate_tokens(&unknown_raw)?;
+    let known_entries: Vec<KnownCognateEntry> = serde_json::from_str(&known_raw)?;
+    if known_entries.len() > HARD_MAX_VOCAB {
+        return Err(UtError::Usage(format!(
+            "Known lexicon exceeds HARD_MAX_VOCAB ({HARD_MAX_VOCAB}) entry limit."
+        )));
+    }
+
+    if let Some(ref pack_out) = export_pack {
+        refuse_symlink_or_same_output(unknown_path, pack_out)?;
+        refuse_symlink_or_same_output(known_path, pack_out)?;
+    }
+
+    let report = discover_cognates_and_sound_laws(
+        &unknown_words,
+        &known_entries,
+        &CognateDecipherConfig::default(),
+    )?;
+
+    let exported_pack_path = if let Some(pack_out) = export_pack {
+        let pack = build_cognate_induced_pack(&report.cognates, &report.sound_laws);
+        let encoded = pack.to_json_pretty()?;
+        let committed = write_bytes_atomically(&pack_out, &encoded)?;
+        Some(committed.display().to_string())
+    } else {
+        None
+    };
+
+    let out = DecipherCognatesOutput {
+        schema_version: SCHEMA_VERSION,
+        unknown_count: unknown_words.len(),
+        known_count: known_entries.len(),
+        report,
+        exported_pack_path,
+    };
+
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        println!(
+            "Decipher Cognates [unknown={} known={}]: abstained={} laws={} cognates={} precision={:.3} null_p95={:.3}",
+            out.unknown_count,
+            out.known_count,
+            out.report.abstained,
+            out.report.sound_laws.len(),
+            out.report.cognates.len(),
+            out.report.precision_estimate,
+            out.report.null_p95_similarity
+        );
+        if let Some(ref reason) = out.report.abstention_reason {
+            println!("  abstention_reason: {}", sanitize_terminal_text(reason));
+        }
+        for law in out.report.sound_laws.iter().take(12) {
+            println!(
+                "  law {} -> {} ({}, support={}, pmi={:.2}, post={:.2})",
+                sanitize_terminal_text(&law.unknown_seg),
+                sanitize_terminal_text(&law.known_seg),
+                law.context,
+                law.support_count,
+                law.pmi_score,
+                law.posterior_prob
+            );
+        }
+        if let Some(ref p) = out.exported_pack_path {
+            println!("  exported_pack: {p}");
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1930,37 +2259,135 @@ mod discover_tests {
 
     #[test]
     fn discover_bench_option_parsing_enforces_seed_bounds_and_flags() {
-        let def = parse_discover_bench_opts(&[]).expect("default opts");
+        let def = parse_discover_bench_opts(
+            &[],
+            DEFAULT_SOLARI_BENCH_SEEDS,
+            MAX_SOLARI_BENCH_SEEDS,
+            true,
+            "bench",
+        )
+        .expect("default opts");
         assert_eq!(def.seeds, DEFAULT_SOLARI_BENCH_SEEDS);
         assert!(def.export_pack.is_none());
         assert!(def.export_artifacts.is_none());
 
-        let parsed = parse_discover_bench_opts(&[
-            "--seeds".into(),
-            "2".into(),
-            "--export-pack".into(),
-            "pack.json".into(),
-            "--export-artifacts=arts".into(),
-            "--json".into(),
-        ])
+        let parsed = parse_discover_bench_opts(
+            &[
+                "--seeds".into(),
+                "2".into(),
+                "--export-pack".into(),
+                "pack.json".into(),
+                "--export-artifacts=arts".into(),
+                "--json".into(),
+            ],
+            DEFAULT_SOLARI_BENCH_SEEDS,
+            MAX_SOLARI_BENCH_SEEDS,
+            true,
+            "bench",
+        )
         .expect("full opts");
         assert_eq!(parsed.seeds, 2);
         assert_eq!(parsed.export_pack, Some(PathBuf::from("pack.json")));
         assert_eq!(parsed.export_artifacts, Some(PathBuf::from("arts")));
 
-        assert!(parse_discover_bench_opts(&["--seeds".into(), "0".into()]).is_err());
         assert!(
-            parse_discover_bench_opts(&[
-                "--seeds".into(),
-                (MAX_SOLARI_BENCH_SEEDS + 1).to_string()
-            ])
+            parse_discover_bench_opts(
+                &["--seeds".into(), "0".into()],
+                DEFAULT_SOLARI_BENCH_SEEDS,
+                MAX_SOLARI_BENCH_SEEDS,
+                true,
+                "bench",
+            )
             .is_err()
         );
-        assert!(parse_discover_bench_opts(&["--seeds".into()]).is_err());
-        assert!(parse_discover_bench_opts(&["--export-pack".into()]).is_err());
-        assert!(parse_discover_bench_opts(&["--export-artifacts".into()]).is_err());
-        assert!(parse_discover_bench_opts(&["--bad-flag".into()]).is_err());
-        assert!(parse_discover_bench_opts(&["stray-arg".into()]).is_err());
+        assert!(
+            parse_discover_bench_opts(
+                &["--seeds".into(), (MAX_SOLARI_BENCH_SEEDS + 1).to_string()],
+                DEFAULT_SOLARI_BENCH_SEEDS,
+                MAX_SOLARI_BENCH_SEEDS,
+                true,
+                "bench",
+            )
+            .is_err()
+        );
+        assert!(
+            parse_discover_bench_opts(
+                &["--seeds".into()],
+                DEFAULT_SOLARI_BENCH_SEEDS,
+                MAX_SOLARI_BENCH_SEEDS,
+                true,
+                "bench",
+            )
+            .is_err()
+        );
+        assert!(
+            parse_discover_bench_opts(
+                &["--export-pack".into()],
+                DEFAULT_SOLARI_BENCH_SEEDS,
+                MAX_SOLARI_BENCH_SEEDS,
+                true,
+                "bench",
+            )
+            .is_err()
+        );
+        assert!(
+            parse_discover_bench_opts(
+                &["--export-artifacts".into()],
+                DEFAULT_SOLARI_BENCH_SEEDS,
+                MAX_SOLARI_BENCH_SEEDS,
+                true,
+                "bench",
+            )
+            .is_err()
+        );
+        assert!(
+            parse_discover_bench_opts(
+                &["--bad-flag".into()],
+                DEFAULT_SOLARI_BENCH_SEEDS,
+                MAX_SOLARI_BENCH_SEEDS,
+                true,
+                "bench",
+            )
+            .is_err()
+        );
+        assert!(
+            parse_discover_bench_opts(
+                &["stray-arg".into()],
+                DEFAULT_SOLARI_BENCH_SEEDS,
+                MAX_SOLARI_BENCH_SEEDS,
+                true,
+                "bench",
+            )
+            .is_err()
+        );
+
+        let stress_def = parse_discover_bench_opts(
+            &[],
+            DEFAULT_VAELOR_STRESS_SEEDS,
+            MAX_VAELOR_STRESS_SEEDS,
+            false,
+            "stress-bench",
+        )
+        .expect("default stress opts");
+        assert_eq!(stress_def.seeds, DEFAULT_VAELOR_STRESS_SEEDS);
+        assert!(
+            parse_discover_bench_opts(
+                &["--export-pack".into(), "p.json".into()],
+                DEFAULT_VAELOR_STRESS_SEEDS,
+                MAX_VAELOR_STRESS_SEEDS,
+                false,
+                "stress-bench",
+            )
+            .is_err()
+        );
+
         assert!(cmd_discover(&["bogus".into()], true).is_err());
+        assert!(cmd_decipher(&["bogus".into()], true).is_err());
+        assert!(parse_decipher_cognate_tokens("   \n\t ").is_err());
+        let too_many = (0..=HARD_MAX_VOCAB)
+            .map(|k| format!("w{k}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(parse_decipher_cognate_tokens(&too_many).is_err());
     }
 }

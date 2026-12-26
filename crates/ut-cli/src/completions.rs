@@ -17,13 +17,16 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
     local cur prev words cword
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    local cmds="doctor inspect pdf detect translate batch text comedy joke tutor transcribe jobs tm models glossary preset review eval agent tui mcp-serve first-contact explore replay live-captions fixtures completions version help"
+    local cmds="doctor inspect pdf detect frame langpack morphology audio discover decipher translate batch text comedy joke tutor transcribe jobs tm models glossary preset review eval agent tui mcp-serve first-contact explore replay live-captions fixtures completions version help"
     if [[ ${COMP_CWORD} -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "${cmds}" -- "${cur}") )
         return 0
     fi
     case "${COMP_WORDS[1]}" in
         pdf) COMPREPLY=( $(compgen -W "extract overlay ocr-track" -- "${cur}") ) ;;
+        langpack) COMPREPLY=( $(compgen -W "ingest-igt retrieve verify draft" -- "${cur}") ) ;;
+        discover) COMPREPLY=( $(compgen -W "text audio visual bench stress-bench" -- "${cur}") ) ;;
+        decipher) COMPREPLY=( $(compgen -W "cognates" -- "${cur}") ) ;;
         comedy) COMPREPLY=( $(compgen -W "check diff" -- "${cur}") ) ;;
         jobs) COMPREPLY=( $(compgen -W "list resume retry-save purge" -- "${cur}") ) ;;
         tm) COMPREPLY=( $(compgen -W "import export stats" -- "${cur}") ) ;;
@@ -32,11 +35,11 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
         preset) COMPREPLY=( $(compgen -W "init show validate" -- "${cur}") ) ;;
         review) COMPREPLY=( $(compgen -W "check revisions list approve retry polish reject-polish impact export-xliff import-xliff export-doc align" -- "${cur}") ) ;;
         eval) COMPREPLY=( $(compgen -W "run quick index-prompt" -- "${cur}") ) ;;
-        first-contact) COMPREPLY=( $(compgen -W "init propose observe confirm retract summary interpret compose export contrast benchmark contamination" -- "${cur}") ) ;;
+        first-contact) COMPREPLY=( $(compgen -W "init propose observe confirm retract summary interpret compose export contrast benchmark contamination ccg-bench rsa-demo decipher phase2-bench robust-bench" -- "${cur}") ) ;;
         completions) COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "${cur}") ) ;;
         *)
             if [[ "${cur}" == --* ]]; then
-                COMPREPLY=( $(compgen -W "--to --from --out --out-dir --backend --asr --glossary --preset --formality --collision --project --db --revise-from --subtitle-mode --bilingual --allow-ffmpeg --receipt --recursive --ext --allow-root --verify-models --mark-stale --syntax-compare --preview --confirm-token --confirm-interactive --json --help --version" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "--to --from --out --out-dir --backend --asr --langpack --glossary --preset --formality --collision --project --db --revise-from --subtitle-mode --bilingual --allow-ffmpeg --receipt --recursive --ext --allow-root --verify-models --mark-stale --syntax-compare --preview --confirm-token --confirm-interactive --seeds --known --export-pack --export-artifacts --json --help --version" -- "${cur}") )
             else
                 COMPREPLY=( $(compgen -f -- "${cur}") )
             fi
@@ -54,6 +57,12 @@ _translator() {
         'inspect:Inspect document, localization, PDF, or audio file locally'
         'pdf:Extract coordinate-anchored PDF IR or render non-destructive bilingual HTML overlays'
         'detect:Detect dominant language of a file or text string'
+        'frame:Analyze semantic frame temporal order and typological underspecification'
+        'langpack:Ingest IGT, retrieve MTOB context, verify translations, or compose structural drafts'
+        'morphology:Unsupervised MDL morphological segmentation'
+        'audio:Extract prosody, discover acoustic motifs, or run speech session bench'
+        'discover:Unsupervised text, audio, visual discovery and Solari/Vaelor benchmarks'
+        'decipher:Historical cognate and sound-law decipherment'
         'translate:Translate a local document, subtitle, or audio file non-destructively'
         'batch:Batch-translate a directory of local files'
         'text:Translate a text string or stdin locally'
@@ -75,6 +84,10 @@ _translator() {
         'completions:Generate bash, zsh, fish, or powershell completions'
     )
     _arguments -C '1: :->cmds' '*::arg:->args' \
+        '--known[Known comparison lexicon JSON for cognate decipherment]:file:_files' \
+        '--export-pack[Export induced LanguagePack JSON file]:file:_files' \
+        '--export-artifacts[Export benchmark artifacts directory]:dir:_directories' \
+        '--seeds[Number of deterministic benchmark seeds]:count:' \
         '--preview[Preview scoped project deletion without modifying database]' \
         '--confirm-token[Authorize project deletion with scope fingerprint token]:token:' \
         '--confirm-interactive[Confirm project deletion interactively on a TTY]'
@@ -87,10 +100,13 @@ _translator "$@"
 "#;
 
 const FISH_COMPLETION: &str = r#"complete -c translator -f
-for cmd in doctor inspect pdf detect translate batch text comedy joke tutor transcribe jobs tm models glossary preset review eval agent tui mcp-serve first-contact explore replay live-captions fixtures completions version help
+for cmd in doctor inspect pdf detect frame langpack morphology audio discover decipher translate batch text comedy joke tutor transcribe jobs tm models glossary preset review eval agent tui mcp-serve first-contact explore replay live-captions fixtures completions version help
     complete -c translator -n "__fish_use_subcommand" -a "$cmd"
 end
 complete -c translator -n "__fish_seen_subcommand_from pdf" -a "extract overlay ocr-track"
+complete -c translator -n "__fish_seen_subcommand_from langpack" -a "ingest-igt retrieve verify draft"
+complete -c translator -n "__fish_seen_subcommand_from discover" -a "text audio visual bench stress-bench"
+complete -c translator -n "__fish_seen_subcommand_from decipher" -a "cognates"
 complete -c translator -n "__fish_seen_subcommand_from jobs" -a "list resume retry-save purge"
 complete -c translator -n "__fish_seen_subcommand_from tm" -a "import export stats"
 complete -c translator -n "__fish_seen_subcommand_from models" -a "list import verify remove"
@@ -104,6 +120,10 @@ complete -c translator -l backend -d "Local backend spec"
 complete -c translator -l formality -a "default formal informal polite"
 complete -c translator -l preset -r -d "Portable .ut-preset.json file"
 complete -c translator -l glossary -r -d "CSV/TSV/TBX glossary file"
+complete -c translator -l known -r -d "Known comparison lexicon JSON for cognate decipherment"
+complete -c translator -l export-pack -r -d "Export induced LanguagePack JSON"
+complete -c translator -l export-artifacts -r -d "Export benchmark artifacts directory"
+complete -c translator -l seeds -r -d "Deterministic benchmark seed count"
 complete -c translator -l preview -d "Preview scoped project purge without deleting"
 complete -c translator -l confirm-token -r -d "Confirm project purge with preview fingerprint token"
 complete -c translator -l confirm-interactive -d "Confirm project purge interactively on a TTY"
@@ -112,7 +132,7 @@ complete -c translator -l json -d "Machine-readable JSON output"
 
 const PWSH_COMPLETION: &str = r#"Register-ArgumentCompleter -Native -CommandName translator -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
-    $cmds = @('doctor','inspect','pdf','detect','translate','batch','text','comedy','joke','tutor','transcribe','jobs','tm','models','glossary','preset','review','eval','agent','tui','mcp-serve','first-contact','explore','replay','live-captions','fixtures','completions','version','help')
+    $cmds = @('doctor','inspect','pdf','detect','frame','langpack','morphology','audio','discover','decipher','translate','batch','text','comedy','joke','tutor','transcribe','jobs','tm','models','glossary','preset','review','eval','agent','tui','mcp-serve','first-contact','explore','replay','live-captions','fixtures','completions','version','help')
     $tokens = $commandAst.CommandElements | ForEach-Object { $_.Extent.Text }
     if ($tokens.Count -le 2) {
         $cmds | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
@@ -120,7 +140,7 @@ const PWSH_COMPLETION: &str = r#"Register-ArgumentCompleter -Native -CommandName
         }
         return
     }
-    $flags = @('--to','--from','--out','--out-dir','--backend','--asr','--glossary','--preset','--formality','--collision','--project','--db','--revise-from','--subtitle-mode','--bilingual','--allow-ffmpeg','--receipt','--recursive','--ext','--allow-root','--verify-models','--mark-stale','--syntax-compare','--preview','--confirm-token','--confirm-interactive','--json','--help','--version')
+    $flags = @('--to','--from','--out','--out-dir','--backend','--asr','--langpack','--glossary','--preset','--formality','--collision','--project','--db','--revise-from','--subtitle-mode','--bilingual','--allow-ffmpeg','--receipt','--recursive','--ext','--allow-root','--verify-models','--mark-stale','--syntax-compare','--seeds','--known','--export-pack','--export-artifacts','--preview','--confirm-token','--confirm-interactive','--json','--help','--version')
     $flags | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
     }
@@ -138,6 +158,9 @@ mod tests {
             for sub in [
                 "doctor",
                 "pdf",
+                "langpack",
+                "discover",
+                "decipher",
                 "preset",
                 "review",
                 "mcp-serve",
@@ -146,7 +169,15 @@ mod tests {
             ] {
                 assert!(script.contains(sub), "{sh} missing subcommand {sub}");
             }
-            for flag in ["preview", "confirm-token", "confirm-interactive"] {
+            for flag in [
+                "preview",
+                "confirm-token",
+                "confirm-interactive",
+                "known",
+                "export-pack",
+                "export-artifacts",
+                "seeds",
+            ] {
                 let needle = if sh == "fish" {
                     format!("-l {flag}")
                 } else {

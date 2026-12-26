@@ -23,16 +23,19 @@ use ut_core::{
     CollisionPolicy, DetectedLanguage, JobId, SCHEMA_VERSION, UtError, UtResult, detect_language,
 };
 use ut_first_contact::{
-    GlyphBox, GrayImage, InkPolarity, LineMode, MAX_IMAGE_DIM, MAX_IMAGE_PIXELS, RenderSheetConfig,
-    ScriptClassEstimate, ScriptDirection, ScriptEntropyProfile, ScriptRegime, VisualLine,
-    VisualScriptConfig, analyze_script_profile, analyze_visual_script, default_glyph_inventory,
-    evaluate_visual_clustering, evaluate_word_boundaries, render_glyph_sheet,
+    CognateDecipherConfig, GlyphBox, GrayImage, InkPolarity, KnownCognateEntry, LineMode,
+    MAX_IMAGE_DIM, MAX_IMAGE_PIXELS, RenderSheetConfig, ScriptClassEstimate, ScriptDirection,
+    ScriptEntropyProfile, ScriptRegime, VisualLine, VisualScriptConfig, analyze_script_profile,
+    analyze_visual_script, default_glyph_inventory, discover_cognates_and_sound_laws,
+    evaluate_visual_clustering, evaluate_word_boundaries, match_cognates_with_laws,
+    render_glyph_sheet,
 };
 use ut_store::{StagedOutput, commit_staged_file};
 
 use crate::langpack::{
-    Alignment, Clusivity, Evidentiality, IgtExample, LanguagePack, TypologyProfile, WordOrder,
-    extract_lexicon_from_igt, parse_leipzig_igt, verify_against_langpack,
+    Alignment, Clusivity, Evidentiality, IgtExample, LanguagePack, LexiconEntry, SourceAnchor,
+    TypologyProfile, WordOrder, build_compositional_scaffold, extract_lexicon_from_igt,
+    parse_leipzig_igt, retrieve_mtob_context, verify_against_langpack,
 };
 use crate::morphology_fst::{
     AffixEdge, DiscoveredAffix, DiscoveredAffixKind, HarmonyClass, MdlSegmentation, MorphRule,
@@ -49,6 +52,10 @@ pub const MAX_IMAGE_FILE_BYTES: u64 = 64 * 1024 * 1024;
 pub const DEFAULT_SOLARI_BENCH_SEEDS: usize = 4;
 /// Maximum number of seeds allowed for `run_solari_multimodal_bench`.
 pub const MAX_SOLARI_BENCH_SEEDS: usize = 32;
+/// Default number of seeds for `run_vaelor_stress_bench`.
+pub const DEFAULT_VAELOR_STRESS_SEEDS: usize = 4;
+/// Maximum number of seeds allowed for `run_vaelor_stress_bench`.
+pub const MAX_VAELOR_STRESS_SEEDS: usize = 32;
 
 const MAX_DISCOVER_LINES: usize = 16_384;
 
@@ -141,6 +148,10 @@ pub struct AudioDiscoveryReport {
     pub abstained: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub abstention_reason: Option<String>,
+    #[serde(default)]
+    pub tone_inventory_size: usize,
+    #[serde(default)]
+    pub is_tonal_candidate: bool,
 }
 
 /// Pure-Rust visual script discovery report (`discover_visual_image`).
@@ -160,6 +171,10 @@ pub struct VisualDiscoveryReport {
     pub reading_direction: ScriptDirection,
     pub line_mode: LineMode,
     pub ink_polarity: InkPolarity,
+    #[serde(default)]
+    pub estimated_skew_deg: f64,
+    #[serde(default)]
+    pub binarization_mode: String,
     pub script_class: ScriptClassEstimate,
     pub unigram_entropy_bits: f64,
     pub conditional_bigram_entropy_bits: f64,
@@ -226,6 +241,86 @@ pub struct SolariBenchReport {
     pub per_seed: Vec<SolariSeedMetrics>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exported_pack_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exported_artifacts_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exported_files: Vec<String>,
+}
+
+/// Outcome of the 4 adversarial negative controls on a `Vaelor` (`qav`) stress seed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaelorNegativeControlsReport {
+    pub dark_card_decoded: bool,
+    pub dark_card_word_count: usize,
+    pub dark_card_glyph_count: usize,
+    pub pure_sine_abstained: bool,
+    pub blank_visual_abstained: bool,
+    pub random_noise_visual_abstained: bool,
+    pub speckle_soup_visual_abstained: bool,
+    pub unrelated_cognates_abstained: bool,
+    pub unrelated_cognate_wrong_links: usize,
+    pub wrong_confident_links: usize,
+    pub negative_controls_passed: bool,
+}
+
+/// Per-seed quantitative metrics for the hard `Vaelor` (`qav`) + `Old Vaeloric` (`qao`) stress benchmark.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VaelorSeedMetrics {
+    pub seed: usize,
+    pub visual_skew_estimated_deg: f64,
+    pub visual_rtl_detected: bool,
+    pub visual_cluster_purity: f64,
+    pub visual_word_boundary_f1: f64,
+    pub audio_tonal_candidate: bool,
+    pub audio_tone_inventory_size: usize,
+    pub audio_unit_purity: f64,
+    pub audio_lexicon_purity: f64,
+    pub cognate_abstained: bool,
+    pub cognate_laws_recovered: usize,
+    pub cognate_shifts_all_recovered: bool,
+    pub cognate_accuracy: f64,
+    pub cognate_heldout_accuracy: f64,
+    pub text_mdl_affix_f1: f64,
+    pub induced_pack_valid: bool,
+    pub induced_word_order: String,
+    pub heldout_sentences: usize,
+    pub heldout_scaffold_svo_ok: usize,
+    pub heldout_verified_passed: usize,
+    pub negative_control_wrong_links: usize,
+    pub negative_controls: VaelorNegativeControlsReport,
+    pub seed_passed: bool,
+}
+
+/// Summary report across all seeds for `run_vaelor_stress_bench`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VaelorStressReport {
+    pub schema_version: u32,
+    pub language_name: String,
+    pub iso_tag: String,
+    pub cognate_language_name: String,
+    pub cognate_iso_tag: String,
+    pub pack_id: String,
+    pub seeds_run: usize,
+    pub visual_abs_skew_deg_min: f64,
+    pub visual_rtl_all_detected: bool,
+    pub visual_cluster_purity: f64,
+    pub visual_word_boundary_f1: f64,
+    pub audio_tonal_all_detected: bool,
+    pub audio_min_tone_inventory_size: usize,
+    pub audio_unit_purity: f64,
+    pub audio_lexicon_purity: f64,
+    pub cognate_all_shifts_recovered: bool,
+    pub cognate_accuracy: f64,
+    pub cognate_heldout_accuracy: f64,
+    pub text_mdl_affix_f1: f64,
+    pub induced_pack_valid: bool,
+    pub heldout_sentences: usize,
+    pub heldout_scaffold_svo_ok: usize,
+    pub heldout_verified_passed: usize,
+    pub negative_control_wrong_links: usize,
+    pub negative_controls_passed: bool,
+    pub all_passed: bool,
+    pub per_seed: Vec<VaelorSeedMetrics>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exported_artifacts_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -340,13 +435,31 @@ fn validate_safe_output_target(path: &Path) -> UtResult<()> {
     Ok(())
 }
 
-fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> UtResult<PathBuf> {
+/// Write `bytes` atomically to `path`, verifying non-symlink target & ancestors cleanly.
+pub fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> UtResult<PathBuf> {
     validate_safe_output_target(path)?;
     let staged = StagedOutput::write_bytes(path, &JobId::new(), bytes)?;
     match commit_staged_file(&staged.staged_path, path, CollisionPolicy::Overwrite) {
         Ok(p) => Ok(p),
         Err(err) => {
             let _ = fs::remove_file(&staged.staged_path);
+            Err(err)
+        }
+    }
+}
+
+fn write_wav_16k_atomically(path: &Path, samples: &[f32]) -> UtResult<PathBuf> {
+    validate_safe_output_target(path)?;
+    let (staged_wav, f) = StagedOutput::open_writer(path, &JobId::new())?;
+    drop(f);
+    if let Err(err) = write_wav_16k_mono(&staged_wav.staged_path, samples) {
+        let _ = fs::remove_file(&staged_wav.staged_path);
+        return Err(err);
+    }
+    match commit_staged_file(&staged_wav.staged_path, path, CollisionPolicy::Overwrite) {
+        Ok(p) => Ok(p),
+        Err(err) => {
+            let _ = fs::remove_file(&staged_wav.staged_path);
             Err(err)
         }
     }
@@ -883,6 +996,8 @@ pub fn discover_audio_wav(path: &Path) -> UtResult<AudioDiscoveryReport> {
             is_speech_like: false,
             abstained: true,
             abstention_reason: Some("Audio file contains zero PCM samples.".into()),
+            tone_inventory_size: 0,
+            is_tonal_candidate: false,
         });
     }
 
@@ -928,6 +1043,8 @@ pub fn discover_audio_wav(path: &Path) -> UtResult<AudioDiscoveryReport> {
         is_speech_like: raw.is_speech_like,
         abstained: raw.abstained,
         abstention_reason: raw.abstention_reason,
+        tone_inventory_size: raw.tone_inventory_size,
+        is_tonal_candidate: raw.is_tonal_candidate,
     })
 }
 
@@ -1175,6 +1292,8 @@ pub fn discover_visual_image(path: &Path) -> UtResult<VisualDiscoveryReport> {
         reading_direction: report.detected_direction,
         line_mode: report.line_mode,
         ink_polarity: report.ink_polarity,
+        estimated_skew_deg: report.estimated_skew_deg,
+        binarization_mode: report.binarization_mode,
         script_class: report.script_class,
         unigram_entropy_bits: report.unigram_entropy_bits,
         conditional_bigram_entropy_bits: report.conditional_bigram_entropy_bits,
@@ -2737,25 +2856,8 @@ pub fn run_solari_multimodal_bench(
             let p_png =
                 write_bytes_atomically(&dir.join("solari-sample.png"), &arts.sample_png_bytes)?;
 
-            let wav_path = dir.join("solari-sample.wav");
-            validate_safe_output_target(&wav_path)?;
-            let (staged_wav, f) = StagedOutput::open_writer(&wav_path, &JobId::new())?;
-            drop(f);
-            if let Err(err) = write_wav_16k_mono(&staged_wav.staged_path, &arts.sample_wav_pcm) {
-                let _ = fs::remove_file(&staged_wav.staged_path);
-                return Err(err);
-            }
-            let p_wav = match commit_staged_file(
-                &staged_wav.staged_path,
-                &wav_path,
-                CollisionPolicy::Overwrite,
-            ) {
-                Ok(p) => p,
-                Err(err) => {
-                    let _ = fs::remove_file(&staged_wav.staged_path);
-                    return Err(err);
-                }
-            };
+            let p_wav =
+                write_wav_16k_atomically(&dir.join("solari-sample.wav"), &arts.sample_wav_pcm)?;
 
             exported_artifacts_dir = Some(dir.display().to_string());
             exported_files = [p_pack, p_corpus, p_held, p_ref, p_wav, p_png]
@@ -2791,7 +2893,1670 @@ pub fn run_solari_multimodal_bench(
 }
 
 // ============================================================================
-// 7. Unit Tests
+// 7. Hard Stress Language `Vaelor` (`qav`) + `Old Vaeloric` (`qao`) Benchmark
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VaelorPos {
+    ActorNoun,
+    ObjectNoun,
+    Verb,
+    Number,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct VaelorStemSpec {
+    stem: &'static str,
+    pos: VaelorPos,
+    tone: &'static str,
+    en: &'static str,
+    en_plural: &'static str,
+    en_past: &'static str,
+    en_pres3s: &'static str,
+}
+
+const VAELOR_PHONEMES: [&str; 19] = [
+    "a", "e", "i", "o", "u", "p", "t", "k", "b", "d", "g", "m", "n", "s", "f", "h", "l", "w", "z",
+];
+
+// 24 Vaelor stems rich in `p, t, k, a` (all shifting cleanly under `p->v, t->r, k->x, a->o`
+// into Old Vaeloric `qao`), none starting with `zu` or ending with `zi/lu/sa/ne/po/ba`.
+const VAELOR_LEXICON: [VaelorStemSpec; 24] = [
+    // 6 Actor Nouns
+    VaelorStemSpec {
+        stem: "palmi",
+        pos: VaelorPos::ActorNoun,
+        tone: "H",
+        en: "boy",
+        en_plural: "boys",
+        en_past: "",
+        en_pres3s: "",
+    },
+    VaelorStemSpec {
+        stem: "kantu",
+        pos: VaelorPos::ActorNoun,
+        tone: "L",
+        en: "girl",
+        en_plural: "girls",
+        en_past: "",
+        en_pres3s: "",
+    },
+    VaelorStemSpec {
+        stem: "tamis",
+        pos: VaelorPos::ActorNoun,
+        tone: "R",
+        en: "hunter",
+        en_plural: "hunters",
+        en_past: "",
+        en_pres3s: "",
+    },
+    VaelorStemSpec {
+        stem: "platu",
+        pos: VaelorPos::ActorNoun,
+        tone: "H",
+        en: "scribe",
+        en_plural: "scribes",
+        en_past: "",
+        en_pres3s: "",
+    },
+    VaelorStemSpec {
+        stem: "tikel",
+        pos: VaelorPos::ActorNoun,
+        tone: "L",
+        en: "bird",
+        en_plural: "birds",
+        en_past: "",
+        en_pres3s: "",
+    },
+    VaelorStemSpec {
+        stem: "spaku",
+        pos: VaelorPos::ActorNoun,
+        tone: "R",
+        en: "elder",
+        en_plural: "elders",
+        en_past: "",
+        en_pres3s: "",
+    },
+    // 8 Object / Location Nouns
+    VaelorStemSpec {
+        stem: "kapul",
+        pos: VaelorPos::ObjectNoun,
+        tone: "H",
+        en: "house",
+        en_plural: "houses",
+        en_past: "",
+        en_pres3s: "",
+    },
+    VaelorStemSpec {
+        stem: "patul",
+        pos: VaelorPos::ObjectNoun,
+        tone: "L",
+        en: "stone",
+        en_plural: "stones",
+        en_past: "",
+        en_pres3s: "",
+    },
+    VaelorStemSpec {
+        stem: "katim",
+        pos: VaelorPos::ObjectNoun,
+        tone: "R",
+        en: "boat",
+        en_plural: "boats",
+        en_past: "",
+        en_pres3s: "",
+    },
+    VaelorStemSpec {
+        stem: "pikan",
+        pos: VaelorPos::ObjectNoun,
+        tone: "H",
+        en: "cup",
+        en_plural: "cups",
+        en_past: "",
+        en_pres3s: "",
+    },
+    VaelorStemSpec {
+        stem: "talen",
+        pos: VaelorPos::ObjectNoun,
+        tone: "L",
+        en: "book",
+        en_plural: "books",
+        en_past: "",
+        en_pres3s: "",
+    },
+    VaelorStemSpec {
+        stem: "klamu",
+        pos: VaelorPos::ObjectNoun,
+        tone: "R",
+        en: "lamp",
+        en_plural: "lamps",
+        en_past: "",
+        en_pres3s: "",
+    },
+    VaelorStemSpec {
+        stem: "temak",
+        pos: VaelorPos::ObjectNoun,
+        tone: "H",
+        en: "tree",
+        en_plural: "trees",
+        en_past: "",
+        en_pres3s: "",
+    },
+    VaelorStemSpec {
+        stem: "pumik",
+        pos: VaelorPos::ObjectNoun,
+        tone: "L",
+        en: "star",
+        en_plural: "stars",
+        en_past: "",
+        en_pres3s: "",
+    },
+    // 8 Verbs
+    VaelorStemSpec {
+        stem: "tapen",
+        pos: VaelorPos::Verb,
+        tone: "R",
+        en: "watch",
+        en_plural: "",
+        en_past: "watched",
+        en_pres3s: "watches",
+    },
+    VaelorStemSpec {
+        stem: "kalem",
+        pos: VaelorPos::Verb,
+        tone: "H",
+        en: "clean",
+        en_plural: "",
+        en_past: "cleaned",
+        en_pres3s: "cleans",
+    },
+    VaelorStemSpec {
+        stem: "pakud",
+        pos: VaelorPos::Verb,
+        tone: "L",
+        en: "guard",
+        en_plural: "",
+        en_past: "guarded",
+        en_pres3s: "guards",
+    },
+    VaelorStemSpec {
+        stem: "tikas",
+        pos: VaelorPos::Verb,
+        tone: "R",
+        en: "wash",
+        en_plural: "",
+        en_past: "washed",
+        en_pres3s: "washes",
+    },
+    VaelorStemSpec {
+        stem: "kutal",
+        pos: VaelorPos::Verb,
+        tone: "H",
+        en: "open",
+        en_plural: "",
+        en_past: "opened",
+        en_pres3s: "opens",
+    },
+    VaelorStemSpec {
+        stem: "pemus",
+        pos: VaelorPos::Verb,
+        tone: "L",
+        en: "carry",
+        en_plural: "",
+        en_past: "carried",
+        en_pres3s: "carries",
+    },
+    VaelorStemSpec {
+        stem: "tupan",
+        pos: VaelorPos::Verb,
+        tone: "R",
+        en: "paint",
+        en_plural: "",
+        en_past: "painted",
+        en_pres3s: "paints",
+    },
+    VaelorStemSpec {
+        stem: "kepil",
+        pos: VaelorPos::Verb,
+        tone: "H",
+        en: "help",
+        en_plural: "",
+        en_past: "helped",
+        en_pres3s: "helps",
+    },
+    // 2 Numbers
+    VaelorStemSpec {
+        stem: "takun",
+        pos: VaelorPos::Number,
+        tone: "L",
+        en: "four",
+        en_plural: "four",
+        en_past: "",
+        en_pres3s: "",
+    },
+    VaelorStemSpec {
+        stem: "pemab",
+        pos: VaelorPos::Number,
+        tone: "R",
+        en: "five",
+        en_plural: "five",
+        en_past: "",
+        en_pres3s: "",
+    },
+];
+
+#[derive(Debug, Clone)]
+struct VaelorSentence {
+    surface_tokens: Vec<String>,
+    morph_tokens: Vec<String>,
+    gloss_tokens: Vec<String>,
+    english: String,
+}
+
+struct VaelorWorld {
+    phoneme_to_glyph: BTreeMap<char, usize>,
+}
+
+impl VaelorWorld {
+    fn new(seed: u64) -> Self {
+        let mut rng = SplitMix64::new(seed ^ 0xAE10_4000_0000_0077);
+        let mut glyph_indices: Vec<usize> = (0..24).collect();
+        rng.shuffle(&mut glyph_indices);
+        let mut phoneme_to_glyph = BTreeMap::new();
+        for (&ph, g_idx) in VAELOR_PHONEMES.iter().zip(glyph_indices) {
+            if let Some(ch) = ph.chars().next() {
+                phoneme_to_glyph.insert(ch, g_idx);
+            }
+        }
+        Self { phoneme_to_glyph }
+    }
+
+    fn inflect_noun(
+        spec: &VaelorStemSpec,
+        plural: bool,
+        role: Option<&str>,
+    ) -> (String, String, String) {
+        let mut surf = spec.stem.to_string();
+        let mut morph = spec.stem.to_string();
+        let mut gloss = spec.en.to_string();
+        if plural {
+            surf.push_str("lu");
+            morph.push_str("-lu");
+            gloss.push_str("-PL");
+        }
+        if let Some(case_tag) = role {
+            let suf = match case_tag {
+                "SUBJ" => "sa",
+                "OBJ" => "ne",
+                "LOC" => "po",
+                "INS" => "ba",
+                _ => "",
+            };
+            if !suf.is_empty() {
+                surf.push_str(suf);
+                morph.push('-');
+                morph.push_str(suf);
+                gloss.push('-');
+                gloss.push_str(case_tag);
+            }
+        }
+        (surf, morph, gloss)
+    }
+
+    fn inflect_verb(spec: &VaelorStemSpec, past: bool, neg: bool) -> (String, String, String) {
+        let mut surf = String::new();
+        let mut morph = String::new();
+        let mut gloss = String::new();
+        if past {
+            surf.push_str("zu");
+            morph.push_str("zu-");
+            gloss.push_str("PAST-");
+        }
+        surf.push_str(spec.stem);
+        morph.push_str(spec.stem);
+        gloss.push_str(spec.en);
+        if neg {
+            surf.push_str("zi");
+            morph.push_str("-zi");
+            gloss.push_str("-NEG");
+        }
+        (surf, morph, gloss)
+    }
+
+    /// Build a strictly VSO Vaelor clause: `VERB SUBJ [NUM] OBJ [OBL]`.
+    #[allow(clippy::too_many_arguments)]
+    fn build_vso_sentence(
+        verb: &VaelorStemSpec,
+        past: bool,
+        neg: bool,
+        subj: &VaelorStemSpec,
+        subj_pl: bool,
+        mark_subj: bool,
+        obj_num: Option<&VaelorStemSpec>,
+        obj: &VaelorStemSpec,
+        obj_pl: bool,
+        mark_obj: bool,
+        oblique: Option<(&VaelorStemSpec, bool, &str)>,
+    ) -> VaelorSentence {
+        let (v_surf, v_morph, v_gloss) = Self::inflect_verb(verb, past, neg);
+        let (s_surf, s_morph, s_gloss) =
+            Self::inflect_noun(subj, subj_pl, mark_subj.then_some("SUBJ"));
+        let (o_surf, o_morph, o_gloss) = Self::inflect_noun(obj, obj_pl, mark_obj.then_some("OBJ"));
+
+        let mut surface_tokens = vec![v_surf, s_surf];
+        let mut morph_tokens = vec![v_morph, s_morph];
+        let mut gloss_tokens = vec![v_gloss, s_gloss];
+
+        if let Some(num) = obj_num {
+            surface_tokens.push(num.stem.to_string());
+            morph_tokens.push(num.stem.to_string());
+            gloss_tokens.push(num.en.to_string());
+        }
+        surface_tokens.push(o_surf);
+        morph_tokens.push(o_morph);
+        gloss_tokens.push(o_gloss);
+
+        let mut obl_en = String::new();
+        if let Some((obl_spec, obl_pl, obl_tag)) = oblique {
+            let (ob_surf, ob_morph, ob_gloss) = Self::inflect_noun(obl_spec, obl_pl, Some(obl_tag));
+            surface_tokens.push(ob_surf);
+            morph_tokens.push(ob_morph);
+            gloss_tokens.push(ob_gloss);
+            let prep = if obl_tag == "LOC" { "in/at" } else { "with" };
+            let noun_w = if obl_pl {
+                obl_spec.en_plural
+            } else {
+                obl_spec.en
+            };
+            obl_en = format!(" {prep} {noun_w}");
+        }
+
+        let subj_en = if subj_pl { subj.en_plural } else { subj.en };
+        let obj_en = if obj_pl || obj_num.is_some() {
+            obj.en_plural
+        } else {
+            obj.en
+        };
+        let obj_phrase = match obj_num {
+            Some(num) => format!("{} {obj_en}", num.en),
+            None => format!("the {obj_en}"),
+        };
+        let verb_en = match (past, neg, subj_pl) {
+            (false, false, false) => verb.en_pres3s.to_string(),
+            (false, false, true) => verb.en.to_string(),
+            (true, false, _) => verb.en_past.to_string(),
+            (false, true, false) => format!("does not {}", verb.en),
+            (false, true, true) => format!("do not {}", verb.en),
+            (true, true, _) => format!("did not {}", verb.en),
+        };
+        let english = format!("The {subj_en} {verb_en} {obj_phrase}{obl_en}.");
+
+        VaelorSentence {
+            surface_tokens,
+            morph_tokens,
+            gloss_tokens,
+            english,
+        }
+    }
+
+    fn word_to_glyphs(&self, word: &str) -> Vec<usize> {
+        word.chars()
+            .filter_map(|c| self.phoneme_to_glyph.get(&c).copied())
+            .collect()
+    }
+
+    fn stems_to_tonal_phones(words: &[(&str, &str)]) -> Vec<String> {
+        let mut out = Vec::new();
+        for (idx, &(word, tone)) in words.iter().enumerate() {
+            if idx > 0 {
+                out.push(" ".to_string());
+            }
+            let mut toned_first_vowel = false;
+            for ch in word.chars() {
+                if !toned_first_vowel && matches!(ch, 'a' | 'e' | 'i' | 'o' | 'u') {
+                    out.push(format!("{ch}:{tone}"));
+                    toned_first_vowel = true;
+                } else {
+                    out.push(ch.to_string());
+                }
+            }
+        }
+        out
+    }
+}
+
+fn shift_vaelor_to_old_vaeloric(word: &str) -> String {
+    word.chars()
+        .map(|c| match c {
+            'p' => 'v',
+            't' => 'r',
+            'k' => 'x',
+            'a' => 'o',
+            other => other,
+        })
+        .collect()
+}
+
+fn rotate_gray_bilinear(image: &GrayImage, angle_deg: f64) -> GrayImage {
+    let w = image.width as usize;
+    let h = image.height as usize;
+    let rad = angle_deg.to_radians();
+    let c = rad.cos();
+    let s = rad.sin();
+    let cx = (w - 1) as f64 * 0.5;
+    let cy = (h - 1) as f64 * 0.5;
+    let max_x = (w - 1) as f64;
+    let max_y = (h - 1) as f64;
+    let mut out = vec![0u8; w * h];
+
+    let edge_median = |sx: f64, sy: f64| -> u8 {
+        let ex = sx.round().clamp(0.0, max_x) as isize;
+        let ey = sy.round().clamp(0.0, max_y) as isize;
+        let mut samples = [0u8; 5];
+        let mut len = 0usize;
+        if sx < 0.0 || sx > max_x {
+            let ux = ex as usize;
+            for dy in -2..=2 {
+                let uy = (ey + dy).clamp(0, h as isize - 1) as usize;
+                samples[len] = image.pixels[uy * w + ux];
+                len += 1;
+            }
+        } else {
+            let uy = ey as usize;
+            for dx in -2..=2 {
+                let ux = (ex + dx).clamp(0, w as isize - 1) as usize;
+                samples[len] = image.pixels[uy * w + ux];
+                len += 1;
+            }
+        }
+        samples[..len].sort_unstable();
+        samples[len / 2]
+    };
+
+    for oy in 0..h {
+        let dy = oy as f64 - cy;
+        let row_off = oy * w;
+        for ox in 0..w {
+            let dx = ox as f64 - cx;
+            let sx = c * dx + s * dy + cx;
+            let sy = -s * dx + c * dy + cy;
+            if sx >= 0.0 && sx <= max_x && sy >= 0.0 && sy <= max_y {
+                let x0 = sx.floor() as usize;
+                let y0 = sy.floor() as usize;
+                let x1 = (x0 + 1).min(w - 1);
+                let y1 = (y0 + 1).min(h - 1);
+                let fx = sx - x0 as f64;
+                let fy = sy - y0 as f64;
+                let p00 = f64::from(image.pixels[y0 * w + x0]);
+                let p10 = f64::from(image.pixels[y0 * w + x1]);
+                let p01 = f64::from(image.pixels[y1 * w + x0]);
+                let p11 = f64::from(image.pixels[y1 * w + x1]);
+                let val = p00 * (1.0 - fx) * (1.0 - fy)
+                    + p10 * fx * (1.0 - fy)
+                    + p01 * (1.0 - fx) * fy
+                    + p11 * fx * fy;
+                out[row_off + ox] = val.round().clamp(0.0, 255.0) as u8;
+            } else {
+                out[row_off + ox] = edge_median(sx, sy);
+            }
+        }
+    }
+
+    GrayImage {
+        width: image.width,
+        height: image.height,
+        pixels: out,
+    }
+}
+
+fn generate_vaelor_splits(
+    seed: u64,
+) -> (
+    VaelorWorld,
+    Vec<VaelorSentence>,
+    Vec<VaelorSentence>,
+    Vec<VaelorSentence>,
+) {
+    let world = VaelorWorld::new(seed);
+    let mut rng = SplitMix64::new(seed ^ 0x5641_454C_4F52_1234);
+
+    let actors: Vec<&VaelorStemSpec> = VAELOR_LEXICON
+        .iter()
+        .filter(|s| s.pos == VaelorPos::ActorNoun)
+        .collect();
+    let objects: Vec<&VaelorStemSpec> = VAELOR_LEXICON
+        .iter()
+        .filter(|s| s.pos == VaelorPos::ObjectNoun)
+        .collect();
+    let verbs: Vec<&VaelorStemSpec> = VAELOR_LEXICON
+        .iter()
+        .filter(|s| s.pos == VaelorPos::Verb)
+        .collect();
+    let numbers: Vec<&VaelorStemSpec> = VAELOR_LEXICON
+        .iter()
+        .filter(|s| s.pos == VaelorPos::Number)
+        .collect();
+
+    // 1. Disjoint 10 held-out VSO sentences (testing VSO->SVO, PAST, NEG, PL, SUBJ, OBJ, LOC, INS, numbers)
+    let mut heldout = Vec::with_capacity(10);
+    let mut heldout_sigs = BTreeSet::new();
+    let a_off = rng.gen_range(actors.len());
+    let o_off = rng.gen_range(objects.len());
+    let v_off = rng.gen_range(verbs.len());
+    for i in 0..10 {
+        let v = verbs[(v_off + i * 3) % verbs.len()];
+        let s = actors[(a_off + i * 5) % actors.len()];
+        let o = objects[(o_off + i * 3 + 1) % objects.len()];
+        let past = i >= 3;
+        let neg = i % 3 == 1;
+        let subj_pl = i % 2 == 1;
+        let obj_pl = i % 4 == 2;
+        let num = if i == 2 || i == 7 {
+            Some(numbers[i % numbers.len()])
+        } else {
+            None
+        };
+        let oblique = match i % 4 {
+            0 => Some((objects[(o_off + i + 4) % objects.len()], false, "LOC")),
+            3 => Some((objects[(o_off + i + 5) % objects.len()], i >= 6, "INS")),
+            _ => None,
+        };
+        let sent = VaelorWorld::build_vso_sentence(
+            v, past, neg, s, subj_pl, true, num, o, obj_pl, true, oblique,
+        );
+        heldout_sigs.insert(sent.surface_tokens.join(" "));
+        heldout.push(sent);
+    }
+
+    // 2. Training IGT split (64 disjoint VSO sentences covering all 24 stems and all 7 affixes)
+    let all_nouns: Vec<&VaelorStemSpec> = VAELOR_LEXICON
+        .iter()
+        .filter(|s| matches!(s.pos, VaelorPos::ActorNoun | VaelorPos::ObjectNoun))
+        .collect();
+    let mut train_igt = Vec::with_capacity(64);
+    for i in 0..64 {
+        let form = i / 14;
+        let mut step = 0usize;
+        loop {
+            let v = verbs[(i + (i / 14) + step) % verbs.len()];
+            let s = all_nouns[(i + step) % all_nouns.len()];
+            let o = all_nouns[(i + 5 + step) % all_nouns.len()];
+            let (past, neg, subj_pl, mark_subj, obj_pl, mark_obj, obl_tag) = match form % 6 {
+                0 => (false, false, false, false, false, false, None),
+                1 => (true, false, true, true, false, true, Some("LOC")),
+                2 => (false, true, false, true, true, false, Some("INS")),
+                3 => (true, true, false, true, false, true, None),
+                4 => (false, false, true, true, true, true, Some("LOC")),
+                _ => (true, false, false, true, true, true, Some("INS")),
+            };
+            let num = if i % 9 == 0 {
+                Some(numbers[(i / 9) % numbers.len()])
+            } else {
+                None
+            };
+            let oblique =
+                obl_tag.map(|tag| (all_nouns[(i + 9 + step) % all_nouns.len()], i % 4 == 0, tag));
+            let sent = VaelorWorld::build_vso_sentence(
+                v, past, neg, s, subj_pl, mark_subj, num, o, obj_pl, mark_obj, oblique,
+            );
+            let sig = sent.surface_tokens.join(" ");
+            if !heldout_sigs.contains(&sig) || step > 16 {
+                train_igt.push(sent);
+                break;
+            }
+            step += 1;
+        }
+    }
+
+    // 3. Unlabeled Vaelor corpus (140 VSO sentences covering all stems & affixes for MDL compression)
+    let mut corpus = Vec::with_capacity(140);
+    for i in 0..112 {
+        let v = verbs[(i + (i / 8) + (i / 14)) % verbs.len()];
+        let s = all_nouns[i % all_nouns.len()];
+        let o = all_nouns[(i + 5 + (i / 14)) % all_nouns.len()];
+        let slot = i / 14;
+        let (past, neg, subj_pl, mark_subj, obj_pl, mark_obj, obl_tag) = match slot {
+            0 => (false, false, false, false, false, false, None),
+            1 => (true, false, true, false, true, false, None),
+            2 => (false, true, false, true, false, true, None),
+            3 => (true, true, false, false, false, false, Some("LOC")),
+            4 => (false, false, true, true, false, false, Some("INS")),
+            5 => (true, false, false, false, true, true, Some("LOC")),
+            6 => (false, true, true, false, false, true, Some("INS")),
+            _ => (true, true, false, true, true, false, None),
+        };
+        let num = if i % 12 == 0 {
+            Some(numbers[(i / 12) % numbers.len()])
+        } else {
+            None
+        };
+        let oblique = obl_tag.map(|tag| (all_nouns[(i + 9) % all_nouns.len()], i % 3 == 0, tag));
+        corpus.push(VaelorWorld::build_vso_sentence(
+            v, past, neg, s, subj_pl, mark_subj, num, o, obj_pl, mark_obj, oblique,
+        ));
+    }
+    for i in 0..28 {
+        let v = verbs[i % 4];
+        let s = actors[i % 4];
+        let o = objects[i % 5];
+        let (past, neg, subj_pl, mark_subj, obj_pl, mark_obj) = match i % 4 {
+            0 => (false, false, false, false, false, false),
+            1 => (true, false, true, true, false, true),
+            2 => (false, true, false, true, true, true),
+            _ => (true, true, true, false, false, true),
+        };
+        corpus.push(VaelorWorld::build_vso_sentence(
+            v, past, neg, s, subj_pl, mark_subj, None, o, obj_pl, mark_obj, None,
+        ));
+    }
+
+    (world, train_igt, corpus, heldout)
+}
+
+fn format_vaelor_igt_block(idx: usize, s: &VaelorSentence) -> String {
+    format!(
+        "({}) {}\n    {}\n    {}\n    '{}'\n",
+        idx + 1,
+        s.surface_tokens.join(" "),
+        s.morph_tokens.join(" "),
+        s.gloss_tokens.join(" "),
+        s.english
+    )
+}
+
+/// Induce a `Vaelor` (`qav`) `LanguagePack` purely from MDL-discovered affixes + training IGT.
+fn induce_vaelor_langpack(
+    train_examples: &[IgtExample],
+    discovered_affixes: &[DiscoveredAffix],
+) -> LanguagePack {
+    let mut lexicon = extract_lexicon_from_igt(train_examples, "vaelor-discovered-qav");
+
+    let discovered_prefix_set: BTreeSet<&str> = discovered_affixes
+        .iter()
+        .filter(|a| a.kind == DiscoveredAffixKind::Prefix)
+        .map(|a| a.morph.as_str())
+        .collect();
+    let discovered_suffix_set: BTreeSet<&str> = discovered_affixes
+        .iter()
+        .filter(|a| a.kind == DiscoveredAffixKind::Suffix)
+        .map(|a| a.morph.as_str())
+        .collect();
+
+    let mut gram_obs: BTreeSet<(String, AffixEdge, String)> = BTreeSet::new();
+    let mut vso_votes = 0usize;
+    let mut total_clauses = 0usize;
+    let mut verb_stems: BTreeSet<String> = BTreeSet::new();
+    let mut noun_stems: BTreeSet<String> = BTreeSet::new();
+
+    for ex in train_examples {
+        let mut subj_pos = None;
+        let mut obj_pos = None;
+        let mut verb_pos = None;
+        let words: Vec<(&str, &str)> = ex
+            .morphemes
+            .split_whitespace()
+            .zip(ex.gloss.split_whitespace())
+            .collect();
+        for (w_idx, &(mw, gw)) in words.iter().enumerate() {
+            let m_parts: Vec<&str> = mw.split('-').collect();
+            let g_parts: Vec<&str> = gw.split('-').collect();
+            if m_parts.len() != g_parts.len() {
+                continue;
+            }
+            let stem_clean = m_parts
+                .iter()
+                .zip(g_parts.iter())
+                .find(|&(_, &gp)| !is_grammatical_tag(gp))
+                .map(|(&mp, _)| mp.to_string());
+
+            let has_verb_tag = g_parts.iter().any(|&g| matches!(g, "PAST" | "NEG" | "FUT"));
+            let has_noun_tag = g_parts
+                .iter()
+                .any(|&g| matches!(g, "SUBJ" | "OBJ" | "PL" | "LOC" | "INS"));
+
+            if w_idx == 0 && (has_verb_tag || words.len() >= 3) {
+                verb_pos = Some(w_idx);
+                if let Some(ref st) = stem_clean {
+                    verb_stems.insert(st.clone());
+                }
+            } else if has_noun_tag {
+                if let Some(ref st) = stem_clean {
+                    noun_stems.insert(st.clone());
+                }
+            }
+            if g_parts.contains(&"SUBJ") {
+                subj_pos = Some(w_idx);
+            }
+            if g_parts.contains(&"OBJ") {
+                obj_pos = Some(w_idx);
+            }
+
+            for idx in 0..m_parts.len() {
+                let mp = m_parts[idx];
+                let gp = g_parts[idx];
+                if !is_grammatical_tag(gp) || m_parts.len() < 2 {
+                    continue;
+                }
+                if idx == 0
+                    && (discovered_prefix_set.contains(mp) || discovered_prefix_set.is_empty())
+                {
+                    gram_obs.insert((gp.to_string(), AffixEdge::Prefix, mp.to_string()));
+                } else if idx > 0
+                    && (discovered_suffix_set.contains(mp) || discovered_suffix_set.is_empty())
+                {
+                    gram_obs.insert((gp.to_string(), AffixEdge::Suffix, mp.to_string()));
+                }
+            }
+        }
+        if let (Some(vp), Some(sp), Some(op)) = (verb_pos, subj_pos, obj_pos) {
+            total_clauses += 1;
+            if vp < sp && sp < op {
+                vso_votes += 1;
+            }
+        }
+    }
+
+    for entry in &mut lexicon {
+        if entry.pos.is_none() {
+            if verb_stems.contains(&entry.headword) {
+                entry.pos = Some("V".into());
+            } else if noun_stems.contains(&entry.headword) {
+                entry.pos = Some("N".into());
+            } else if matches!(entry.leipzig_gloss.as_str(), "four" | "five") {
+                entry.pos = Some("NUM".into());
+            }
+        }
+    }
+
+    let word_order = if total_clauses > 0 && vso_votes * 2 >= total_clauses {
+        WordOrder::Vso
+    } else {
+        WordOrder::Other("unspecified".into())
+    };
+
+    let mut morphology_rules = Vec::new();
+    for (gloss, edge, morph) in gram_obs {
+        let rule_id = format!("qav-{}", gloss.to_ascii_lowercase());
+        let rule = match edge {
+            AffixEdge::Prefix => MorphRule::prefix(rule_id, morph, gloss),
+            AffixEdge::Suffix => MorphRule::suffix(rule_id, morph, gloss),
+        };
+        morphology_rules.push(rule);
+    }
+
+    LanguagePack {
+        schema_version: 1,
+        iso_tag: "qav".into(),
+        target_iso_tag: Some("en".into()),
+        name: "Vaelor".into(),
+        typology: TypologyProfile {
+            word_order,
+            alignment: Alignment::NominativeAccusative,
+            evidentiality: Evidentiality::None,
+            clusivity: Clusivity::None,
+            notes: vec![
+                "pack_id: vaelor-discovered-qav; VSO tonal script induced via MDL morphology + Old Vaeloric (qao) cognates + Leipzig IGT."
+                    .into(),
+            ],
+        },
+        morphology_rules,
+        lexicon,
+        parallel_examples: train_examples.iter().take(200).cloned().collect(),
+    }
+}
+
+fn build_synthetic_dark_framed_two_panel_png() -> UtResult<Vec<u8>> {
+    let inventory = default_glyph_inventory();
+    let panel_cfg = RenderSheetConfig {
+        direction: ScriptDirection::LeftToRight,
+        glyph_size_px: 28.0,
+        stroke_width_px: 2.2,
+        padding_px: 24,
+        glyph_gap_px: 8.5,
+        word_gap_px: 24.0,
+        line_gap_px: 14.0,
+        jitter_px: 0.0,
+        noise_rate: 0.0,
+        seed: 9101,
+        invert_polarity: false,
+    };
+    let p1 = render_glyph_sheet(
+        &[vec![
+            vec![0, 5, 7],
+            vec![4, 8, 9, 10],
+            vec![1, 11, 12],
+            vec![14, 15, 16],
+        ]],
+        &inventory,
+        &panel_cfg,
+    )?;
+    let p2 = render_glyph_sheet(
+        &[vec![
+            vec![0, 5, 7],
+            vec![1, 11, 12],
+            vec![17, 18, 19],
+            vec![2, 20, 21],
+        ]],
+        &inventory,
+        &panel_cfg,
+    )?;
+
+    let panel_gap = 40u32;
+    let margin = 34u32;
+    let panel_w = p1.image.width.max(p2.image.width);
+    let w = panel_w * 2 + panel_gap + margin * 2;
+    let h = (p1.image.height.max(p2.image.height) + margin * 2 + 220).max(380);
+    let mut pixels = vec![48u8; (w * h) as usize];
+
+    let fill_card_and_blit =
+        |dest: &mut [u8], img: &GrayImage, card_x: u32, card_w: u32, bg_luma: u8| {
+            for y in margin..(h - margin) {
+                let row = (y as usize) * (w as usize);
+                for x in card_x..(card_x + card_w) {
+                    dest[row + x as usize] = bg_luma;
+                }
+            }
+            let x_off = card_x + (card_w - img.width) / 2;
+            let y_off = (h - img.height) / 2;
+            for py in 0..img.height {
+                let dy = (y_off + py) as usize;
+                let sy = py as usize;
+                for px in 0..img.width {
+                    let raw = img.pixels[sy * img.width as usize + px as usize];
+                    if raw < 230 {
+                        dest[dy * w as usize + (x_off + px) as usize] = raw;
+                    }
+                }
+            }
+        };
+
+    fill_card_and_blit(&mut pixels, &p1.image, margin, panel_w, 248);
+    fill_card_and_blit(
+        &mut pixels,
+        &p2.image,
+        margin + panel_w + panel_gap,
+        panel_w,
+        238,
+    );
+
+    let card = GrayImage::from_pixels(w, h, pixels)?;
+    encode_gray_png(&card)
+}
+
+fn synthesize_pure_sine_sequence_16k(freqs_hz: &[f32], dur_ms: u32, gap_ms: u32) -> Vec<f32> {
+    let sr = 16_000usize;
+    let burst_n = (sr * dur_ms as usize) / 1000;
+    let gap_n = (sr * gap_ms as usize) / 1000;
+    let mut out = Vec::with_capacity(freqs_hz.len() * (burst_n + gap_n) + gap_n);
+    out.extend(std::iter::repeat_n(0.0f32, gap_n));
+    for &f_hz in freqs_hz {
+        for i in 0..burst_n {
+            let u = i as f32 / burst_n.max(1) as f32;
+            let env = (u * 10.0).min(1.0) * ((1.0 - u) * 10.0).min(1.0);
+            let sample =
+                0.40 * env * (2.0 * std::f32::consts::PI * f_hz * i as f32 / sr as f32).sin();
+            out.push(sample);
+        }
+        out.extend(std::iter::repeat_n(0.0f32, gap_n));
+    }
+    out
+}
+
+fn generate_random_cv_words(count: usize, rng: &mut SplitMix64) -> Vec<String> {
+    let cons = [
+        'b', 'd', 'g', 'm', 'n', 's', 'f', 'l', 'w', 'z', 'p', 't', 'k',
+    ];
+    let vows = ['a', 'e', 'i', 'o', 'u'];
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(count);
+    while out.len() < count {
+        let sylls = 2 + (rng.gen_range(2));
+        let mut w = String::new();
+        for _ in 0..sylls {
+            w.push(cons[rng.gen_range(cons.len())]);
+            w.push(vows[rng.gen_range(vows.len())]);
+        }
+        if rng.gen_range(3) == 0 {
+            w.push(cons[rng.gen_range(cons.len())]);
+        }
+        if seen.insert(w.clone()) {
+            out.push(w);
+        }
+    }
+    out
+}
+
+fn run_vaelor_single_seed(seed: usize) -> UtResult<(VaelorSeedMetrics, Option<VaelorArtifacts>)> {
+    let seed_u64 = seed as u64 + 1;
+    let (world, train_igt_sents, corpus_sents, heldout_sents) = generate_vaelor_splits(seed_u64);
+
+    // ------------------------------------------------------------------------
+    // A. Unlabeled VSO Text Discovery + MDL Affix Induction (zero ground truth)
+    // ------------------------------------------------------------------------
+    let corpus_raw: String = corpus_sents
+        .iter()
+        .map(|s| format!("{}.", s.surface_tokens.join(" ")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text_report = discover_text(&corpus_raw)?;
+
+    let pred_affixes: BTreeSet<(String, DiscoveredAffixKind)> = text_report
+        .discovered_affixes
+        .iter()
+        .map(|a| (a.morph.clone(), a.kind))
+        .collect();
+    let truth_affixes: BTreeSet<(String, DiscoveredAffixKind)> = [
+        ("zu".to_string(), DiscoveredAffixKind::Prefix),
+        ("zi".to_string(), DiscoveredAffixKind::Suffix),
+        ("lu".to_string(), DiscoveredAffixKind::Suffix),
+        ("sa".to_string(), DiscoveredAffixKind::Suffix),
+        ("ne".to_string(), DiscoveredAffixKind::Suffix),
+        ("po".to_string(), DiscoveredAffixKind::Suffix),
+        ("ba".to_string(), DiscoveredAffixKind::Suffix),
+    ]
+    .into_iter()
+    .collect();
+    let text_mdl_affix_f1 = f1_from_sets(&pred_affixes, &truth_affixes);
+
+    // ------------------------------------------------------------------------
+    // B. RTL Tilted (+6 deg), Unevenly Lit, Noisy Visual Script PNG Discovery
+    // ------------------------------------------------------------------------
+    let inventory = default_glyph_inventory();
+    // Alternating 2-, 3-, and 4-word RTL lines give ragged left edge & flush right edge
+    // so HorizontalReadingOrder::Auto detects RTL reliably even after +6 deg deskew.
+    let mut vis_plan: Vec<Vec<Vec<usize>>> = Vec::with_capacity(14);
+    for (li, sent) in corpus_sents.iter().take(14).enumerate() {
+        let take_words = match li % 3 {
+            0 => sent.surface_tokens.len().min(2),
+            1 => sent.surface_tokens.len().min(3),
+            _ => sent.surface_tokens.len(),
+        };
+        vis_plan.push(
+            sent.surface_tokens[..take_words]
+                .iter()
+                .map(|w| world.word_to_glyphs(w))
+                .collect(),
+        );
+    }
+    let vis_cfg = RenderSheetConfig {
+        direction: ScriptDirection::RightToLeft,
+        glyph_size_px: 34.0,
+        stroke_width_px: 2.6,
+        padding_px: 52,
+        glyph_gap_px: 9.5,
+        word_gap_px: 30.0,
+        line_gap_px: 22.0,
+        jitter_px: 0.25,
+        noise_rate: 0.008,
+        seed: 14_000 + seed_u64,
+        invert_polarity: false,
+    };
+    let rendered_vis = render_glyph_sheet(&vis_plan, &inventory, &vis_cfg)?;
+    let mut skewed_vis = rotate_gray_bilinear(&rendered_vis.image, 6.0);
+    let sw = skewed_vis.width as f64;
+    let sh = skewed_vis.height as f64;
+    let scx = (sw - 1.0) * 0.5;
+    let scy = (sh - 1.0) * 0.5;
+    for y in 0..skewed_vis.height {
+        let ny = (y as f64 - scy) / (sh * 0.5);
+        for x in 0..skewed_vis.width {
+            let nx = (x as f64 - scx) / (sw * 0.5);
+            let vig = (1.0 - 0.32 * (nx * nx + ny * ny)).max(0.45);
+            let idx = (y as usize) * (skewed_vis.width as usize) + (x as usize);
+            skewed_vis.pixels[idx] = (f64::from(skewed_vis.pixels[idx]) * vig)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+    let vis_png_bytes = encode_gray_png(&skewed_vis)?;
+    let vis_gray = decode_png_to_gray(&vis_png_bytes)?;
+    let vis_report = analyze_visual_script(&vis_gray, &VisualScriptConfig::default())?;
+    let vis_cluster_eval =
+        evaluate_visual_clustering(&rendered_vis.truth_glyphs, &vis_report.glyphs);
+    let vis_word_eval = evaluate_word_boundaries(&rendered_vis.truth_glyphs, &vis_report.glyphs);
+    let visual_rtl_detected =
+        !vis_report.abstained && vis_report.detected_direction == ScriptDirection::RightToLeft;
+
+    // ------------------------------------------------------------------------
+    // C. Audio: 3 Lexical Tones (:H, :L, :R) + Cross-Speaker Noisy Speech (13 dB SNR)
+    // ------------------------------------------------------------------------
+    let tonal_unit_words = [
+        ("palmi", "H"),
+        ("palmi", "L"),
+        ("palmi", "R"),
+        ("kantu", "H"),
+        ("kantu", "L"),
+        ("kutal", "R"),
+    ];
+    let unit_phone_strs = VaelorWorld::stems_to_tonal_phones(&tonal_unit_words);
+    let unit_phone_refs: Vec<&str> = unit_phone_strs.iter().map(String::as_str).collect();
+    let unit_utt = synthesize_phoneme_sequence(
+        &unit_phone_refs,
+        &SynthesisConfig {
+            noise_snr_db: Some(13.0),
+            seed: 15_000 + seed_u64,
+            ..SynthesisConfig::default()
+        },
+    )?;
+    let unit_report =
+        discover_acoustic_units(&unit_utt.samples, 16_000, &AcousticUnitConfig::default());
+    let unit_eval = evaluate_cluster_purity(&unit_report, &unit_utt.segments);
+
+    let actors: Vec<&VaelorStemSpec> = VAELOR_LEXICON
+        .iter()
+        .filter(|s| s.pos == VaelorPos::ActorNoun)
+        .collect();
+    let objects: Vec<&VaelorStemSpec> = VAELOR_LEXICON
+        .iter()
+        .filter(|s| s.pos == VaelorPos::ObjectNoun)
+        .collect();
+    let verbs: Vec<&VaelorStemSpec> = VAELOR_LEXICON
+        .iter()
+        .filter(|s| s.pos == VaelorPos::Verb)
+        .collect();
+
+    let sp_configs: [(usize, usize, usize, f32, f32); 6] = [
+        (0, 0, 0, 0.82, 0.85),
+        (1, 1, 1, 1.18, 1.15),
+        (0, 1, 2, 0.91, 1.06),
+        (1, 0, 1, 1.09, 0.94),
+        (2, 0, 0, 0.86, 1.11),
+        (0, 2, 1, 1.14, 0.89),
+    ];
+    let mut sp_utts = Vec::with_capacity(sp_configs.len());
+    for (u_idx, &(vi, si, oi, pitch, rate)) in sp_configs.iter().enumerate() {
+        let v = verbs[(vi + seed) % verbs.len()];
+        let s = actors[(si + seed) % actors.len()];
+        let o = objects[(oi + seed) % objects.len()];
+        let phones_owned = VaelorWorld::stems_to_tonal_phones(&[
+            (v.stem, v.tone),
+            (s.stem, s.tone),
+            (o.stem, o.tone),
+        ]);
+        let phone_refs: Vec<&str> = phones_owned.iter().map(String::as_str).collect();
+        let utt = synthesize_phoneme_sequence(
+            &phone_refs,
+            &SynthesisConfig {
+                pitch_scale: pitch,
+                rate_scale: rate,
+                noise_snr_db: Some(13.0),
+                seed: 16_000 + seed_u64 * 100 + u_idx as u64,
+                ..SynthesisConfig::default()
+            },
+        )?;
+        sp_utts.push(utt);
+    }
+    let sp_pcm_refs: Vec<&[f32]> = sp_utts.iter().map(|u| u.samples.as_slice()).collect();
+    let sp_seg_refs: Vec<&[PhoneSegment]> = sp_utts.iter().map(|u| u.segments.as_slice()).collect();
+    let lex_report = discover_spoken_lexicon(&sp_pcm_refs, 16_000, &AcousticUnitConfig::default());
+    let lex_eval = evaluate_lexicon_cluster_purity(&lex_report, &sp_seg_refs);
+
+    let audio_tonal_candidate = unit_report.is_tonal_candidate && lex_report.is_tonal_candidate;
+    let audio_tone_inventory_size = unit_report
+        .tone_inventory_size
+        .min(lex_report.tone_inventory_size);
+
+    // ------------------------------------------------------------------------
+    // D. Historical Cognates + Systematic Sound Laws (`Old Vaeloric` `qao`)
+    // ------------------------------------------------------------------------
+    let mut cog_rng = SplitMix64::new(17_000 + seed_u64);
+    let cog_cfg = CognateDecipherConfig::default();
+
+    let mut cog_unk: Vec<String> = VAELOR_LEXICON.iter().map(|s| s.stem.to_string()).collect();
+    let mut cog_known: Vec<KnownCognateEntry> = VAELOR_LEXICON
+        .iter()
+        .map(|s| KnownCognateEntry {
+            word: shift_vaelor_to_old_vaeloric(s.stem),
+            gloss: s.en.to_string(),
+            pos: Some(
+                match s.pos {
+                    VaelorPos::Verb => "V",
+                    VaelorPos::Number => "NUM",
+                    _ => "N",
+                }
+                .into(),
+            ),
+        })
+        .collect();
+    let truth_cog_map: BTreeMap<String, String> = VAELOR_LEXICON
+        .iter()
+        .map(|s| (s.stem.to_string(), shift_vaelor_to_old_vaeloric(s.stem)))
+        .collect();
+
+    // Add 4 unrelated distractors in both lists for strict precision validation.
+    let mut unk_shuffled = cog_unk.clone();
+    unk_shuffled.extend(["zulim", "besid", "gufin", "wenul"].map(str::to_string));
+    let mut known_shuffled = cog_known.clone();
+    for (w, g) in [
+        ("mibuz", "mist"),
+        ("fensu", "fern"),
+        ("dugil", "dusk"),
+        ("nozem", "night"),
+    ] {
+        known_shuffled.push(KnownCognateEntry {
+            word: w.into(),
+            gloss: g.into(),
+            pos: Some("N".into()),
+        });
+    }
+    cog_rng.shuffle(&mut unk_shuffled);
+    cog_rng.shuffle(&mut known_shuffled);
+
+    let cog_rep = discover_cognates_and_sound_laws(&unk_shuffled, &known_shuffled, &cog_cfg)?;
+    let expected_shifts = [("p", "v"), ("t", "r"), ("k", "x"), ("a", "o")];
+    let cognate_shifts_all_recovered = expected_shifts.iter().all(|&(u_seg, k_seg)| {
+        cog_rep
+            .sound_laws
+            .iter()
+            .any(|l| l.unknown_seg == u_seg && l.known_seg == k_seg && l.pmi_score > 0.0)
+    });
+    let cog_correct = cog_rep
+        .cognates
+        .iter()
+        .filter(|h| truth_cog_map.get(&h.unknown_word) == Some(&h.known_word))
+        .count();
+    let cog_wrong = cog_rep.cognates.len().saturating_sub(cog_correct);
+    let cognate_accuracy = if VAELOR_LEXICON.is_empty() {
+        0.0
+    } else {
+        cog_correct as f64 / VAELOR_LEXICON.len() as f64
+    };
+
+    // Held-out cognate split: 18 train roots -> sound laws -> 6 disjoint held-out roots
+    let mut all_indices: Vec<usize> = (0..VAELOR_LEXICON.len()).collect();
+    cog_rng.shuffle(&mut all_indices);
+    let (train_idx, held_idx) = all_indices.split_at(18);
+    let mut train_u: Vec<String> = train_idx
+        .iter()
+        .map(|&i| VAELOR_LEXICON[i].stem.to_string())
+        .collect();
+    let mut train_k: Vec<KnownCognateEntry> = train_idx
+        .iter()
+        .map(|&i| KnownCognateEntry {
+            word: shift_vaelor_to_old_vaeloric(VAELOR_LEXICON[i].stem),
+            gloss: VAELOR_LEXICON[i].en.to_string(),
+            pos: None,
+        })
+        .collect();
+    cog_rng.shuffle(&mut train_u);
+    cog_rng.shuffle(&mut train_k);
+    let train_cog_rep = discover_cognates_and_sound_laws(&train_u, &train_k, &cog_cfg)?;
+
+    let mut held_u: Vec<String> = held_idx
+        .iter()
+        .map(|&i| VAELOR_LEXICON[i].stem.to_string())
+        .collect();
+    let mut held_k: Vec<KnownCognateEntry> = held_idx
+        .iter()
+        .map(|&i| KnownCognateEntry {
+            word: shift_vaelor_to_old_vaeloric(VAELOR_LEXICON[i].stem),
+            gloss: VAELOR_LEXICON[i].en.to_string(),
+            pos: None,
+        })
+        .collect();
+    cog_rng.shuffle(&mut held_u);
+    cog_rng.shuffle(&mut held_k);
+    let held_cog_hyps =
+        match_cognates_with_laws(&held_u, &held_k, &train_cog_rep.sound_laws, &cog_cfg)?;
+    let held_cog_correct = held_cog_hyps
+        .iter()
+        .filter(|h| truth_cog_map.get(&h.unknown_word) == Some(&h.known_word))
+        .count();
+    let cognate_heldout_accuracy = held_cog_correct as f64 / held_u.len().max(1) as f64;
+
+    // ------------------------------------------------------------------------
+    // E. VSO LanguagePack Induction + Compositional SVO Scaffold + Held-out Verification
+    // ------------------------------------------------------------------------
+    let train_igt_raw: String = train_igt_sents
+        .iter()
+        .enumerate()
+        .map(|(i, s)| format_vaelor_igt_block(i, s))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let parsed_train_igt = parse_leipzig_igt(&train_igt_raw)?;
+    let induced_pack = induce_vaelor_langpack(&parsed_train_igt, &text_report.discovered_affixes);
+    let induced_pack_valid = induced_pack.validate().is_ok();
+    let induced_word_order = induced_pack.typology.word_order.label().to_string();
+
+    let mut heldout_scaffold_svo_ok = 0usize;
+    let mut heldout_verified_passed = 0usize;
+    for hs in &heldout_sents {
+        let src = format!("{}.", hs.surface_tokens.join(" "));
+        let pkt = retrieve_mtob_context(&induced_pack, &src, 2048)?;
+        let scaffold = build_compositional_scaffold(&induced_pack, &pkt.token_analyses, "en");
+        let draft_ok = scaffold.source_order == "VSO"
+            && scaffold.target_order == "SVO"
+            && !scaffold.interlinear_gloss.is_empty()
+            && !scaffold.structural_draft.is_empty()
+            && !scaffold.structural_draft.contains("[UNKNOWN:");
+        let draft_verified =
+            verify_against_langpack(&induced_pack, &src, &scaffold.structural_draft)
+                .is_ok_and(|a| a.passed);
+        if draft_ok && draft_verified {
+            heldout_scaffold_svo_ok += 1;
+        }
+        if verify_against_langpack(&induced_pack, &src, &hs.english).is_ok_and(|a| a.passed) {
+            heldout_verified_passed += 1;
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // F. 4 Adversarial Negative Controls
+    // ------------------------------------------------------------------------
+    let mut neg_rng = SplitMix64::new(19_000 + seed_u64);
+    let mut wrong_links = 0usize;
+
+    // 1. Dark-framed two-panel synthetic card decodes cleanly (abstained == false)
+    let card_png = build_synthetic_dark_framed_two_panel_png()?;
+    let card_gray = decode_png_to_gray(&card_png)?;
+    let card_rep = analyze_visual_script(&card_gray, &VisualScriptConfig::default())?;
+    let dark_card_word_count: usize = card_rep.lines.iter().map(|l| l.words.len()).sum();
+    let dark_card_glyph_count = card_rep.glyphs.len();
+    let dark_card_decoded =
+        !card_rep.abstained && dark_card_word_count >= 8 && dark_card_glyph_count >= 24;
+    if !dark_card_decoded {
+        wrong_links += 1;
+    }
+
+    // 2. Pure sinusoidal tone WAV cleanly abstains
+    let sine_pcm = synthesize_pure_sine_sequence_16k(&[320.0, 440.0, 520.0, 380.0], 320, 120);
+    let sine_rep = discover_acoustic_units(&sine_pcm, 16_000, &AcousticUnitConfig::default());
+    let pure_sine_abstained =
+        !sine_rep.is_speech_like && sine_rep.abstained && sine_rep.discovered_words.is_empty();
+    if !pure_sine_abstained {
+        wrong_links += sine_rep.discovered_words.len().max(1);
+    }
+
+    // 3. Blank, random noise, and true speckle-soup PNGs cleanly abstain
+    let blank_img = GrayImage::new(240, 180, 255)?;
+    let blank_rep = analyze_visual_script(
+        &decode_png_to_gray(&encode_gray_png(&blank_img)?)?,
+        &VisualScriptConfig::default(),
+    )?;
+    let blank_visual_abstained = blank_rep.abstained && blank_rep.glyphs.is_empty();
+    if !blank_visual_abstained {
+        wrong_links += blank_rep.glyphs.len().max(1);
+    }
+
+    let rand_pixels: Vec<u8> = (0..(320 * 240))
+        .map(|_| (neg_rng.next_u64() & 0xFF) as u8)
+        .collect();
+    let rand_img = GrayImage::from_pixels(320, 240, rand_pixels)?;
+    let rand_rep = analyze_visual_script(
+        &decode_png_to_gray(&encode_gray_png(&rand_img)?)?,
+        &VisualScriptConfig::default(),
+    )?;
+    let random_noise_visual_abstained = rand_rep.abstained && rand_rep.glyphs.is_empty();
+    if !random_noise_visual_abstained {
+        wrong_links += rand_rep.glyphs.len().max(1);
+    }
+
+    let mut soup_pixels = vec![255u8; 320 * 240];
+    for _ in 0..380 {
+        let sx = neg_rng.gen_range(310);
+        let sy = neg_rng.gen_range(230);
+        for dy in 0..3 {
+            for dx in 0..3 {
+                soup_pixels[(sy + dy) * 320 + (sx + dx)] = 10;
+            }
+        }
+    }
+    let soup_img = GrayImage::from_pixels(320, 240, soup_pixels)?;
+    let soup_rep = analyze_visual_script(
+        &decode_png_to_gray(&encode_gray_png(&soup_img)?)?,
+        &VisualScriptConfig::default(),
+    )?;
+    let speckle_soup_visual_abstained = soup_rep.abstained && soup_rep.glyphs.is_empty();
+    if !speckle_soup_visual_abstained {
+        wrong_links += soup_rep.glyphs.len().max(1);
+    }
+
+    // 4. Unrelated random lexicon cleanly abstains with 0 wrong confident cognates
+    let rand_cog_unk = generate_random_cv_words(24, &mut neg_rng);
+    let rand_cog_known: Vec<KnownCognateEntry> = generate_random_cv_words(24, &mut neg_rng)
+        .into_iter()
+        .enumerate()
+        .map(|(i, word)| KnownCognateEntry {
+            word,
+            gloss: format!("rand_{i}"),
+            pos: None,
+        })
+        .collect();
+    let rand_cog_rep = discover_cognates_and_sound_laws(&rand_cog_unk, &rand_cog_known, &cog_cfg)?;
+    let unrelated_cognates_abstained = rand_cog_rep.abstained && rand_cog_rep.cognates.is_empty();
+    let unrelated_cognate_wrong_links = rand_cog_rep.cognates.len();
+    wrong_links += unrelated_cognate_wrong_links;
+
+    let negative_controls = VaelorNegativeControlsReport {
+        dark_card_decoded,
+        dark_card_word_count,
+        dark_card_glyph_count,
+        pure_sine_abstained,
+        blank_visual_abstained,
+        random_noise_visual_abstained,
+        speckle_soup_visual_abstained,
+        unrelated_cognates_abstained,
+        unrelated_cognate_wrong_links,
+        wrong_confident_links: wrong_links,
+        negative_controls_passed: wrong_links == 0
+            && dark_card_decoded
+            && pure_sine_abstained
+            && blank_visual_abstained
+            && random_noise_visual_abstained
+            && speckle_soup_visual_abstained
+            && unrelated_cognates_abstained,
+    };
+
+    let seed_passed = !vis_report.abstained
+        && vis_report.estimated_skew_deg.abs() >= 3.0
+        && visual_rtl_detected
+        && vis_cluster_eval.cluster_purity >= 0.75
+        && vis_word_eval.f1 >= 0.75
+        && !unit_report.abstained
+        && unit_report.is_speech_like
+        && !lex_report.abstained
+        && lex_report.is_speech_like
+        && audio_tonal_candidate
+        && audio_tone_inventory_size >= 2
+        && f64::from(unit_eval.cluster_purity) >= 0.70
+        && f64::from(lex_eval.cluster_purity) >= 0.70
+        && !cog_rep.abstained
+        && cognate_shifts_all_recovered
+        && cognate_accuracy >= 0.80
+        && cog_wrong == 0
+        && cognate_heldout_accuracy >= 0.80
+        && text_mdl_affix_f1 >= 0.75
+        && induced_pack_valid
+        && induced_word_order == "VSO"
+        && heldout_scaffold_svo_ok == heldout_sents.len()
+        && heldout_verified_passed == heldout_sents.len()
+        && negative_controls.negative_controls_passed;
+
+    let metrics = VaelorSeedMetrics {
+        seed,
+        visual_skew_estimated_deg: vis_report.estimated_skew_deg,
+        visual_rtl_detected,
+        visual_cluster_purity: vis_cluster_eval.cluster_purity,
+        visual_word_boundary_f1: vis_word_eval.f1,
+        audio_tonal_candidate,
+        audio_tone_inventory_size,
+        audio_unit_purity: f64::from(unit_eval.cluster_purity),
+        audio_lexicon_purity: f64::from(lex_eval.cluster_purity),
+        cognate_abstained: cog_rep.abstained,
+        cognate_laws_recovered: cog_rep.sound_laws.len(),
+        cognate_shifts_all_recovered,
+        cognate_accuracy,
+        cognate_heldout_accuracy,
+        text_mdl_affix_f1,
+        induced_pack_valid,
+        induced_word_order,
+        heldout_sentences: heldout_sents.len(),
+        heldout_scaffold_svo_ok,
+        heldout_verified_passed,
+        negative_control_wrong_links: wrong_links,
+        negative_controls,
+        seed_passed,
+    };
+
+    let artifacts = if seed == 0 {
+        let heldout_txt = heldout_sents
+            .iter()
+            .map(|s| format!("{}.", s.surface_tokens.join(" ")))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let reference_en_txt = heldout_sents
+            .iter()
+            .map(|s| s.english.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let sample_phones_owned = VaelorWorld::stems_to_tonal_phones(&[
+            ("palmi", "H"),
+            ("patul", "L"),
+            ("tapen", "R"),
+            ("palmi", "H"),
+            ("patul", "L"),
+            ("tapen", "R"),
+        ]);
+        let sample_phone_refs: Vec<&str> = sample_phones_owned.iter().map(String::as_str).collect();
+        let sample_wav = synthesize_phoneme_sequence(
+            &sample_phone_refs,
+            &SynthesisConfig {
+                noise_snr_db: Some(16.0),
+                seed: 18_001,
+                ..SynthesisConfig::default()
+            },
+        )?;
+        cog_rng.shuffle(&mut cog_unk);
+        cog_rng.shuffle(&mut cog_known);
+        Some(VaelorArtifacts {
+            pack: induced_pack,
+            corpus_txt: format!("{corpus_raw}\n"),
+            heldout_txt,
+            reference_en_txt,
+            sample_wav_pcm: sample_wav.samples,
+            sample_png_bytes: vis_png_bytes,
+            unknown_words_txt: format!("{}\n", cog_unk.join("\n")),
+            old_vaeloric_known_json: serde_json::to_vec_pretty(&cog_known)?,
+        })
+    } else {
+        None
+    };
+
+    Ok((metrics, artifacts))
+}
+
+struct VaelorArtifacts {
+    pack: LanguagePack,
+    corpus_txt: String,
+    heldout_txt: String,
+    reference_en_txt: String,
+    sample_wav_pcm: Vec<f32>,
+    sample_png_bytes: Vec<u8>,
+    unknown_words_txt: String,
+    old_vaeloric_known_json: Vec<u8>,
+}
+
+/// Run the hard multimodal **`Vaelor` (`qav`) + `Old Vaeloric` (`qao`)** stress benchmark across
+/// `1..=32` seeds, optionally exporting all 8 canonical artifacts cleanly to `export_artifacts_dir`.
+pub fn run_vaelor_stress_bench(
+    seeds: usize,
+    export_artifacts_dir: Option<&Path>,
+) -> UtResult<VaelorStressReport> {
+    if seeds == 0 || seeds > MAX_VAELOR_STRESS_SEEDS {
+        return Err(UtError::Usage(format!(
+            "Vaelor stress benchmark --seeds must be in 1..={MAX_VAELOR_STRESS_SEEDS}, got {seeds}."
+        )));
+    }
+    if let Some(dir) = export_artifacts_dir {
+        ensure_safe_output_dir(dir)?;
+    }
+
+    let mut per_seed = Vec::with_capacity(seeds);
+    let mut seed0_artifacts: Option<VaelorArtifacts> = None;
+    for s in 0..seeds {
+        let (metrics, arts) = run_vaelor_single_seed(s)?;
+        if arts.is_some() {
+            seed0_artifacts = arts;
+        }
+        per_seed.push(metrics);
+    }
+
+    let n = per_seed.len() as f64;
+    let visual_abs_skew_deg_min = per_seed
+        .iter()
+        .map(|m| m.visual_skew_estimated_deg.abs())
+        .fold(f64::INFINITY, f64::min);
+    let visual_rtl_all_detected = per_seed.iter().all(|m| m.visual_rtl_detected);
+    let visual_cluster_purity = per_seed
+        .iter()
+        .map(|m| m.visual_cluster_purity)
+        .sum::<f64>()
+        / n;
+    let visual_word_boundary_f1 = per_seed
+        .iter()
+        .map(|m| m.visual_word_boundary_f1)
+        .sum::<f64>()
+        / n;
+    let audio_tonal_all_detected = per_seed.iter().all(|m| m.audio_tonal_candidate);
+    let audio_min_tone_inventory_size = per_seed
+        .iter()
+        .map(|m| m.audio_tone_inventory_size)
+        .min()
+        .unwrap_or(0);
+    let audio_unit_purity = per_seed.iter().map(|m| m.audio_unit_purity).sum::<f64>() / n;
+    let audio_lexicon_purity = per_seed.iter().map(|m| m.audio_lexicon_purity).sum::<f64>() / n;
+    let cognate_all_shifts_recovered = per_seed.iter().all(|m| m.cognate_shifts_all_recovered);
+    let cognate_accuracy = per_seed.iter().map(|m| m.cognate_accuracy).sum::<f64>() / n;
+    let cognate_heldout_accuracy = per_seed
+        .iter()
+        .map(|m| m.cognate_heldout_accuracy)
+        .sum::<f64>()
+        / n;
+    let text_mdl_affix_f1 = per_seed.iter().map(|m| m.text_mdl_affix_f1).sum::<f64>() / n;
+    let induced_pack_valid = per_seed.iter().all(|m| m.induced_pack_valid);
+    let heldout_sentences = per_seed.first().map_or(0, |m| m.heldout_sentences);
+    let heldout_scaffold_svo_ok = per_seed
+        .iter()
+        .map(|m| m.heldout_scaffold_svo_ok)
+        .min()
+        .unwrap_or(0);
+    let heldout_verified_passed = per_seed
+        .iter()
+        .map(|m| m.heldout_verified_passed)
+        .min()
+        .unwrap_or(0);
+    let negative_control_wrong_links: usize = per_seed
+        .iter()
+        .map(|m| m.negative_control_wrong_links)
+        .sum();
+    let negative_controls_passed = per_seed
+        .iter()
+        .all(|m| m.negative_controls.negative_controls_passed);
+    let all_passed = per_seed.iter().all(|m| m.seed_passed) && negative_control_wrong_links == 0;
+
+    let mut exported_artifacts_dir = None;
+    let mut exported_files = Vec::new();
+    if let (Some(dir), Some(arts)) = (export_artifacts_dir, seed0_artifacts) {
+        ensure_safe_output_dir(dir)?;
+        let pack_json = arts.pack.to_json_pretty()?;
+        let p_pack = write_bytes_atomically(&dir.join("vaelor-pack.json"), &pack_json)?;
+        let p_corpus =
+            write_bytes_atomically(&dir.join("vaelor-corpus.txt"), arts.corpus_txt.as_bytes())?;
+        let p_held =
+            write_bytes_atomically(&dir.join("vaelor-heldout.txt"), arts.heldout_txt.as_bytes())?;
+        let p_ref = write_bytes_atomically(
+            &dir.join("vaelor-reference-en.txt"),
+            arts.reference_en_txt.as_bytes(),
+        )?;
+        let p_wav = write_wav_16k_atomically(&dir.join("vaelor-sample.wav"), &arts.sample_wav_pcm)?;
+        let p_png = write_bytes_atomically(&dir.join("vaelor-sample.png"), &arts.sample_png_bytes)?;
+        let p_unk = write_bytes_atomically(
+            &dir.join("vaelor-unknown-words.txt"),
+            arts.unknown_words_txt.as_bytes(),
+        )?;
+        let p_known = write_bytes_atomically(
+            &dir.join("old-vaeloric-known.json"),
+            &arts.old_vaeloric_known_json,
+        )?;
+        exported_artifacts_dir = Some(dir.display().to_string());
+        exported_files = [
+            p_pack, p_corpus, p_held, p_ref, p_wav, p_png, p_unk, p_known,
+        ]
+        .into_iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    }
+
+    Ok(VaelorStressReport {
+        schema_version: SCHEMA_VERSION,
+        language_name: "Vaelor".into(),
+        iso_tag: "qav".into(),
+        cognate_language_name: "Old Vaeloric".into(),
+        cognate_iso_tag: "qao".into(),
+        pack_id: "vaelor-discovered-qav".into(),
+        seeds_run: seeds,
+        visual_abs_skew_deg_min,
+        visual_rtl_all_detected,
+        visual_cluster_purity,
+        visual_word_boundary_f1,
+        audio_tonal_all_detected,
+        audio_min_tone_inventory_size,
+        audio_unit_purity,
+        audio_lexicon_purity,
+        cognate_all_shifts_recovered,
+        cognate_accuracy,
+        cognate_heldout_accuracy,
+        text_mdl_affix_f1,
+        induced_pack_valid,
+        heldout_sentences,
+        heldout_scaffold_svo_ok,
+        heldout_verified_passed,
+        negative_control_wrong_links,
+        negative_controls_passed,
+        all_passed,
+        per_seed,
+        exported_artifacts_dir,
+        exported_files,
+    })
+}
+
+/// Build a minimal validated `LanguagePack` from cognate decipherment hypotheses without ground truth.
+pub fn build_cognate_induced_pack(
+    cognates: &[ut_first_contact::CognateHypothesis],
+    sound_laws: &[ut_first_contact::SoundLaw],
+) -> LanguagePack {
+    let mut seen = BTreeSet::new();
+    let mut lexicon = Vec::new();
+    for hyp in cognates {
+        let head = hyp.unknown_word.trim().to_string();
+        let gloss = hyp.gloss.trim().to_string();
+        if head.is_empty() || gloss.is_empty() || !seen.insert((head.clone(), gloss.clone())) {
+            continue;
+        }
+        lexicon.push(LexiconEntry {
+            headword: head,
+            pos: None,
+            leipzig_gloss: gloss.clone(),
+            target_equivalents: vec![gloss],
+            paradigm_class: None,
+            source_anchor: SourceAnchor {
+                source_id: "cognate-decipher".into(),
+                ..Default::default()
+            },
+        });
+    }
+    let law_summary: String = sound_laws
+        .iter()
+        .take(12)
+        .map(|l| format!("{}->{}", l.unknown_seg, l.known_seg))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let note = if law_summary.is_empty() {
+        "Minimal pack induced via cognate decipherment (0 sound laws committed).".to_string()
+    } else {
+        format!("Minimal pack induced via cognate decipherment; sound laws: {law_summary}")
+    };
+    LanguagePack {
+        schema_version: 1,
+        iso_tag: "und".into(),
+        target_iso_tag: Some("en".into()),
+        name: "Cognate-Induced".into(),
+        typology: TypologyProfile {
+            word_order: WordOrder::Other("unspecified".into()),
+            alignment: Alignment::NominativeAccusative,
+            evidentiality: Evidentiality::None,
+            clusivity: Clusivity::None,
+            notes: vec![note],
+        },
+        morphology_rules: Vec::new(),
+        lexicon,
+        parallel_examples: Vec::new(),
+    }
+}
+
+// ============================================================================
+// 8. Unit Tests
 // ============================================================================
 
 #[cfg(test)]
@@ -3105,5 +4870,60 @@ talk talks talked talking retalk \
             ));
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn vaelor_stress_benchmark_passes_all_modalities_and_negative_controls() {
+        assert!(run_vaelor_stress_bench(0, None).is_err());
+        assert!(run_vaelor_stress_bench(MAX_VAELOR_STRESS_SEEDS + 1, None).is_err());
+
+        let dir = temp_dir("vaelor");
+        let arts_dir = dir.join("artifacts");
+        let rep = run_vaelor_stress_bench(2, Some(&arts_dir)).expect("vaelor stress bench");
+        assert!(rep.all_passed, "vaelor stress bench failed: {rep:#?}");
+        assert_eq!(rep.iso_tag, "qav");
+        assert_eq!(rep.cognate_iso_tag, "qao");
+        assert!(rep.visual_abs_skew_deg_min >= 3.0);
+        assert!(rep.visual_rtl_all_detected);
+        assert!(rep.visual_cluster_purity >= 0.75);
+        assert!(rep.visual_word_boundary_f1 >= 0.75);
+        assert!(rep.audio_tonal_all_detected);
+        assert!(rep.audio_min_tone_inventory_size >= 2);
+        assert!(rep.audio_unit_purity >= 0.70);
+        assert!(rep.audio_lexicon_purity >= 0.70);
+        assert!(rep.cognate_all_shifts_recovered);
+        assert!(rep.cognate_accuracy >= 0.80);
+        assert!(rep.cognate_heldout_accuracy >= 0.80);
+        assert!(rep.text_mdl_affix_f1 >= 0.75);
+        assert!(rep.induced_pack_valid);
+        assert_eq!(rep.heldout_sentences, 10);
+        assert_eq!(rep.heldout_scaffold_svo_ok, 10);
+        assert_eq!(rep.heldout_verified_passed, 10);
+        assert_eq!(rep.negative_control_wrong_links, 0);
+        assert!(rep.negative_controls_passed);
+
+        for name in [
+            "vaelor-pack.json",
+            "vaelor-corpus.txt",
+            "vaelor-heldout.txt",
+            "vaelor-reference-en.txt",
+            "vaelor-sample.wav",
+            "vaelor-sample.png",
+            "vaelor-unknown-words.txt",
+            "old-vaeloric-known.json",
+        ] {
+            assert!(arts_dir.join(name).is_file(), "missing artifact {name}");
+        }
+
+        let vis_rep = discover_visual_image(&arts_dir.join("vaelor-sample.png")).expect("vis");
+        assert!(!vis_rep.abstained);
+        assert_eq!(vis_rep.reading_direction, ScriptDirection::RightToLeft);
+        assert!(vis_rep.estimated_skew_deg.abs() >= 3.0);
+
+        let aud_rep = discover_audio_wav(&arts_dir.join("vaelor-sample.wav")).expect("aud");
+        assert!(aud_rep.is_speech_like && !aud_rep.abstained);
+        assert!(aud_rep.is_tonal_candidate && aud_rep.tone_inventory_size >= 2);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
