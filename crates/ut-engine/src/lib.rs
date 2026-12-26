@@ -9,6 +9,7 @@ pub mod langpack;
 pub mod language_lab;
 pub mod live_captions;
 pub mod morphology_fst;
+pub mod multimodal_discover;
 pub mod patterns;
 mod quick;
 pub mod repair;
@@ -16,6 +17,12 @@ pub mod speech;
 pub mod track;
 pub mod track_link;
 pub mod vision;
+pub use multimodal_discover::{
+    AudioDiscoveryReport, AudioUnitSpan, NegativeControlsReport, SolariBenchReport,
+    SolariSeedMetrics, TextDiscoveryReport, TextTypologicalSketch, VisualDiscoveryReport,
+    decode_png_to_gray, discover_audio_wav, discover_text, discover_text_file,
+    discover_visual_image, encode_gray_png, run_solari_multimodal_bench,
+};
 pub use quick::{QuickResult, QuickSession, QuickSpanInput, QuickTiming};
 mod batch;
 mod recovery;

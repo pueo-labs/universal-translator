@@ -25,6 +25,10 @@ use ut_engine::langpack::{
 };
 use ut_engine::live_captions::{SpeechSessionBenchReport, run_speech_session_benchmark};
 use ut_engine::morphology_fst::segment_mdl;
+use ut_engine::multimodal_discover::{
+    DEFAULT_SOLARI_BENCH_SEEDS, MAX_SOLARI_BENCH_SEEDS, discover_audio_wav, discover_text_file,
+    discover_visual_image, run_solari_multimodal_bench,
+};
 use ut_first_contact::{
     AbstentionReason, CcgCategory, CompositionalConfig, CompositionalGrammar, CompositionalLearner,
     CompositionalObservation, CompositionalOntology, CompositionalOutcome, DEFAULT_ROBUST_SEEDS,
@@ -1663,5 +1667,300 @@ mod robust_tests {
         );
         assert!(cmd_first_contact_robust_bench(&["--seeds".into()], true).is_err());
         assert!(cmd_first_contact_robust_bench(&["--bad-flag".into()], true).is_err());
+    }
+}
+
+// ============================================================================
+// `translator discover text | audio | visual | bench`
+// ============================================================================
+
+fn parse_single_discover_file(args: &[String], usage_msg: &str) -> UtResult<PathBuf> {
+    let mut file: Option<String> = None;
+    for arg in args {
+        if arg == "--json" {
+            continue;
+        }
+        if arg.starts_with("--") {
+            return Err(UtError::Usage(format!(
+                "unknown discover option '{arg}' ({usage_msg})"
+            )));
+        }
+        if file.is_some() {
+            return Err(UtError::Usage(format!(
+                "unexpected extra positional argument '{arg}' ({usage_msg})"
+            )));
+        }
+        file = Some(arg.clone());
+    }
+    file.map(PathBuf::from)
+        .ok_or_else(|| UtError::Usage(usage_msg.to_string()))
+}
+
+fn parse_bounded_solari_seeds(raw: &str) -> UtResult<usize> {
+    let parsed = raw.trim().parse::<usize>().map_err(|_| {
+        UtError::Usage(format!(
+            "Use an integer between 1 and {MAX_SOLARI_BENCH_SEEDS} for --seeds (got '{raw}')."
+        ))
+    })?;
+    if parsed == 0 || parsed > MAX_SOLARI_BENCH_SEEDS {
+        return Err(UtError::Usage(format!(
+            "Use --seeds between 1 and {MAX_SOLARI_BENCH_SEEDS} (got {parsed})."
+        )));
+    }
+    Ok(parsed)
+}
+
+struct DiscoverBenchOpts {
+    seeds: usize,
+    export_pack: Option<PathBuf>,
+    export_artifacts: Option<PathBuf>,
+}
+
+fn parse_discover_bench_opts(args: &[String]) -> UtResult<DiscoverBenchOpts> {
+    let mut seeds = DEFAULT_SOLARI_BENCH_SEEDS;
+    let mut export_pack: Option<PathBuf> = None;
+    let mut export_artifacts: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--json" {
+            i += 1;
+            continue;
+        }
+        if arg == "--seeds" {
+            let Some(val) = args.get(i + 1) else {
+                return Err(UtError::Usage(format!(
+                    "discover bench requires a value after --seeds (1..={MAX_SOLARI_BENCH_SEEDS})."
+                )));
+            };
+            seeds = parse_bounded_solari_seeds(val)?;
+            i += 2;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--seeds=") {
+            seeds = parse_bounded_solari_seeds(val)?;
+            i += 1;
+            continue;
+        }
+        if arg == "--export-pack" {
+            let Some(val) = args.get(i + 1) else {
+                return Err(UtError::Usage(
+                    "discover bench requires a file path after --export-pack.".into(),
+                ));
+            };
+            export_pack = Some(PathBuf::from(val));
+            i += 2;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--export-pack=") {
+            export_pack = Some(PathBuf::from(val));
+            i += 1;
+            continue;
+        }
+        if arg == "--export-artifacts" {
+            let Some(val) = args.get(i + 1) else {
+                return Err(UtError::Usage(
+                    "discover bench requires a directory path after --export-artifacts.".into(),
+                ));
+            };
+            export_artifacts = Some(PathBuf::from(val));
+            i += 2;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--export-artifacts=") {
+            export_artifacts = Some(PathBuf::from(val));
+            i += 1;
+            continue;
+        }
+        return Err(UtError::Usage(format!(
+            "unknown discover bench option '{arg}' (expected [--seeds 1..={MAX_SOLARI_BENCH_SEEDS}] [--export-pack <pack.json>] [--export-artifacts <dir>] [--json])"
+        )));
+    }
+    Ok(DiscoverBenchOpts {
+        seeds,
+        export_pack,
+        export_artifacts,
+    })
+}
+
+/// Handle `translator discover text|audio|visual|bench ...`.
+pub(crate) fn cmd_discover(args: &[String], json_mode: bool) -> UtResult<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("");
+    match sub {
+        "text" => {
+            let path = parse_single_discover_file(
+                &args[1..],
+                "discover text requires <file.txt> [--json]",
+            )?;
+            let report = discover_text_file(&path)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Discover Text: script={} tokens={} vocab={} H1={:.3} H2|1={:.3} zipf={:.3} regime={:?} mdl_ratio={:.3} type={} abstained={}",
+                    sanitize_terminal_text(&report.dominant_script),
+                    report.token_count,
+                    report.vocab_size,
+                    report.unigram_entropy_bits,
+                    report.conditional_bigram_entropy_bits,
+                    report.zipf_slope,
+                    report.script_regime,
+                    report.mdl_compression_ratio,
+                    sanitize_terminal_text(&report.typological_sketch.morphological_type),
+                    report.abstained
+                );
+                if !report.discovered_affixes.is_empty() {
+                    let aff_list: Vec<String> = report
+                        .discovered_affixes
+                        .iter()
+                        .take(12)
+                        .map(|a| format!("{:?}:{}", a.kind, sanitize_terminal_text(&a.morph)))
+                        .collect();
+                    println!("  affixes: {}", aff_list.join(", "));
+                }
+                for d in &report.diagnostics {
+                    println!("  diagnostic: {}", sanitize_terminal_text(d));
+                }
+            }
+            Ok(())
+        }
+        "audio" => {
+            let path = parse_single_discover_file(
+                &args[1..],
+                "discover audio requires <file.wav> [--json]",
+            )?;
+            let report = discover_audio_wav(&path)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Discover Audio [{}]: {} ms @ {} Hz | speech_like={} abstained={} clusters={} voiced={:.1}% silhouette={:.3} spans={} words={}",
+                    sanitize_terminal_text(&report.decoder_used),
+                    report.duration_ms,
+                    report.sample_rate,
+                    report.is_speech_like,
+                    report.abstained,
+                    report.cluster_count,
+                    report.voiced_ratio * 100.0,
+                    report.mean_silhouette,
+                    report.spans.len(),
+                    report.discovered_words.len()
+                );
+                if !report.pseudo_transcript.is_empty() {
+                    println!(
+                        "  pseudo_transcript: {}",
+                        sanitize_terminal_text(&report.pseudo_transcript)
+                    );
+                }
+                if let Some(reason) = &report.abstention_reason {
+                    println!("  abstention_reason: {}", sanitize_terminal_text(reason));
+                }
+            }
+            Ok(())
+        }
+        "visual" => {
+            let path = parse_single_discover_file(
+                &args[1..],
+                "discover visual requires <file.png|pgm|json> [--json]",
+            )?;
+            let report = discover_visual_image(&path)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Discover Visual [{} {}x{}]: dir={:?} class={:?} lines={} words={} glyphs={} clusters={} H1={:.3} H2|1={:.3} zipf={:.3} abstained={}",
+                    report.format,
+                    report.width,
+                    report.height,
+                    report.reading_direction,
+                    report.script_class,
+                    report.line_count,
+                    report.word_count,
+                    report.glyph_count,
+                    report.unique_cluster_count,
+                    report.unigram_entropy_bits,
+                    report.conditional_bigram_entropy_bits,
+                    report.zipf_slope,
+                    report.abstained
+                );
+                if let Some(reason) = &report.abstention_reason {
+                    println!("  abstention_reason: {}", sanitize_terminal_text(reason));
+                }
+            }
+            Ok(())
+        }
+        "bench" => {
+            let opts = parse_discover_bench_opts(&args[1..])?;
+            let report = run_solari_multimodal_bench(
+                opts.seeds,
+                opts.export_pack.as_deref(),
+                opts.export_artifacts.as_deref(),
+            )?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Discover Solari ({}) Bench [seeds={}]: all_passed={} | vis_purity={:.3} word_f1={:.3} aud_unit={:.3} aud_lex={:.3} mdl_f1={:.3} cm_prec={:.3} neg_wrong={} pack_ok={} heldout={}/{}",
+                    report.iso_tag,
+                    report.seeds_run,
+                    report.all_passed,
+                    report.visual_cluster_purity,
+                    report.visual_word_boundary_f1,
+                    report.audio_unit_purity,
+                    report.audio_lexicon_purity,
+                    report.text_mdl_affix_f1,
+                    report.cross_modal_alignment_precision,
+                    report.negative_control_wrong_links,
+                    report.induced_pack_valid,
+                    report.heldout_verified_passed,
+                    report.heldout_sentences
+                );
+            }
+            Ok(())
+        }
+        other => Err(UtError::Usage(format!(
+            "unknown discover subcommand '{other}' (expected text|audio|visual|bench)"
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod discover_tests {
+    use super::*;
+
+    #[test]
+    fn discover_bench_option_parsing_enforces_seed_bounds_and_flags() {
+        let def = parse_discover_bench_opts(&[]).expect("default opts");
+        assert_eq!(def.seeds, DEFAULT_SOLARI_BENCH_SEEDS);
+        assert!(def.export_pack.is_none());
+        assert!(def.export_artifacts.is_none());
+
+        let parsed = parse_discover_bench_opts(&[
+            "--seeds".into(),
+            "2".into(),
+            "--export-pack".into(),
+            "pack.json".into(),
+            "--export-artifacts=arts".into(),
+            "--json".into(),
+        ])
+        .expect("full opts");
+        assert_eq!(parsed.seeds, 2);
+        assert_eq!(parsed.export_pack, Some(PathBuf::from("pack.json")));
+        assert_eq!(parsed.export_artifacts, Some(PathBuf::from("arts")));
+
+        assert!(parse_discover_bench_opts(&["--seeds".into(), "0".into()]).is_err());
+        assert!(
+            parse_discover_bench_opts(&[
+                "--seeds".into(),
+                (MAX_SOLARI_BENCH_SEEDS + 1).to_string()
+            ])
+            .is_err()
+        );
+        assert!(parse_discover_bench_opts(&["--seeds".into()]).is_err());
+        assert!(parse_discover_bench_opts(&["--export-pack".into()]).is_err());
+        assert!(parse_discover_bench_opts(&["--export-artifacts".into()]).is_err());
+        assert!(parse_discover_bench_opts(&["--bad-flag".into()]).is_err());
+        assert!(parse_discover_bench_opts(&["stray-arg".into()]).is_err());
+        assert!(cmd_discover(&["bogus".into()], true).is_err());
     }
 }

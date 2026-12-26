@@ -119,6 +119,7 @@ fn run_cli(args: &[String], json_mode: bool) -> UtResult<()> {
         "langpack" => phd_cmd::cmd_langpack(&args[1..], json_mode),
         "morphology" => phd_cmd::cmd_morphology(&args[1..], json_mode),
         "audio" => phd_cmd::cmd_audio(&args[1..], json_mode),
+        "discover" => phd_cmd::cmd_discover(&args[1..], json_mode),
         "translate" => cmd_translate(&args[1..], json_mode),
         "batch" => cmd_batch(&args[1..], json_mode),
         "joke" | "comedy" | "tutor" => cmd_assist(cmd, &args[1..], json_mode),
@@ -3328,6 +3329,8 @@ const VALUE_FLAGS: &[&str] = &[
     "--iso",
     "--max-chars",
     "--iters",
+    "--export-pack",
+    "--export-artifacts",
 ];
 
 fn validate_value_flags(args: &[String]) -> UtResult<()> {
@@ -3468,6 +3471,10 @@ USAGE:
   translator langpack verify <pack.json> --src <str> --tgt <str> [--json]
   translator morphology segment <file.txt> [--iters <n>] [--json]
   translator audio prosody|motifs <file.wav> [--allow-ffmpeg] [--json]
+  translator discover text <file> [--json]
+  translator discover audio <wav> [--json]
+  translator discover visual <png|pgm|json> [--json]
+  translator discover bench [--seeds N] [--export-pack <pack.json>] [--export-artifacts <dir>] [--json]
   translator translate <file> --to <lang> [--from auto|<lang>] [--out <path>] [--preset <file.ut-preset.json>]
                        [--langpack <pack.json>] [--revise-from <doc_rev_id>]
                        [--backend fake|fake:expand|index:q4|index:q6|hy-mt3:7b|pack:<id>@<version>|llama-cli:<gguf>|llama-server-gguf:<gguf>|ollama:<model>]

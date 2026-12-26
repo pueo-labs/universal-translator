@@ -1469,3 +1469,225 @@ fn comedy_check_cli_enforces_brief_audience_protected_facts_and_pun_sources() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn discover_multimodal_solari_bench_artifacts_and_translate_langpack_work_end_to_end() {
+    let dir = temp_test_dir("discover-m2");
+    let arts_dir = dir.join("solari");
+    let pack_path = dir.join("solari-pack.json");
+    let db_path = dir.join("jobs.utdb");
+    let out_path = dir.join("out.txt");
+
+    // 1. Run `translator discover bench --seeds 2 --export-artifacts ... --export-pack ... --json`
+    let bench = run_cli_json(&[
+        "discover",
+        "bench",
+        "--seeds",
+        "2",
+        "--export-artifacts",
+        arts_dir.to_str().expect("arts"),
+        "--export-pack",
+        pack_path.to_str().expect("pack"),
+        "--json",
+    ]);
+    assert_eq!(bench["all_passed"], true, "{bench}");
+    assert_eq!(bench["iso_tag"], "qas");
+    assert_eq!(bench["language_name"], "Solari");
+    assert_eq!(bench["negative_control_wrong_links"], 0);
+    assert_eq!(bench["negative_controls_passed"], true);
+    assert_eq!(bench["induced_pack_valid"], true);
+    assert!(bench["visual_cluster_purity"].as_f64().unwrap_or(0.0) >= 0.70);
+    assert!(bench["visual_word_boundary_f1"].as_f64().unwrap_or(0.0) >= 0.70);
+    assert!(bench["audio_unit_purity"].as_f64().unwrap_or(0.0) >= 0.70);
+    assert!(bench["audio_lexicon_purity"].as_f64().unwrap_or(0.0) >= 0.70);
+    assert!(bench["text_mdl_affix_f1"].as_f64().unwrap_or(0.0) >= 0.70);
+    assert!(
+        bench["cross_modal_alignment_precision"]
+            .as_f64()
+            .unwrap_or(0.0)
+            >= 0.70
+    );
+    let heldout_n = bench["heldout_sentences"].as_u64().unwrap_or(0);
+    assert!(heldout_n >= 8);
+    assert_eq!(bench["heldout_verified_passed"], heldout_n);
+
+    // Verify --export-pack & all 6 exported artifacts exist and are valid
+    assert!(pack_path.is_file());
+    let expected_files = [
+        "solari-pack.json",
+        "solari-corpus.txt",
+        "solari-heldout.txt",
+        "solari-reference-en.txt",
+        "solari-sample.wav",
+        "solari-sample.png",
+    ];
+    for name in expected_files {
+        let p = arts_dir.join(name);
+        assert!(p.is_file(), "missing artifact {}", p.display());
+        assert!(
+            fs::metadata(&p).expect("meta").len() > 0,
+            "empty artifact {}",
+            p.display()
+        );
+    }
+
+    let heldout_lines: Vec<String> = fs::read_to_string(arts_dir.join("solari-heldout.txt"))
+        .expect("read heldout")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    let ref_lines: Vec<String> = fs::read_to_string(arts_dir.join("solari-reference-en.txt"))
+        .expect("read ref")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    assert_eq!(heldout_lines.len(), heldout_n as usize);
+    assert_eq!(heldout_lines.len(), ref_lines.len());
+
+    let loaded_pack =
+        ut_engine::langpack::load_language_pack_file(&arts_dir.join("solari-pack.json"))
+            .expect("load exported pack");
+    assert_eq!(loaded_pack.iso_tag, "qas");
+    assert!(loaded_pack.lexicon.len() >= 24);
+    assert!(!loaded_pack.morphology_rules.is_empty());
+
+    // 2. Standalone CLI modal discoverers on exported artifacts
+    let disc_text = run_cli_json(&[
+        "discover",
+        "text",
+        arts_dir.join("solari-corpus.txt").to_str().expect("corpus"),
+        "--json",
+    ]);
+    assert_eq!(disc_text["abstained"], false);
+    assert_eq!(disc_text["dominant_script"], "Latin");
+    assert!(disc_text["mdl_compression_ratio"].as_f64().unwrap_or(2.0) < 1.0);
+    assert!(
+        !disc_text["discovered_affixes"]
+            .as_array()
+            .expect("affixes")
+            .is_empty()
+    );
+
+    let disc_audio = run_cli_json(&[
+        "discover",
+        "audio",
+        arts_dir.join("solari-sample.wav").to_str().expect("wav"),
+        "--json",
+    ]);
+    assert_eq!(disc_audio["is_speech_like"], true);
+    assert_eq!(disc_audio["abstained"], false);
+    assert!(!disc_audio["spans"].as_array().expect("spans").is_empty());
+    assert!(
+        !disc_audio["pseudo_transcript"]
+            .as_str()
+            .unwrap_or("")
+            .is_empty()
+    );
+
+    let disc_vis = run_cli_json(&[
+        "discover",
+        "visual",
+        arts_dir.join("solari-sample.png").to_str().expect("png"),
+        "--json",
+    ]);
+    assert_eq!(disc_vis["abstained"], false);
+    assert_eq!(disc_vis["format"], "png");
+    assert!(disc_vis["glyph_count"].as_u64().unwrap_or(0) > 0);
+    assert!(disc_vis["line_count"].as_u64().unwrap_or(0) > 0);
+    assert!(disc_vis["word_count"].as_u64().unwrap_or(0) > 0);
+    assert!(
+        !disc_vis["glyph_transcript"]
+            .as_str()
+            .unwrap_or("")
+            .is_empty()
+    );
+
+    // 3. `translator translate` on held-out Solari sentences with `--langpack` & `--backend fake`
+    let tx_receipt = run_cli_json(&[
+        "translate",
+        arts_dir
+            .join("solari-heldout.txt")
+            .to_str()
+            .expect("heldout"),
+        "--from",
+        "qas",
+        "--to",
+        "en",
+        "--langpack",
+        pack_path.to_str().expect("pack"),
+        "--backend",
+        "fake",
+        "--db",
+        db_path.to_str().expect("db"),
+        "--out",
+        out_path.to_str().expect("out"),
+        "--receipt",
+        "--json",
+    ]);
+    assert!(
+        matches!(
+            tx_receipt["status"].as_str(),
+            Some("completed" | "completed_with_warnings")
+        ),
+        "{tx_receipt}"
+    );
+    assert_eq!(tx_receipt["source_lang"], "qas");
+    assert_eq!(tx_receipt["target_lang"], "en");
+    assert_eq!(
+        tx_receipt["coverage"]["total_segments"],
+        serde_json::json!(heldout_n)
+    );
+    assert_eq!(
+        tx_receipt["coverage"]["translated"],
+        serde_json::json!(heldout_n)
+    );
+
+    let out_lines: Vec<String> = fs::read_to_string(&out_path)
+        .expect("read translated")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    assert_eq!(out_lines.len(), heldout_lines.len());
+
+    let job_id = tx_receipt["job_id"].as_str().expect("job_id");
+    let store = ut_store::UtStore::open(&db_path).expect("open db");
+    let persisted_lp = store
+        .latest_job_event(job_id, "langpack_v1")
+        .expect("load langpack_v1")
+        .expect("langpack_v1 present");
+    let parsed_lp =
+        ut_engine::langpack::LanguagePack::from_json_str(&persisted_lp).expect("valid pack");
+    assert_eq!(parsed_lp.iso_tag, "qas");
+
+    // 4. Help output, human-readable outputs, and usage error bounds
+    let help = run_cli(&["--help"]);
+    assert!(help.status.success());
+    let help_text = String::from_utf8(help.stdout).expect("utf8 help");
+    for expected in [
+        "translator discover text",
+        "translator discover audio",
+        "translator discover visual",
+        "translator discover bench",
+    ] {
+        assert!(help_text.contains(expected), "help missing '{expected}'");
+    }
+
+    let hr_bench = run_cli(&["discover", "bench", "--seeds", "1"]);
+    assert!(hr_bench.status.success());
+    assert!(String::from_utf8_lossy(&hr_bench.stdout).contains("Discover Solari (qas) Bench"));
+
+    let bad_seeds_zero = run_cli(&["discover", "bench", "--seeds", "0", "--json"]);
+    assert_eq!(bad_seeds_zero.status.code(), Some(2));
+    let bad_seeds_over = run_cli(&["discover", "bench", "--seeds", "33", "--json"]);
+    assert_eq!(bad_seeds_over.status.code(), Some(2));
+    let bad_sub = run_cli(&["discover", "unknown-mode", "--json"]);
+    assert_eq!(bad_sub.status.code(), Some(2));
+
+    let _ = fs::remove_dir_all(&dir);
+}
