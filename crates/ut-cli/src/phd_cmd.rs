@@ -1526,7 +1526,6 @@ struct Phase2BenchOutput {
 }
 
 /// Handle `translator first-contact phase2-bench [--json]`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn cmd_first_contact_phase2_bench(_args: &[String], json_mode: bool) -> UtResult<()> {
     let report = run_phase2_benchmark();
     if json_mode {

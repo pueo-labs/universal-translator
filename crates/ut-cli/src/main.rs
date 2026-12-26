@@ -3135,8 +3135,9 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
         "ccg-bench" => phd_cmd::cmd_first_contact_ccg_bench(&args[1..], json_mode),
         "rsa-demo" => phd_cmd::cmd_first_contact_rsa_demo(&args[1..], json_mode),
         "decipher" => phd_cmd::cmd_first_contact_decipher(&args[1..], json_mode),
+        "phase2-bench" => phd_cmd::cmd_first_contact_phase2_bench(&args[1..], json_mode),
         other => Err(UtError::Usage(format!(
-            "unknown first-contact subcommand '{other}' (expected init|propose|observe|confirm|retract|summary|interpret|compose|export|contrast|benchmark|contamination|ccg-bench|rsa-demo|decipher)"
+            "unknown first-contact subcommand '{other}' (expected init|propose|observe|confirm|retract|summary|interpret|compose|export|contrast|benchmark|contamination|ccg-bench|rsa-demo|decipher|phase2-bench)"
         ))),
     }
 }
@@ -3447,7 +3448,7 @@ USAGE:
   translator first-contact init|propose|observe|confirm|retract|summary|interpret|compose|export <session.json> [--json]
   translator first-contact contrast [study.json] [--tolerate 0..8 | --bayesian] [--json]
   translator first-contact benchmark|contamination [--seeds N] [--budget N] [--json]
-  translator first-contact ccg-bench|rsa-demo [--json]
+  translator first-contact ccg-bench|rsa-demo|phase2-bench [--json]
   translator first-contact decipher <corpus.txt> [--shuffle-control] [--json]
   Note: local llama.cpp worker decoding honors UT_LLAMA_GBNF=1, UT_LLAMA_GBNF_ON_RETRY=1, and UT_LLAMA_LOGPROBS=1.
   translator agent [-p <prompt> | --rpc] [--ephemeral] [--session <file.jsonl>] [--project <id>] [--from <lang>] [--to <lang>] [--backend <spec>] [--allow-online offline|ask|allowlist] [--name <name>] [--avatar ink|ocean|amber|jade|custom|off] [--packs <dir>] [--db <path>] [--json]
