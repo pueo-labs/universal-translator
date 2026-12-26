@@ -17,6 +17,10 @@ pub mod speech;
 pub mod track;
 pub mod track_link;
 pub mod vision;
+pub use langpack::{
+    CompositionalScaffold, ScaffoldToken, build_compositional_scaffold,
+    build_langpack_repair_directives,
+};
 pub use multimodal_discover::{
     AudioDiscoveryReport, AudioUnitSpan, NegativeControlsReport, SolariBenchReport,
     SolariSeedMetrics, TextDiscoveryReport, TextTypologicalSketch, VisualDiscoveryReport,
