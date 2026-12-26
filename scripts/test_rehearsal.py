@@ -283,14 +283,19 @@ class Rehearsal(unittest.TestCase):
             script_path.write_text(script_text, encoding="utf8")
             script_sha = hashlib.sha256(script_path.read_bytes()).hexdigest()
 
-            if importlib.util.find_spec("numpy"):
-                with mock.patch(
+            with (
+                mock.patch.dict(sys.modules, {"numpy": None}),
+                mock.patch(
                     "importlib.metadata.version",
                     side_effect=importlib.metadata.PackageNotFoundError("pyopenjtalk-plus"),
-                ):
-                    with self.assertRaises(ValueError) as ctx:
-                        voice.japanese("テスト")
-                    self.assertIn("pyopenjtalk-plus", str(ctx.exception))
+                ),
+            ):
+                with self.assertRaises(ValueError) as ctx:
+                    voice.japanese("テスト")
+                self.assertIn("pyopenjtalk-plus", str(ctx.exception))
+                with self.assertRaises(ValueError) as rehearse_ctx:
+                    voice.rehearse(voice.Speech(models_dir), "A: テスト", "ja", 180)
+                self.assertIn("pyopenjtalk-plus", str(rehearse_ctx.exception))
 
             if importlib.util.find_spec("pyopenjtalk") is None:
                 proc = subprocess.run(

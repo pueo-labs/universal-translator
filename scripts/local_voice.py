@@ -124,7 +124,6 @@ def japanese_voice_profile(
 
 
 def japanese(text, speed=1.0, half_tone=0.0, voice_path=None):
-    import numpy as np
     from importlib.metadata import version, PackageNotFoundError
     eff_speed = _validate_speed(speed, "Japanese speech speed")
     eff_half_tone = _validate_semitones(half_tone)
@@ -134,6 +133,7 @@ def japanese(text, speed=1.0, half_tone=0.0, voice_path=None):
     except PackageNotFoundError as error:
         raise ValueError("Install pyopenjtalk-plus in the voice environment.") from error
     import pyopenjtalk
+    import numpy as np
     if resolved_voice is not None:
         if not hasattr(pyopenjtalk, "HTSEngine") or not hasattr(pyopenjtalk, "extract_fullcontext"):
             raise ValueError("Installed pyopenjtalk-plus does not support .htsvoice overrides.")
@@ -428,7 +428,6 @@ def rehearse(
     ja_voice_a=None,
     ja_voice_b=None,
 ):
-    import numpy as np
     cues, chunks = [], []
     frames = 0
     for pause, role, display, spoken in parse_script(text, gap):
@@ -444,6 +443,7 @@ def rehearse(
         )
         takes = previous.get((role, spoken)) if previous else None
         audio = takes.pop(0) if takes else _call_engine_say(engine, spoken, lang, role, speed, profile)
+        import numpy as np
         if not len(audio) or not np.isfinite(audio).all():
             raise ValueError("Invalid audio.")
         silence = pause * (RATE // 1000)
@@ -816,7 +816,6 @@ class Speech:
             yield dict(start_ms=start//16, end_ms=end//16, text=self.hear(audio))
 
     def say(self, text, lang, role="", speed=1.0, half_tone=None, htsvoice=None):
-        import numpy as np
         if not text.strip() or len(text) > 500:
             raise ValueError("Choose 1 to 500 characters.")
         eff_base_speed = _validate_speed(speed, "speech speed")
@@ -832,6 +831,7 @@ class Speech:
             eff_half_tone = _validate_semitones(half_tone) if half_tone is not None else profile["half_tone"]
             eff_voice = _validate_htsvoice_path(htsvoice) if htsvoice is not None else default_voice
             return japanese(text, speed=profile["speed"], half_tone=eff_half_tone, voice_path=eff_voice)
+        import numpy as np
         if lang not in self.tts:
             name = VOICES[lang]
             d = self.root / ("vits-piper-" + name)
