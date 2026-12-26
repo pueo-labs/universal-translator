@@ -1,4 +1,4 @@
-# Install an already downloaded official Windows preview for the current user.
+# Install an official Universal Translator Windows release for the current user.
 # Start with a trusted copy of this script and the release's SHA256SUMS.txt.
 [CmdletBinding()]
 param(
@@ -78,7 +78,7 @@ try {
     } finally { $lock.Dispose() }
     $source = Join-Path $staging ([IO.Path]::GetFileNameWithoutExtension($name))
     foreach ($path in 'bin\ut-desktop.exe','bin\translator.exe','scripts\local_voice.py') {
-        if (!(Test-Path -LiteralPath (Join-Path $source $path) -PathType Leaf)) { throw "Missing $path in preview." }
+        if (!(Test-Path -LiteralPath (Join-Path $source $path) -PathType Leaf)) { throw "Missing $path in release archive." }
     }
     if (Test-Path -LiteralPath $dest) {
         # Re-running the installer can change launch options, never the installed bytes.

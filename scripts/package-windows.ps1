@@ -35,7 +35,7 @@ Copy-Item -Recurse "docs" "$stage\docs"
 Copy-Item -Recurse "scripts" "$stage\scripts"
 
 # Include the source excerpts linked from the offline documentation.
-foreach ($ref in (Get-Content -LiteralPath 'scripts/preview-references.txt')) {
+foreach ($ref in (Get-Content -LiteralPath 'scripts/release-references.txt')) {
     if (!$ref) {continue}
     if ($ref -cnotmatch '^(crates|apps)/[a-z0-9_/-]+\.(h|rs|slint)$') {throw "Unexpected reference $ref"}
     $dest = Join-Path $stage $ref

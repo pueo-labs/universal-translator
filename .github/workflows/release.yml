@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag label (e.g. v0.1.0-preview)"
+        description: "Release tag label (e.g. v1.0.0)"
         required: false
-        default: "v0.1.0-preview.25"
+        default: "v1.0.0"
       dry_run:
         description: "Build and checksum archives without publishing a GitHub Release"
         type: boolean
@@ -76,7 +76,7 @@ jobs:
 
       - name: Build x64 on the Ubuntu 24.04 baseline
         if: matrix.target_label == 'linux-x86_64'
-        run: bash scripts/linux-preview.sh build
+        run: bash scripts/linux-release.sh build
 
       - name: Build Release Binaries (CLI, C-ABI FFI, Native Slint Desktop)
         if: matrix.target_label != 'linux-x86_64'
@@ -90,7 +90,7 @@ jobs:
         if: matrix.os != 'Windows'
         shell: bash
         env:
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v0.1.0-dryrun' }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v1.0.0-dryrun' }}
           TARGET_LABEL: ${{ matrix.target_label }}
         run: |
           set -euo pipefail
@@ -149,7 +149,7 @@ jobs:
             [[ "$ref" =~ ^(crates|apps)/[a-z0-9_/-]+\.(h|rs|slint)$ ]] || exit 1
             mkdir -p "$STAGE/$(dirname "$ref")"
             cp "$ref" "$STAGE/$ref"
-          done < scripts/preview-references.txt
+          done < scripts/release-references.txt
 
           tar -czf "dist/${STAGE}.tar.gz" "$STAGE"
           ls -lh "dist/${STAGE}.tar.gz"
@@ -157,20 +157,20 @@ jobs:
       - name: Test the same archive on Ubuntu 24.04 and Debian 13
         if: matrix.target_label == 'linux-x86_64'
         shell: bash
-        run: bash scripts/linux-preview.sh verify dist/*-linux-x86_64.tar.gz
+        run: bash scripts/linux-release.sh verify dist/*-linux-x86_64.tar.gz
 
       - name: Package Windows Archive (zip)
         if: matrix.os == 'Windows'
         shell: pwsh
         env:
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v0.1.0-dryrun' }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v1.0.0-dryrun' }}
           TARGET_LABEL: ${{ matrix.target_label }}
         run: |
           ./scripts/package-windows.ps1 -Tag $env:TAG
           $archive = Get-Item -LiteralPath "dist/universal-translator-$env:TAG-windows-x86_64.zip"
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive.FullName).Hash.ToLowerInvariant()
           "$hash  $($archive.Name)" | Set-Content -Encoding ascii dist/local-checksums.txt
-          ./scripts/test-windows-preview.ps1 -Archive $archive.FullName -Checksums dist/local-checksums.txt
+          ./scripts/test-windows-release.ps1 -Archive $archive.FullName -Checksums dist/local-checksums.txt
 
       - name: Upload Release Archive Artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -205,7 +205,7 @@ jobs:
       - name: Verify the four release archives
         shell: bash
         env:
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v0.1.0-dryrun' }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v1.0.0-dryrun' }}
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9][0-9A-Za-z._-]{0,95}$ ]] || exit 1
