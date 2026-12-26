@@ -1,6 +1,6 @@
 # Translate a selection from anywhere
 
-On Windows, while Universal Translator is running, **Ctrl+Alt+T** translates the text you have selected in another application and shows the result in a small window at the bottom of the screen. This page says how to use it, what it does not do, how to turn it off, what was run and what was not.
+On Windows, while Universal Translator is running, **Ctrl+Alt+T** translates the text you have selected in another application and shows the result in a small window at the bottom of the screen. In `v1.0.0`, the strip separates read-only preview from an explicit opt-in **Replace** button (`Replace selection`), backed by `WindowsReplaceHost` and monotonic `RequestSeq` / `Flow` stale guards. This page says how to use it, what it refuses, how to turn it off, what was run and what was not.
 
 It builds on the reader described in [selection.md](selection.md) and belongs to the "Deliberate selection" work in [delivery-waves.md](delivery-waves.md).
 
@@ -13,15 +13,16 @@ It builds on the reader described in [selection.md](selection.md) and belongs to
 
 The translation uses the settings the main window has at that moment: target language, tone, model, project and glossary. The source language is detected, unless you chose one in the main window.
 
-The strip has one small line that names the languages, for example "English to German", the translation in large text, at most one warning line, and three buttons:
+The strip has one small line that names the languages, for example "English to German", the translation in large text, at most one warning line, and four buttons:
 
 - **Copy** puts the translation on the clipboard.
+- **Replace** (accessible name **Replace selection**) explicitly opts in to replace only the active target selection via `WindowsReplaceHost` (`EM_GETSEL` + undoable `EM_REPLACESEL`, zero clipboard access) after verifying the target HWND, foreground window, focus, password/elevation gates, unlocked project state, and exact live selection equality. It is never armed automatically and falls back safely to **Copy** or **Open in app** on any refusal (such as focus loss, selection change, read-only/non-Edit control, or locked Windows screen).
 - **Open in app** brings the main window forward on the Translate view with the selected text and the translation filled in. It replaces the draft that was there and submits nothing.
 - **Close** closes the strip. **Esc** does the same.
 
 A long translation scrolls inside the strip. You can also select part of it there.
 
-If you close the strip while it is translating, the translation is stopped and its result is thrown away. A press while a selection is being read or translated is ignored. A press while a result is shown starts again with the new selection.
+If you close the strip while it is translating, the translation is stopped and its result is thrown away. A press while a selection is being read or translated is ignored. A press while a result is shown starts again with the new selection. Each strip run increments a monotonic `Flow` run number, matching the main composer's `RequestSeq` (`apps/desktop/src/composer.rs`) stale-completion guard so cancelled or superseded background responses never overwrite newer UI state.
 
 One job runs at a time. While the strip translates, the main window is busy, and Esc in the main window stops the translation. If the main window is already working on something, the strip says so and does not read anything.
 
@@ -45,7 +46,7 @@ If the app was started with `--backend fake`, the small line starts with "Demo" 
 
 - It does not read the clipboard, and it does not send Ctrl+C or any other key to the other application. The selection is read through Windows UI Automation by the same code as the **Use selection from last window** button.
 - It writes to the clipboard only when you press Copy. If you select text inside the strip and press Ctrl+C yourself, that is also your own copy.
-- It writes nothing to the other application. Your selection is not replaced.
+- It writes nothing to the other application automatically. Target replacement runs **only** when you click **Replace**, never touches the clipboard, uses `EM_GETSEL` + undoable `EM_REPLACESEL` (`WindowsReplaceHost`) after live foreground/focus/selection verification, and refuses non-Edit controls or changed focus/selection.
 - It reads nothing that the reader refuses: password fields, fields that do not say whether they hold a password, applications that run as administrator, selections over 20,000 characters and the other cases in [selection.md](selection.md). No refusal was loosened for the shortcut.
 - It installs no keyboard hook and does not watch what you type. Windows is asked to report that one key combination. One press causes one read.
 - It does not log or print the selected or translated text.
@@ -97,7 +98,7 @@ All of this was run on 18 December 2026 on one Windows 11 machine with a debug b
 | Order of events | Idle, reading, translating, shown. A refused read ends the run without translating. A failed translation ends it with a reason. A press while reading or translating is ignored. A press after a result or a refusal starts a new run. Closing during a translation asks for it to be stopped, and whatever that run delivers later is dropped, also after a new run has started. |
 | Small line and warning | Both languages are named. "Demo" appears only for the `fake` backend, not for an empty or a real one. Several warnings become one line. |
 | Placement | The arithmetic for bottom centre, with a second screen at another scale and a screen smaller than the strip. |
-| Strip window, without a display | Every control has an accessible name in every state. There are exactly three buttons: Copy, Open in app, Close. Esc closes in every state. Each button runs its own action. A refusal shows the reader's sentence, no translation and nothing of the result before it, and Copy and Open in app do nothing. While translating only Close works. |
+| Strip window, without a display | Every control has an accessible name in every state. There are four buttons (`Copy`, `Replace selection`, `Open in app`, `Close`); `Replace selection` stays unarmed (`replace_armed = false`) unless explicitly clicked, calls `replace_with_plan` on opt-in, and preserves `Copy` / `Open in app` on any guard refusal without touching the clipboard. Esc closes in every state. A refusal shows the reader's sentence, no translation and nothing of the result before it. While translating only Close works. |
 | Open in app | The Translate view receives the text, the translation, the small line and the warning. Nothing is submitted. |
 | Help | The four states have different sentences and the main window shows the one it is given. |
 | Shortcut thread, Windows only | With a key combination nobody types (not Ctrl+Alt+T): a hot-key message reaches the caller, another identifier does not, dropping the registration ends the thread, a combination that is held is reported as taken, and it is free again afterwards. The press is simulated by posting the message. No key is sent. |
@@ -112,7 +113,7 @@ These tests ran on Windows only. See below for the other systems.
 pwsh -File scripts/test-shortcut-strip.ps1 -Exe <path to ut-desktop.exe> [-Copy]
 ```
 
-The last run, with `-Copy`, on the final build: all 13 cases ran and gave the expected answer.
+The Wave K run (`#238`, December 26, 2026) expanded `scripts/test-shortcut-strip.ps1` to 15 cases (adding explicit opt-in `Replace` button checks). When Windows session 1 ran under a locked desktop (`FG_HWND=0` via `LogonUI.exe`), `2/15` non-foreground checks ran cleanly while `13/15` foreground-keystroke cases were safely refused due to `FG_HWND=0` (`12/12` passed earlier on an unlocked session in Wave G). An unlocked 15-case shortcut-strip sweep and non-Windows global selection shortcuts remain open under `#4`.
 
 | Case | Expected and observed |
 | --- | --- |
@@ -152,7 +153,7 @@ The script is only reliable on a computer that is left alone. Two earlier runs o
 - **Another program holding Ctrl+Alt+T.** A second copy of this app was used as that program. Programs that take the keys through a keyboard hook, and keyboard layouts where Ctrl+Alt acts as AltGr, were not tried.
 - **Screen readers.** The names are tested. What Narrator or NVDA announce when the strip opens was not listened to.
 - **macOS and Linux.** No build or test was run there for this change. The Windows-only parts are behind `cfg(windows)`, and the other branch of that code was compiled and tested once on Windows by switching the conditions by hand. CI is the real check.
-- **Replacing the selection with the translation.** Not built.
+- **Replacing the selection in browsers, Word, and non-Edit controls.** Guarded opt-in replacement (`WindowsReplaceHost`) works on standard/rich Edit controls (`EM_GETSEL` / `EM_REPLACESEL`) in an unlocked foreground session and safely refuses with `unsupported-os` or `focus-changed` otherwise; browser/Word UIA target replacement, unlocked 15-case strip sweep, and macOS/Linux selection shortcuts remain open under `#4`.
 
 ### Manual check
 

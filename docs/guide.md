@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [Real translation and timings](local-validation.md) · [Validation](preview-validation.md) · [Roadmap](../ROADMAP.md)
 
-This guide follows Preview 25. Preview 14 has an earlier layout with a **Menu** button; read [its guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/guide.md) for that build.
+This guide follows **Universal Translator v1.0.0**. Preview 14 had an earlier layout with a **Menu** button; read [its guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/guide.md) for that build.
 
 ## Make it yours
 
@@ -24,7 +24,7 @@ Drop a file, use **Attach** or press Ctrl+O. Type or paste text. Ctrl+Enter subm
 
 A pasted HTTPS link or Windows internet shortcut stays in the editor. **Load page** sends a request to that site and shows the resulting text for review. Use a public HTTPS domain on port 443 with a direct UTF-8 HTML or plain text response. The app uses the system curl with a pinned public IPv4 address. It does not follow redirects, execute JavaScript or load subresources. The page limit is 1 MiB, with 40 KiB of extracted text. Treat page text as untrusted. A site can see the address you requested, including its query, and your network address.
 
-Open **Comedy** from the sidebar and choose **Open set** to try the included [Japanese dialogue](examples/office-lights.utset). Use **Check script** to run offline beat, duration, reading-trap, and callback checks before recording. You can also choose **Translate**, **Make a joke**, [**Comedy**](comedy.md) or **Tutor** below the two panes. See [model setup, voice and chat commands](local-models.md), [trial results](model-trials.md) and [historical script research](decipherment.md). Try the [bank picture](eval/bank.png) with Index and the vision projector. For a recording, check the [recognized words](screenshots/voice-input.png) before translating.
+Open **Comedy** from the sidebar and choose **Open set** to try the included [Japanese dialogue](examples/office-lights.utset). Expand **Brief details** to record venue, relationship, persona, language level, protected facts, comic target, and boundaries (`brief_details`), and use **Check script** to run offline beat, duration, reading-trap, callback, and brief-guard checks before recording (draft edits automatically save to `.utset.autosave` outside `--ephemeral` mode). You can also choose **Translate**, **Make a joke**, [**Comedy**](comedy.md) or **Tutor** below the two panes. See [model setup, voice and chat commands](local-models.md), [trial results](model-trials.md) and [historical script research](decipherment.md). Try the [bank picture](eval/bank.png) with Index and the vision projector. For a recording, check the [recognized words](screenshots/voice-input.png) before translating.
 
 [Canadian French joke example](screenshots/quebec.png) · [Language lesson](screenshots/tutor.png)
 
@@ -34,16 +34,33 @@ The pictures of the other views on this page were taken in Preview 14 and show i
 
 | Task | Where to start | What to check |
 | --- | --- | --- |
-| Translate a phrase | **Translate** opens with an editable source and result. Paste or type, select the target, then use Ctrl+Enter. | **Try sample** inserts a train message. The app starts on a model it finds on the computer and remembers the one you choose. With none installed, **Translate** stays off and a notice offers **Set up a model** and **Look again**. Choose **Settings** for another model and terminology. Esc cancels active work. |
+| Translate a phrase | **Translate** (`Alt+4`) opens with an editable source and result. Paste or type, select the target, then use Ctrl+Enter. | **Try sample** inserts a train message. The app starts on a model it finds on the computer and remembers the one you choose. With none installed, **Translate** stays off and a notice offers **Set up a model** and **Look again**. Choose **Settings** for another model and terminology. Esc cancels active work, and monotonic `RequestSeq` guards drop stale background results. |
 | Identify a passage | **Identify** lists script evidence and offers individual passages when the text changes script or language. | Set the source explicitly for short or ambiguous text. Check the original and target before translating. |
-| Hold a two-way conversation | **Interpret** has a field for each side. Type a sentence and press Enter. | Choose both languages before you reply. Each turn shows the words and the translation. Nothing is saved without **Save**. See [Interpret](interpret.md). |
-| Translate a selection in another application | On Windows, select text and press **Ctrl+Alt+T** while the app is running. | A small window at the bottom of the screen shows the result with **Copy**, **Open in app** and **Close**. Esc closes it. Password fields are refused. Start the app with `--no-shortcut` to turn it off. See [the shortcut strip](shortcut-strip.md). |
-| Work on a document | **Documents** can inspect a document before loading weights. Choose the output language and translate a separate copy. | **Review** opens the saved revision. Check each warning at its location. **Approve here** affects this document. **Approve and save to project** also adds to approved memory. |
-| Resume a job | Open **History** for the saved job and output path. | Retry a locked save to deliver the staged bytes. Restore the matching original before resuming interrupted work. |
-| Translate captions | Open a recording in **Captions and media**, choose a local recognizer and edit the timestamped text. | Parakeet is chosen when its files are installed. Otherwise choose Whisper.cpp and give the path to its model. Export original, translated or bilingual captions separately. |
-| Review a still or clip | Open **Captions and media**. Choose **Open track**, then the annotation JSON and matching original. | Select a line by region or list. Use **Show original** to compare, **Update line** to correct one block (or **Update occurrence** to update every block of that physical sign together), and **Export results** for a new text or caption file. |
-| Explore unfamiliar text | From Translate, use **Explore**, or add local transcriptions in **Unknown language**. | Check each token against the cited document and line. A reading stays provisional. Save a session or export findings explicitly. |
-| Record an agreement | Choose **Unknown language** then **First Contact**. Enter two tokens with a demonstrated action and object. | A demonstration and a confirmed interpretation are separate. Skip adds no evidence. Correct a numbered observation or retract a particular agreement. Changes stay in this encounter. |
+| Hold a two-way conversation | **Interpret** (`Alt+9`) has fields for **What they said** and **What you want to say**, optional **Session terms**, and **Correct** on any turn. | Choose both languages before you reply. Each turn shows the words and the translation. **Session terms** stay strictly in memory (never saved to project TM); nothing is saved to disk without **Save**. See [Interpret](interpret.md). |
+| Translate a selection in another application | On Windows, click **Use selection** (`Use selection from last window`) or press **Ctrl+Alt+T** while the app is running. | A small window (`TranslationStrip`) opens at the bottom center with **Copy**, explicit opt-in **Replace** (`Replace selection`), **Open in app**, and **Close** (`Esc`). Password fields, elevated windows, and focus/selection changes are refused. Start with `--no-shortcut` to turn it off. See [Selection](selection.md) and [Shortcut Strip](shortcut-strip.md). |
+| Work on a document | **Documents** (`Alt+1`) can inspect a document before loading weights. Choose the output language and translate a separate copy. | **Review** (`Alt+2`) opens the saved revision. Check each warning at its location. **Approve here** affects this document. **Approve and save to project** also adds to approved memory. |
+| Resume a job or delete a project | Open **History** (`Alt+5`) for saved jobs, **Resume**, **Retry Save**, and **Preview & delete project (\<id\>)**. | **Resume** and **Retry Save** recover failed, interrupted, or destination-locked jobs without deleting data. **Preview & delete project (\<id\>)** is strictly separate: it computes exact removed/retained database counts and a target-bound `scope_fingerprint` before irreversible SQLite removal, leaving original files on disk intact. |
+| Translate captions | Open a recording in **Captions and media** (`Alt+3`), choose a local recognizer and edit the timestamped text. | Parakeet is chosen when its files are installed. Otherwise choose Whisper.cpp and give the path to its model. Export original, translated or bilingual captions separately. |
+| Review a still or clip | Open **Captions and media** (`Alt+3`). Choose **Look and replay**, then **Open track…**, the annotation JSON and matching original. | Select a line by region or list. Use **Show original** to compare, **Update line** to correct one block (or **Update occurrence (N)** to update every block of that physical sign together), and **Export results…** for a new text or caption file. |
+| Explore unfamiliar text | From Translate, use **Explore**, or add local transcriptions in **Unknown language** (`Alt+7`). | Check each token against the cited document and line. A reading stays provisional. Save a session or export findings explicitly. For CLI pure-Rust multimodal discovery (`Solari` lab), run `translator discover text\|audio\|visual\|bench`. |
+| Record an agreement | Choose **Unknown language** (`Alt+7`) then **First Contact**. Enter two tokens with a demonstrated action and object. | A demonstration and a confirmed interpretation are separate. **Skip** adds no evidence, and status hints surface `suggest_next_question` (`Next question: try ...`). Correct a numbered observation or retract a particular agreement. Changes stay in this encounter. |
+
+## Desktop Screen Map & Feature Boundary Audit
+
+The table below maps every desktop screen in `apps/desktop` (`ut-desktop`) against implemented local behavior, optional local add-ons, and intentionally out-of-scope features (`#6`).
+
+| Screen / Surface (Shortcut) | Implemented in `apps/desktop` (`ut-desktop`) | Optional Local Add-On | Intentionally Out-of-Scope |
+| --- | --- | --- | --- |
+| **Home** (`Alt+0`) | Default chat-first workspace (`agent.rs`), six-state `CompanionOrb`, scoped bitemporal TKG & session tree drawers (`/remember`, `/retract`, `/fork`, `/compact`), Privacy/Paranoid (`Paranoid zero-logging (ephemeral)`) toggle, three-tier Online (`offline` / `ask` / `allowlist`) + CaMeL taint approval card (`Deny` / `Allow once`), quick launchers to all views. | Local Ollama chat models (`ollama:<model>`) or `llama-server-gguf` packs; local PNG/WebP/JPG custom avatar (`Choose image…`). | Cloud API keys, telemetry/analytics, unprompted web lookups on tainted documents, automatic persistence in ephemeral mode. |
+| **Translate** (`Alt+4`, `Translate` / `Make a joke` / `Tutor`) | Two-pane draft & translation composer, **Try sample**, **Attach** (drag/drop or Ctrl+O), **Load page** (explicit public HTTPS fetch, no redirects/JS), **Identify** mixed-script passage splitter, **Explore** handoff, **Use selection** (`Use selection from last window` on Windows), monotonic `RequestSeq` stale guard, project lock (`Lock project`), preset/glossary/tone pickers. | Local Ollama, imported GGUF via `llama-server` (`UT_LLAMA_SERVER`), vision projector for images, `scripts/local_voice.py` (`Speak 5s`, `Listen`, `Read aloud`, `Whisper.cpp` / `Parakeet`). | Automatic background translation, silent clipboard snooping, automatic cloud fallback, unapproved creative-text writes to project TM. |
+| **Comedy** (`Alt+4`, task `Comedy`) | Structured `ComedyBrief` (**Brief details**: venue, relationship, persona, language level, protected facts, comic target, boundaries), **Keep exact text**, formats (`Three angles`, `Adapt a joke`, `Dialogue`, `One minute`, `Five-part set`), **Check script** (36 reading traps, pauses, callbacks, brief guard), **Compare drafts**, **Open set** / **Save set** (`.utset` with `brief_details`), crash-recovery `.utset.autosave` (disabled in ephemeral mode). | Local Ollama chat model for drafting; `scripts/local_voice.py` + `pyopenjtalk-plus` (`Rehearse`, **Dialogue rehearsal** `Both parts` / `I speak A` / `I speak B`, **Export rehearsal** WAV + WebVTT + `cues.json`). | Real-time crowd microphone listening, remote joke/voice synthesis APIs, imitation of living performers, auto-promoting creative lines to project TM. |
+| **Documents** (`Alt+1`) & **Review** (`Alt+2`) | Zero-model `Inspect`, local OOXML/Markdown/HTML/localization/caption translation, exact warning locator **Jump →**, side-by-side Review filtering (`All`, `Drafts`, `Warnings`, provenance badges), **Nearby sentences**, inline tag warning, per-segment **Retry** / **Polish** / **Undo polish**, **Check glossary**, **Approve here** vs. **Approve and save to project**, **XLIFF** / **Export copy** (blocked while unsaved drafts exist). | Local GGUF or Ollama translation routes; optional `UT_LLAMA_GBNF=1` / `UT_LLAMA_LOGPROBS=1`. | Editable PDF round-trip rewriting, silently dropping inline `<gN>` tags, overwriting source files in place. |
+| **Captions and media** (`Alt+3`) | **Audio and subtitles**: cue editing, **Use suggestion**, **Undo suggestion** (non-mutating preview with **Cancel** / **Confirm undo**), **Timing**, **Split** / **Undo split**, **Practice** (`Ask tutor`, **Reveal translation**), **Save transcript…**, **Export subtitles…** (SRT/VTT). **Look and replay**: **Open track…**, **Show original**, **Seek (ms)**, **Update line**, **Update occurrence (N)**, **Export results…**. | `scripts/local_voice.py` + `Parakeet` / `Silero VAD` / `Whisper.cpp` local transcription, optional `FFmpeg` container decode, local chat tutor & Piper **Read aloud** / **Play original**. | Automatic live video OCR inside desktop, continuous microphone surveillance, silent modification of original media files. |
+| **History** (`Alt+5`) | Lists saved jobs and states (`Completed`, `Partial`, `Ready to save`, `Failed`, `Interrupted`, `Cancelled`). Recovery actions per job: **Review**, **Resume**, **Retry Save** (non-destructive collision handling). Separate destructive button **Preview & delete project (\<id\>)** (`build_purge_preview_dialog` + `execute_guarded_purge`) showing DB path, exact removed/retained counts, consequences, and `scope_fingerprint` before deletion. | CLI parity via `translator jobs list\|resume\|retry-save` and `translator jobs purge <id> (--preview \| --confirm-token <sha256> \| --confirm-interactive)`. | Automatic purge during recovery, unconfirmed deletion, MCP purge/delete tools, deleting original input/output documents on disk. |
+| **Models** (`Alt+6`) | **Import GGUF…** with declared pairs & version, **Verify models** (SHA-256), **Use model**, **Remove all versions**, **Look for models**, **Check device** (`doctor` capability & sandbox audit). | External `llama-server` executable (`UT_LLAMA_SERVER`), local Ollama server on `127.0.0.1`, GGUF packs (`index:q4`, `index:q6`, `hy-mt3:7b`). | Downloading model weights on startup or auto-installing Python/runtimes. |
+| **Unknown language** (`Alt+7`) | **Explore text**: cited document/line anchor packet (`Add text file…`, `Open packet…`, `Worksheet…`, `Import…`, `Compare file…`, `Split`, `Cite`, `Undo`). **Word patterns**: Swahili study (`Try Swahili plurals`, `Allow exceptions`, `Predict`). **First Contact**: partner-scoped session (`Observe`, `Skip`, `Interpret`, `Correct`, `Confirm`, `Retract`, `CLDF…`, `ELAN…`, `Synthetic test`, plus `suggest_next_question` status hint `"Next question: try ..."`). | CLI `translator discover text\|audio\|visual\|bench`, `first-contact ccg-bench\|rsa-demo\|decipher\|phase2-bench\|robust-bench`, `morphology segment`, `langpack`, and `audio prosody\|motifs`. | Automatic promotion of tentative readings or partner agreements to global language packs, encrypting session JSONs automatically. |
+| **Interpret** (`Alt+9`) & **Help** (`Alt+8`) | **Interpret**: two-way turn log (`They said` / `You said`), **Session terms** (in-memory only, never saved to TM), inline **Correct** -> **Update** / **Cancel** preserving original turn direction, **Save** (explicit UTF-8 text export), **Clear**. **Help**: keyboard map, **Theme** (`System` / `Light` / `Dark`), shortcut availability status. | `scripts/local_voice.py` (**Listen 5s** mic recording, **Read aloud** playback). | Always-on streaming conversation diarization, automatic saving of Interpret turns to disk. |
+| **Selection Strip** (Windows `Ctrl+Alt+T`) | Read-only Windows UIA capture (`SelectionBackend::WindowsUia`), bottom-center `TranslationStrip` with **Copy**, explicit opt-in **Replace** (`Replace selection` -> `WindowsReplaceHost` `EM_GETSEL` / undoable `EM_REPLACESEL`), **Open in app**, **Close** (`Esc`), refusal on passwords/admin/focus-change/selection-change. | Global Windows hotkey registration (`Ctrl+Alt+T`); `--no-shortcut` disables. | Silent clipboard monitoring/mutation, automatic replacement without explicit click, global selection shortcuts on macOS/Linux (reported honestly as unavailable). |
 
 ### Try a conversation or image
 
@@ -87,12 +104,17 @@ Build with `cargo build --release --locked -p ut-cli`. Run `translator` from the
 translator doctor --json
 translator fixtures generate ./demo
 translator comedy check docs/examples/office-lights.utset --json
+translator comedy check script.txt --brief brief.json --audience "Tokyo office peers" --protected-fact "10分間動かないと電気が消える" --json
 translator comedy diff before.txt after.txt --setup "手を振る" --json
+translator discover text ./demo/solari-corpus.txt --json
+translator discover audio ./demo/solari-sample.wav --json
+translator discover visual ./demo/solari-sample.png --json
+translator discover bench --seeds 4 --export-artifacts ./demo/solari --json
 translator inspect "./demo/quarterly-plan.docx" --json
 translator pdf extract "./demo/report.pdf" --json
 translator pdf overlay "./demo/report.pdf" --from en --to de --backend fake --out "./demo/report.overlay.html"
 translator pdf ocr-track "./demo/scanned.pdf" --out "./demo/scanned.ocr-track.json" --json
-translator detect "./demo/quarterly-plan.docx" --to de --json
+translator detect "./demo/quarterly-plan.docx" --to de --conformal --code-switches --json
 translator translate "./demo/quarterly-plan.docx" --from en --to de --formality formal --out "./demo/quarterly-plan.demo.docx" --backend fake --receipt
 translator eval quick --text "Review the budget of 125 euros." --from en --to de --backend fake --json
 translator replay ./demo/turns.json --file ./demo/interview-sample.wav --from en --to de --backend fake --json
@@ -100,6 +122,12 @@ translator preset init "./demo/client-de.ut-preset.json" --name "Client Formal D
 translator transcribe "./demo/interview-sample.wav" --asr fake --out "./demo/interview.ut-transcript.json"
 translator translate "./demo/interview.ut-transcript.json" --to ja --out "./demo/interview.ja.vtt"
 translator translate "./demo/captions.vtt" --to ja --subtitle-mode resegment-turns --out "./demo/captions.ja.vtt"
+translator jobs list --json
+translator jobs resume <job_id> --json
+translator jobs retry-save <job_id> --collision next-available --json
+translator jobs purge <project_id> --preview --json
+translator jobs purge <project_id> --confirm-token <scope_fingerprint> --json
+translator jobs purge <project_id> --confirm-interactive
 translator review list rev:<job_id>
 translator review impact rev:<job_id> --glossary "./demo/glossary.csv" --formality formal
 translator review export-doc rev:<job_id> --out "./demo/quarterly-plan.reviewed.de.docx"
@@ -112,7 +140,10 @@ translator tui --name Kana --avatar ocean --allow-online ask
 translator eval checks --file docs/eval/twins-dev.json
 translator live-captions ./demo/passes.json --sweep --json
 translator live-captions ./demo/passes.json --syntax-compare --to ja --n 2 --json
+translator audio session-bench --json
 translator first-contact contrast --bayesian --json
+translator first-contact robust-bench --seeds 16 --json
+translator first-contact phase2-bench --json
 translator first-contact benchmark --seeds 50 --budget 10
 translator completions bash   # or zsh | fish | powershell
 ```
@@ -121,7 +152,7 @@ Quick Text checks numbered formatting spans such as `<g1>Gate 7</g1>` and placeh
 
 For real text use `--backend ollama:<installed-model>` or `--backend pack:<id>@<version>` with a local GGUF and llama-cli. For actual transcription choose `--asr whisper-cli:<local-model.bin>`. The default speech recognizer is also a demo. `--from auto` returns `SOURCE_UNCERTAIN` for insufficient or mixed evidence. Inspect the spans and set `--from` to override it. A `partial` receipt means some content still needs attention, even if the command succeeded.
 
-New outputs default to refusing collisions. `--collision next-available` keeps both copies. For a staged output run `translator jobs retry-save <job_id> --collision next-available`. Resume interrupted work with `translator jobs resume <job_id>`. The original must still match the recorded digest.
+New outputs default to refusing collisions. `--collision next-available` keeps both copies. For a staged output run `translator jobs retry-save <job_id> --collision next-available`. Resume interrupted work with `translator jobs resume <job_id>`. The original must still match the recorded digest. Project deletion is strictly separate from job recovery: bare `translator jobs purge <project_id>` refuses with exit `2` without modifying or creating a database; inspect exact database/project scope read-only first (`translator jobs purge <project_id> --preview --json`) and then pass the target-bound `--confirm-token <scope_fingerprint>` (or TTY `--confirm-interactive`), leaving original documents on disk untouched. MCP (`translator mcp-serve`) exposes zero purge or delete tools.
 
 Use `--help` at any command level to see usage without changing your files. To translate text that begins with a flag, put it after `--`, as in `translator text --from en --to de -- "--help"`. Removing a model pack deletes **all versions** of that pack. Check `translator models list` first.
 
@@ -173,6 +204,7 @@ For large jobs see [resumable batches and evidence studies](language-lab.md).
 | [Roadmap](../ROADMAP.md) | Current priorities, open issues, evidence and [previous milestones](roadmap-history.md). |
 | [Field methods and professional translation](field-and-translation-methods.md) | How to gather examples, test an interpretation, adapt a joke and review a translation in context. [Repeat the local experiments](field-experiments.md). |
 | [Architecture & Language Stack](architecture-and-stack.md) | Why Rust wins for the core, 14-crate workspace firewall, Slint 1.19 + `ut-ffi` C-ABI native architecture, worker isolation, SQLite WAL parity, and mobile realities. |
+| [PhD Waves A–M2 Architecture](phd-architecture.md) | Semantic frames, GBNF/logprobs, FST/MDL morphology, `--langpack` MTOB packs, conformal open-set ID, multimodal unknown-language discovery (`Solari`), acoustic/visual discovery, First Contact 2.0 & `robust-bench`, `SpeechSessionGuard`, `ComedyBrief`, `WindowsReplaceHost`, and `#44` deletion-preview safety. |
 | [Document Round-Trip & Fidelity](document-roundtrip.md) | Surgical OOXML byte-span patching (`zip` + `roxmltree` + `quick-xml`), DOCX/PPTX/XLSX traps, XLIFF 2.2 inline tag protection, untrusted-file security, overflow checks, and Wave 4/6 format tiers. |
 | [Local Models & Inference Runtimes](models-and-inference.md) | 2025–2026 Apache-2.0 MT models vs. license traps, managed `llama.cpp` sidecar vs. `mistral.rs`/`ort`/FFI, quantization & Gated DeltaNet caching hazards, hardware tiers, and constrained decoding. |
 | [Index-Translate Evaluation Plan](index-translate-evaluation.md) | Focused source review and trial plan for Index-Translate (`#2`). |

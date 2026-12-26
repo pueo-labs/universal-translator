@@ -1,8 +1,8 @@
 # Use a selection from another window
 
-On Windows the Translate view has a button named **Use selection from last window**. It reads the text you selected in the application you were using before, and puts that text in the source field. This page says what it does, what it refuses, what was run and what was not.
+On Windows the Translate view has a button named **Use selection from last window** (`Use selection`), and the **Ctrl+Alt+T** strip adds an explicit opt-in **Replace** button (`WindowsReplaceHost`). This page says what reading and guarded replacement do, what they refuse, what was run and what was not.
 
-It belongs to the "Deliberate selection" work in [delivery-waves.md](delivery-waves.md). This first step only reads.
+It belongs to the "Deliberate selection" work in [delivery-waves.md](delivery-waves.md). Read-only capture (`read_window_capture` -> `PreviewCapture`) is always strictly separate from opt-in insertion (`InsertPlan` / `PreviewInsertPhase::InsertArmed` -> `verify_before_insert` -> `execute_guarded_insert`).
 
 ## What the button does
 
@@ -15,10 +15,10 @@ If the text cannot be taken, the source field stays as it was and the status lin
 
 ## What it never does
 
-- It writes nothing to the other application. There is no code path that replaces a selection.
-- It does not use the clipboard. It does not send Ctrl+C or any other key.
+- It never writes automatically to the other application. Live replacement runs only after an explicit opt-in arming step (`InsertPlan` / strip **Replace** button or test CLI `--replace-selection-from`), and even then only via `WindowsReplaceHost` (`EM_GETSEL` + undoable `EM_REPLACESEL` with `WPARAM(1)`) after verifying exact target window/control identity, foreground status, focus, password/elevation gates, unlocked project state, and unchanged selection text.
+- It never touches the clipboard on either read or guarded replacement (`clipboard_touched: false`). It does not send Ctrl+C or any simulated keystroke.
 - It installs no keyboard hook and watches nothing in the background. One press causes one read.
-- It does not log or print the text. The status line and the test report carry a program name, a character count and, in the test report, a SHA-256 digest.
+- It does not log or print the text. The status line and test reports carry a program name, a character count and, in test JSONs, a SHA-256 digest (`InsertGuardError` codes: `focus-changed`, `selection-changed`, `window-gone`, `password-field`, `elevated-window`, `project-locked`, `cancelled`, `unsupported-os`).
 
 The read uses Windows UI Automation, the interface screen readers use. It runs on a short-lived thread so that a slow application cannot freeze the window. That thread ends when the read ends.
 
@@ -53,15 +53,20 @@ The app never needs these to succeed. Paste still works everywhere.
 
 ## Other systems
 
-On macOS and Linux the button is not shown. The rules are compiled and tested there, and the read reports "not available on this system".
+`SelectionBackend` defines explicit capabilities across `WindowsUia`, `MacOsAccessibility`, and `LinuxWaylandX11`. On macOS and Linux, both **Use selection** and guarded replacement remain unavailable (`Read refusal: unavailable`, `Insert error: unsupported-os`), and the rules compile and pass unit tests without platform bindings.
 
-## Test entry
+## Test entries
 
-The desktop program accepts `--read-selection-from <handle>`, where the handle is a window or control handle as a decimal or `0x` number. It runs one read through the same rules as the button, prints one line of JSON and exits without opening a window.
+The desktop program accepts three headless single-shot test entries without opening a window:
+
+- `--read-selection-from <handle>` reads one selection and prints JSON (`accepted`, `chars`, `sha256`, `source` or `refusal`).
+- `--verify-insert-from <handle> [--expected-text <str>] [--project-locked] [--cancel]` runs `verify_insert_window` non-destructively (`allowed`, `error`, `mutated_target: false`, `clipboard_touched: false`).
+- `--replace-selection-from <handle> --expected <str> --replacement <str> [--project-locked] [--cancel]` runs `replace_insert_window` (`WindowsReplaceHost`, `EM_GETSEL` + undoable `EM_REPLACESEL`) through all `execute_guarded_insert` preconditions and prints JSON (`allowed`, `error`, `mutated_target`, `clipboard_touched: false`).
 
 ```json
 {"accepted":true,"chars":35,"sha256":"…","source":"pwsh"}
 {"accepted":false,"refusal":"password","message":"That is a password field. Password fields are never read."}
+{"allowed":false,"error":"focus-changed","message":"The active window or field changed before inserting. Nothing was changed there.","mutated_target":false,"clipboard_touched":false}
 ```
 
 It prints a count and a digest, never the text. It cannot read a password field or an administrator's window, because it goes through the same checks. It exists for the script below. A program that can start it could already ask Windows the same questions itself.
@@ -81,15 +86,20 @@ It prints a count and a digest, never the text. It cannot read a password field 
 | Report | The JSON and the status line do not contain the text. |
 | Window | The button has a name and is offered only on Windows. A read in progress blocks a second one. An accepted result fills the source field and submits nothing. A refusal leaves the source field alone and shows its reason. |
 
-### On Windows by script
+### On Windows by script and Notepad
 
-[`scripts/test-selection.ps1`](../scripts/test-selection.ps1) opens small windows of its own, shown without taking focus, and calls the test entry with their handles. It needs PowerShell 7. It sends no keys, does not use the clipboard and reads no other application. After each read it confirms that the text and selection in its own fields are unchanged.
+[`scripts/test-selection.ps1`](../scripts/test-selection.ps1) opens small windows of its own (`ShowWindow(..., SW_SHOWNOACTIVATE)`) and runs `--read-selection-from`, `--verify-insert-from`, and `--replace-selection-from` (`29` cases total: cases `1..25` non-foreground read + verify-insert guards, plus cases `26..29` foreground live replace on a duplicate-occurrence WinForms `TextBox`). It needs PowerShell 7, sends no keys, never touches the clipboard, and verifies field contents and selection bounds afterward.
 
 ```powershell
 pwsh -File scripts/test-selection.ps1 -Exe <path to ut-desktop.exe>
 ```
 
-Run on 18 December 2026 on Windows 11 with a debug build. All 18 cases ran and gave the expected answer.
+In Wave K (`v1.0.0`, `#238`, December 26, 2026) on Windows 11 while desktop session 1 had `FG_HWND=0` (locked screen):
+
+- **Cases `1..25` (`test-selection.ps1`):** `25/25` non-foreground read and guarded-verify cases passed (`fixture_unchanged=True`, `clipboard_unchanged=True`); cases `26..29` stopped honestly at `L419` (`Could not focus duplicate-occurrence fixture for live replace tests`) because `SetForegroundWindow` cannot activate a window on a locked desktop (`FG_HWND=0`).
+- **Windows 11 Notepad (`RichEditD2DPT`, `HWND=6229832`):** Empty selection refused (`no-selection`), selected text accepted (`accepted=true`, `chars=35`), and both `--verify-insert-from` and `--replace-selection-from` safely refused under `FG_HWND=0` (`allowed=false`, `error="focus-changed"`, `mutated_target=false`, `clipboard_touched=false`, `doc_unchanged=True`). Unlocked live Edit/TextBox/Notepad replacement must be verified in an unlocked interactive session.
+
+Historical Preview/Wave baseline (18 December 2026, initial 18 cases):
 
 | Case | Expected and observed |
 | --- | --- |
@@ -116,13 +126,13 @@ Under Windows PowerShell 5.1 the script's text boxes are built on an older layer
 ## What was not tested
 
 - **Pressing the real button.** The script calls the test entry with a handle. Finding the previous window from the window order has no automated test. A script cannot press the button without sending input, and a read from the window in front would read a real application. Check it by hand.
-- **Real applications.** Notepad, Word, a Chromium browser, a terminal and others were not read. Their text interfaces differ. A browser page may expose several controls with a selection, which would be refused. An application that does not state the password flag for its text area is refused as well, so some applications may only ever give a refusal.
+- **Real applications and unlocked live replacement.** Windows 11 Notepad (`RichEditD2DPT`) passed read and safe `focus-changed` refusal under a locked desktop (`FG_HWND=0`), while unlocked foreground live-replace (`26..29` and Notepad UI insert), browser, Word, terminal, PDF, and macOS/Linux Accessibility targets remain open under `#4`.
 - **An administrator's window.** The refusal is covered by the rules tests only.
 - **Several separate ranges.** No fixture control could hold them. Covered by the rules tests only.
 - **A window that changes during the read.** Covered by the rules tests only. The script covers a window that closed before the read.
 - **A screen reader running at the same time**, and reading while another program holds the application busy. Each question to the other application gives up after a few seconds, and this was not measured.
-- **macOS and Linux.** The feature does not exist there. Only the rules tests run.
-- **Replacing the selection with a translation.** Not built.
+- **macOS and Linux.** Only the cross-OS `SelectionBackend` capability and guard unit tests run (`MacOsAccessibility` and `LinuxWaylandX11` refuse honestly).
+- **Live replacement outside unlocked classic Edit / WinForms controls.** Guarded opt-in replacement (`WindowsReplaceHost` via `EM_GETSEL` + undoable `EM_REPLACESEL`) is built and unit/guard-tested (`25/25` non-fg pass in Wave K), while unlocked live replacement (`26..29`), browser/Word UIA targets, and macOS/Linux Accessibility insertion remain open under `#4`.
 
 ### Manual check
 
