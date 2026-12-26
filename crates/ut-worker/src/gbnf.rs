@@ -96,6 +96,20 @@ fn has_decimal_digits(s: &str) -> bool {
     })
 }
 
+fn is_short_zero_digit_source(req: &TranslationRequest) -> (bool, bool) {
+    let plain_src = strip_wire_tags(&req.source_wire);
+    let plain_trimmed = plain_src.trim();
+    let short_zero_digit =
+        plain_trimmed.chars().count() <= 80 && !has_decimal_digits(plain_trimmed);
+    let ends_sentence = plain_trimmed.ends_with(['.', '?', '!']);
+    (short_zero_digit, ends_sentence)
+}
+
+fn pair_has_decimal_digits(pair: &ut_core::prompt::ContextPair) -> bool {
+    has_decimal_digits(&strip_wire_tags(&pair.source))
+        || has_decimal_digits(&strip_wire_tags(&pair.target))
+}
+
 /// Filter `req.next_source` lookahead to stop cross-cell digit bleed into short zero-digit cells
 /// (e.g. `"Zero network egress"` seeing `"Slide 7"` or `"مخرج 7"` -> `'7'`), while preserving
 /// lookahead for longer prose (`> 80` plain chars) or digit-bearing segments.
@@ -105,30 +119,38 @@ pub fn filter_lookahead_next_source(req: &TranslationRequest) -> Option<&str> {
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())?;
-    let plain_src = strip_wire_tags(&req.source_wire);
-    let plain_trimmed = plain_src.trim();
-    let plain_chars = plain_trimmed.chars().count();
-    if plain_chars <= 80 && !has_decimal_digits(plain_trimmed) && has_decimal_digits(next_src) {
+    let (short_zero_digit, _) = is_short_zero_digit_source(req);
+    if short_zero_digit && has_decimal_digits(next_src) {
         return None;
     }
     Some(next_src)
 }
 
+/// Return a filtered request that suppresses digit-bearing `next_source` lookahead on short
+/// zero-digit segments and strips digit-bearing `past_context` pairs on short zero-digit
+/// non-sentence cells (e.g. `"Zero network egress"` seeing `("مخرج 7", "Ausgang 7")`).
 pub(crate) fn with_filtered_lookahead(
     req: &TranslationRequest,
 ) -> std::borrow::Cow<'_, TranslationRequest> {
-    if req
+    let drop_next = req
         .next_source
         .as_deref()
         .is_some_and(|s| !s.trim().is_empty())
-        && filter_lookahead_next_source(req).is_none()
-    {
-        let mut cloned = req.clone();
-        cloned.next_source = None;
-        std::borrow::Cow::Owned(cloned)
-    } else {
-        std::borrow::Cow::Borrowed(req)
+        && filter_lookahead_next_source(req).is_none();
+    let (short_zero_digit, ends_sentence) = is_short_zero_digit_source(req);
+    let drop_past =
+        short_zero_digit && !ends_sentence && req.past_context.iter().any(pair_has_decimal_digits);
+    if !drop_next && !drop_past {
+        return std::borrow::Cow::Borrowed(req);
     }
+    let mut cloned = req.clone();
+    if drop_next {
+        cloned.next_source = None;
+    }
+    if drop_past {
+        cloned.past_context.retain(|p| !pair_has_decimal_digits(p));
+    }
+    std::borrow::Cow::Owned(cloned)
 }
 
 /// Compile a per-segment `llama.cpp` GBNF grammar enforcing:
@@ -1936,5 +1958,72 @@ mod tests {
             with_filtered_lookahead(&long_prose).next_source.as_deref(),
             Some("Slide 7")
         );
+    }
+
+    #[test]
+    fn past_context_filter_drops_digit_pairs_on_short_cells_and_preserves_prose_sentences() {
+        use ut_core::prompt::ContextPair;
+
+        let clean_pair = ContextPair {
+            source: "Check".into(),
+            target: "Prüfung".into(),
+        };
+        let clean_tagged_pair = ContextPair {
+            source: "<g1>Back</g1>".into(),
+            target: "<g1>Zurück</g1>".into(),
+        };
+        let arabic_digit_pair = ContextPair {
+            source: "مخرج 7".into(),
+            target: "Ausgang 7".into(),
+        };
+        let target_only_digit_pair = ContextPair {
+            source: "Exit".into(),
+            target: "Ausgang 7".into(),
+        };
+
+        let mut short_cell = make_req("Zero network egress");
+        short_cell.past_context = vec![
+            clean_pair.clone(),
+            arabic_digit_pair.clone(),
+            clean_tagged_pair.clone(),
+            target_only_digit_pair.clone(),
+        ];
+        let filtered_short = with_filtered_lookahead(&short_cell);
+        assert!(matches!(filtered_short, std::borrow::Cow::Owned(_)));
+        assert_eq!(
+            filtered_short.past_context,
+            vec![clean_pair.clone(), clean_tagged_pair.clone()]
+        );
+
+        let mut tagged_short_cell = make_req("<g1>Zero network egress</g1>");
+        tagged_short_cell.past_context = vec![clean_pair.clone(), arabic_digit_pair.clone()];
+        assert_eq!(
+            with_filtered_lookahead(&tagged_short_cell).past_context,
+            vec![clean_pair.clone()]
+        );
+
+        let mut clean_only_cell = make_req("Zero network egress");
+        clean_only_cell.past_context = vec![clean_pair.clone(), clean_tagged_pair.clone()];
+        assert!(matches!(
+            with_filtered_lookahead(&clean_only_cell),
+            std::borrow::Cow::Borrowed(_)
+        ));
+
+        for prose in [
+            "Zero network egress.",
+            "Is network egress zero?",
+            "Zero network egress!",
+            "Step 1: Verify",
+            "Local verification confirms strict offline operation across all enterprise document workflows without external telemetry",
+        ] {
+            let mut req = make_req(prose);
+            req.past_context = vec![clean_pair.clone(), arabic_digit_pair.clone()];
+            let filtered = with_filtered_lookahead(&req);
+            assert!(
+                matches!(filtered, std::borrow::Cow::Borrowed(_)),
+                "expected Borrowed for {prose:?}"
+            );
+            assert_eq!(filtered.past_context.len(), 2, "for {prose:?}");
+        }
     }
 }

@@ -106,6 +106,8 @@ fn mtob_word_order_highlight(target_lang: &str, target_name: &str, notes: &[Stri
 }
 
 pub(super) fn hy_prompt(r: &TranslationRequest) -> UtResult<String> {
+    let filtered = gbnf::with_filtered_lookahead(r);
+    let r = filtered.as_ref();
     let lang = ut_core::languages::hy_target(&r.target_lang)?;
     let has_langpack = has_mtob_langpack_notes(&r.translator_notes);
     let mut bg_lines = Vec::new();

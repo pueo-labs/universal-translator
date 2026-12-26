@@ -2188,7 +2188,7 @@ mod tests {
         });
 
         let mut backend = LlamaServerLoopbackBackend::new(port).expect("connect");
-        let short_req = TranslationRequest {
+        let mut short_req = TranslationRequest {
             job_id: ut_core::JobId::new(),
             segment_id: "tbl0_c2".into(),
             source_lang: "en".into(),
@@ -2196,7 +2196,16 @@ mod tests {
             source_wire: "Zero network egress".into(),
             matched_terms: vec![],
             style: ut_core::StyleProfile::default_for("de"),
-            past_context: vec![],
+            past_context: vec![
+                ut_core::prompt::ContextPair {
+                    source: "Check".into(),
+                    target: "Prüfung".into(),
+                },
+                ut_core::prompt::ContextPair {
+                    source: "مخرج 7".into(),
+                    target: "Ausgang 7".into(),
+                },
+            ],
             fuzzy_examples: vec![],
             retry_feedback: None,
             section_heading: None,
@@ -2221,11 +2230,30 @@ mod tests {
         assert_eq!(captured.len(), 2);
         assert!(!captured[0].contains("NEXT_SRC"));
         assert!(!captured[0].contains("Slide 7"));
+        assert!(!captured[0].contains("Ausgang 7"));
+        assert!(!captured[0].contains("مخرج 7"));
+        assert!(captured[0].contains("Prüfung"));
         assert!(
             captured[1].contains("NEXT_SRC (read-only lookahead, DO NOT translate): Slide 7"),
             "{}",
             captured[1]
         );
+        assert!(captured[1].contains("Ausgang 7"));
+
+        short_req.source_wire = "Zero network egress.".into();
+        let filtered_sentence = gbnf::with_filtered_lookahead(&short_req);
+        let idx_sentence_prompt =
+            ut_core::index::text_prompt(filtered_sentence.as_ref()).expect("index sentence");
+        assert!(idx_sentence_prompt.contains("Ausgang 7"));
+
+        short_req.source_wire = "Zero network egress".into();
+        let filtered_cell = gbnf::with_filtered_lookahead(&short_req);
+        let idx_cell_prompt =
+            ut_core::index::text_prompt(filtered_cell.as_ref()).expect("index cell");
+        assert!(!idx_cell_prompt.contains("Ausgang 7"));
+        assert!(!idx_cell_prompt.contains("مخرج 7"));
+        assert!(!idx_cell_prompt.contains("Slide 7"));
+        assert!(idx_cell_prompt.contains("Prüfung"));
     }
 
     #[test]

@@ -44,7 +44,7 @@ fi
 archive=$(realpath "$2")
 digest=$(sha256sum "$archive" | cut -d' ' -f1)
 for base in "$ubuntu" "$debian"; do
-  image=$(make_image "$base" "python3 libstdc++6 libfontconfig1 fonts-dejavu-core libxkbcommon0 libwayland-client0 libgl1 libegl1 libx11-6 libxcb-shape0 libxcb-xfixes0 libxcb-render0 libxcursor1 libxrandr2 libxi6 libgtk-3-0t64")
+  image=$(make_image "$base" "python3 libstdc++6 libfontconfig1 fonts-dejavu-core libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libgl1 libegl1 libx11-6 libxcb-shape0 libxcb-xfixes0 libxcb-render0 libxcursor1 libxrandr2 libxi6 libgtk-3-0t64")
   "$engine" run --rm -i --network none "${user[@]}" \
     -e HOME=/tmp -e EXPECTED="$digest" -w /tmp "$image" bash -euc '
       cat >preview.tar.gz
