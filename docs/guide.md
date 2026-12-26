@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [Real translation and timings](local-validation.md) · [Validation](preview-validation.md) · [Roadmap](../ROADMAP.md)
 
-This guide follows **Universal Translator v1.0.0** plus **Unreleased Wave P** updates on `main` (`34f4bb2`). Preview 14 had an earlier layout with a **Menu** button; read [its guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/guide.md) for that build.
+This guide follows **Universal Translator v1.0.0**. Preview 14 had an earlier layout with a **Menu** button; read [its guide](https://github.com/pueo-labs/universal-translator/blob/v0.1.0-preview.14/docs/guide.md) for that build.
 
 ## Make it yours
 
@@ -207,7 +207,7 @@ For large jobs see [resumable batches and evidence studies](language-lab.md).
 | [Roadmap](../ROADMAP.md) | Current priorities, open issues, evidence and [previous milestones](roadmap-history.md). |
 | [Field methods and professional translation](field-and-translation-methods.md) | How to gather examples, test an interpretation, adapt a joke and review a translation in context. [Repeat the local experiments](field-experiments.md). |
 | [Architecture & Language Stack](architecture-and-stack.md) | Why Rust wins for the core, 14-crate workspace firewall, Slint 1.19 + `ut-ffi` C-ABI native architecture, worker isolation, SQLite WAL parity, and mobile realities. |
-| [PhD Waves A–M2 & P Architecture](phd-architecture.md) | Semantic frames, GBNF/logprobs, FST/MDL morphology, `--langpack` MTOB packs & `langpack draft` compositional scaffold, conformal open-set ID, multimodal unknown-language discovery (`Solari` & `Vaelor`/`Old Vaeloric` stress lab), real-image Sauvola/deskew + tonal CMVN acoustic discovery, historical cognate/sound-law inference (`decipher cognates`), Desktop `Inspect image`/`Inspect audio`, First Contact 2.0 & `robust-bench`, `SpeechSessionGuard`, `ComedyBrief`, `WindowsReplaceHost`, and `#44` deletion-preview safety. |
+| [PhD Waves A–Q Architecture](phd-architecture.md) | Semantic frames, GBNF/logprobs, FST/MDL morphology, `--langpack` MTOB packs & `langpack draft` compositional scaffold, conformal open-set ID, multimodal unknown-language discovery (`Solari` & `Vaelor`/`Old Vaeloric` stress lab), real-image Sauvola/deskew + tonal CMVN acoustic discovery, historical cognate/sound-law inference (`decipher cognates`), Desktop `Inspect image`/`Inspect audio`, First Contact 2.0 & `robust-bench`, `SpeechSessionGuard`, `ComedyBrief`, `WindowsReplaceHost`, and `#44` deletion-preview safety. |
 | [Document Round-Trip & Fidelity](document-roundtrip.md) | Surgical OOXML byte-span patching (`zip` + `roxmltree` + `quick-xml`), DOCX/PPTX/XLSX traps, XLIFF 2.2 inline tag protection, untrusted-file security, overflow checks, and Wave 4/6 format tiers. |
 | [Local Models & Inference Runtimes](models-and-inference.md) | 2025–2026 Apache-2.0 MT models vs. license traps, managed `llama.cpp` sidecar vs. `mistral.rs`/`ort`/FFI, quantization & Gated DeltaNet caching hazards, hardware tiers, and constrained decoding. |
 | [Index-Translate Evaluation Plan](index-translate-evaluation.md) | Focused source review and trial plan for Index-Translate (`#2`). |

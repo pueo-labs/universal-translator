@@ -684,6 +684,105 @@ fn is_better_repair_candidate(
     }
 }
 
+fn format_scaffold_sentence(draft: &str, source_plain: &str) -> String {
+    let trimmed = draft.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let src_trim = source_plain.trim();
+    let should_cap = src_trim.chars().next().is_some_and(char::is_uppercase)
+        || src_trim.ends_with(['.', '?', '!']);
+    let mut out = String::with_capacity(trimmed.len() + 2);
+    let mut chars = trimmed.chars();
+    if let Some(first) = chars.next() {
+        if should_cap && first.is_alphabetic() {
+            for c in first.to_uppercase() {
+                out.push(c);
+            }
+        } else {
+            out.push(first);
+        }
+    }
+    out.extend(chars);
+    if let Some(end_punc) = src_trim
+        .chars()
+        .last()
+        .filter(|c| matches!(c, '.' | '?' | '!'))
+        && !out.ends_with(['.', '?', '!'])
+    {
+        out.push(end_punc);
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_verified_scaffold_fallback(
+    pack: &langpack::LanguagePack,
+    source_wire: &str,
+    src_plain: &str,
+    locator: &ut_core::Locator,
+    qa_cfg: &QaConfig,
+    glossary: Option<&ut_core::Glossary>,
+    allow_multiline: bool,
+    best_acc: bool,
+    best_warns: &[Warning],
+    best_audit: &langpack::LangPackAudit,
+) -> Option<(String, bool, Vec<Warning>, langpack::LangPackAudit)> {
+    if best_audit.passed || best_audit.abstention_recommended {
+        return None;
+    }
+    if source_wire.contains('<') || source_wire.contains('{') {
+        return None;
+    }
+    let pkt = langpack::retrieve_mtob_context(pack, src_plain, 2048).ok()?;
+    if !pkt.unknown_tokens.is_empty() {
+        return None;
+    }
+    let scaffold =
+        langpack::build_compositional_scaffold(pack, &pkt.token_analyses, &qa_cfg.target_locale);
+    if !scaffold.tokens.iter().any(|t| t.role == "VERB") {
+        return None;
+    }
+    let raw_draft = scaffold.structural_draft.trim();
+    if raw_draft.is_empty() || raw_draft.contains("[UNKNOWN:") {
+        return None;
+    }
+    let formatted = format_scaffold_sentence(raw_draft, src_plain);
+    if formatted.is_empty() {
+        return None;
+    }
+    let (sc_acc, mut sc_warns) = evaluate_wire_segment(
+        source_wire,
+        &formatted,
+        locator.clone(),
+        qa_cfg,
+        glossary,
+        allow_multiline,
+    );
+    let sc_audit = langpack::verify_against_langpack(pack, src_plain, &formatted).ok()?;
+    filter_langpack_polarity_warnings(
+        pack,
+        src_plain,
+        &qa_cfg.source_locale,
+        &sc_audit,
+        &mut sc_warns,
+    );
+    if sc_audit.passed
+        && is_better_repair_candidate(
+            best_acc,
+            best_warns,
+            Some(best_audit),
+            sc_acc,
+            &sc_warns,
+            Some(&sc_audit),
+        )
+    {
+        Some((formatted, sc_acc, sc_warns, sc_audit))
+    } else {
+        None
+    }
+}
+
 fn is_ooxml_retry_warning_code(code: WarningCode) -> bool {
     matches!(
         code,
@@ -1129,12 +1228,15 @@ impl<'a> WorkerSegmentBridge<'a> {
             None
         };
 
+        let (mut best_draft, mut best_acc, mut best_warns, mut best_audit) =
+            (draft0, acc0, warns0, audit0);
+
         if let Some(fb) = build_combined_repair_feedback(
             self.langpack,
             &cfg.target_locale,
-            &warns0,
-            acc0,
-            audit0.as_ref(),
+            &best_warns,
+            best_acc,
+            best_audit.as_ref(),
         ) {
             let draft1 = self.generate_wire_str(
                 &ctx.locator_hint,
@@ -1167,18 +1269,38 @@ impl<'a> WorkerSegmentBridge<'a> {
                 None
             };
             if is_better_repair_candidate(
-                acc0,
-                &warns0,
-                audit0.as_ref(),
+                best_acc,
+                &best_warns,
+                best_audit.as_ref(),
                 acc1,
                 &warns1,
                 audit1.as_ref(),
             ) {
-                return Ok((draft1, acc1, warns1));
+                best_draft = draft1;
+                best_acc = acc1;
+                best_warns = warns1;
+                best_audit = audit1;
             }
         }
 
-        Ok((draft0, acc0, warns0))
+        if let (Some(pack), Some(audit)) = (self.langpack, best_audit.as_ref())
+            && let Some((sc_draft, sc_acc, sc_warns, _)) = try_verified_scaffold_fallback(
+                pack,
+                source_wire,
+                &src_plain,
+                locator,
+                cfg,
+                self.glossary,
+                allow_multiline,
+                best_acc,
+                &best_warns,
+                audit,
+            )
+        {
+            return Ok((sc_draft, sc_acc, sc_warns));
+        }
+
+        Ok((best_draft, best_acc, best_warns))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1424,8 +1546,12 @@ impl SegmentTranslator for WorkerSegmentBridge<'_> {
                     }
                 }
             } else if needs_lp_repair {
-                let lp_dirs =
-                    langpack::build_langpack_repair_counter_evidence(pack, &audit0, target_lang);
+                let (mut best_acc, mut best_warns, mut best_audit) = (acc0, warns0, audit0);
+                let lp_dirs = langpack::build_langpack_repair_counter_evidence(
+                    pack,
+                    &best_audit,
+                    target_lang,
+                );
                 if !lp_dirs.is_empty() {
                     repair_req.retry_feedback = Some(lp_dirs.join("; "));
                     self.worker_calls += 1;
@@ -1453,21 +1579,40 @@ impl SegmentTranslator for WorkerSegmentBridge<'_> {
                         &mut warns1,
                     );
                     if is_better_repair_candidate(
-                        acc0,
-                        &warns0,
-                        Some(&audit0),
+                        best_acc,
+                        &best_warns,
+                        Some(&best_audit),
                         acc1,
                         &warns1,
                         Some(&audit1),
                     ) {
                         out = out1;
-                        if audit1.paradigm_consistent
-                            && langpack::source_has_neg_gloss(pack, &segment.source_plain)
-                        {
-                            self.last_langpack_valid
-                                .insert(segment.id.clone(), out.clone());
-                        }
+                        best_acc = acc1;
+                        best_warns = warns1;
+                        best_audit = audit1;
                     }
+                }
+                if let Some((sc_out, _, _, sc_audit)) = try_verified_scaffold_fallback(
+                    pack,
+                    &source_wire,
+                    &segment.source_plain,
+                    &segment.locator,
+                    &qa_cfg,
+                    self.glossary,
+                    false,
+                    best_acc,
+                    &best_warns,
+                    &best_audit,
+                ) {
+                    out = sc_out;
+                    best_audit = sc_audit;
+                }
+                if best_audit.passed
+                    && best_audit.paradigm_consistent
+                    && langpack::source_has_neg_gloss(pack, &segment.source_plain)
+                {
+                    self.last_langpack_valid
+                        .insert(segment.id.clone(), out.clone());
                 }
             } else if audit0.paradigm_consistent
                 && langpack::source_has_neg_gloss(pack, &segment.source_plain)
@@ -4650,5 +4795,179 @@ mod bounded_io_tests {
         ));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verified_scaffold_fallback_rescues_failed_leakage_without_overriding_passing_or_markup() {
+        let mut pack = langpack::LanguagePack {
+            schema_version: 1,
+            iso_tag: "qaa".into(),
+            target_iso_tag: Some("en".into()),
+            name: "Koro-Synth".into(),
+            typology: langpack::TypologyProfile {
+                word_order: langpack::WordOrder::Sov,
+                alignment: langpack::Alignment::ErgativeAbsolutive,
+                evidentiality: langpack::Evidentiality::None,
+                clusivity: langpack::Clusivity::None,
+                notes: vec!["Suffix -ti marks negation and -ra marks plural.".into()],
+            },
+            morphology_rules: vec![
+                crate::morphology_fst::MorphRule::suffix("qaa-pl", "ra", "PL"),
+                crate::morphology_fst::MorphRule::suffix("qaa-neg", "ti", "NEG"),
+            ],
+            lexicon: vec![
+                langpack::LexiconEntry {
+                    headword: "kalo".into(),
+                    pos: Some("N".into()),
+                    leipzig_gloss: "boat".into(),
+                    target_equivalents: vec!["boat".into()],
+                    paradigm_class: None,
+                    source_anchor: langpack::SourceAnchor {
+                        source_id: "koro-gram".into(),
+                        ..Default::default()
+                    },
+                },
+                langpack::LexiconEntry {
+                    headword: "mepi".into(),
+                    pos: Some("N".into()),
+                    leipzig_gloss: "harbor".into(),
+                    target_equivalents: vec!["harbor".into()],
+                    paradigm_class: None,
+                    source_anchor: langpack::SourceAnchor {
+                        source_id: "koro-gram".into(),
+                        ..Default::default()
+                    },
+                },
+                langpack::LexiconEntry {
+                    headword: "tano".into(),
+                    pos: Some("V".into()),
+                    leipzig_gloss: "carry".into(),
+                    target_equivalents: vec!["carry".into()],
+                    paradigm_class: None,
+                    source_anchor: langpack::SourceAnchor {
+                        source_id: "koro-gram".into(),
+                        ..Default::default()
+                    },
+                },
+                langpack::LexiconEntry {
+                    headword: "pira".into(),
+                    pos: Some("N".into()),
+                    leipzig_gloss: "oar".into(),
+                    target_equivalents: vec!["oar".into()],
+                    paradigm_class: None,
+                    source_anchor: langpack::SourceAnchor {
+                        source_id: "koro-gram".into(),
+                        ..Default::default()
+                    },
+                },
+            ],
+            parallel_examples: vec![],
+        };
+        let qa_cfg = QaConfig::new("qaa", "en");
+        let loc = ut_core::Locator::default();
+        let src = "kalora mepi pirara tanoti.";
+
+        // 1. Passing neural candidate must NEVER be overridden.
+        let good_neural = "The boats do not carry the oars to the harbor.";
+        let (acc_good, warns_good) =
+            evaluate_wire_segment(src, good_neural, loc.clone(), &qa_cfg, None, false);
+        let audit_good =
+            langpack::verify_against_langpack(&pack, src, good_neural).expect("audit_good");
+        assert!(audit_good.passed);
+        assert!(
+            try_verified_scaffold_fallback(
+                &pack,
+                src,
+                src,
+                &loc,
+                &qa_cfg,
+                None,
+                false,
+                acc_good,
+                &warns_good,
+                &audit_good,
+            )
+            .is_none()
+        );
+
+        // 2. Failed neural candidate leaking Leipzig tags ('oar-PL') or dropping NEG is rescued.
+        let bad_neural = "The boats carry the oar-PL to the harbor.";
+        let (acc_bad, warns_bad) =
+            evaluate_wire_segment(src, bad_neural, loc.clone(), &qa_cfg, None, false);
+        let audit_bad =
+            langpack::verify_against_langpack(&pack, src, bad_neural).expect("audit_bad");
+        assert!(!audit_bad.passed);
+        let (rescued, sc_acc, sc_warns, sc_audit) = try_verified_scaffold_fallback(
+            &pack, src, src, &loc, &qa_cfg, None, false, acc_bad, &warns_bad, &audit_bad,
+        )
+        .expect("rescued");
+        assert!(sc_acc);
+        assert!(sc_warns.is_empty());
+        assert!(sc_audit.passed);
+        assert!(rescued.ends_with('.'));
+        assert!(rescued.chars().next().is_some_and(char::is_uppercase));
+        assert!(!rescued.contains("-PL") && !rescued.contains("NEG"));
+
+        // 3. Segments with inline markup (<g1>) never bypass tag reconstruction via plain fallback.
+        let wire_markup = "<g1>kalora</g1> mepi pirara tanoti.";
+        assert!(
+            try_verified_scaffold_fallback(
+                &pack,
+                wire_markup,
+                src,
+                &loc,
+                &qa_cfg,
+                None,
+                false,
+                acc_bad,
+                &warns_bad,
+                &audit_bad,
+            )
+            .is_none()
+        );
+
+        // 4. Verbless nominal fragments without a resolved predicate never invoke fallback.
+        let frag_src = "kaloti mepi.";
+        let frag_bad = "The boat at the harbor.";
+        let (acc_frag, warns_frag) =
+            evaluate_wire_segment(frag_src, frag_bad, loc.clone(), &qa_cfg, None, false);
+        let audit_frag =
+            langpack::verify_against_langpack(&pack, frag_src, frag_bad).expect("audit_frag");
+        assert!(!audit_frag.passed);
+        assert!(
+            try_verified_scaffold_fallback(
+                &pack,
+                frag_src,
+                frag_src,
+                &loc,
+                &qa_cfg,
+                None,
+                false,
+                acc_frag,
+                &warns_frag,
+                &audit_frag,
+            )
+            .is_none()
+        );
+
+        // 5. Segments with unknown stems (< 100% coverage) never invoke fallback.
+        pack.lexicon.pop();
+        let audit_partial =
+            langpack::verify_against_langpack(&pack, src, bad_neural).expect("audit_partial");
+        assert!(
+            try_verified_scaffold_fallback(
+                &pack,
+                src,
+                src,
+                &loc,
+                &qa_cfg,
+                None,
+                false,
+                acc_bad,
+                &warns_bad,
+                &audit_partial,
+            )
+            .is_none()
+        );
     }
 }
