@@ -263,6 +263,99 @@ pub fn sanitize_terminal_text(s: &str) -> String {
     out
 }
 
+/// Reject Windows UNC/device paths, NTFS alternate data streams, drive-relative paths,
+/// control characters, parent traversals, and DOS reserved device names BEFORE calling
+/// `std::fs::canonicalize` (which on Windows could otherwise trigger outbound SMB/NTLM!).
+pub fn reject_unsafe_raw_path(raw: &str) -> crate::UtResult<()> {
+    if raw.trim().is_empty() {
+        return Err(crate::UtError::SecurityRefusal {
+            code: "PATH_CONFINEMENT_DENIED".into(),
+            message: "Empty path refused".into(),
+        });
+    }
+    if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(crate::UtError::SecurityRefusal {
+            code: "PATH_CONFINEMENT_DENIED".into(),
+            message: "Control character in path refused".into(),
+        });
+    }
+    let bytes = raw.as_bytes();
+    let mixed_unc_or_device =
+        (bytes.len() >= 2 && matches!(bytes[0], b'\\' | b'/') && matches!(bytes[1], b'\\' | b'/'))
+            || raw.starts_with(r"\?\")
+            || raw.starts_with(r"\.\")
+            || (cfg!(windows) && raw.starts_with('\\'));
+    if mixed_unc_or_device {
+        return Err(crate::UtError::SecurityRefusal {
+            code: "PATH_CONFINEMENT_DENIED".into(),
+            message: format!("UNC or device path '{raw}' refused"),
+        });
+    }
+    let colon_scan_start = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+    {
+        if !matches!(bytes.get(2), Some(b'\\' | b'/')) {
+            return Err(crate::UtError::SecurityRefusal {
+                code: "PATH_CONFINEMENT_DENIED".into(),
+                message: format!("Drive-relative path '{raw}' refused"),
+            });
+        }
+        2
+    } else {
+        0
+    };
+    if raw[colon_scan_start..].contains(':') {
+        return Err(crate::UtError::SecurityRefusal {
+            code: "PATH_CONFINEMENT_DENIED".into(),
+            message: format!("Alternate data stream or colon syntax in '{raw}' refused"),
+        });
+    }
+    for segment in raw[colon_scan_start..].split(['/', '\\']) {
+        if segment == ".." {
+            return Err(crate::UtError::SecurityRefusal {
+                code: "PATH_CONFINEMENT_DENIED".into(),
+                message: format!("Parent directory traversal ('..') refused in path '{raw}'"),
+            });
+        }
+        let stem = segment
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(' ');
+        let upper = stem.to_ascii_uppercase();
+        if matches!(
+            upper.as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
+        ) {
+            return Err(crate::UtError::SecurityRefusal {
+                code: "PATH_CONFINEMENT_DENIED".into(),
+                message: format!("Reserved DOS device name in path '{raw}' refused"),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Cooperative cancellation token shared across engine, worker supervisor, CLI, and desktop UI.
 #[derive(Debug, Clone, Default)]
 pub struct CancelToken {

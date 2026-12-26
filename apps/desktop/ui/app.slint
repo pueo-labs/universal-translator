@@ -1689,15 +1689,15 @@ export component MainWindow inherits Window {
                             clicked => { root.refresh-jobs(); }
                         }
                         Button {
-                            text: "Delete project data (" + root.project-id + ")";
+                            text: "Preview & delete project (" + root.project-id + ")";
                             enabled: !root.is-busy && root.project-id != "";
                             clicked => { root.purge-project-clicked(); }
                         }
                         Text {
-                            text: "Resume an interrupted translation or retry a save after closing the output file.";
+                            text: "Recovery (per job): use Resume or Retry Save. Project deletion is separate, irreversible in the database, and requires preview confirmation (original files stay intact).";
                             vertical-alignment: center;
                             horizontal-stretch: 1;
-                            overflow: elide;
+                            wrap: word-wrap;
                         }
                     }
                     Rectangle {

@@ -65,9 +65,26 @@ Choose only the recovery command that matches the inspected job state. Stop if t
 
 #### Permanent project deletion is separate
 
-Never run `jobs purge` during recovery or to clear a lock. It removes project data from the selected database, including jobs, revisions, translation memory and glossaries. It does not guarantee secure erasure. The current command deletes immediately. Its JSON option reports the result after deletion and provides no preview.
+Never run `jobs purge` during recovery or to clear a lock. It removes project data from the selected database, including jobs, revisions, translation memory and glossaries. It does not guarantee secure/SSD erasure, and it leaves original source and exported files on disk untouched.
 
-If deletion is separately requested, identify the database and project, explain the data at risk and verify what must be retained first. Require fresh, explicit user confirmation of that exact scope. If the target or impact is unclear, stop at inspection. Leave execution to the user when a verified preview is required but unavailable.
+Bare `translator jobs purge <project_id>` (without an explicit confirmation mode) **refuses** (exit `2`) without modifying or creating a database. MCP mode (`mcp-serve`) exposes **no** purge or delete tool.
+
+If deletion is separately requested by the user, follow the two-step scoped preview flow:
+1. Inspect the exact target scope read-only first (refuses missing/wrong DB paths, missing projects, or symlinks):
+   ```bash
+   translator jobs purge <project_id> --preview [--db <path>] --json
+   ```
+   Review `preview` (removed counts, retained projects/jobs/original files, `consequences`, `undo_and_retention`, canonical `db_path`, `project_id`) and `confirm_token` (`scope_fingerprint`), and verify with the user what must be retained.
+2. Execute only after fresh, explicit user confirmation bound to that exact `project_id`, DB path, and unmodified project state:
+   - Scripted / non-interactive operator authorization using the fresh preview token:
+     ```bash
+     translator jobs purge <project_id> --confirm-token <scope_fingerprint> [--db <path>] --json
+     ```
+   - Human interactive terminal (requires a TTY; prompts for exact `<project_id>`):
+     ```bash
+     translator jobs purge <project_id> --confirm-interactive [--db <path>]
+     ```
+If the selected project or DB changes, or project state mutates after preview, the confirmation token is rejected cleanly with zero rows deleted. Stop at `--preview` whenever the target or impact is unclear.
 
 ### 4. Human Review, Zero-LLM Impact Preview, Invariant-Locked Polish & Clean Re-Export
 Only segments explicitly approved via `review approve` (or `review import-xliff --approve-final` on `state="final"` units) enter the project's durable TM (`HumanApproved`):

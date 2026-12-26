@@ -51,6 +51,111 @@ slint::include_modules!();
 mod a11y;
 mod agent;
 
+fn build_purge_preview_dialog(
+    db_path: &Path,
+    project_id: &str,
+) -> ut_core::UtResult<(ut_store::ProjectPurgePreview, String)> {
+    let trimmed = project_id.trim();
+    if trimmed.is_empty() {
+        return Err(ut_core::UtError::Usage(
+            "Select or enter a project ID before previewing project deletion.".into(),
+        ));
+    }
+    let canon_db = ut_store::validate_purge_db_path(db_path)?;
+    let store = UtStore::open(&canon_db)?;
+    let preview = store.preview_project_purge(trimmed, &canon_db)?;
+    if !preview.exists {
+        return Err(ut_core::UtError::SecurityRefusal {
+            code: "PURGE_PROJECT_NOT_FOUND".into(),
+            message: format!(
+                "No database records found for project '{}' in '{}'.",
+                preview.project_id, preview.db_path
+            ),
+        });
+    }
+    let job_list = if preview.job_ids.is_empty() {
+        "none".to_string()
+    } else {
+        preview.job_ids.join(", ")
+    };
+    let dialog = format!(
+        "Irreversibly delete SQLite database records for project '{project}'?\n\n\
+         Database: {db}\n\
+         Project ID: {project}\n\
+         Will remove:\n\
+           - projects: {projects}\n\
+           - jobs: {jobs} (IDs: {job_list})\n\
+           - doc_revisions: {doc_revs}\n\
+           - segments: {segments}\n\
+           - glossaries: {glossaries}\n\
+           - tm_stores: {tm_stores}\n\
+           - tm_entries: {tm_entries}\n\
+           - qa_suppressions: {qa_suppressions}\n\
+           - tkg_entities: {tkg_entities}\n\
+           - tkg_edges: {tkg_edges}\n\n\
+         Will retain untouched:\n\
+           - other_projects: {other_projects}\n\
+           - other_jobs: {other_jobs}\n\
+           - other_doc_revisions: {other_doc_revs}\n\
+           - other_tm_entries: {other_tm_entries}\n\
+           - original input/output documents outside the database: retained ({files_retained})\n\n\
+         Consequences: {consequences}\n\
+         Undo & retention: {undo}\n\
+         Scope fingerprint: {fp}",
+        project = preview.project_id,
+        db = preview.db_path,
+        projects = preview.remove.projects,
+        jobs = preview.remove.jobs,
+        doc_revs = preview.remove.doc_revisions,
+        segments = preview.remove.segments,
+        glossaries = preview.remove.glossaries,
+        tm_stores = preview.remove.tm_stores,
+        tm_entries = preview.remove.tm_entries,
+        qa_suppressions = preview.remove.qa_suppressions,
+        tkg_entities = preview.remove.tkg_entities,
+        tkg_edges = preview.remove.tkg_edges,
+        other_projects = preview.retained.other_projects,
+        other_jobs = preview.retained.other_jobs,
+        other_doc_revs = preview.retained.other_doc_revisions,
+        other_tm_entries = preview.retained.other_tm_entries,
+        files_retained = preview.retained.original_source_files_retained,
+        consequences = preview.consequences,
+        undo = preview.undo_and_retention,
+        fp = preview.scope_fingerprint,
+    );
+    Ok((preview, dialog))
+}
+
+fn execute_guarded_purge(
+    db_path: &Path,
+    current_project_id: &str,
+    preview: &ut_store::ProjectPurgePreview,
+) -> ut_core::UtResult<ut_store::ProjectPurgePreview> {
+    let selected = current_project_id.trim();
+    if selected != preview.project_id {
+        return Err(ut_core::UtError::SecurityRefusal {
+            code: "PURGE_PROJECT_CHANGED".into(),
+            message: format!(
+                "Selected project changed from '{}' to '{}' after preview; deletion aborted with zero rows removed.",
+                preview.project_id, selected
+            ),
+        });
+    }
+    let canon_db = ut_store::validate_purge_db_path(db_path)?;
+    if canon_db.display().to_string() != preview.db_path {
+        return Err(ut_core::UtError::SecurityRefusal {
+            code: "PURGE_CONFIRMATION_MISMATCH".into(),
+            message: format!(
+                "Target database path changed from '{}' to '{}' after preview; deletion aborted.",
+                preview.db_path,
+                canon_db.display()
+            ),
+        });
+    }
+    let mut store = UtStore::open(&canon_db)?;
+    store.purge_project_if_fingerprint(&preview.project_id, &canon_db, &preview.scope_fingerprint)
+}
+
 fn confirm_removal(description: String) -> bool {
     rfd::MessageDialog::new()
         .set_title("Confirm removal")
@@ -1894,13 +1999,23 @@ fn main() {
             if proj.is_empty() || ephemeral {
                 return;
             }
-            if !confirm_removal(format!(
-                "Delete all local jobs, revisions, and translation memory for project '{proj}'?"
-            )) {
+            let db_path = default_db_path();
+            let (preview, description) = match build_purge_preview_dialog(&db_path, &proj) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    ui.set_status_line(SharedString::from(format!("Purge preview failed: {e}")));
+                    return;
+                }
+            };
+            if !confirm_removal(description) {
+                ui.set_status_line(SharedString::from(format!(
+                    "Cancelled deletion for project '{proj}'; all database records retained."
+                )));
                 return;
             }
-            match UtStore::open(&default_db_path()).and_then(|mut s| s.purge_project(&proj)) {
-                Ok(()) => {
+            let current_proj = ui.get_project_id().trim().to_string();
+            match execute_guarded_purge(&db_path, &current_proj, &preview) {
+                Ok(purged) => {
                     if let Ok(mut guard) = cache.lock() {
                         guard.clear();
                     }
@@ -1919,11 +2034,13 @@ fn main() {
                     ui.set_warning_revision(SharedString::default());
                     ui.invoke_refresh_jobs();
                     ui.set_status_line(SharedString::from(format!(
-                        "Deleted jobs, revisions and saved translations for project '{proj}'."
+                        "Deleted database records for project '{}' ({} job(s)); original files and {} other project(s) retained.",
+                        purged.project_id, purged.remove.jobs, purged.retained.other_projects
                     )));
                 }
                 Err(e) => {
-                    ui.set_status_line(SharedString::from(format!("Purge failed: {e}")));
+                    ui.invoke_refresh_jobs();
+                    ui.set_status_line(SharedString::from(format!("Purge refused: {e}")));
                 }
             }
         });
@@ -2788,4 +2905,121 @@ fn main() {
     let result = ui.run();
     voice_session.stop();
     result.expect("failed to run native desktop event loop");
+}
+
+#[cfg(test)]
+mod purge_tests {
+    use super::*;
+    use ut_core::{JobId, UtError, sha256_str};
+
+    fn seed_desktop_db(db_path: &Path) {
+        let mut store = UtStore::open(db_path).expect("open db");
+        let style = StyleProfile::default_for("de");
+        for (proj, job) in [("proj-one", "job-1"), ("proj-two", "job-2")] {
+            store
+                .ensure_project(proj, proj, "en", "de", &style)
+                .expect("project");
+            store
+                .create_job(
+                    &JobId(job.into()),
+                    proj,
+                    "document",
+                    "doc.txt",
+                    &sha256_str(proj),
+                    None,
+                    "en",
+                    "de",
+                    "fake",
+                )
+                .expect("job");
+        }
+    }
+
+    #[test]
+    fn desktop_purge_preview_formats_counts_and_refuses_stale_changed_and_missing() {
+        let dir = std::env::temp_dir().join(format!("ut-desktop-purge-{}", JobId::new()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db_path = dir.join("desktop.utdb");
+        seed_desktop_db(&db_path);
+
+        // 1. Nonexistent project refuses before confirmation dialog.
+        let missing_proj = build_purge_preview_dialog(&db_path, "absent-proj")
+            .expect_err("absent project must refuse");
+        assert!(
+            matches!(missing_proj, UtError::SecurityRefusal { ref code, .. } if code == "PURGE_PROJECT_NOT_FOUND"),
+            "{missing_proj:?}"
+        );
+
+        // 2. Missing DB path refuses without creating a file.
+        let wrong_db = dir.join("wrong.utdb");
+        let missing_db =
+            build_purge_preview_dialog(&wrong_db, "proj-one").expect_err("missing db must refuse");
+        assert!(
+            matches!(missing_db, UtError::SecurityRefusal { ref code, .. } if code == "PURGE_DB_PATH_REFUSED"),
+            "{missing_db:?}"
+        );
+        assert!(!wrong_db.exists());
+
+        // 3. Valid preview formats DB path, project ID, removed/retained counts, consequences, undo, and fingerprint.
+        let (preview, dialog) =
+            build_purge_preview_dialog(&db_path, "proj-one").expect("build preview");
+        for expected in [
+            preview.db_path.as_str(),
+            "Project ID: proj-one",
+            "projects: 1",
+            "jobs: 1 (IDs: job-1)",
+            "doc_revisions: 0",
+            "segments: 0",
+            "glossaries: 0",
+            "tm_entries: 0",
+            "other_projects: 1",
+            "other_jobs: 1",
+            "retained (true)",
+            "Consequences:",
+            "Undo & retention:",
+            &preview.scope_fingerprint,
+        ] {
+            assert!(
+                dialog.contains(expected),
+                "missing '{expected}' in:\n{dialog}"
+            );
+        }
+
+        // 4. Changed project selection after preview refuses cleanly without deleting either project.
+        let changed = execute_guarded_purge(&db_path, "proj-two", &preview)
+            .expect_err("changed selection must refuse");
+        assert!(
+            matches!(changed, UtError::SecurityRefusal { ref code, .. } if code == "PURGE_PROJECT_CHANGED"),
+            "{changed:?}"
+        );
+
+        // 5. Mutating DB state makes previous preview fingerprint stale and refuses cleanly.
+        {
+            let mut store = UtStore::open(&db_path).expect("reopen");
+            store
+                .update_job_state(&JobId("job-1".into()), "failed", None, None, None)
+                .expect("mutate state");
+        }
+        let stale = execute_guarded_purge(&db_path, "proj-one", &preview)
+            .expect_err("stale fingerprint must refuse");
+        assert!(
+            matches!(stale, UtError::SecurityRefusal { ref code, .. } if code == "PURGE_CONFIRMATION_MISMATCH"),
+            "{stale:?}"
+        );
+
+        // 6. Fresh preview succeeds and retains proj-two untouched.
+        let (fresh_preview, _) =
+            build_purge_preview_dialog(&db_path, "proj-one").expect("fresh preview");
+        assert_ne!(fresh_preview.scope_fingerprint, preview.scope_fingerprint);
+        let purged = execute_guarded_purge(&db_path, "proj-one", &fresh_preview)
+            .expect("fresh guarded purge");
+        assert_eq!(purged, fresh_preview);
+
+        let store = UtStore::open(&db_path).expect("verify");
+        assert!(store.get_project("proj-one").expect("q1").is_none());
+        assert!(store.get_project("proj-two").expect("q2").is_some());
+        assert_eq!(store.list_jobs(10).expect("jobs").len(), 1);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

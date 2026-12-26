@@ -1,11 +1,11 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use ut_core::{
     ContentHash, Glossary, JobId, Segment, SegmentIr, StyleProfile, TranslationReceipt, UtError,
-    UtResult, Warning, sha256_str,
+    UtResult, Warning, reject_unsafe_raw_path, sha256_str,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +125,222 @@ pub struct TmEntry {
     pub approval_provenance: String, // strictly 'HumanApproved' | 'ImportedExternal'
     pub origin_project_id: Option<String>,
     pub approved_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectPurgeCounts {
+    pub projects: usize,
+    pub jobs: usize,
+    pub doc_revisions: usize,
+    pub segments: usize,
+    pub glossaries: usize,
+    pub tm_stores: usize,
+    pub tm_entries: usize,
+    pub qa_suppressions: usize,
+    pub tkg_entities: usize,
+    pub tkg_edges: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectRetainedCounts {
+    pub other_projects: usize,
+    pub other_jobs: usize,
+    pub other_doc_revisions: usize,
+    pub other_tm_entries: usize,
+    pub original_source_files_retained: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectPurgePreview {
+    pub project_id: String,
+    pub db_path: String,
+    pub exists: bool,
+    pub remove: ProjectPurgeCounts,
+    pub retained: ProjectRetainedCounts,
+    pub job_ids: Vec<String>,
+    pub consequences: String,
+    pub undo_and_retention: String,
+    pub scope_fingerprint: String,
+}
+
+#[derive(Serialize)]
+struct FingerprintJobRow {
+    job_id: String,
+    kind: String,
+    source_sha256: String,
+    output_path: Option<String>,
+    staged_path: Option<String>,
+    state: String,
+    updated_at: i64,
+}
+
+#[derive(Serialize)]
+struct FingerprintTkgEdgeRow {
+    edge_id: String,
+    subject_id: String,
+    predicate: String,
+    valid_from: i64,
+    valid_to: Option<i64>,
+    tx_from: i64,
+    tx_to: Option<i64>,
+    approval_state: String,
+}
+
+#[derive(Serialize)]
+struct ScopeFingerprintInput<'a> {
+    db_path: &'a str,
+    project_id: &'a str,
+    projects: &'a [(String, String, String, String, String, i64)],
+    jobs: &'a [FingerprintJobRow],
+    job_events: &'a [(String, i64, i64)],
+    doc_revisions: &'a [(String, String, Option<String>, i64)],
+    segments: &'a [(String, String, i64, String)],
+    segment_revisions: &'a [(String, String, String, i64, i64)],
+    glossaries: &'a [(String, String, i64)],
+    tm_stores: &'a [(String, String, String, i64)],
+    tm_entries: &'a [(String, String, String, String, i64)],
+    qa_suppressions: &'a [(String, i64)],
+    tkg_entities: &'a [(String, String, String, i64)],
+    tkg_edges: &'a [FingerprintTkgEdgeRow],
+}
+
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_type().is_symlink() || (meta.file_attributes() & 0x400 != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+fn is_os_root_symlink_dir(anc: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(anc.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = anc;
+        false
+    }
+}
+
+fn check_sqlite_sidecars_non_symlink(db_path: &Path) -> UtResult<()> {
+    for suffix in ["-wal", "-shm"] {
+        let mut raw = db_path.as_os_str().to_os_string();
+        raw.push(suffix);
+        let sidecar = PathBuf::from(raw);
+        if let Ok(meta) = std::fs::symlink_metadata(&sidecar) {
+            if is_symlink_or_reparse(&meta) {
+                return Err(UtError::SecurityRefusal {
+                    code: "PURGE_SYMLINK_REFUSED".into(),
+                    message: format!("Refusing symlinked SQLite sidecar '{}'", sidecar.display()),
+                });
+            }
+            if !meta.is_file() {
+                return Err(UtError::SecurityRefusal {
+                    code: "PURGE_DB_PATH_REFUSED".into(),
+                    message: format!(
+                        "SQLite sidecar '{}' is not a regular file.",
+                        sidecar.display()
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validate an existing, regular, non-symlink SQLite database path for purge preview/execution
+/// without auto-creating missing files.
+pub fn validate_purge_db_path(db_path: &Path) -> UtResult<PathBuf> {
+    let raw = db_path.to_str().ok_or_else(|| UtError::SecurityRefusal {
+        code: "PURGE_DB_PATH_REFUSED".into(),
+        message: "Database path must be valid UTF-8.".into(),
+    })?;
+    reject_unsafe_raw_path(raw)?;
+
+    if let Some(parent) = db_path.parent() {
+        for anc in parent.ancestors() {
+            if anc.as_os_str().is_empty() || anc.parent().is_none() || is_os_root_symlink_dir(anc) {
+                continue;
+            }
+            if let Ok(meta) = std::fs::symlink_metadata(anc)
+                && is_symlink_or_reparse(&meta)
+            {
+                return Err(UtError::SecurityRefusal {
+                    code: "PURGE_SYMLINK_REFUSED".into(),
+                    message: format!(
+                        "Refusing database under symlinked parent directory: {}",
+                        anc.display()
+                    ),
+                });
+            }
+        }
+    }
+
+    let meta = std::fs::symlink_metadata(db_path).map_err(|e| UtError::SecurityRefusal {
+        code: "PURGE_DB_PATH_REFUSED".into(),
+        message: format!(
+            "Refusing missing or inaccessible database path '{}': {e}",
+            db_path.display()
+        ),
+    })?;
+    if is_symlink_or_reparse(&meta) {
+        return Err(UtError::SecurityRefusal {
+            code: "PURGE_SYMLINK_REFUSED".into(),
+            message: format!("Refusing symlinked database path: {}", db_path.display()),
+        });
+    }
+    if !meta.is_file() {
+        return Err(UtError::SecurityRefusal {
+            code: "PURGE_DB_PATH_REFUSED".into(),
+            message: format!(
+                "Database path '{}' must be a regular file.",
+                db_path.display()
+            ),
+        });
+    }
+
+    check_sqlite_sidecars_non_symlink(db_path)?;
+
+    {
+        use std::io::Read;
+        let mut file = std::fs::File::open(db_path)?;
+        let mut header = [0u8; 16];
+        let n = file.read(&mut header)?;
+        if n < 16 || &header != b"SQLite format 3\0" {
+            return Err(UtError::SecurityRefusal {
+                code: "PURGE_DB_PATH_REFUSED".into(),
+                message: format!(
+                    "Refusing '{}' because it is not an existing SQLite database file.",
+                    db_path.display()
+                ),
+            });
+        }
+    }
+
+    let canon = std::fs::canonicalize(db_path).map_err(|e| UtError::SecurityRefusal {
+        code: "PURGE_DB_PATH_REFUSED".into(),
+        message: format!(
+            "Cannot canonicalize database path '{}': {e}",
+            db_path.display()
+        ),
+    })?;
+    check_sqlite_sidecars_non_symlink(&canon)?;
+    if !canon.is_file() {
+        return Err(UtError::SecurityRefusal {
+            code: "PURGE_DB_PATH_REFUSED".into(),
+            message: format!(
+                "Canonical database path '{}' is not a regular file.",
+                canon.display()
+            ),
+        });
+    }
+    Ok(canon)
 }
 
 /// Shared SQLite WAL workspace store powering CLI + Desktop parity, resumable jobs,
@@ -1054,13 +1270,65 @@ impl UtStore {
         }
     }
 
-    /// Delete every trace of a project (jobs, revisions, segments, FTS rows, TM, glossaries, suppressions).
-    pub fn purge_project(&mut self, project_id: &str) -> UtResult<()> {
-        let tm_id = format!("tm:{project_id}");
+    /// Compute a read-only preview and target-bound scope fingerprint for purging `project_id`.
+    pub fn preview_project_purge(
+        &self,
+        project_id: &str,
+        db_path: &Path,
+    ) -> UtResult<ProjectPurgePreview> {
+        Self::build_project_purge_preview(&self.conn, project_id, db_path)
+    }
+
+    /// Atomically purge `project_id` iff the project exists and its live scope fingerprint inside
+    /// `TransactionBehavior::Immediate` still equals `expected_fingerprint`.
+    pub fn purge_project_if_fingerprint(
+        &mut self,
+        project_id: &str,
+        db_path: &Path,
+        expected_fingerprint: &str,
+    ) -> UtResult<ProjectPurgePreview> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| UtError::Storage(e.to_string()))?;
+        let preview = Self::build_project_purge_preview(&tx, project_id, db_path)?;
+        if !preview.exists {
+            return Err(UtError::SecurityRefusal {
+                code: "PURGE_PROJECT_NOT_FOUND".into(),
+                message: format!(
+                    "Project '{}' was not found in '{}'.",
+                    project_id, preview.db_path
+                ),
+            });
+        }
+        if preview.scope_fingerprint != expected_fingerprint {
+            return Err(UtError::SecurityRefusal {
+                code: "PURGE_CONFIRMATION_MISMATCH".into(),
+                message: format!(
+                    "Purge confirmation token mismatch for project '{}' in '{}'; target project or state changed since preview (zero rows deleted).",
+                    project_id, preview.db_path
+                ),
+            });
+        }
+        Self::delete_project_rows(&tx, project_id)?;
+        tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
+        Ok(preview)
+    }
+
+    /// Delete every trace of a project (jobs, revisions, segments, FTS rows, TM, glossaries, suppressions).
+    pub fn purge_project(&mut self, project_id: &str) -> UtResult<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| UtError::Storage(e.to_string()))?;
+        Self::delete_project_rows(&tx, project_id)?;
+        tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    fn delete_project_rows(tx: &rusqlite::Transaction<'_>, project_id: &str) -> UtResult<()> {
+        let tm_id = format!("tm:{project_id}");
+        let tkg_scope = format!("project:{project_id}");
 
         tx.execute(
             "DELETE FROM segments_fts WHERE seg_id IN (SELECT s.seg_id FROM segments s JOIN doc_revisions d ON s.doc_rev_id = d.doc_rev_id WHERE d.project_id = ?1)",
@@ -1099,7 +1367,6 @@ impl UtStore {
             params![project_id],
         )
         .map_err(|e| UtError::Storage(e.to_string()))?;
-        let tkg_scope = format!("project:{project_id}");
         tx.execute("DELETE FROM tkg_edges WHERE scope = ?1", params![tkg_scope])
             .map_err(|e| UtError::Storage(e.to_string()))?;
         tx.execute(
@@ -1107,8 +1374,247 @@ impl UtStore {
             params![tkg_scope],
         )
         .map_err(|e| UtError::Storage(e.to_string()))?;
-        tx.commit().map_err(|e| UtError::Storage(e.to_string()))?;
         Ok(())
+    }
+
+    fn build_project_purge_preview(
+        conn: &Connection,
+        project_id: &str,
+        db_path: &Path,
+    ) -> UtResult<ProjectPurgePreview> {
+        let canonical_db = std::fs::canonicalize(db_path)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| db_path.display().to_string());
+        let tm_id = format!("tm:{project_id}");
+        let tkg_scope = format!("project:{project_id}");
+
+        let projects = query_vec(
+            conn,
+            "SELECT project_id, name, source_locale, target_locale, style_profile_hash, created_at
+             FROM projects WHERE project_id = ?1 ORDER BY project_id ASC",
+            params![project_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )?;
+        let jobs = query_vec(
+            conn,
+            "SELECT job_id, kind, source_sha256, output_path, staged_path, state, updated_at
+             FROM jobs WHERE project_id = ?1 ORDER BY job_id ASC",
+            params![project_id],
+            |r| {
+                Ok(FingerprintJobRow {
+                    job_id: r.get(0)?,
+                    kind: r.get(1)?,
+                    source_sha256: r.get(2)?,
+                    output_path: r.get(3)?,
+                    staged_path: r.get(4)?,
+                    state: r.get(5)?,
+                    updated_at: r.get(6)?,
+                })
+            },
+        )?;
+        let job_events = query_vec(
+            conn,
+            "SELECT je.job_id, COUNT(*), COALESCE(MAX(je.seq), 0)
+             FROM job_events je
+             JOIN jobs j ON je.job_id = j.job_id
+             WHERE j.project_id = ?1
+             GROUP BY je.job_id
+             ORDER BY je.job_id ASC",
+            params![project_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let doc_revisions = query_vec(
+            conn,
+            "SELECT doc_rev_id, source_sha256, parent_doc_rev_id, created_at
+             FROM doc_revisions WHERE project_id = ?1 ORDER BY doc_rev_id ASC",
+            params![project_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        let segments = query_vec(
+            conn,
+            "SELECT s.seg_id, s.doc_rev_id, s.seq_index, s.source_norm_hash
+             FROM segments s
+             JOIN doc_revisions d ON s.doc_rev_id = d.doc_rev_id
+             WHERE d.project_id = ?1
+             ORDER BY s.seg_id ASC",
+            params![project_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        let segment_revisions = query_vec(
+            conn,
+            "SELECT sr.seg_rev_id, sr.seg_id, sr.provenance_kind, sr.is_active, sr.created_at
+             FROM segment_revisions sr
+             JOIN segments s ON sr.seg_id = s.seg_id
+             JOIN doc_revisions d ON s.doc_rev_id = d.doc_rev_id
+             WHERE d.project_id = ?1
+             ORDER BY sr.seg_rev_id ASC",
+            params![project_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )?;
+        let glossaries = query_vec(
+            conn,
+            "SELECT glossary_id, glossary_hash, updated_at
+             FROM glossaries WHERE project_id = ?1 ORDER BY glossary_id ASC",
+            params![project_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let tm_stores = query_vec(
+            conn,
+            "SELECT tm_id, source_locale, target_locale, is_read_only
+             FROM tm_stores WHERE tm_id = ?1 ORDER BY tm_id ASC",
+            params![tm_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        let tm_entries = query_vec(
+            conn,
+            "SELECT tm_entry_id, approval_provenance, source_norm_hash, style_profile_hash, approved_at
+             FROM tm_entries WHERE tm_id = ?1 ORDER BY tm_entry_id ASC",
+            params![tm_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )?;
+        let qa_suppressions = query_vec(
+            conn,
+            "SELECT suppression_key, created_at
+             FROM qa_suppressions WHERE project_id = ?1 ORDER BY suppression_key ASC",
+            params![project_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let tkg_entities = query_vec(
+            conn,
+            "SELECT entity_id, entity_type, canonical_name, created_at
+             FROM tkg_entities WHERE scope = ?1 ORDER BY entity_id ASC",
+            params![tkg_scope],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        let tkg_edges = query_vec(
+            conn,
+            "SELECT edge_id, subject_id, predicate, valid_from, valid_to, tx_from, tx_to, approval_state
+             FROM tkg_edges WHERE scope = ?1 ORDER BY edge_id ASC",
+            params![tkg_scope],
+            |r| {
+                Ok(FingerprintTkgEdgeRow {
+                    edge_id: r.get(0)?,
+                    subject_id: r.get(1)?,
+                    predicate: r.get(2)?,
+                    valid_from: r.get(3)?,
+                    valid_to: r.get(4)?,
+                    tx_from: r.get(5)?,
+                    tx_to: r.get(6)?,
+                    approval_state: r.get(7)?,
+                })
+            },
+        )?;
+
+        let mut job_ids: Vec<String> = jobs.iter().map(|j| j.job_id.clone()).collect();
+        job_ids.sort();
+
+        let remove = ProjectPurgeCounts {
+            projects: projects.len(),
+            jobs: jobs.len(),
+            doc_revisions: doc_revisions.len(),
+            segments: segments.len(),
+            glossaries: glossaries.len(),
+            tm_stores: tm_stores.len(),
+            tm_entries: tm_entries.len(),
+            qa_suppressions: qa_suppressions.len(),
+            tkg_entities: tkg_entities.len(),
+            tkg_edges: tkg_edges.len(),
+        };
+        let exists = remove.projects > 0
+            || remove.jobs > 0
+            || remove.doc_revisions > 0
+            || remove.segments > 0
+            || remove.glossaries > 0
+            || remove.tm_stores > 0
+            || remove.tm_entries > 0
+            || remove.qa_suppressions > 0
+            || remove.tkg_entities > 0
+            || remove.tkg_edges > 0;
+
+        let retained = ProjectRetainedCounts {
+            other_projects: count_where(
+                conn,
+                "SELECT COUNT(*) FROM projects WHERE project_id != ?1",
+                params![project_id],
+            )?,
+            other_jobs: count_where(
+                conn,
+                "SELECT COUNT(*) FROM jobs WHERE project_id != ?1",
+                params![project_id],
+            )?,
+            other_doc_revisions: count_where(
+                conn,
+                "SELECT COUNT(*) FROM doc_revisions WHERE project_id != ?1",
+                params![project_id],
+            )?,
+            other_tm_entries: count_where(
+                conn,
+                "SELECT COUNT(*) FROM tm_entries WHERE tm_id != ?1",
+                params![tm_id],
+            )?,
+            original_source_files_retained: true,
+        };
+
+        let fp_input = ScopeFingerprintInput {
+            db_path: &canonical_db,
+            project_id,
+            projects: &projects,
+            jobs: &jobs,
+            job_events: &job_events,
+            doc_revisions: &doc_revisions,
+            segments: &segments,
+            segment_revisions: &segment_revisions,
+            glossaries: &glossaries,
+            tm_stores: &tm_stores,
+            tm_entries: &tm_entries,
+            qa_suppressions: &qa_suppressions,
+            tkg_entities: &tkg_entities,
+            tkg_edges: &tkg_edges,
+        };
+        let fp_json = serde_json::to_string(&fp_input)?;
+        let scope_fingerprint = sha256_str(&fp_json).0;
+
+        let consequences = format!(
+            "Permanently removes SQLite database records for project '{project_id}' from '{canonical_db}': {} project(s), {} job(s), {} doc revision(s), {} segment(s), {} glossary/glossaries, {} TM store(s), {} TM entry/entries, {} QA suppression(s), {} TKG entity/entities, and {} TKG edge(s).",
+            remove.projects,
+            remove.jobs,
+            remove.doc_revisions,
+            remove.segments,
+            remove.glossaries,
+            remove.tm_stores,
+            remove.tm_entries,
+            remove.qa_suppressions,
+            remove.tkg_entities,
+            remove.tkg_edges
+        );
+        let undo_and_retention = format!(
+            "Irreversible inside the SQLite database once committed (no database undo; SQLite deletion does not guarantee SSD/FDE secure erasure). Retained untouched: {} other project(s), {} other job(s), {} other doc revision(s), {} other TM entry/entries, and all original input/output documents on disk outside the database.",
+            retained.other_projects,
+            retained.other_jobs,
+            retained.other_doc_revisions,
+            retained.other_tm_entries
+        );
+
+        Ok(ProjectPurgePreview {
+            project_id: project_id.to_string(),
+            db_path: canonical_db,
+            exists,
+            remove,
+            retained,
+            job_ids,
+            consequences,
+            undo_and_retention,
+            scope_fingerprint,
+        })
     }
 
     /// Export project TM as standard TMX 1.4b XML (preserving context & provenance properties).
@@ -1418,6 +1924,31 @@ impl UtStore {
     }
 }
 
+fn query_vec<T, P, F>(conn: &Connection, sql: &str, params: P, map: F) -> UtResult<Vec<T>>
+where
+    P: rusqlite::Params,
+    F: FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+{
+    let mut stmt = conn
+        .prepare(sql)
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+    let rows = stmt
+        .query_map(params, map)
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|e| UtError::Storage(e.to_string()))?);
+    }
+    Ok(out)
+}
+
+fn count_where<P: rusqlite::Params>(conn: &Connection, sql: &str, params: P) -> UtResult<usize> {
+    let n: i64 = conn
+        .query_row(sql, params, |r| r.get(0))
+        .map_err(|e| UtError::Storage(e.to_string()))?;
+    Ok(usize::try_from(n).unwrap_or(0))
+}
+
 fn xml_esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -1632,5 +2163,384 @@ mod tests {
             dst_entries[0].target_plain,
             "Privater Offline-Arbeitsbereich bereit."
         );
+    }
+
+    fn seed_rich_project(store: &mut UtStore, project_id: &str, job_id: &str, source_text: &str) {
+        let style = StyleProfile::default_for("de");
+        store
+            .ensure_project(project_id, project_id, "en", "de", &style)
+            .expect("ensure_project");
+        let jid = JobId(job_id.into());
+        let src_hash = sha256_str(source_text);
+        store
+            .create_job(
+                &jid,
+                project_id,
+                "document",
+                "input.txt",
+                &src_hash,
+                Some("output.txt"),
+                "en",
+                "de",
+                "fake",
+            )
+            .expect("create_job");
+        store
+            .append_job_event(&jid, "started", &serde_json::json!({"ok": true}))
+            .expect("event");
+        let seg = sample_seg(source_text);
+        let rev_id = format!("rev:{job_id}");
+        store
+            .save_doc_revision(
+                &rev_id,
+                project_id,
+                "input.txt",
+                &src_hash,
+                None,
+                std::slice::from_ref(&seg),
+            )
+            .expect("save_doc_revision");
+        let stored = store.load_doc_segments(&rev_id).expect("load segs");
+        let tgt = SegmentIr::plain(format!("DE: {source_text}"));
+        store
+            .approve_revision(
+                &stored[0],
+                &format!("srev:{job_id}"),
+                &tgt,
+                None,
+                &style.hash().0,
+                Some(project_id),
+            )
+            .expect("approve_revision");
+        let gloss = Glossary {
+            name: format!("gloss-{project_id}"),
+            ..Default::default()
+        };
+        store.save_glossary(project_id, &gloss).expect("glossary");
+        let warn = Warning {
+            code: ut_core::WarningCode::OverflowRisk,
+            severity: ut_core::Severity::Warning,
+            locator: None,
+            message: format!("warn-{project_id}"),
+            detail: None,
+        };
+        store
+            .suppress_qa_warning(project_id, &warn, "accepted")
+            .expect("suppress");
+        store
+            .assert_tkg_edge(&crate::tkg::TkgAssertion {
+                scope: format!("project:{project_id}"),
+                entity_type: "term".into(),
+                subject_name: format!("Term-{project_id}"),
+                predicate: "preferred_de".into(),
+                object_text: format!("Begriff-{project_id}"),
+                valid_from: None,
+                provenance: "user".into(),
+                approval_state: "approved".into(),
+                confidence: 1.0,
+                supersede_existing: false,
+            })
+            .expect("tkg");
+    }
+
+    fn table_count(store: &UtStore, table: &str) -> i64 {
+        store
+            .conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .expect("table count")
+    }
+
+    #[test]
+    fn preview_purge_fingerprint_guards_and_scopes_cleanly() {
+        let dir = std::env::temp_dir().join(format!("ut-store-preview-{}", JobId::new()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db_path = dir.join("jobs.utdb");
+        let mut store = UtStore::open(&db_path).expect("open");
+
+        seed_rich_project(&mut store, "alpha", "job-a2", "Alpha text");
+        store
+            .create_job(
+                &JobId("job-a1".into()),
+                "alpha",
+                "document",
+                "a1.txt",
+                &sha256_str("a1"),
+                None,
+                "en",
+                "de",
+                "fake",
+            )
+            .expect("job-a1");
+        seed_rich_project(&mut store, "beta", "job-b1", "Beta text");
+
+        let preview = store
+            .preview_project_purge("alpha", &db_path)
+            .expect("preview alpha");
+        assert!(preview.exists);
+        assert_eq!(preview.project_id, "alpha");
+        assert_eq!(
+            preview.db_path,
+            std::fs::canonicalize(&db_path)
+                .expect("canon")
+                .display()
+                .to_string()
+        );
+        assert_eq!(preview.job_ids, vec!["job-a1", "job-a2"]);
+        assert_eq!(
+            preview.remove,
+            ProjectPurgeCounts {
+                projects: 1,
+                jobs: 2,
+                doc_revisions: 1,
+                segments: 1,
+                glossaries: 1,
+                tm_stores: 1,
+                tm_entries: 1,
+                qa_suppressions: 1,
+                tkg_entities: 1,
+                tkg_edges: 1,
+            }
+        );
+        assert_eq!(
+            preview.retained,
+            ProjectRetainedCounts {
+                other_projects: 1,
+                other_jobs: 1,
+                other_doc_revisions: 1,
+                other_tm_entries: 1,
+                original_source_files_retained: true,
+            }
+        );
+        assert!(preview.consequences.contains("alpha"));
+        assert!(preview.undo_and_retention.contains("Irreversible"));
+        assert!(ContentHash(preview.scope_fingerprint.clone()).is_valid_sha256_hex());
+
+        // Missing project reports exists == false and refuses purge_project_if_fingerprint.
+        let missing = store
+            .preview_project_purge("does-not-exist", &db_path)
+            .expect("missing preview");
+        assert!(!missing.exists);
+        let err_missing = store
+            .purge_project_if_fingerprint("does-not-exist", &db_path, &missing.scope_fingerprint)
+            .expect_err("missing project must be refused");
+        assert!(
+            matches!(err_missing, UtError::SecurityRefusal { ref code, .. } if code == "PURGE_PROJECT_NOT_FOUND"),
+            "{err_missing:?}"
+        );
+
+        // Wrong project token (beta preview token used against alpha, or wrong string) refuses with zero deletions.
+        let beta_preview = store
+            .preview_project_purge("beta", &db_path)
+            .expect("beta preview");
+        let mismatch = store
+            .purge_project_if_fingerprint("alpha", &db_path, &beta_preview.scope_fingerprint)
+            .expect_err("cross-project token must be refused");
+        assert!(
+            matches!(mismatch, UtError::SecurityRefusal { ref code, .. } if code == "PURGE_CONFIRMATION_MISMATCH"),
+            "{mismatch:?}"
+        );
+        assert_eq!(table_count(&store, "projects"), 2);
+        assert_eq!(table_count(&store, "jobs"), 3);
+
+        // Mutating alpha invalidates old fingerprint cleanly.
+        store
+            .update_job_state(&JobId("job-a1".into()), "failed", None, None, None)
+            .expect("mutate job");
+        let stale_err = store
+            .purge_project_if_fingerprint("alpha", &db_path, &preview.scope_fingerprint)
+            .expect_err("stale token must be refused");
+        assert!(
+            matches!(stale_err, UtError::SecurityRefusal { ref code, .. } if code == "PURGE_CONFIRMATION_MISMATCH"),
+            "{stale_err:?}"
+        );
+
+        // Fresh fingerprint atomically deletes alpha while retaining beta untouched.
+        let fresh = store
+            .preview_project_purge("alpha", &db_path)
+            .expect("fresh preview");
+        assert_ne!(fresh.scope_fingerprint, preview.scope_fingerprint);
+        let purged = store
+            .purge_project_if_fingerprint("alpha", &db_path, &fresh.scope_fingerprint)
+            .expect("fresh purge");
+        assert_eq!(purged, fresh);
+        assert_eq!(table_count(&store, "projects"), 1);
+        assert_eq!(table_count(&store, "jobs"), 1);
+        assert_eq!(table_count(&store, "doc_revisions"), 1);
+        assert_eq!(table_count(&store, "tm_entries"), 1);
+        assert!(store.get_project("alpha").expect("q").is_none());
+        assert!(store.get_project("beta").expect("q").is_some());
+
+        // Replay of used fingerprint after purge is refused with PURGE_PROJECT_NOT_FOUND.
+        let replay = store
+            .purge_project_if_fingerprint("alpha", &db_path, &fresh.scope_fingerprint)
+            .expect_err("replay must be refused");
+        assert!(
+            matches!(replay, UtError::SecurityRefusal { ref code, .. } if code == "PURGE_PROJECT_NOT_FOUND"),
+            "{replay:?}"
+        );
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn purge_partial_failure_rolls_back_atomically_across_all_tables() {
+        let dir = std::env::temp_dir().join(format!("ut-store-rollback-{}", JobId::new()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db_path = dir.join("rollback.utdb");
+        let mut store = UtStore::open(&db_path).expect("open");
+
+        seed_rich_project(&mut store, "alpha", "job-a1", "Rollback alpha");
+        seed_rich_project(&mut store, "beta", "job-b1", "Keep beta");
+        let preview = store
+            .preview_project_purge("alpha", &db_path)
+            .expect("preview");
+
+        // Trigger fails mid-transaction on `projects` AFTER segments_fts, tm_fts, jobs,
+        // doc_revisions, glossaries, tm_stores, qa_suppressions have already executed DELETEs.
+        store
+            .conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER abort_mid_purge BEFORE DELETE ON projects
+                 BEGIN
+                     SELECT RAISE(ABORT, 'simulated mid-purge abort');
+                 END;",
+            )
+            .expect("create temp trigger");
+
+        let tables = [
+            "projects",
+            "jobs",
+            "job_events",
+            "doc_revisions",
+            "segments",
+            "segments_fts",
+            "segment_revisions",
+            "glossaries",
+            "tm_stores",
+            "tm_entries",
+            "tm_fts",
+            "qa_suppressions",
+            "tkg_entities",
+            "tkg_edges",
+        ];
+        let before: Vec<(&str, i64)> = tables
+            .iter()
+            .map(|&t| (t, table_count(&store, t)))
+            .collect();
+
+        let err = store
+            .purge_project_if_fingerprint("alpha", &db_path, &preview.scope_fingerprint)
+            .expect_err("mid-purge trigger must fail");
+        assert!(
+            matches!(err, UtError::Storage(ref msg) if msg.contains("simulated mid-purge abort")),
+            "{err:?}"
+        );
+
+        let after: Vec<(&str, i64)> = tables
+            .iter()
+            .map(|&t| (t, table_count(&store, t)))
+            .collect();
+        assert_eq!(
+            after, before,
+            "rollback must leave ZERO rows deleted in ANY table"
+        );
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_purge_db_path_refuses_missing_non_sqlite_and_symlinks() {
+        let dir = std::env::temp_dir().join(format!("ut-store-pathguard-{}", JobId::new()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        // Missing DB refused without auto-creating any file.
+        let missing = dir.join("missing.utdb");
+        let err = validate_purge_db_path(&missing).expect_err("missing db");
+        assert!(
+            matches!(err, UtError::SecurityRefusal { ref code, .. } if code == "PURGE_DB_PATH_REFUSED"),
+            "{err:?}"
+        );
+        assert!(!missing.exists());
+
+        // Directory and non-SQLite files refused without modifying them.
+        assert!(matches!(
+            validate_purge_db_path(&dir),
+            Err(UtError::SecurityRefusal { ref code, .. }) if code == "PURGE_DB_PATH_REFUSED"
+        ));
+        let empty_decoy = dir.join("decoy.utdb");
+        std::fs::write(&empty_decoy, b"").expect("write decoy");
+        assert!(matches!(
+            validate_purge_db_path(&empty_decoy),
+            Err(UtError::SecurityRefusal { ref code, .. }) if code == "PURGE_DB_PATH_REFUSED"
+        ));
+        assert_eq!(std::fs::read(&empty_decoy).expect("read"), b"");
+
+        // Unsafe raw syntax refused.
+        assert!(matches!(
+            validate_purge_db_path(Path::new("../escape.utdb")),
+            Err(UtError::SecurityRefusal { ref code, .. }) if code == "PATH_CONFINEMENT_DENIED"
+        ));
+
+        // Valid DB succeeds and returns canonical path.
+        let real_db = dir.join("real.utdb");
+        {
+            let _store = UtStore::open(&real_db).expect("open real");
+        }
+        let canon = validate_purge_db_path(&real_db).expect("valid db");
+        assert_eq!(canon, std::fs::canonicalize(&real_db).expect("canon"));
+
+        // Symlink DB, symlink parent dir, and symlink -wal sidecar refused cleanly across OSes.
+        let sym_db = dir.join("sym-db.utdb");
+        #[cfg(unix)]
+        let sym_file_res = std::os::unix::fs::symlink(&real_db, &sym_db);
+        #[cfg(windows)]
+        let sym_file_res = std::os::windows::fs::symlink_file(&real_db, &sym_db);
+        if sym_file_res.is_ok() {
+            let err = validate_purge_db_path(&sym_db).expect_err("symlink db");
+            assert!(
+                matches!(err, UtError::SecurityRefusal { ref code, .. } if code == "PURGE_SYMLINK_REFUSED"),
+                "{err:?}"
+            );
+        }
+
+        let wal_target = dir.join("wal-target");
+        std::fs::write(&wal_target, b"sidecar").expect("wal target");
+        let wal_link = dir.join("real.utdb-wal");
+        #[cfg(unix)]
+        let sym_wal_res = std::os::unix::fs::symlink(&wal_target, &wal_link);
+        #[cfg(windows)]
+        let sym_wal_res = std::os::windows::fs::symlink_file(&wal_target, &wal_link);
+        if sym_wal_res.is_ok() {
+            let err = validate_purge_db_path(&real_db).expect_err("symlink wal sidecar");
+            assert!(
+                matches!(err, UtError::SecurityRefusal { ref code, .. } if code == "PURGE_SYMLINK_REFUSED"),
+                "{err:?}"
+            );
+            let _ = std::fs::remove_file(&wal_link);
+        }
+
+        let sym_parent = dir.join("sym-parent");
+        let sub = dir.join("real-sub");
+        std::fs::create_dir_all(&sub).expect("sub");
+        let sub_db = sub.join("nested.utdb");
+        {
+            let _store = UtStore::open(&sub_db).expect("open sub");
+        }
+        #[cfg(unix)]
+        let sym_dir_res = std::os::unix::fs::symlink(&sub, &sym_parent);
+        #[cfg(windows)]
+        let sym_dir_res = std::os::windows::fs::symlink_dir(&sub, &sym_parent);
+        if sym_dir_res.is_ok() {
+            let err = validate_purge_db_path(&sym_parent.join("nested.utdb"))
+                .expect_err("symlink parent");
+            assert!(
+                matches!(err, UtError::SecurityRefusal { ref code, .. } if code == "PURGE_SYMLINK_REFUSED"),
+                "{err:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -41,98 +41,7 @@ fn read_bounded_utf8_file(path: &Path, max_bytes: u64, label: &str) -> UtResult<
     String::from_utf8(buf).map_err(|_| UtError::Usage(format!("{label} must be valid UTF-8")))
 }
 
-/// Reject Windows UNC/device paths, NTFS alternate data streams, drive-relative paths,
-/// control characters, parent traversals, and DOS reserved device names BEFORE calling
-/// `std::fs::canonicalize` (which on Windows could otherwise trigger outbound SMB/NTLM!).
-pub fn reject_unsafe_raw_path(raw: &str) -> UtResult<()> {
-    if raw.trim().is_empty() {
-        return Err(UtError::SecurityRefusal {
-            code: "PATH_CONFINEMENT_DENIED".into(),
-            message: "Empty path refused".into(),
-        });
-    }
-    if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
-        return Err(UtError::SecurityRefusal {
-            code: "PATH_CONFINEMENT_DENIED".into(),
-            message: "Control character in path refused".into(),
-        });
-    }
-    let bytes = raw.as_bytes();
-    let mixed_unc_or_device =
-        (bytes.len() >= 2 && matches!(bytes[0], b'\\' | b'/') && matches!(bytes[1], b'\\' | b'/'))
-            || raw.starts_with(r"\?\")
-            || raw.starts_with(r"\.\")
-            || (cfg!(windows) && raw.starts_with('\\'));
-    if mixed_unc_or_device {
-        return Err(UtError::SecurityRefusal {
-            code: "PATH_CONFINEMENT_DENIED".into(),
-            message: format!("UNC or device path '{raw}' refused"),
-        });
-    }
-    let colon_scan_start = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
-    {
-        if !matches!(bytes.get(2), Some(b'\\' | b'/')) {
-            return Err(UtError::SecurityRefusal {
-                code: "PATH_CONFINEMENT_DENIED".into(),
-                message: format!("Drive-relative path '{raw}' refused"),
-            });
-        }
-        2
-    } else {
-        0
-    };
-    if raw[colon_scan_start..].contains(':') {
-        return Err(UtError::SecurityRefusal {
-            code: "PATH_CONFINEMENT_DENIED".into(),
-            message: format!("Alternate data stream or colon syntax in '{raw}' refused"),
-        });
-    }
-    for segment in raw[colon_scan_start..].split(['/', '\\']) {
-        if segment == ".." {
-            return Err(UtError::SecurityRefusal {
-                code: "PATH_CONFINEMENT_DENIED".into(),
-                message: format!("Parent directory traversal ('..') refused in path '{raw}'"),
-            });
-        }
-        let stem = segment
-            .split('.')
-            .next()
-            .unwrap_or("")
-            .trim_end_matches(' ');
-        let upper = stem.to_ascii_uppercase();
-        if matches!(
-            upper.as_str(),
-            "CON"
-                | "PRN"
-                | "AUX"
-                | "NUL"
-                | "COM1"
-                | "COM2"
-                | "COM3"
-                | "COM4"
-                | "COM5"
-                | "COM6"
-                | "COM7"
-                | "COM8"
-                | "COM9"
-                | "LPT1"
-                | "LPT2"
-                | "LPT3"
-                | "LPT4"
-                | "LPT5"
-                | "LPT6"
-                | "LPT7"
-                | "LPT8"
-                | "LPT9"
-        ) {
-            return Err(UtError::SecurityRefusal {
-                code: "PATH_CONFINEMENT_DENIED".into(),
-                message: format!("Reserved DOS device name in path '{raw}' refused"),
-            });
-        }
-    }
-    Ok(())
-}
+pub use ut_core::reject_unsafe_raw_path;
 
 /// Resolve and strictly confine an existing path inside `root_canon`.
 /// Blocks `..` traversal, UNC/ADS/device paths, alternate roots, and symlinks pointing outside `root_canon`.
@@ -1082,4 +991,42 @@ fn req_str<'a>(args: &'a Value, key: &str) -> UtResult<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| UtError::Usage(format!("Missing required string parameter '{key}'")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_tools_list_exposes_zero_purge_or_delete_tools() {
+        let defs = tool_definitions();
+        let tools = defs.as_array().expect("tool_definitions array");
+        assert!(!tools.is_empty());
+        for tool in tools {
+            let name = tool
+                .get("name")
+                .and_then(Value::as_str)
+                .expect("tool name")
+                .to_ascii_lowercase();
+            let desc = tool
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            assert!(
+                !name.contains("purge") && !name.contains("delete"),
+                "MCP must not expose destructive purge/delete tool: {name}"
+            );
+            assert!(
+                !desc.contains("purge") && !desc.contains("delete project"),
+                "MCP tool description must not advertise project deletion: {name}"
+            );
+        }
+        let root = std::env::temp_dir();
+        for forbidden in ["ut_purge_project", "ut_delete_project", "jobs_purge"] {
+            let err = dispatch_tool(&root, None, forbidden, &json!({}))
+                .expect_err("unknown destructive MCP tool must fail");
+            assert!(matches!(err, UtError::Usage(_)), "{err:?}");
+        }
+    }
 }

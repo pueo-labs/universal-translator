@@ -36,7 +36,7 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
         completions) COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "${cur}") ) ;;
         *)
             if [[ "${cur}" == --* ]]; then
-                COMPREPLY=( $(compgen -W "--to --from --out --out-dir --backend --asr --glossary --preset --formality --collision --project --db --revise-from --subtitle-mode --bilingual --allow-ffmpeg --receipt --recursive --ext --allow-root --verify-models --mark-stale --syntax-compare --json --help --version" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "--to --from --out --out-dir --backend --asr --glossary --preset --formality --collision --project --db --revise-from --subtitle-mode --bilingual --allow-ffmpeg --receipt --recursive --ext --allow-root --verify-models --mark-stale --syntax-compare --preview --confirm-token --confirm-interactive --json --help --version" -- "${cur}") )
             else
                 COMPREPLY=( $(compgen -f -- "${cur}") )
             fi
@@ -74,7 +74,10 @@ _translator() {
         'fixtures:Generate synthetic Office, subtitle, glossary, and audio fixtures'
         'completions:Generate bash, zsh, fish, or powershell completions'
     )
-    _arguments -C '1: :->cmds' '*::arg:->args'
+    _arguments -C '1: :->cmds' '*::arg:->args' \
+        '--preview[Preview scoped project deletion without modifying database]' \
+        '--confirm-token[Authorize project deletion with scope fingerprint token]:token:' \
+        '--confirm-interactive[Confirm project deletion interactively on a TTY]'
     case "$state" in
         cmds) _describe 'command' commands ;;
         args) _files ;;
@@ -101,6 +104,9 @@ complete -c translator -l backend -d "Local backend spec"
 complete -c translator -l formality -a "default formal informal polite"
 complete -c translator -l preset -r -d "Portable .ut-preset.json file"
 complete -c translator -l glossary -r -d "CSV/TSV/TBX glossary file"
+complete -c translator -l preview -d "Preview scoped project purge without deleting"
+complete -c translator -l confirm-token -r -d "Confirm project purge with preview fingerprint token"
+complete -c translator -l confirm-interactive -d "Confirm project purge interactively on a TTY"
 complete -c translator -l json -d "Machine-readable JSON output"
 "#;
 
@@ -114,7 +120,7 @@ const PWSH_COMPLETION: &str = r#"Register-ArgumentCompleter -Native -CommandName
         }
         return
     }
-    $flags = @('--to','--from','--out','--out-dir','--backend','--asr','--glossary','--preset','--formality','--collision','--project','--db','--revise-from','--subtitle-mode','--bilingual','--allow-ffmpeg','--receipt','--recursive','--ext','--allow-root','--verify-models','--mark-stale','--syntax-compare','--json','--help','--version')
+    $flags = @('--to','--from','--out','--out-dir','--backend','--asr','--glossary','--preset','--formality','--collision','--project','--db','--revise-from','--subtitle-mode','--bilingual','--allow-ffmpeg','--receipt','--recursive','--ext','--allow-root','--verify-models','--mark-stale','--syntax-compare','--preview','--confirm-token','--confirm-interactive','--json','--help','--version')
     $flags | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
     }
@@ -139,6 +145,14 @@ mod tests {
                 "completions",
             ] {
                 assert!(script.contains(sub), "{sh} missing subcommand {sub}");
+            }
+            for flag in ["preview", "confirm-token", "confirm-interactive"] {
+                let needle = if sh == "fish" {
+                    format!("-l {flag}")
+                } else {
+                    format!("--{flag}")
+                };
+                assert!(script.contains(&needle), "{sh} missing flag {needle}");
             }
         }
         assert!(generate_completion_script("tcsh").is_err());

@@ -9,7 +9,7 @@ mod tui;
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::Read;
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode as StdExitCode;
 
@@ -27,8 +27,8 @@ use ut_engine::{
 use ut_ooxml::{OoxmlPolicy, extract_segments_stream, fixtures};
 use ut_registry::ModelRegistry;
 use ut_store::{
-    SegmentProvenance, StagedOutput, StoredSegment, StoredSegmentRevision, UtStore,
-    commit_staged_file,
+    ProjectPurgePreview, SegmentProvenance, StagedOutput, StoredSegment, StoredSegmentRevision,
+    UtStore, commit_staged_file,
 };
 
 fn main() -> StdExitCode {
@@ -1649,8 +1649,323 @@ fn deletion_target<'a>(args: &'a [String], usage: &str, allow_db: bool) -> UtRes
     target.ok_or_else(invalid)
 }
 
+fn validate_purge_db_path(db_path: &Path) -> UtResult<PathBuf> {
+    ut_store::validate_purge_db_path(db_path)
+}
+
+enum JobsPurgeMode {
+    Preview,
+    ConfirmToken(String),
+    ConfirmInteractive,
+}
+
+struct JobsPurgeRequest<'a> {
+    project_id: &'a str,
+    db_override: Option<PathBuf>,
+    mode: JobsPurgeMode,
+}
+
+fn parse_jobs_purge_args<'a>(args: &'a [String]) -> UtResult<JobsPurgeRequest<'a>> {
+    const USAGE: &str = "jobs purge <project_id> (--preview | --confirm-token <sha256> | --confirm-interactive) [--db <path>] [--json]";
+    let invalid = || UtError::Usage(USAGE.to_owned());
+    let mut target: Option<&'a str> = None;
+    let mut db_override: Option<PathBuf> = None;
+    let mut mode: Option<JobsPurgeMode> = None;
+    let mut literal = false;
+    let mut it = args.iter().map(String::as_str);
+
+    while let Some(arg) = it.next() {
+        if !literal {
+            match arg {
+                "--" => {
+                    literal = true;
+                    continue;
+                }
+                "--json" => continue,
+                "--preview" => {
+                    if mode.is_some() {
+                        return Err(invalid());
+                    }
+                    mode = Some(JobsPurgeMode::Preview);
+                    continue;
+                }
+                "--confirm-interactive" => {
+                    if mode.is_some() {
+                        return Err(invalid());
+                    }
+                    mode = Some(JobsPurgeMode::ConfirmInteractive);
+                    continue;
+                }
+                _ if arg == "--confirm-token" || arg.starts_with("--confirm-token=") => {
+                    if mode.is_some() {
+                        return Err(invalid());
+                    }
+                    let token = arg
+                        .strip_prefix("--confirm-token=")
+                        .or_else(|| it.next())
+                        .ok_or_else(invalid)?;
+                    if token.trim().is_empty() {
+                        return Err(invalid());
+                    }
+                    mode = Some(JobsPurgeMode::ConfirmToken(token.to_string()));
+                    continue;
+                }
+                _ if arg == "--db" || arg.starts_with("--db=") => {
+                    if db_override.is_some() {
+                        return Err(invalid());
+                    }
+                    let path = arg
+                        .strip_prefix("--db=")
+                        .or_else(|| it.next())
+                        .ok_or_else(invalid)?;
+                    if path.trim().is_empty() {
+                        return Err(invalid());
+                    }
+                    db_override = Some(PathBuf::from(path));
+                    continue;
+                }
+                _ if arg.starts_with('-') => return Err(invalid()),
+                _ => {}
+            }
+        }
+        if arg.trim().is_empty() || target.replace(arg).is_some() {
+            return Err(invalid());
+        }
+    }
+
+    let project_id = target.ok_or_else(invalid)?;
+    let Some(mode) = mode else {
+        return Err(UtError::Usage(format!(
+            "Refusing unconfirmed `jobs purge` for project '{project_id}'. Database was neither modified nor created. Inspect scope first with `translator jobs purge {project_id} --preview`, then confirm with `--confirm-token <token>` or `--confirm-interactive`."
+        )));
+    };
+    Ok(JobsPurgeRequest {
+        project_id,
+        db_override,
+        mode,
+    })
+}
+
+fn format_cli_db_arg(canon_db: &Path) -> String {
+    let raw = canon_db.display().to_string();
+    #[cfg(windows)]
+    if let Some(rest) = raw.strip_prefix(r"\\?\")
+        && rest.as_bytes().get(1) == Some(&b':')
+    {
+        return rest.to_string();
+    }
+    raw
+}
+
+fn quote_cli_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && !arg
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '$' | '`'))
+    {
+        return arg.to_string();
+    }
+    let escaped = arg.replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+fn print_purge_preview(
+    out: &mut impl Write,
+    preview: &ProjectPurgePreview,
+    next_command: Option<&str>,
+) -> UtResult<()> {
+    let safe_proj = ut_core::sanitize_terminal_text(&preview.project_id);
+    let safe_db = ut_core::sanitize_terminal_text(&preview.db_path);
+    writeln!(out, "Purge Preview (read-only; nothing deleted)")?;
+    writeln!(out, "  Project ID: {safe_proj}")?;
+    writeln!(out, "  Database:   {safe_db}")?;
+    writeln!(
+        out,
+        "  To remove:  projects={}, jobs={}, doc_revisions={}, segments={}, glossaries={}, tm_stores={}, tm_entries={}, qa_suppressions={}, tkg_entities={}, tkg_edges={}",
+        preview.remove.projects,
+        preview.remove.jobs,
+        preview.remove.doc_revisions,
+        preview.remove.segments,
+        preview.remove.glossaries,
+        preview.remove.tm_stores,
+        preview.remove.tm_entries,
+        preview.remove.qa_suppressions,
+        preview.remove.tkg_entities,
+        preview.remove.tkg_edges,
+    )?;
+    if !preview.job_ids.is_empty() {
+        writeln!(out, "  Job IDs:    {}", preview.job_ids.join(", "))?;
+    }
+    writeln!(
+        out,
+        "  Retained:   other_projects={}, other_jobs={}, other_doc_revisions={}, other_tm_entries={}, original_source_files_retained={}",
+        preview.retained.other_projects,
+        preview.retained.other_jobs,
+        preview.retained.other_doc_revisions,
+        preview.retained.other_tm_entries,
+        preview.retained.original_source_files_retained,
+    )?;
+    writeln!(
+        out,
+        "  Consequences: {}",
+        ut_core::sanitize_terminal_text(&preview.consequences)
+    )?;
+    writeln!(
+        out,
+        "  Undo/Retention: {}",
+        ut_core::sanitize_terminal_text(&preview.undo_and_retention)
+    )?;
+    writeln!(out, "  Confirm token: {}", preview.scope_fingerprint)?;
+    if let Some(cmd) = next_command {
+        writeln!(
+            out,
+            "  Confirm with: {}",
+            ut_core::sanitize_terminal_text(cmd)
+        )?;
+    }
+    Ok(())
+}
+
+fn print_purged_result(preview: &ProjectPurgePreview, json_mode: bool) -> UtResult<()> {
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version": ut_core::SCHEMA_VERSION,
+                "ok": true,
+                "mode": "purged",
+                "purged_project": preview.project_id,
+                "db_path": preview.db_path,
+                "scope_fingerprint": preview.scope_fingerprint,
+                "preview": preview,
+            }))?
+        );
+    } else {
+        println!(
+            "Purged project '{}' from {} (removed {} job(s), {} doc revision(s), {} TM entry/entries; retained {} other project(s), {} other job(s), and all original files on disk).",
+            ut_core::sanitize_terminal_text(&preview.project_id),
+            ut_core::sanitize_terminal_text(&preview.db_path),
+            preview.remove.jobs,
+            preview.remove.doc_revisions,
+            preview.remove.tm_entries,
+            preview.retained.other_projects,
+            preview.retained.other_jobs,
+        );
+    }
+    Ok(())
+}
+
+fn cmd_jobs_purge(args: &[String], json_mode: bool) -> UtResult<()> {
+    let req = parse_jobs_purge_args(args)?;
+    let db_path = req.db_override.unwrap_or_else(default_db_path);
+    match req.mode {
+        JobsPurgeMode::Preview => {
+            let canon_db = validate_purge_db_path(&db_path)?;
+            let store = UtStore::open(&canon_db)?;
+            let preview = store.preview_project_purge(req.project_id, &canon_db)?;
+            if !preview.exists {
+                return Err(UtError::SecurityRefusal {
+                    code: "PURGE_PROJECT_NOT_FOUND".into(),
+                    message: format!(
+                        "Project '{}' was not found in '{}'.",
+                        req.project_id, preview.db_path
+                    ),
+                });
+            }
+            let cli_db = format_cli_db_arg(&canon_db);
+            let next_command = format!(
+                "translator jobs purge {} --db {} --confirm-token {}",
+                quote_cli_arg(&preview.project_id),
+                quote_cli_arg(&cli_db),
+                preview.scope_fingerprint
+            );
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "schema_version": ut_core::SCHEMA_VERSION,
+                        "ok": true,
+                        "mode": "preview",
+                        "preview": preview,
+                        "confirm_token": preview.scope_fingerprint,
+                        "next_command": next_command,
+                    }))?
+                );
+            } else {
+                let mut out = std::io::stdout().lock();
+                print_purge_preview(&mut out, &preview, Some(&next_command))?;
+            }
+            Ok(())
+        }
+        JobsPurgeMode::ConfirmToken(token) => {
+            let canon_db = validate_purge_db_path(&db_path)?;
+            let mut store = UtStore::open(&canon_db)?;
+            let purged = store.purge_project_if_fingerprint(req.project_id, &canon_db, &token)?;
+            print_purged_result(&purged, json_mode)
+        }
+        JobsPurgeMode::ConfirmInteractive => {
+            if !std::io::stdin().is_terminal() {
+                return Err(UtError::Usage(
+                    "jobs purge --confirm-interactive requires an interactive terminal (TTY). Inspect with `--preview` and authorize non-interactively with `--confirm-token <token>`.".into(),
+                ));
+            }
+            let canon_db = validate_purge_db_path(&db_path)?;
+            let mut store = UtStore::open(&canon_db)?;
+            let preview = store.preview_project_purge(req.project_id, &canon_db)?;
+            if !preview.exists {
+                return Err(UtError::SecurityRefusal {
+                    code: "PURGE_PROJECT_NOT_FOUND".into(),
+                    message: format!(
+                        "Project '{}' was not found in '{}'.",
+                        req.project_id, preview.db_path
+                    ),
+                });
+            }
+            if json_mode {
+                let mut err_out = std::io::stderr().lock();
+                print_purge_preview(&mut err_out, &preview, None)?;
+                write!(
+                    err_out,
+                    "Type exact project ID '{}' to confirm irreversible deletion: ",
+                    ut_core::sanitize_terminal_text(req.project_id)
+                )?;
+                err_out.flush()?;
+            } else {
+                let mut out = std::io::stdout().lock();
+                print_purge_preview(&mut out, &preview, None)?;
+                write!(
+                    out,
+                    "Type exact project ID '{}' to confirm irreversible deletion: ",
+                    ut_core::sanitize_terminal_text(req.project_id)
+                )?;
+                out.flush()?;
+            }
+            let mut entered = String::new();
+            std::io::stdin().read_line(&mut entered)?;
+            if entered.trim_end_matches(['\r', '\n']) != req.project_id {
+                return Err(UtError::SecurityRefusal {
+                    code: "PURGE_CONFIRMATION_REFUSED".into(),
+                    message: format!(
+                        "Confirmation refused: entered project ID did not match '{}'; zero rows deleted.",
+                        req.project_id
+                    ),
+                });
+            }
+            let purged = store.purge_project_if_fingerprint(
+                req.project_id,
+                &canon_db,
+                &preview.scope_fingerprint,
+            )?;
+            print_purged_result(&purged, json_mode)
+        }
+    }
+}
+
 fn cmd_jobs(args: &[String], json_mode: bool) -> UtResult<()> {
     let sub = args.first().map(String::as_str).unwrap_or("list");
+    if sub == "purge" {
+        return cmd_jobs_purge(&args[1..], json_mode);
+    }
     let db_path = flag_value(args, "--db")
         .map(PathBuf::from)
         .unwrap_or_else(default_db_path);
@@ -1698,24 +2013,6 @@ fn cmd_jobs(args: &[String], json_mode: bool) -> UtResult<()> {
                 );
             } else {
                 println!("Saved staged output -> {}", path.display());
-            }
-            Ok(())
-        }
-        "purge" => {
-            let project_id = deletion_target(
-                &args[1..],
-                "jobs purge <project_id> [--db <path>] [--json]",
-                true,
-            )?;
-            let mut store = UtStore::open(&db_path)?;
-            store.purge_project(project_id)?;
-            if json_mode {
-                println!(
-                    "{}",
-                    serde_json::json!({"ok": true, "purged_project": project_id})
-                );
-            } else {
-                println!("Purged project '{project_id}' from {}", db_path.display());
             }
             Ok(())
         }
@@ -3331,6 +3628,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--iters",
     "--export-pack",
     "--export-artifacts",
+    "--confirm-token",
 ];
 
 fn validate_value_flags(args: &[String]) -> UtResult<()> {
@@ -3492,7 +3790,7 @@ USAGE:
   translator transcribe <audio> --out <file.srt|file.vtt|file.ut-transcript.json> [--from <lang>] [--asr parakeet|fake|whisper-cli:<model.bin>] [--allow-ffmpeg] [--json]
   translator jobs list [--db <path>] [--json]
   translator jobs resume <job_id> [--db <path>] [--json]
-  translator jobs purge <project_id> [--db <path>] [--json]
+  translator jobs purge <project_id> (--preview | --confirm-token <sha256> | --confirm-interactive) [--db <path>] [--json]
   translator jobs retry-save <job_id> [--collision fail|next-available|overwrite] [--db <path>] [--json]
   translator tm import|export|stats [--project <id>] [--from <lang>] [--to <lang>] [--out <file.tmx>] [--db <path>] [--json]
   translator models list|verify [--json]

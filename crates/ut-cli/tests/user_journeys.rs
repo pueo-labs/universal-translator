@@ -132,7 +132,38 @@ fn help_and_ambiguous_deletions_leave_projects_and_packs_intact() {
     );
     assert_eq!(p.jobs(), jobs);
     assert_eq!(p.json(&["models", "verify"]), packs);
-    p.ok(&["jobs", "purge", "--db=jobs.utdb", "demo"]);
+    // Bare `jobs purge` refuses cleanly (exit 2) without modifying the database.
+    p.run(&["jobs", "purge", "--db=jobs.utdb", "demo"], 2);
+    p.run(
+        &[
+            "jobs",
+            "purge",
+            "--db=jobs.utdb",
+            "demo",
+            "--preview",
+            "--confirm-token",
+            "deadbeef",
+        ],
+        2,
+    );
+    p.run(
+        &["jobs", "purge", "--db=jobs.utdb", "demo", "--confirm-token"],
+        2,
+    );
+    assert_eq!(p.jobs(), jobs);
+    let preview = p.json(&["jobs", "purge", "--db=jobs.utdb", "demo", "--preview"]);
+    let token = preview["confirm_token"]
+        .as_str()
+        .expect("confirm_token")
+        .to_string();
+    p.ok(&[
+        "jobs",
+        "purge",
+        "--db=jobs.utdb",
+        "demo",
+        "--confirm-token",
+        &token,
+    ]);
     p.ok(&["models", "remove", "--", "demo"]);
     assert_eq!(p.jobs(), serde_json::json!([]));
     assert_eq!(p.json(&["models", "list"]), serde_json::json!([]));
@@ -367,7 +398,13 @@ fn resume_review_and_export_keep_original_scope_after_another_job() {
     p.ok(&["tm", "export", "--out", "review.tmx"]);
     p.json(&["tm", "import", "review.tmx", "--project", "second"]);
     p.json(&["tm", "stats", "--project", "second"]);
-    p.json(&["jobs", "purge", "second"]);
+    p.run(&["jobs", "purge", "second"], 2);
+    let preview = p.json(&["jobs", "purge", "second", "--preview"]);
+    let token = preview["confirm_token"]
+        .as_str()
+        .expect("confirm_token")
+        .to_string();
+    p.json(&["jobs", "purge", "second", "--confirm-token", &token]);
     assert_eq!(p.jobs().as_array().expect("jobs").len(), 2);
 }
 
@@ -2371,4 +2408,385 @@ fn live_captions_replay_commits_only_agreed_words() {
         assert!(refused.contains("INVALID_PASSES"), "{file}: {refused}");
         assert!(refused.contains(reason), "{file}: {refused}");
     }
+}
+
+#[test]
+fn purge_preview_recovers_jobs_separately_and_enforces_all_negative_controls() {
+    let p = Profile::new();
+    let doc_a = p.0.join("alpha.txt");
+    let doc_a2 = p.0.join("alpha2.txt");
+    let doc_b = p.0.join("beta.txt");
+    let doc_a_bytes = b"First sentence for alpha.\nSecond sentence for alpha.\n";
+    let doc_a2_bytes = b"Follow-up synthetic text for alpha.\n";
+    let doc_b_bytes = b"Independent synthetic text for beta.\n";
+    fs::write(&doc_a, doc_a_bytes).expect("write alpha");
+    fs::write(&doc_a2, doc_a2_bytes).expect("write alpha2");
+    fs::write(&doc_b, doc_b_bytes).expect("write beta");
+
+    // 1. Two disposable synthetic jobs: alpha fails mid-way, beta succeeds.
+    p.run(
+        &[
+            "translate",
+            "alpha.txt",
+            "--project",
+            "alpha",
+            "--from",
+            "en",
+            "--to",
+            "de",
+            "--backend",
+            "fake:crash-after:1",
+            "--out",
+            "alpha.de.txt",
+            "--json",
+        ],
+        1,
+    );
+    p.json(&[
+        "translate",
+        "beta.txt",
+        "--project",
+        "beta",
+        "--from",
+        "en",
+        "--to",
+        "de",
+        "--backend",
+        "fake",
+        "--out",
+        "beta.de.txt",
+    ]);
+
+    let jobs_before_resume = p.jobs();
+    let jobs_arr = jobs_before_resume.as_array().expect("jobs list");
+    assert_eq!(jobs_arr.len(), 2);
+    let alpha_job_id = jobs_arr
+        .iter()
+        .find(|j| j["project_id"] == "alpha")
+        .expect("alpha job")["job_id"]
+        .as_str()
+        .expect("alpha job id")
+        .to_string();
+    let beta_job_id = jobs_arr
+        .iter()
+        .find(|j| j["project_id"] == "beta")
+        .expect("beta job")["job_id"]
+        .as_str()
+        .expect("beta job id")
+        .to_string();
+
+    // 2. Recover failed job via `jobs resume` without losing either job or original documents.
+    let resumed = p.json(&["jobs", "resume", &alpha_job_id, "--backend", "fake"]);
+    assert_eq!(resumed["job_id"], alpha_job_id);
+    assert!(p.0.join("alpha.de.txt").is_file());
+    assert!(p.0.join("beta.de.txt").is_file());
+    assert_eq!(p.jobs().as_array().expect("jobs after resume").len(), 2);
+    let out_a_bytes = fs::read(p.0.join("alpha.de.txt")).expect("out alpha");
+    let out_b_bytes = fs::read(p.0.join("beta.de.txt")).expect("out beta");
+    assert_eq!(fs::read(&doc_a).expect("doc_a intact"), doc_a_bytes);
+    assert_eq!(fs::read(&doc_b).expect("doc_b intact"), doc_b_bytes);
+
+    // 3. Negative controls: unrequested bare purge, conflicting flags, duplicate flags, non-TTY interactive.
+    for invalid in [
+        vec!["jobs", "purge", "alpha"],
+        vec!["jobs", "purge", "alpha", "--json"],
+        vec!["jobs", "purge", "alpha", "--confirm-interactive", "--json"],
+        vec![
+            "jobs",
+            "purge",
+            "alpha",
+            "--preview",
+            "--confirm-token",
+            "abc",
+            "--json",
+        ],
+        vec![
+            "jobs",
+            "purge",
+            "alpha",
+            "--confirm-token",
+            "a",
+            "--confirm-token=b",
+        ],
+        vec!["jobs", "purge", "alpha", "--confirm-token"],
+        vec!["jobs", "purge", "alpha", "--dry-run"],
+    ] {
+        p.run(&invalid, 2);
+    }
+    assert_eq!(p.jobs().as_array().expect("jobs intact").len(), 2);
+
+    // 4. Negative control: wrong / missing / directory / unsafe DB path creates 0 files.
+    let wrong_db = p.0.join("wrong-missing.utdb");
+    let wrong_preview = p.run(
+        &[
+            "jobs",
+            "purge",
+            "alpha",
+            "--preview",
+            "--db",
+            "wrong-missing.utdb",
+            "--json",
+        ],
+        4,
+    );
+    assert!(
+        wrong_preview.contains("PURGE_DB_PATH_REFUSED"),
+        "{wrong_preview}"
+    );
+    let wrong_confirm = p.run(
+        &[
+            "jobs",
+            "purge",
+            "alpha",
+            "--confirm-token",
+            "deadbeef",
+            "--db",
+            "wrong-missing.utdb",
+            "--json",
+        ],
+        4,
+    );
+    assert!(
+        wrong_confirm.contains("PURGE_DB_PATH_REFUSED"),
+        "{wrong_confirm}"
+    );
+    assert!(!wrong_db.exists());
+    assert!(!p.0.join("wrong-missing.utdb-wal").exists());
+    assert!(!p.0.join("wrong-missing.utdb-shm").exists());
+    assert!(
+        p.run(
+            &[
+                "jobs",
+                "purge",
+                "alpha",
+                "--preview",
+                "--db",
+                "inputs",
+                "--json"
+            ],
+            4
+        )
+        .contains("PURGE_DB_PATH_REFUSED")
+    );
+    assert!(
+        p.run(
+            &[
+                "jobs",
+                "purge",
+                "alpha",
+                "--preview",
+                "--db",
+                "../escape.utdb",
+                "--json"
+            ],
+            4
+        )
+        .contains("PATH_CONFINEMENT_DENIED")
+    );
+
+    // 5. Negative control: symlinked DB, symlinked -wal sidecar, and symlinked parent dir.
+    let db_file = p.0.join("jobs.utdb");
+    let sym_db = p.0.join("sym-jobs.utdb");
+    #[cfg(unix)]
+    let sym_db_res = std::os::unix::fs::symlink(&db_file, &sym_db);
+    #[cfg(windows)]
+    let sym_db_res = std::os::windows::fs::symlink_file(&db_file, &sym_db);
+    if sym_db_res.is_ok() {
+        let out = p.run(
+            &[
+                "jobs",
+                "purge",
+                "alpha",
+                "--preview",
+                "--db",
+                "sym-jobs.utdb",
+                "--json",
+            ],
+            4,
+        );
+        assert!(out.contains("PURGE_SYMLINK_REFUSED"), "{out}");
+    }
+
+    let wal_target = p.0.join("wal-decoy.bin");
+    fs::write(&wal_target, b"decoy").expect("wal decoy");
+    let sym_wal = p.0.join("jobs.utdb-wal");
+    let had_wal = sym_wal.exists();
+    if !had_wal {
+        #[cfg(unix)]
+        let sym_wal_res = std::os::unix::fs::symlink(&wal_target, &sym_wal);
+        #[cfg(windows)]
+        let sym_wal_res = std::os::windows::fs::symlink_file(&wal_target, &sym_wal);
+        if sym_wal_res.is_ok() {
+            let out = p.run(
+                &[
+                    "jobs",
+                    "purge",
+                    "alpha",
+                    "--preview",
+                    "--db",
+                    "jobs.utdb",
+                    "--json",
+                ],
+                4,
+            );
+            assert!(out.contains("PURGE_SYMLINK_REFUSED"), "{out}");
+            let _ = fs::remove_file(&sym_wal);
+        }
+    }
+
+    // 6. Preview deletion separately and verify changed-selection token refusal.
+    let preview_text = p.ok(&["jobs", "purge", "alpha", "--preview"]);
+    assert!(preview_text.contains("alpha"), "{preview_text}");
+    assert!(preview_text.contains("Retained:"), "{preview_text}");
+    assert!(preview_text.contains("--confirm-token"), "{preview_text}");
+
+    let preview_a = p.json(&["jobs", "purge", "alpha", "--preview"]);
+    let token_a = preview_a["confirm_token"]
+        .as_str()
+        .expect("token_a")
+        .to_string();
+    assert_eq!(preview_a["mode"], "preview");
+    assert_eq!(preview_a["preview"]["project_id"], "alpha");
+    assert_eq!(preview_a["preview"]["exists"], true);
+    assert_eq!(preview_a["preview"]["remove"]["projects"], 1);
+    assert_eq!(preview_a["preview"]["remove"]["jobs"], 1);
+    assert_eq!(
+        preview_a["preview"]["job_ids"],
+        serde_json::json!([alpha_job_id])
+    );
+    assert!(
+        preview_a["preview"]["retained"]["other_projects"]
+            .as_u64()
+            .expect("other_projects")
+            >= 1
+    );
+    assert_eq!(preview_a["preview"]["retained"]["other_jobs"], 1);
+    assert_eq!(
+        preview_a["preview"]["retained"]["original_source_files_retained"],
+        true
+    );
+    assert!(
+        !preview_a["preview"]["consequences"]
+            .as_str()
+            .expect("consequences")
+            .is_empty()
+    );
+    assert!(
+        !preview_a["preview"]["undo_and_retention"]
+            .as_str()
+            .expect("undo")
+            .is_empty()
+    );
+    assert!(
+        preview_a["next_command"]
+            .as_str()
+            .expect("next_command")
+            .contains(&token_a)
+    );
+
+    let changed_selection = p.run(
+        &[
+            "jobs",
+            "purge",
+            "beta",
+            "--confirm-token",
+            &token_a,
+            "--json",
+        ],
+        4,
+    );
+    assert!(
+        changed_selection.contains("PURGE_CONFIRMATION_MISMATCH"),
+        "{changed_selection}"
+    );
+    assert_eq!(p.jobs().as_array().expect("both intact").len(), 2);
+
+    // 7. Mutate alpha (add second job) -> old preview token becomes stale and is refused cleanly.
+    p.json(&[
+        "translate",
+        "alpha2.txt",
+        "--project",
+        "alpha",
+        "--from",
+        "en",
+        "--to",
+        "de",
+        "--backend",
+        "fake",
+        "--out",
+        "alpha2.de.txt",
+    ]);
+    let out_a2_bytes = fs::read(p.0.join("alpha2.de.txt")).expect("out alpha2");
+    let stale_err = p.run(
+        &[
+            "jobs",
+            "purge",
+            "alpha",
+            "--confirm-token",
+            &token_a,
+            "--json",
+        ],
+        4,
+    );
+    assert!(
+        stale_err.contains("PURGE_CONFIRMATION_MISMATCH"),
+        "{stale_err}"
+    );
+    assert_eq!(p.jobs().as_array().expect("3 jobs intact").len(), 3);
+
+    // 8. Fresh preview & authorized purge removes alpha while retaining beta and original files byte-identical.
+    let fresh_a = p.json(&["jobs", "purge", "alpha", "--preview"]);
+    let fresh_token_a = fresh_a["confirm_token"]
+        .as_str()
+        .expect("fresh token")
+        .to_string();
+    assert_ne!(fresh_token_a, token_a);
+    assert_eq!(fresh_a["preview"]["remove"]["jobs"], 2);
+    let purged = p.json(&["jobs", "purge", "alpha", "--confirm-token", &fresh_token_a]);
+    assert_eq!(purged["ok"], true);
+    assert_eq!(purged["purged_project"], "alpha");
+
+    let remaining = p.jobs();
+    let remaining_arr = remaining.as_array().expect("remaining jobs");
+    assert_eq!(remaining_arr.len(), 1);
+    assert_eq!(remaining_arr[0]["job_id"], beta_job_id);
+    assert_eq!(remaining_arr[0]["project_id"], "beta");
+
+    assert_eq!(fs::read(&doc_a).expect("doc_a after purge"), doc_a_bytes);
+    assert_eq!(fs::read(&doc_a2).expect("doc_a2 after purge"), doc_a2_bytes);
+    assert_eq!(fs::read(&doc_b).expect("doc_b after purge"), doc_b_bytes);
+    assert_eq!(
+        fs::read(p.0.join("alpha.de.txt")).expect("out_a after purge"),
+        out_a_bytes
+    );
+    assert_eq!(
+        fs::read(p.0.join("alpha2.de.txt")).expect("out_a2 after purge"),
+        out_a2_bytes
+    );
+    assert_eq!(
+        fs::read(p.0.join("beta.de.txt")).expect("out_b after purge"),
+        out_b_bytes
+    );
+
+    // 9. Post-purge token replay & preview on purged project are both refused.
+    let replay_err = p.run(
+        &[
+            "jobs",
+            "purge",
+            "alpha",
+            "--confirm-token",
+            &fresh_token_a,
+            "--json",
+        ],
+        4,
+    );
+    assert!(
+        replay_err.contains("PURGE_PROJECT_NOT_FOUND"),
+        "{replay_err}"
+    );
+    let post_preview_err = p.run(&["jobs", "purge", "alpha", "--preview", "--json"], 4);
+    assert!(
+        post_preview_err.contains("PURGE_PROJECT_NOT_FOUND"),
+        "{post_preview_err}"
+    );
 }
