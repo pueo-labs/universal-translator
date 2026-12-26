@@ -5,12 +5,14 @@
 //! 2. Deterministic multi-stroke geometric glyph renderer (`render_glyph_sheet`) with 24 distinct
 //!    non-Latin geometric glyphs (`default_glyph_inventory`), configurable direction (`LeftToRight`,
 //!    `RightToLeft`, `TopToBottom`), jitter, and salt-and-pepper noise.
-//! 3. Pure-Rust visual analyzer (`analyze_visual_script`): Otsu thresholding with ink-polarity
-//!    auto-detection, 2-pass 8-connected component labeling, diacritic/multi-part merging, noise &
-//!    blank-canvas abstention guards, horizontal-vs-vertical layout detection, adaptive
-//!    bimodal/IQR word boundary detection, shift- and scale-normalized `16x16` + topological Euler
-//!    hole descriptors, deterministic UPGMA + medoid allograph clustering, and typological /
-//!    information-theoretic script profiling.
+//! 3. Pure-Rust visual analyzer (`analyze_visual_script`): auto-selected Otsu vs O(W*H) integral-image
+//!    Sauvola adaptive thresholding with ink-polarity auto-detection, projection-profile deskew
+//!    (`-12..+12` deg) with bilinear image rotation, giant-frame & closed-panel-border exclusion,
+//!    2-pass 8-connected component labeling, diacritic/multi-part merging, noise & blank-canvas
+//!    abstention guards, horizontal-vs-vertical layout detection, adaptive bimodal/IQR word
+//!    boundary detection, shift- and scale-normalized `16x16` + 2x2x4 Sobel HOG + projection +
+//!    topological Euler hole descriptors, deterministic UPGMA + medoid allograph clustering, and
+//!    typological / information-theoretic script profiling.
 //! 4. Ground-truth-free analyzer boundary + `evaluate_visual_clustering` / `evaluate_word_boundaries`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1545,6 +1547,10 @@ pub struct VisualScriptReport {
     pub abstention_reason: Option<String>,
     pub ink_polarity: InkPolarity,
     pub otsu_threshold: u8,
+    #[serde(default)]
+    pub estimated_skew_deg: f64,
+    #[serde(default)]
+    pub binarization_mode: String,
     pub line_mode: LineMode,
     pub detected_direction: ScriptDirection,
     pub word_gap_threshold_px: f64,
@@ -1570,6 +1576,9 @@ struct RawComponent {
     area: u32,
     sum_x: u64,
     sum_y: u64,
+    touches_border: bool,
+    deg4_ge2: u32,
+    deg4_ge3: u32,
 }
 
 impl RawComponent {
@@ -1650,13 +1659,20 @@ pub fn analyze_visual_script(
 ) -> UtResult<VisualScriptReport> {
     image.validate()?;
 
-    let empty_report = |polarity: InkPolarity, thr: u8, reason: String| -> VisualScriptReport {
+    let empty_report = |polarity: InkPolarity,
+                        thr: u8,
+                        skew_deg: f64,
+                        bin_mode: &str,
+                        reason: String|
+     -> VisualScriptReport {
         let empty_seqs: Vec<&[String]> = Vec::new();
         VisualScriptReport {
             abstained: true,
             abstention_reason: Some(reason),
             ink_polarity: polarity,
             otsu_threshold: thr,
+            estimated_skew_deg: skew_deg,
+            binarization_mode: bin_mode.to_owned(),
             line_mode: LineMode::Horizontal,
             detected_direction: ScriptDirection::LeftToRight,
             word_gap_threshold_px: 0.0,
@@ -1672,7 +1688,7 @@ pub fn analyze_visual_script(
         }
     };
 
-    // Step 1: Contrast check & Otsu adaptive thresholding + ink-polarity detection.
+    // Step 1: Contrast check.
     let (min_px, max_px) = image
         .pixels
         .iter()
@@ -1681,74 +1697,93 @@ pub fn analyze_visual_script(
         return Ok(empty_report(
             InkPolarity::DarkOnLight,
             128,
+            0.0,
+            "none",
             "Uniform or blank canvas with insufficient grayscale contrast (<12 levels).".into(),
         ));
     }
 
-    let (otsu_threshold, _otsu_sep) = compute_otsu_threshold(&image.pixels);
-    let dark_count = image
-        .pixels
-        .iter()
-        .filter(|&&v| v <= otsu_threshold)
-        .count();
-    let total_px = image.pixels.len();
-    let ink_polarity = if dark_count * 2 <= total_px {
-        InkPolarity::DarkOnLight
-    } else {
-        InkPolarity::LightOnDark
+    // Step 2: Preliminary adaptive binarization + frame exclusion + projection-profile deskew.
+    let min_speckle = cfg.min_speckle_area.max(2);
+    let mut active_bin = match select_binarization(image, cfg) {
+        Ok(b) => b,
+        Err(fail) => {
+            return Ok(empty_report(
+                fail.polarity,
+                fail.otsu_threshold,
+                0.0,
+                fail.mode,
+                fail.reason,
+            ));
+        }
     };
 
-    let fg_mask: Vec<bool> = image
-        .pixels
-        .iter()
-        .map(|&v| match ink_polarity {
-            InkPolarity::DarkOnLight => v <= otsu_threshold,
-            InkPolarity::LightOnDark => v > otsu_threshold,
-        })
-        .collect();
-    let fg_total = fg_mask.iter().filter(|&&b| b).count();
-    let fg_fraction = fg_total as f64 / total_px as f64;
-    if fg_total < 12 {
-        return Ok(empty_report(
-            ink_polarity,
-            otsu_threshold,
-            "Foreground ink pixel count too small (<12 pixels).".into(),
-        ));
-    }
-    if fg_fraction > 0.45 {
-        return Ok(empty_report(
-            ink_polarity,
-            otsu_threshold,
-            format!(
-                "Foreground density too high ({:.1}%), consistent with dense noise or solid fill.",
-                fg_fraction * 100.0
-            ),
-        ));
+    let (estimated_skew_deg, apply_deskew) = estimate_skew_angle_deg(
+        &active_bin.fg_mask,
+        &active_bin.labels,
+        &active_bin.is_frame,
+        image.width,
+        image.height,
+        min_speckle,
+    );
+
+    let deskewed_storage: Option<GrayImage> = if apply_deskew {
+        Some(rotate_gray_bilinear(image, -estimated_skew_deg))
+    } else {
+        None
+    };
+    let working_image = deskewed_storage.as_ref().unwrap_or(image);
+
+    if deskewed_storage.is_some() {
+        active_bin = match select_binarization(working_image, cfg) {
+            Ok(b) => b,
+            Err(fail) => {
+                return Ok(empty_report(
+                    fail.polarity,
+                    fail.otsu_threshold,
+                    estimated_skew_deg,
+                    fail.mode,
+                    fail.reason,
+                ));
+            }
+        };
     }
 
-    // Step 2: 2-pass 8-connected component labeling.
-    let (labels, raw_components) = connected_components_8(&fg_mask, image.width, image.height);
+    let ink_polarity = active_bin.polarity;
+    let otsu_threshold = active_bin.otsu_threshold;
+    let binarization_mode = active_bin.mode;
+    let labels = active_bin.labels;
+    let is_frame = active_bin.is_frame;
+
+    let total_px = working_image.pixels.len();
     let img_area = total_px as f64;
     let max_comp_bbox_area = (img_area * cfg.max_component_area_ratio.clamp(0.05, 0.8)).max(64.0);
-    let min_speckle = cfg.min_speckle_area.max(2);
 
-    let filtered: Vec<RawComponent> = raw_components
+    let filtered: Vec<RawComponent> = active_bin
+        .raw_components
         .into_iter()
-        .filter(|c| {
+        .enumerate()
+        .filter(|(idx, c)| {
+            if is_frame.get(*idx).copied().unwrap_or(false) {
+                return false;
+            }
             let bbox_area = (c.width() as f64) * (c.height() as f64);
-            let not_spanning = c.width() < (image.width as f32 * 0.78) as u32
-                || c.height() < (image.height as f32 * 0.78) as u32;
+            let not_spanning = c.width() < (working_image.width as f32 * 0.78) as u32
+                || c.height() < (working_image.height as f32 * 0.78) as u32;
             c.area >= min_speckle
                 && (c.width() >= 3 || c.height() >= 3)
                 && bbox_area <= max_comp_bbox_area
                 && not_spanning
         })
+        .map(|(_, c)| c)
         .collect();
 
     if filtered.len() < cfg.min_glyph_count {
         return Ok(empty_report(
             ink_polarity,
             otsu_threshold,
+            estimated_skew_deg,
+            binarization_mode,
             format!(
                 "Insufficient valid glyph-sized components after speckle rejection ({} < {}).",
                 filtered.len(),
@@ -1766,6 +1801,8 @@ pub fn analyze_visual_script(
         return Ok(empty_report(
             ink_polarity,
             otsu_threshold,
+            estimated_skew_deg,
+            binarization_mode,
             "No coherent glyph bodies detected (only tiny speckle fragments).".into(),
         ));
     }
@@ -1777,14 +1814,17 @@ pub fn analyze_visual_script(
     let ref_h = percentile(&mut heights, 0.75).max(6.0);
     let med_area = percentile(&mut areas, 0.50).max(16.0);
 
-    // Check foreground energy capture: on pure random speckle soup, surviving glyph bodies carry
-    // only a tiny fraction of foreground ink pixels.
+    // Check foreground energy capture using non-frame foreground pixels so giant container borders
+    // do not trigger false speckle-soup abstentions.
+    let non_frame_fg = active_bin.non_frame_fg;
     let body_ink: usize = body_candidates.iter().map(|c| c.area as usize).sum();
-    let body_fg_share = body_ink as f64 / fg_total.max(1) as f64;
-    if fg_total > 200 && body_fg_share < 0.28 {
+    let body_fg_share = body_ink as f64 / non_frame_fg.max(1) as f64;
+    if non_frame_fg > 200 && body_fg_share < 0.28 {
         return Ok(empty_report(
             ink_polarity,
             otsu_threshold,
+            estimated_skew_deg,
+            binarization_mode,
             format!(
                 "Pathological speckle soup: candidate bodies capture only {:.1}% of foreground pixels.",
                 body_fg_share * 100.0
@@ -1811,6 +1851,8 @@ pub fn analyze_visual_script(
         return Ok(empty_report(
             ink_polarity,
             otsu_threshold,
+            estimated_skew_deg,
+            binarization_mode,
             format!(
                 "Anchor component count ({}) outside valid script bounds ({}..={MAX_GLYPHS_TOTAL}).",
                 anchors.len(),
@@ -1819,8 +1861,19 @@ pub fn analyze_visual_script(
         ));
     }
 
-    // Step 4: Infer Horizontal lines vs VerticalColumns from anchor geometry & projection profiles.
-    let line_mode = infer_line_mode(&anchors, &fg_mask, image.width, image.height, ref_w, ref_h);
+    // Step 4: Infer Horizontal lines vs VerticalColumns from non-frame ink & anchor geometry.
+    let clean_fg: Vec<bool> = labels
+        .iter()
+        .map(|&lbl| lbl != 0 && !is_frame.get((lbl - 1) as usize).copied().unwrap_or(false))
+        .collect();
+    let line_mode = infer_line_mode(
+        &anchors,
+        &clean_fg,
+        working_image.width,
+        working_image.height,
+        ref_w,
+        ref_h,
+    );
 
     // Merge multi-part stacked/side components and small diacritic dots cleanly without crossing glyph boundaries.
     let mut glyphs = merge_multipart_glyphs(anchors, satellites, line_mode, ref_w, ref_h);
@@ -1830,6 +1883,8 @@ pub fn analyze_visual_script(
         return Ok(empty_report(
             ink_polarity,
             otsu_threshold,
+            estimated_skew_deg,
+            binarization_mode,
             "Insufficient merged glyph components for script analysis.".into(),
         ));
     }
@@ -1851,6 +1906,8 @@ pub fn analyze_visual_script(
         return Ok(empty_report(
             ink_polarity,
             otsu_threshold,
+            estimated_skew_deg,
+            binarization_mode,
             format!(
                 "No coherent line or column alignment detected (orthogonal residual={line_residual:.3})."
             ),
@@ -1866,6 +1923,8 @@ pub fn analyze_visual_script(
         return Ok(empty_report(
             ink_polarity,
             otsu_threshold,
+            estimated_skew_deg,
+            binarization_mode,
             "Incoherent component size variance and weak spatial alignment (noise guard).".into(),
         ));
     }
@@ -1887,10 +1946,10 @@ pub fn analyze_visual_script(
     // Sort `glyphs` into canonical reading order (line_idx, word_idx, order_idx).
     glyphs.sort_by_key(|g| g.order_idx);
 
-    // Step 7: Extract shift- & scale-normalized 16x16 descriptors + Euler holes, then cluster.
+    // Step 7: Extract shift- & scale-normalized 16x16 + Sobel HOG + Euler descriptors, then cluster.
     let descriptors: Vec<GlyphDescriptor> = glyphs
         .iter()
-        .map(|g| extract_glyph_descriptor(g, &labels, image.width))
+        .map(|g| extract_glyph_descriptor(g, &labels, working_image.width))
         .collect();
 
     let raw_clusters = cluster_glyph_descriptors(
@@ -1946,6 +2005,8 @@ pub fn analyze_visual_script(
         abstention_reason: None,
         ink_polarity,
         otsu_threshold,
+        estimated_skew_deg,
+        binarization_mode: binarization_mode.to_owned(),
         line_mode,
         detected_direction,
         word_gap_threshold_px,
@@ -1959,6 +2020,886 @@ pub fn analyze_visual_script(
         zipf_slope,
         entropy_profile,
     })
+}
+
+struct SelectedBinarization {
+    mode: &'static str,
+    polarity: InkPolarity,
+    otsu_threshold: u8,
+    fg_mask: Vec<bool>,
+    labels: Vec<u32>,
+    raw_components: Vec<RawComponent>,
+    is_frame: Vec<bool>,
+    non_frame_fg: usize,
+    score: f64,
+}
+
+struct BinarizationFailure {
+    mode: &'static str,
+    polarity: InkPolarity,
+    otsu_threshold: u8,
+    reason: String,
+}
+
+struct TileIllumStats {
+    p15_range: f64,
+    p15_std: f64,
+    p85_range: f64,
+    p85_std: f64,
+}
+
+fn select_binarization(
+    image: &GrayImage,
+    cfg: &VisualScriptConfig,
+) -> Result<SelectedBinarization, BinarizationFailure> {
+    let w = image.width as usize;
+    let h = image.height as usize;
+    let total_px = image.pixels.len();
+    let (otsu_threshold, otsu_sep) = compute_otsu_threshold(&image.pixels);
+    let dark_count = image
+        .pixels
+        .iter()
+        .filter(|&&v| v <= otsu_threshold)
+        .count();
+    let otsu_polarity = if dark_count * 2 <= total_px {
+        InkPolarity::DarkOnLight
+    } else {
+        InkPolarity::LightOnDark
+    };
+    let otsu_fg: Vec<bool> = image
+        .pixels
+        .iter()
+        .map(|&v| match otsu_polarity {
+            InkPolarity::DarkOnLight => v <= otsu_threshold,
+            InkPolarity::LightOnDark => v > otsu_threshold,
+        })
+        .collect();
+    let otsu_fg_frac = otsu_fg.iter().filter(|&&b| b).count() as f64 / total_px.max(1) as f64;
+
+    let illum = compute_tile_illumination_stats(&image.pixels, w, h);
+    let (bg_spread, bg_std) = match otsu_polarity {
+        InkPolarity::DarkOnLight => (illum.p85_range, illum.p85_std),
+        InkPolarity::LightOnDark => (illum.p15_range, illum.p15_std),
+    };
+
+    // Evaluate Otsu candidate first; on crisp uniform images without frames it returns immediately.
+    let otsu_eval = evaluate_binarization_candidate(
+        "otsu",
+        otsu_polarity,
+        otsu_threshold,
+        otsu_fg,
+        image,
+        cfg,
+        false,
+    );
+
+    let otsu_has_frame = match &otsu_eval {
+        Ok(cand) => cand.is_frame.iter().any(|&f| f),
+        Err(_) => true,
+    };
+    let uniform_illumination = bg_spread <= 28.0 && bg_std <= 9.0;
+
+    if uniform_illumination
+        && otsu_sep >= 0.65
+        && otsu_fg_frac <= 0.42
+        && !otsu_has_frame
+        && let Ok(cand) = otsu_eval
+    {
+        return Ok(cand);
+    }
+
+    // Uneven illumination, framed screenshot, or low Otsu separability: evaluate Sauvola in O(W*H).
+    let (ii, ii2) = compute_integral_images(&image.pixels, w, h);
+    let minor_dim = w.min(h);
+    let window = ((minor_dim / 11).clamp(15, 61)) | 1;
+    let sauvola_k = 0.28;
+    let sauvola_r = 128.0;
+
+    let sau_dark_fg = binarize_sauvola(
+        &image.pixels,
+        &ii,
+        &ii2,
+        w,
+        h,
+        window,
+        sauvola_k,
+        sauvola_r,
+        InkPolarity::DarkOnLight,
+    );
+    let sau_light_fg = binarize_sauvola(
+        &image.pixels,
+        &ii,
+        &ii2,
+        w,
+        h,
+        window,
+        sauvola_k,
+        sauvola_r,
+        InkPolarity::LightOnDark,
+    );
+
+    let uneven_or_framed = !uniform_illumination || otsu_has_frame || otsu_sep < 0.55;
+    let sau_dark_eval = evaluate_binarization_candidate(
+        "sauvola_dark_on_light",
+        InkPolarity::DarkOnLight,
+        otsu_threshold,
+        sau_dark_fg,
+        image,
+        cfg,
+        uneven_or_framed,
+    );
+    let sau_light_eval = evaluate_binarization_candidate(
+        "sauvola_light_on_dark",
+        InkPolarity::LightOnDark,
+        otsu_threshold,
+        sau_light_fg,
+        image,
+        cfg,
+        uneven_or_framed,
+    );
+
+    let mut best: Option<SelectedBinarization> = None;
+    for cand in [otsu_eval, sau_dark_eval, sau_light_eval]
+        .into_iter()
+        .flatten()
+    {
+        let replace = match &best {
+            None => true,
+            Some(prev) => cand.score > prev.score,
+        };
+        if replace {
+            best = Some(cand);
+        }
+    }
+
+    if let Some(winner) = best {
+        return Ok(winner);
+    }
+
+    // All candidates failed; re-run fast Otsu failure reason cleanly.
+    let otsu_fg_retry: Vec<bool> = image
+        .pixels
+        .iter()
+        .map(|&v| match otsu_polarity {
+            InkPolarity::DarkOnLight => v <= otsu_threshold,
+            InkPolarity::LightOnDark => v > otsu_threshold,
+        })
+        .collect();
+    evaluate_binarization_candidate(
+        "otsu",
+        otsu_polarity,
+        otsu_threshold,
+        otsu_fg_retry,
+        image,
+        cfg,
+        false,
+    )
+}
+
+fn evaluate_binarization_candidate(
+    mode: &'static str,
+    polarity: InkPolarity,
+    otsu_threshold: u8,
+    fg_mask: Vec<bool>,
+    image: &GrayImage,
+    cfg: &VisualScriptConfig,
+    uneven_or_framed: bool,
+) -> Result<SelectedBinarization, BinarizationFailure> {
+    let total_px = image.pixels.len();
+    let fg_total = fg_mask.iter().filter(|&&b| b).count();
+    let raw_fg_frac = fg_total as f64 / total_px.max(1) as f64;
+    if fg_total < 12 {
+        return Err(BinarizationFailure {
+            mode,
+            polarity,
+            otsu_threshold,
+            reason: "Foreground ink pixel count too small (<12 pixels).".into(),
+        });
+    }
+    if raw_fg_frac > 0.65 {
+        return Err(BinarizationFailure {
+            mode,
+            polarity,
+            otsu_threshold,
+            reason: format!(
+                "Foreground density too high ({:.1}%), consistent with dense noise or solid fill.",
+                raw_fg_frac * 100.0
+            ),
+        });
+    }
+
+    let (labels, raw_components) = connected_components_8(&fg_mask, image.width, image.height);
+    let img_area = total_px as f64;
+    let max_comp_bbox_area = (img_area * cfg.max_component_area_ratio.clamp(0.05, 0.8)).max(64.0);
+    let (is_frame, frame_ink) = identify_frame_components(
+        &raw_components,
+        image.width,
+        image.height,
+        max_comp_bbox_area,
+    );
+
+    let non_frame_fg = fg_total.saturating_sub(frame_ink);
+    let non_frame_frac = non_frame_fg as f64 / total_px.max(1) as f64;
+    if non_frame_fg < 12 {
+        return Err(BinarizationFailure {
+            mode,
+            polarity,
+            otsu_threshold,
+            reason: "Foreground ink pixel count too small (<12 pixels) after frame exclusion."
+                .into(),
+        });
+    }
+    if non_frame_frac > 0.45 {
+        return Err(BinarizationFailure {
+            mode,
+            polarity,
+            otsu_threshold,
+            reason: format!(
+                "Foreground density too high ({:.1}%), consistent with dense noise or solid fill.",
+                non_frame_frac * 100.0
+            ),
+        });
+    }
+
+    let min_speckle = cfg.min_speckle_area.max(2);
+    let mut body_indices = Vec::new();
+    let mut body_ink = 0usize;
+    let mut body_areas = Vec::new();
+    for (idx, c) in raw_components.iter().enumerate() {
+        if is_frame[idx] {
+            continue;
+        }
+        let bbox_area = (c.width() as f64) * (c.height() as f64);
+        let not_spanning = c.width() < (image.width as f32 * 0.78) as u32
+            || c.height() < (image.height as f32 * 0.78) as u32;
+        if c.area >= min_speckle
+            && (c.width() >= 3 || c.height() >= 3)
+            && bbox_area <= max_comp_bbox_area
+            && not_spanning
+            && c.area >= 16
+            && c.width().max(c.height()) >= 7
+        {
+            body_indices.push(idx);
+            body_ink += c.area as usize;
+            body_areas.push(c.area as f64);
+        }
+    }
+
+    if body_indices.len() < cfg.min_glyph_count {
+        return Err(BinarizationFailure {
+            mode,
+            polarity,
+            otsu_threshold,
+            reason: "No coherent glyph bodies detected (only tiny speckle fragments).".into(),
+        });
+    }
+
+    let body_fg_share = body_ink as f64 / non_frame_fg.max(1) as f64;
+    if non_frame_fg > 200 && body_fg_share < 0.28 {
+        return Err(BinarizationFailure {
+            mode,
+            polarity,
+            otsu_threshold,
+            reason: format!(
+                "Pathological speckle soup: candidate bodies capture only {:.1}% of foreground pixels.",
+                body_fg_share * 100.0
+            ),
+        });
+    }
+
+    // Verify local ink-vs-background contrast polarity to reject inverted halo artifacts.
+    let local_contrast =
+        measure_body_local_contrast(image, &labels, &raw_components, &body_indices, polarity);
+    if local_contrast < 18.0 {
+        return Err(BinarizationFailure {
+            mode,
+            polarity,
+            otsu_threshold,
+            reason: format!(
+                "Insufficient local ink-to-background polarity contrast ({local_contrast:.1})."
+            ),
+        });
+    }
+
+    let area_q1 = percentile(&mut body_areas.clone(), 0.25);
+    let area_q3 = percentile(&mut body_areas.clone(), 0.75);
+    let area_med = percentile(&mut body_areas, 0.50).max(1.0);
+    let iqr_ratio = ((area_q3 - area_q1) / area_med).max(0.0);
+
+    let count_score = (body_indices.len() as f64).min(240.0).sqrt();
+    let contrast_score = (local_contrast / 128.0).clamp(0.25, 1.5);
+    let share_score = body_fg_share.clamp(0.1, 1.0);
+    let area_pen = 1.0 / (1.0 + 0.20 * iqr_ratio);
+    let sauvola_bonus = if uneven_or_framed && mode.starts_with("sauvola") {
+        1.12
+    } else {
+        1.0
+    };
+    let score = count_score * contrast_score * share_score * area_pen * sauvola_bonus;
+
+    Ok(SelectedBinarization {
+        mode,
+        polarity,
+        otsu_threshold,
+        fg_mask,
+        labels,
+        raw_components,
+        is_frame,
+        non_frame_fg,
+        score,
+    })
+}
+
+fn measure_body_local_contrast(
+    image: &GrayImage,
+    labels: &[u32],
+    raw_components: &[RawComponent],
+    body_indices: &[usize],
+    polarity: InkPolarity,
+) -> f64 {
+    if body_indices.is_empty() {
+        return 0.0;
+    }
+    let w = image.width as isize;
+    let h = image.height as isize;
+    let step = (body_indices.len() / 36).max(1);
+    let mut contrasts = Vec::new();
+
+    for &idx in body_indices.iter().step_by(step) {
+        let c = &raw_components[idx];
+        let x0 = (c.min_x as isize - 3).max(0);
+        let y0 = (c.min_y as isize - 3).max(0);
+        let x1 = (c.max_x as isize + 3).min(w - 1);
+        let y1 = (c.max_y as isize + 3).min(h - 1);
+
+        let mut fg_sum = 0u64;
+        let mut fg_cnt = 0u64;
+        let mut bg_sum = 0u64;
+        let mut bg_cnt = 0u64;
+
+        for py in y0..=y1 {
+            let row = (py as usize) * (w as usize);
+            for px in x0..=x1 {
+                let off = row + (px as usize);
+                let px_val = u64::from(image.pixels[off]);
+                let lbl = labels[off];
+                if lbl == c.id {
+                    fg_sum += px_val;
+                    fg_cnt += 1;
+                } else if lbl == 0 {
+                    bg_sum += px_val;
+                    bg_cnt += 1;
+                }
+            }
+        }
+        if fg_cnt > 0 && bg_cnt > 0 {
+            let fg_mean = fg_sum as f64 / fg_cnt as f64;
+            let bg_mean = bg_sum as f64 / bg_cnt as f64;
+            let signed = match polarity {
+                InkPolarity::DarkOnLight => bg_mean - fg_mean,
+                InkPolarity::LightOnDark => fg_mean - bg_mean,
+            };
+            contrasts.push(signed);
+        }
+    }
+
+    if contrasts.is_empty() {
+        0.0
+    } else {
+        percentile(&mut contrasts, 0.50)
+    }
+}
+
+fn compute_tile_illumination_stats(pixels: &[u8], width: usize, height: usize) -> TileIllumStats {
+    let gx = if width >= 64 {
+        4
+    } else if width >= 32 {
+        2
+    } else {
+        1
+    };
+    let gy = if height >= 64 {
+        4
+    } else if height >= 32 {
+        2
+    } else {
+        1
+    };
+    if gx == 1 && gy == 1 {
+        return TileIllumStats {
+            p15_range: 0.0,
+            p15_std: 0.0,
+            p85_range: 0.0,
+            p85_std: 0.0,
+        };
+    }
+
+    let mut p15s = Vec::with_capacity(gx * gy);
+    let mut p85s = Vec::with_capacity(gx * gy);
+    for ty in 0..gy {
+        let y0 = (ty * height) / gy;
+        let y1 = ((ty + 1) * height) / gy;
+        for tx in 0..gx {
+            let x0 = (tx * width) / gx;
+            let x1 = ((tx + 1) * width) / gx;
+            let mut hist = [0u32; 256];
+            let mut cnt = 0usize;
+            for y in y0..y1 {
+                let row = y * width;
+                for x in x0..x1 {
+                    hist[pixels[row + x] as usize] += 1;
+                    cnt += 1;
+                }
+            }
+            if cnt > 0 {
+                p15s.push(hist_percentile(&hist, cnt, 0.15));
+                p85s.push(hist_percentile(&hist, cnt, 0.85));
+            }
+        }
+    }
+
+    let (p15_range, p15_std) = range_and_std(&p15s);
+    let (p85_range, p85_std) = range_and_std(&p85s);
+    TileIllumStats {
+        p15_range,
+        p15_std,
+        p85_range,
+        p85_std,
+    }
+}
+
+fn hist_percentile(hist: &[u32; 256], total: usize, frac: f64) -> f64 {
+    let target = ((total as f64) * frac.clamp(0.0, 1.0)).ceil().max(1.0) as usize;
+    let mut acc = 0usize;
+    for (val, &c) in hist.iter().enumerate() {
+        acc += c as usize;
+        if acc >= target {
+            return val as f64;
+        }
+    }
+    255.0
+}
+
+fn range_and_std(vals: &[f64]) -> (f64, f64) {
+    if vals.is_empty() {
+        return (0.0, 0.0);
+    }
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    let mut sum = 0.0;
+    for &v in vals {
+        lo = lo.min(v);
+        hi = hi.max(v);
+        sum += v;
+    }
+    let mean = sum / vals.len() as f64;
+    let var = vals.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / vals.len() as f64;
+    (hi - lo, var.sqrt())
+}
+
+fn compute_integral_images(pixels: &[u8], width: usize, height: usize) -> (Vec<u64>, Vec<u64>) {
+    let stride = width + 1;
+    let mut ii = vec![0u64; stride * (height + 1)];
+    let mut ii2 = vec![0u64; stride * (height + 1)];
+    for y in 0..height {
+        let mut row_sum = 0u64;
+        let mut row_sq = 0u64;
+        let src_row = y * width;
+        let prev_row = y * stride;
+        let cur_row = (y + 1) * stride;
+        for x in 0..width {
+            let v = u64::from(pixels[src_row + x]);
+            row_sum += v;
+            row_sq += v * v;
+            ii[cur_row + x + 1] = ii[prev_row + x + 1] + row_sum;
+            ii2[cur_row + x + 1] = ii2[prev_row + x + 1] + row_sq;
+        }
+    }
+    (ii, ii2)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn binarize_sauvola(
+    pixels: &[u8],
+    ii: &[u64],
+    ii2: &[u64],
+    width: usize,
+    height: usize,
+    window: usize,
+    k: f64,
+    r_norm: f64,
+    polarity: InkPolarity,
+) -> Vec<bool> {
+    let radius = window / 2;
+    let stride = width + 1;
+    let mut out = vec![false; width * height];
+
+    for y in 0..height {
+        let y0 = y.saturating_sub(radius);
+        let y1 = (y + radius + 1).min(height);
+        let row_off = y * width;
+        let top_off = y0 * stride;
+        let bot_off = y1 * stride;
+        for x in 0..width {
+            let x0 = x.saturating_sub(radius);
+            let x1 = (x + radius + 1).min(width);
+            let count = ((x1 - x0) * (y1 - y0)) as f64;
+            let sum =
+                (ii[bot_off + x1] + ii[top_off + x0] - ii[bot_off + x0] - ii[top_off + x1]) as f64;
+            let sq = (ii2[bot_off + x1] + ii2[top_off + x0] - ii2[bot_off + x0] - ii2[top_off + x1])
+                as f64;
+            let mean = sum / count;
+            let std = (sq / count - mean * mean).max(0.0).sqrt();
+            let px = f64::from(pixels[row_off + x]);
+
+            out[row_off + x] = match polarity {
+                InkPolarity::DarkOnLight => {
+                    let thr = mean * (1.0 + k * (std / r_norm - 1.0));
+                    px < thr
+                }
+                InkPolarity::LightOnDark => {
+                    let mean_inv = 255.0 - mean;
+                    let thr = 255.0 - mean_inv * (1.0 + k * (std / r_norm - 1.0));
+                    px > thr
+                }
+            };
+        }
+    }
+    out
+}
+
+fn identify_frame_components(
+    raw_components: &[RawComponent],
+    width: u32,
+    height: u32,
+    max_comp_bbox_area: f64,
+) -> (Vec<bool>, usize) {
+    let mut is_frame = vec![false; raw_components.len()];
+    let img_area = (width as f64) * (height as f64);
+
+    for (idx, c) in raw_components.iter().enumerate() {
+        let cw = c.width();
+        let ch = c.height();
+        let bbox_area = (cw as f64) * (ch as f64);
+        let deg4_ge3_frac = c.deg4_ge3 as f64 / c.area.max(1) as f64;
+        let deg4_ge2_frac = c.deg4_ge2 as f64 / c.area.max(1) as f64;
+        let spanning = cw >= (width as f32 * 0.78) as u32 && ch >= (height as f32 * 0.78) as u32;
+        let thin_rule = (cw >= (width as f32 * 0.85) as u32 && ch <= 8 && deg4_ge2_frac >= 0.72)
+            || (ch >= (height as f32 * 0.85) as u32 && cw <= 8 && deg4_ge2_frac >= 0.72);
+        let giant_border_frame = c.touches_border
+            && (c.area as f64 > 0.12 * img_area || (spanning && bbox_area > 0.40 * img_area))
+            && deg4_ge3_frac >= 0.45;
+        let oversized_solid_frame =
+            (bbox_area > max_comp_bbox_area || spanning) && deg4_ge3_frac >= 0.45;
+
+        if giant_border_frame || oversized_solid_frame || thin_rule {
+            is_frame[idx] = true;
+        }
+    }
+
+    // Detect thin closed panel/card frame components wrapping multiple smaller interior text components.
+    let interior_candidates: Vec<usize> = raw_components
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| (!is_frame[i] && c.area >= 10).then_some(i))
+        .collect();
+
+    for (idx, c) in raw_components.iter().enumerate() {
+        if is_frame[idx] {
+            continue;
+        }
+        let cw = c.width();
+        let ch = c.height();
+        let bbox_area = (cw as f64) * (ch as f64);
+        let fill_ratio = c.area as f64 / bbox_area.max(1.0);
+        let deg4_ge2_frac = c.deg4_ge2 as f64 / c.area.max(1) as f64;
+        if cw < 20 || ch < 20 || bbox_area < 400.0 || fill_ratio > 0.55 || deg4_ge2_frac < 0.72 {
+            continue;
+        }
+
+        let mut int_bboxes = Vec::new();
+        let mut int_ws = Vec::new();
+        let mut int_hs = Vec::new();
+        for &o_idx in &interior_candidates {
+            if o_idx == idx {
+                continue;
+            }
+            let o = &raw_components[o_idx];
+            if o.area * 2 < c.area
+                && o.min_x > c.min_x
+                && o.max_x < c.max_x
+                && o.min_y > c.min_y
+                && o.max_y < c.max_y
+            {
+                int_bboxes.push((o.width() as f64) * (o.height() as f64));
+                int_ws.push(o.width() as f64);
+                int_hs.push(o.height() as f64);
+            }
+        }
+        if int_bboxes.len() >= 2 {
+            let med_int_bbox = percentile(&mut int_bboxes, 0.50).max(1.0);
+            let med_int_w = percentile(&mut int_ws, 0.50).max(1.0);
+            let med_int_h = percentile(&mut int_hs, 0.50).max(1.0);
+            if bbox_area >= 4.0 * med_int_bbox
+                && (cw as f64 >= 2.0 * med_int_w || ch as f64 >= 2.0 * med_int_h)
+            {
+                is_frame[idx] = true;
+            }
+        }
+    }
+
+    let frame_ink: usize = raw_components
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| is_frame[*i])
+        .map(|(_, c)| c.area as usize)
+        .sum();
+    (is_frame, frame_ink)
+}
+
+fn estimate_skew_angle_deg(
+    fg_mask: &[bool],
+    labels: &[u32],
+    is_frame: &[bool],
+    width: u32,
+    height: u32,
+    min_speckle: u32,
+) -> (f64, bool) {
+    let w = width as usize;
+    let h = height as usize;
+    if w < 32 || h < 32 {
+        return (0.0, false);
+    }
+
+    // Build speckle- and frame-free downsampled ink map for fast projection profiling.
+    let mut comp_area = vec![0u32; is_frame.len() + 1];
+    for &lbl in labels {
+        if lbl != 0 && (lbl as usize) < comp_area.len() {
+            comp_area[lbl as usize] += 1;
+        }
+    }
+
+    let ds = (w.max(h) / 240).max(1);
+    let dw = (w / ds).max(1);
+    let dh = (h / ds).max(1);
+    let cell_norm = (ds * ds) as f64;
+    let mut dfg = vec![0.0f64; dw * dh];
+    let mut active_cells = 0usize;
+
+    for dy in 0..dh {
+        for dx in 0..dw {
+            let mut hits = 0usize;
+            for sy in 0..ds {
+                let row = (dy * ds + sy) * w;
+                for sx in 0..ds {
+                    let off = row + dx * ds + sx;
+                    if fg_mask[off] {
+                        let lbl = labels[off] as usize;
+                        if lbl > 0
+                            && lbl <= is_frame.len()
+                            && !is_frame[lbl - 1]
+                            && comp_area[lbl] >= min_speckle
+                        {
+                            hits += 1;
+                        }
+                    }
+                }
+            }
+            if hits > 0 {
+                dfg[dy * dw + dx] = hits as f64 / cell_norm;
+                active_cells += 1;
+            }
+        }
+    }
+    if active_cells < 12 {
+        return (0.0, false);
+    }
+
+    let proj_vars = |deg: f64| -> (f64, f64) {
+        let rad = deg.to_radians();
+        let c = rad.cos();
+        let s = rad.sin();
+        let dcx = (dw - 1) as f64 * 0.5;
+        let dcy = (dh - 1) as f64 * 0.5;
+        let diag = ((dw as f64).hypot(dh as f64).ceil() as usize) + 6;
+        let off = diag as f64 * 0.5;
+        let mut bins_h = vec![0.0f64; diag];
+        let mut sup_h = vec![0.0f64; diag];
+        let mut bins_v = vec![0.0f64; diag];
+        let mut sup_v = vec![0.0f64; diag];
+
+        for y in 0..dh {
+            let py = y as f64 - dcy;
+            for x in 0..dw {
+                let px = x as f64 - dcx;
+                let val = dfg[y * dw + x];
+                let u = c * px + s * py + off;
+                let v = -s * px + c * py + off;
+
+                let iv = v.floor() as isize;
+                if iv >= 0 && (iv as usize + 1) < diag {
+                    let fv = v - iv as f64;
+                    let idx = iv as usize;
+                    sup_h[idx] += 1.0 - fv;
+                    sup_h[idx + 1] += fv;
+                    if val > 0.0 {
+                        bins_h[idx] += val * (1.0 - fv);
+                        bins_h[idx + 1] += val * fv;
+                    }
+                }
+                let iu = u.floor() as isize;
+                if iu >= 0 && (iu as usize + 1) < diag {
+                    let fu = u - iu as f64;
+                    let idx = iu as usize;
+                    sup_v[idx] += 1.0 - fu;
+                    sup_v[idx + 1] += fu;
+                    if val > 0.0 {
+                        bins_v[idx] += val * (1.0 - fu);
+                        bins_v[idx + 1] += val * fu;
+                    }
+                }
+            }
+        }
+
+        let norm_var = |bins: &[f64], sup: &[f64]| -> f64 {
+            let max_sup = sup.iter().copied().fold(0.0f64, f64::max);
+            if max_sup <= 1e-6 {
+                return 0.0;
+            }
+            let min_sup = 0.45 * max_sup;
+            let mut vals = Vec::new();
+            for (&b, &sp) in bins.iter().zip(sup.iter()) {
+                if sp >= min_sup {
+                    vals.push(b / sp);
+                }
+            }
+            if vals.len() < 4 {
+                return 0.0;
+            }
+            let mean = vals.iter().sum::<f64>() / vals.len() as f64;
+            vals.iter().map(|&z| (z - mean).powi(2)).sum::<f64>() / vals.len() as f64
+        };
+
+        (norm_var(&bins_h, &sup_h), norm_var(&bins_v, &sup_v))
+    };
+
+    // Coarse 2-degree search across [-12, +12].
+    let (z0_h, z0_v) = proj_vars(0.0);
+    let mut best_coarse_deg = 0.0f64;
+    let mut best_coarse_val = -1.0f64;
+    let mut use_horizontal = true;
+    for step in -6..=6 {
+        let deg = (step * 2) as f64;
+        let (vh, vv) = proj_vars(deg);
+        if vh > best_coarse_val {
+            best_coarse_val = vh;
+            best_coarse_deg = deg;
+            use_horizontal = true;
+        }
+        if vv > best_coarse_val {
+            best_coarse_val = vv;
+            best_coarse_deg = deg;
+            use_horizontal = false;
+        }
+    }
+
+    // Fine 0.5-degree refinement around best coarse angle on the winning axis.
+    let mut best_deg = best_coarse_deg;
+    let mut best_val = best_coarse_val;
+    for half_step in -4..=4 {
+        let deg = (best_coarse_deg + half_step as f64 * 0.5).clamp(-12.0, 12.0);
+        let (vh, vv) = proj_vars(deg);
+        let score = if use_horizontal { vh } else { vv };
+        if score > best_val {
+            best_val = score;
+            best_deg = deg;
+        }
+    }
+
+    let zero_score = if use_horizontal { z0_h } else { z0_v };
+    if best_deg.abs() >= 1.5
+        && zero_score > 1e-9
+        && best_val >= 0.0010
+        && (best_val - zero_score) / zero_score >= 0.12
+    {
+        (best_deg, true)
+    } else {
+        (0.0, false)
+    }
+}
+
+/// Pure-Rust bilinear image rotation around image center (screen coords: +angle clockwise) with
+/// local 5-pixel edge-strip median fill for out-of-bounds pixels.
+fn rotate_gray_bilinear(image: &GrayImage, angle_deg: f64) -> GrayImage {
+    let w = image.width as usize;
+    let h = image.height as usize;
+    let rad = angle_deg.to_radians();
+    let c = rad.cos();
+    let s = rad.sin();
+    let cx = (w - 1) as f64 * 0.5;
+    let cy = (h - 1) as f64 * 0.5;
+    let max_x = (w - 1) as f64;
+    let max_y = (h - 1) as f64;
+    let mut out = vec![0u8; w * h];
+
+    let edge_median = |sx: f64, sy: f64| -> u8 {
+        let ex = sx.round().clamp(0.0, max_x) as isize;
+        let ey = sy.round().clamp(0.0, max_y) as isize;
+        let mut samples = [0u8; 5];
+        let mut len = 0usize;
+        if sx < 0.0 || sx > max_x {
+            let ux = ex as usize;
+            for dy in -2..=2 {
+                let uy = (ey + dy).clamp(0, h as isize - 1) as usize;
+                samples[len] = image.pixels[uy * w + ux];
+                len += 1;
+            }
+        } else {
+            let uy = ey as usize;
+            for dx in -2..=2 {
+                let ux = (ex + dx).clamp(0, w as isize - 1) as usize;
+                samples[len] = image.pixels[uy * w + ux];
+                len += 1;
+            }
+        }
+        samples[..len].sort_unstable();
+        samples[len / 2]
+    };
+
+    for oy in 0..h {
+        let dy = oy as f64 - cy;
+        let row_off = oy * w;
+        for ox in 0..w {
+            let dx = ox as f64 - cx;
+            let sx = c * dx + s * dy + cx;
+            let sy = -s * dx + c * dy + cy;
+            if sx >= 0.0 && sx <= max_x && sy >= 0.0 && sy <= max_y {
+                let x0 = sx.floor() as usize;
+                let y0 = sy.floor() as usize;
+                let x1 = (x0 + 1).min(w - 1);
+                let y1 = (y0 + 1).min(h - 1);
+                let fx = sx - x0 as f64;
+                let fy = sy - y0 as f64;
+                let p00 = f64::from(image.pixels[y0 * w + x0]);
+                let p10 = f64::from(image.pixels[y0 * w + x1]);
+                let p01 = f64::from(image.pixels[y1 * w + x0]);
+                let p11 = f64::from(image.pixels[y1 * w + x1]);
+                let val = p00 * (1.0 - fx) * (1.0 - fy)
+                    + p10 * fx * (1.0 - fy)
+                    + p01 * (1.0 - fx) * fy
+                    + p11 * fx * fy;
+                out[row_off + ox] = val.round().clamp(0.0, 255.0) as u8;
+            } else {
+                out[row_off + ox] = edge_median(sx, sy);
+            }
+        }
+    }
+
+    GrayImage {
+        width: image.width,
+        height: image.height,
+        pixels: out,
+    }
 }
 
 fn compute_otsu_threshold(pixels: &[u8]) -> (u8, f64) {
@@ -2095,6 +3036,9 @@ fn connected_components_8(fg: &[bool], width: u32, height: u32) -> (Vec<u32>, Ve
                     area: 0,
                     sum_x: 0,
                     sum_y: 0,
+                    touches_border: false,
+                    deg4_ge2: 0,
+                    deg4_ge3: 0,
                 });
                 new_id
             } else {
@@ -2109,6 +3053,28 @@ fn connected_components_8(fg: &[bool], width: u32, height: u32) -> (Vec<u32>, Ve
             comp.area += 1;
             comp.sum_x += x as u64;
             comp.sum_y += y as u64;
+            if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+                comp.touches_border = true;
+            }
+            let mut n4 = 0u8;
+            if x > 0 && fg[idx - 1] {
+                n4 += 1;
+            }
+            if x + 1 < w && fg[idx + 1] {
+                n4 += 1;
+            }
+            if y > 0 && fg[idx - w] {
+                n4 += 1;
+            }
+            if y + 1 < h && fg[idx + w] {
+                n4 += 1;
+            }
+            if n4 >= 2 {
+                comp.deg4_ge2 += 1;
+            }
+            if n4 >= 3 {
+                comp.deg4_ge3 += 1;
+            }
         }
     }
 
@@ -2544,7 +3510,15 @@ fn estimate_word_gap_threshold(gaps: &[f64], typical_span: f64, iqr_mult: f64) -
     if gaps.is_empty() {
         return typical_span * 0.65;
     }
-    let mut sorted = gaps.to_vec();
+    // Exclude rare giant inter-panel gaps (> 2.2 * typical_span) from dominating squared-error
+    // 2-means threshold selection when multiple intra-panel gaps exist.
+    let panel_cap = (typical_span * 2.2).max(16.0);
+    let non_panel: Vec<f64> = gaps.iter().copied().filter(|&g| g <= panel_cap).collect();
+    let mut sorted = if non_panel.len() >= 2 && non_panel.len() * 2 >= gaps.len() {
+        non_panel
+    } else {
+        gaps.to_vec()
+    };
     sorted.sort_by(f64::total_cmp);
 
     if sorted.len() == 1 {
@@ -2609,6 +3583,7 @@ fn estimate_word_gap_threshold(gaps: &[f64], typical_span: f64, iqr_mult: f64) -
 
 #[derive(Debug, Clone)]
 struct GlyphDescriptor {
+    b16: [f64; 256],
     s8: [f64; 64],
     z4: [f64; 16],
     h_prof: [f64; 16],
@@ -2670,6 +3645,8 @@ fn extract_glyph_descriptor(glyph: &MergedGlyph, labels: &[u32], img_w: u32) -> 
 
     // Separable [0.25, 0.5, 0.25] smoothing over 16x16 canvas for jitter invariance.
     let smooth16 = smooth_16x16(&raw16);
+    let mut b16 = smooth16;
+    l2_normalize(&mut b16);
 
     let mut s8 = [0.0f64; 64];
     for by8 in 0..8 {
@@ -2711,12 +3688,25 @@ fn extract_glyph_descriptor(glyph: &MergedGlyph, labels: &[u32], img_w: u32) -> 
     l2_normalize(&mut h_prof);
     l2_normalize(&mut v_prof);
 
-    // 4 quadrants x 4 unsigned edge orientations (0, 45, 90, 135 deg) from smoothed 16x16 gradients.
+    // 2x2-cell x 4-orientation Sobel HOG (0, 45, 90, 135 deg) with soft orientation binning.
+    let at = |x: isize, y: isize| -> f64 {
+        if (0..16).contains(&x) && (0..16).contains(&y) {
+            smooth16[(y as usize) * 16 + (x as usize)]
+        } else {
+            0.0
+        }
+    };
     let mut hog = [0.0f64; 16];
-    for y in 1..15 {
-        for x in 1..15 {
-            let gx = smooth16[y * 16 + (x + 1)] - smooth16[y * 16 + (x - 1)];
-            let gy = smooth16[(y + 1) * 16 + x] - smooth16[(y - 1) * 16 + x];
+    for y in 0..16isize {
+        for x in 0..16isize {
+            let gx = -at(x - 1, y - 1) - 2.0 * at(x - 1, y) - at(x - 1, y + 1)
+                + at(x + 1, y - 1)
+                + 2.0 * at(x + 1, y)
+                + at(x + 1, y + 1);
+            let gy = -at(x - 1, y - 1) - 2.0 * at(x, y - 1) - at(x + 1, y - 1)
+                + at(x - 1, y + 1)
+                + 2.0 * at(x, y + 1)
+                + at(x + 1, y + 1);
             let mag = gx.hypot(gy);
             if mag <= 1e-6 {
                 continue;
@@ -2725,14 +3715,20 @@ fn extract_glyph_descriptor(glyph: &MergedGlyph, labels: &[u32], img_w: u32) -> 
             if ang < 0.0 {
                 ang += PI;
             }
-            let bin = ((ang / PI) * 4.0).floor() as usize % 4;
-            let q = (y / 8) * 2 + (x / 8);
-            hog[q * 4 + bin] += mag;
+            let pos = (ang / PI) * 4.0;
+            let b0 = (pos.floor() as usize) % 4;
+            let b1 = (b0 + 1) % 4;
+            let w1 = pos - pos.floor();
+            let w0 = 1.0 - w1;
+            let q = ((y as usize) / 8) * 2 + ((x as usize) / 8);
+            hog[q * 4 + b0] += mag * w0;
+            hog[q * 4 + b1] += mag * w1;
         }
     }
     l2_normalize(&mut hog);
 
     GlyphDescriptor {
+        b16,
         s8,
         z4,
         h_prof,
@@ -2850,6 +3846,7 @@ fn l2_unit_dist(a: &[f64], b: &[f64]) -> f64 {
 }
 
 fn glyph_distance(a: &GlyphDescriptor, b: &GlyphDescriptor) -> f64 {
+    let d_b16 = l2_unit_dist(&a.b16, &b.b16);
     let d_s8 = l2_unit_dist(&a.s8, &b.s8);
     let d_z4 = l2_unit_dist(&a.z4, &b.z4);
     let d_prof = 0.5 * (l2_unit_dist(&a.h_prof, &b.h_prof) + l2_unit_dist(&a.v_prof, &b.v_prof));
@@ -2857,7 +3854,13 @@ fn glyph_distance(a: &GlyphDescriptor, b: &GlyphDescriptor) -> f64 {
     let d_asp = ((a.log_aspect - b.log_aspect).abs() / 0.5).min(1.0);
     let d_hole = ((a.euler_holes as f64 - b.euler_holes as f64).abs() * 0.5).min(1.0);
 
-    0.44 * d_s8 + 0.14 * d_z4 + 0.14 * d_prof + 0.16 * d_hog + 0.06 * d_asp + 0.06 * d_hole
+    0.26 * d_b16
+        + 0.18 * d_s8
+        + 0.10 * d_z4
+        + 0.14 * d_prof
+        + 0.20 * d_hog
+        + 0.06 * d_asp
+        + 0.06 * d_hole
 }
 
 fn cluster_glyph_descriptors(descriptors: &[GlyphDescriptor], threshold: f64) -> Vec<usize> {
@@ -3827,5 +4830,317 @@ mod tests {
         assert!(noisy_eval.cluster_purity >= 0.85, "{:?}", noisy_eval);
         assert!(noisy_eval.v_measure >= 0.85, "{:?}", noisy_eval);
         assert!(noisy_words.f1 >= 0.85, "{:?}", noisy_words);
+    }
+
+    fn draw_glyph_into_canvas(
+        pixels: &mut [u8],
+        dim: (u32, u32),
+        spec: &GlyphSpec,
+        rect: (f32, f32, f32, f32),
+        stroke_w: f32,
+        colors: (u8, u8),
+    ) {
+        let (w, h) = dim;
+        let (x0, y0, gw, gh) = rect;
+        let (ink_val, bg_val) = colors;
+        let mut cov = vec![0.0f32; (w as usize) * (h as usize)];
+        let mut rng = 12345u64;
+        let _ = rasterize_glyph_into_coverage(
+            &mut cov, w, h, spec, x0, y0, gw, gh, stroke_w, 0.0, &mut rng,
+        );
+        for (px, &c) in pixels.iter_mut().zip(cov.iter()) {
+            if c > 0.0 {
+                let blend = f32::from(bg_val) * (1.0 - c) + f32::from(ink_val) * c;
+                *px = blend.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
+    #[test]
+    fn dark_framed_two_panel_card_decodes_cleanly_without_speckle_abstention() {
+        let inventory = default_glyph_inventory();
+        // 1. Mimic docs/eval/bank.png: dark outer border (#1E2B3E ~ luma 48) wrapping two bright
+        //    cards (cream 248 and pale ice-blue 238) with dark text strokes and a center divider.
+        let w = 1120u32;
+        let h = 380u32;
+        let mut pixels = vec![48u8; (w * h) as usize];
+
+        let cards = [(34u32, 540u32, 248u8), (580u32, 1086u32, 238u8)];
+        for &(x_lo, x_hi, card_bg) in &cards {
+            for y in 34..346u32 {
+                let row = (y * w) as usize;
+                for x in x_lo..x_hi {
+                    pixels[row + x as usize] = card_bg;
+                }
+            }
+        }
+
+        // Render two panels of 4 multi-glyph words each (with realistic spacing & i-dot-like symbols).
+        let panel_words: [&[&[usize]]; 2] = [
+            &[&[0, 5, 7], &[4, 8, 9, 10], &[1, 11, 12], &[14, 15, 16]],
+            &[&[0, 5, 7], &[1, 11, 12], &[17, 18, 19], &[2, 20, 21]],
+        ];
+        for (p_idx, &(x_lo, _, card_bg)) in cards.iter().enumerate() {
+            let mut cursor_x = x_lo as f32 + 34.0;
+            let base_y = 172.0f32;
+            for (wi, word) in panel_words[p_idx].iter().enumerate() {
+                if wi > 0 {
+                    cursor_x += 22.0;
+                }
+                for (gi, &g_idx) in word.iter().enumerate() {
+                    if gi > 0 {
+                        cursor_x += 5.0;
+                    }
+                    let spec = &inventory[g_idx];
+                    let gw = 26.0 * spec.aspect_width;
+                    draw_glyph_into_canvas(
+                        &mut pixels,
+                        (w, h),
+                        spec,
+                        (cursor_x, base_y, gw, 28.0),
+                        2.5,
+                        (45, card_bg),
+                    );
+                    cursor_x += gw;
+                }
+            }
+        }
+
+        let card_img = GrayImage::from_pixels(w, h, pixels).expect("valid card img");
+        let rep = analyze_visual_script(&card_img, &VisualScriptConfig::default())
+            .expect("analyze dark-framed card");
+        assert!(
+            !rep.abstained,
+            "dark-framed two-panel card must not falsely abstain: {:?}",
+            rep.abstention_reason
+        );
+        assert_eq!(rep.ink_polarity, InkPolarity::DarkOnLight);
+        assert_eq!(rep.binarization_mode, "sauvola_dark_on_light");
+        assert!(
+            rep.estimated_skew_deg.abs() < 1.5,
+            "unskewed card should not rotate: {}",
+            rep.estimated_skew_deg
+        );
+        assert!(!rep.lines.is_empty());
+        let total_words: usize = rep.lines.iter().map(|l| l.words.len()).sum();
+        assert!(
+            total_words >= 8,
+            "inter-panel gap must not collapse intra-panel words, got {total_words} words: {:?}",
+            rep.glyph_transcript
+        );
+        assert!(
+            rep.glyphs.len() >= 24,
+            "expected >= 24 decoded glyphs, got {}",
+            rep.glyphs.len()
+        );
+        for g in &rep.glyphs {
+            assert!(
+                g.x >= 34 && g.x + g.w <= 1086 && g.y >= 34 && g.y + g.h <= 346,
+                "outer frame leaked into glyph boxes: {g:?}"
+            );
+        }
+
+        // 2. Thin closed 2px panel borders + majority-dark outer frame (>55% dark pixels).
+        let mw = 640u32;
+        let mh = 320u32;
+        let mut maj_dark = vec![38u8; (mw * mh) as usize];
+        // Bright card is only ~40% of area (120..520 x 70..250 -> 400x180 = 72k / 204.8k = 35%).
+        for y in 70..250u32 {
+            let row = (y * mw) as usize;
+            for x in 120..520u32 {
+                let on_thin_inner_box = (86..=234).contains(&y)
+                    && (136..=504).contains(&x)
+                    && (y <= 87 || y >= 233 || x <= 137 || x >= 503);
+                maj_dark[row + x as usize] = if on_thin_inner_box { 40 } else { 246 };
+            }
+        }
+        let mut cx = 158.0f32;
+        for word in [&[0usize, 1, 2][..], &[5, 7, 10][..], &[12, 16, 20][..]] {
+            for &gi in word {
+                let spec = &inventory[gi];
+                let gw = 26.0 * spec.aspect_width;
+                draw_glyph_into_canvas(
+                    &mut maj_dark,
+                    (mw, mh),
+                    spec,
+                    (cx, 144.0, gw, 28.0),
+                    2.4,
+                    (36, 246),
+                );
+                cx += gw + 6.0;
+            }
+            cx += 20.0;
+        }
+        let maj_img = GrayImage::from_pixels(mw, mh, maj_dark).expect("maj dark");
+        let maj_rep = analyze_visual_script(&maj_img, &VisualScriptConfig::default())
+            .expect("analyze majority dark border");
+        assert!(
+            !maj_rep.abstained,
+            "majority-dark border + thin closed inner frame must decode: {:?}",
+            maj_rep.abstention_reason
+        );
+        assert_eq!(maj_rep.ink_polarity, InkPolarity::DarkOnLight);
+        assert!(maj_rep.glyphs.len() >= 9);
+
+        // 3. Negative control: dark-framed card filled ONLY with random salt-and-pepper noise MUST abstain!
+        let mut noisy_card = vec![48u8; (640 * 320) as usize];
+        let mut rng = 7771u64;
+        for y in 40..280u32 {
+            let row = (y * 640) as usize;
+            for x in 40..600u32 {
+                noisy_card[row + x as usize] = if next_f64(&mut rng) < 0.22 { 20 } else { 246 };
+            }
+        }
+        let noisy_card_img = GrayImage::from_pixels(640, 320, noisy_card).expect("noisy card");
+        let noisy_card_rep = analyze_visual_script(&noisy_card_img, &VisualScriptConfig::default())
+            .expect("analyze noisy card");
+        assert!(
+            noisy_card_rep.abstained,
+            "dark frame containing speckle soup must still abstain"
+        );
+        assert_eq!(noisy_card_rep.script_class, ScriptClassEstimate::Abstained);
+    }
+
+    #[test]
+    fn skewed_vignette_sheet_deskews_and_clusters_with_high_purity() {
+        let inventory = default_glyph_inventory();
+        let sheet_plan = sample_multiglyph_corpus();
+        let cfg = RenderSheetConfig {
+            direction: ScriptDirection::LeftToRight,
+            glyph_size_px: 34.0,
+            stroke_width_px: 2.6,
+            padding_px: 44,
+            glyph_gap_px: 9.5,
+            word_gap_px: 30.0,
+            line_gap_px: 22.0,
+            jitter_px: 0.0,
+            noise_rate: 0.0,
+            seed: 314,
+            invert_polarity: false,
+        };
+        let rendered = render_glyph_sheet(&sheet_plan, &inventory, &cfg).expect("render base");
+
+        // Forward-rotate by +6.0 degrees and apply an uneven radial vignette gradient.
+        let mut skewed = rotate_gray_bilinear(&rendered.image, 6.0);
+        let w = skewed.width as f64;
+        let h = skewed.height as f64;
+        let cx = (w - 1.0) * 0.5;
+        let cy = (h - 1.0) * 0.5;
+        for y in 0..skewed.height {
+            let ny = (y as f64 - cy) / (h * 0.5);
+            for x in 0..skewed.width {
+                let nx = (x as f64 - cx) / (w * 0.5);
+                let vig = (1.0 - 0.34 * (nx * nx + ny * ny)).max(0.42);
+                let idx = (y as usize) * (skewed.width as usize) + (x as usize);
+                skewed.pixels[idx] = (f64::from(skewed.pixels[idx]) * vig)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+            }
+        }
+
+        let report = analyze_visual_script(&skewed, &VisualScriptConfig::default())
+            .expect("analyze skewed vignette");
+        assert!(
+            !report.abstained,
+            "skewed vignette sheet should not abstain: {:?}",
+            report.abstention_reason
+        );
+        assert!(
+            report.estimated_skew_deg.abs() >= 3.0,
+            "expected |estimated_skew_deg| >= 3.0 on +6 deg sheet, got {}",
+            report.estimated_skew_deg
+        );
+        assert_eq!(report.binarization_mode, "sauvola_dark_on_light");
+        assert_eq!(report.lines.len(), 6);
+
+        let cluster_eval = evaluate_visual_clustering(&rendered.truth_glyphs, &report.glyphs);
+        let word_eval = evaluate_word_boundaries(&rendered.truth_glyphs, &report.glyphs);
+        assert!(
+            cluster_eval.cluster_purity >= 0.90,
+            "expected skewed vignette cluster purity >= 0.90, got {:?}",
+            cluster_eval
+        );
+        assert!(
+            word_eval.f1 >= 0.85,
+            "expected skewed vignette word F1 >= 0.85, got {:?}",
+            word_eval
+        );
+
+        // Inverted polarity (-6.0 deg skewed LightOnDark with uneven brightness gradient).
+        let inv_rendered = render_glyph_sheet(
+            &sheet_plan,
+            &inventory,
+            &RenderSheetConfig {
+                invert_polarity: true,
+                seed: 628,
+                ..cfg
+            },
+        )
+        .expect("render inv");
+        let mut inv_skewed = rotate_gray_bilinear(&inv_rendered.image, -6.0);
+        for y in 0..inv_skewed.height {
+            let fy = y as f64 / inv_skewed.height.max(1) as f64;
+            for x in 0..inv_skewed.width {
+                let fx = x as f64 / inv_skewed.width.max(1) as f64;
+                let idx = (y as usize) * (inv_skewed.width as usize) + (x as usize);
+                let orig = f64::from(inv_skewed.pixels[idx]);
+                // Raise dark background gradient up to ~115 on right/bottom while keeping bright ink bright.
+                let lift = (115.0 * 0.5 * (fx + fy)) * (1.0 - orig / 255.0);
+                inv_skewed.pixels[idx] = (orig + lift).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        let inv_rep = analyze_visual_script(&inv_skewed, &VisualScriptConfig::default())
+            .expect("analyze inv skewed");
+        assert!(!inv_rep.abstained, "{:?}", inv_rep.abstention_reason);
+        assert_eq!(inv_rep.ink_polarity, InkPolarity::LightOnDark);
+        assert_eq!(inv_rep.binarization_mode, "sauvola_light_on_dark");
+        assert!(inv_rep.estimated_skew_deg.abs() >= 3.0);
+        let inv_eval = evaluate_visual_clustering(&inv_rendered.truth_glyphs, &inv_rep.glyphs);
+        assert!(inv_eval.cluster_purity >= 0.90, "{:?}", inv_eval);
+    }
+
+    #[test]
+    fn negative_controls_speckle_soup_insufficient_samples_and_serde_compat() {
+        let cfg = VisualScriptConfig::default();
+
+        // 1. Dense speckled noise soup without cohesive glyph bodies (many 2x4..3x4 flecks).
+        let mut soup = vec![255u8; 320 * 240];
+        let mut rng = 424242u64;
+        for _ in 0..380 {
+            let sx = (next_f64(&mut rng) * 310.0) as usize;
+            let sy = (next_f64(&mut rng) * 230.0) as usize;
+            for dy in 0..3 {
+                for dx in 0..3 {
+                    soup[(sy + dy) * 320 + (sx + dx)] = 10;
+                }
+            }
+        }
+        let soup_img = GrayImage::from_pixels(320, 240, soup).expect("soup img");
+        let soup_rep = analyze_visual_script(&soup_img, &cfg).expect("analyze soup");
+        assert!(soup_rep.abstained);
+        assert_eq!(soup_rep.script_class, ScriptClassEstimate::Abstained);
+        assert!(soup_rep.glyphs.is_empty());
+
+        // 2. Insufficient sample count (only 2 glyphs < min_glyph_count = 3).
+        let inventory = default_glyph_inventory();
+        let two_glyphs = vec![vec![vec![0, 1]]];
+        let few = render_glyph_sheet(&two_glyphs, &inventory, &RenderSheetConfig::default())
+            .expect("render 2 glyphs");
+        let few_rep = analyze_visual_script(&few.image, &cfg).expect("analyze 2 glyphs");
+        assert!(few_rep.abstained);
+        assert_eq!(few_rep.script_class, ScriptClassEstimate::Abstained);
+
+        // 3. Backward-compatible serde deserialization when new fields are omitted.
+        let sample_rep = soup_rep.clone();
+        let mut val = serde_json::to_value(&sample_rep).expect("to value");
+        if let Some(obj) = val.as_object_mut() {
+            obj.remove("estimated_skew_deg");
+            obj.remove("binarization_mode");
+        }
+        let legacy_json = serde_json::to_string(&val).expect("legacy json");
+        let parsed: VisualScriptReport =
+            serde_json::from_str(&legacy_json).expect("deserialize legacy report");
+        assert_eq!(parsed.estimated_skew_deg, 0.0);
+        assert_eq!(parsed.binarization_mode, "");
     }
 }
