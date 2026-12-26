@@ -111,7 +111,7 @@ translator translate interview.ut-transcript.json --from en --to ja --backend <s
 ```
 Pure-Rust decoding handles `.wav`, `.flac`, `.mp3`, `.m4a`, and OGG Vorbis with zero external tools. Only pass `--allow-ffmpeg` if the user explicitly opts in for OGG Opus, HE-AAC, or video containers (`.mp4`/`.mkv`/`.webm`).
 
-### 6. Offline Evaluation, Batch, Incremental Revision, PDF Overlay, Comedy, Completions & Confined MCP
+### 6. Offline Evaluation, Batch, Incremental Revision, PDF Overlay, Comedy, Multimodal Discovery, Completions & Confined MCP
 ```bash
 translator eval run --backend <spec_a> --compare <spec_b> --cesa-out blind-eval.jsonl --json
 translator detect report.docx --json
@@ -122,7 +122,16 @@ translator pdf overlay paper.pdf --from en --to de --backend <spec> --concurrenc
 translator pdf ocr-track paper.pdf --out paper.ocr-track.json --json
 translator comedy check docs/examples/office-lights.utset --json
 translator comedy diff before.txt after.txt --setup "手を振る" --dialogue --json
+translator discover text corpus.txt --json
+translator discover audio recording.wav --json
+translator discover visual docs/eval/bank.png --json
+translator discover bench --seeds 4 --export-artifacts ./solari-out --json
+translator discover stress-bench --seeds 4 --export-artifacts ./vaelor-out --json
+translator decipher cognates unknown-words.txt --known known-lexicon.json [--export-pack induced-pack.json] --json
+translator langpack draft pack.json "<source text>" --to en --json
 translator completions bash   # or zsh | fish | powershell
 translator mcp-serve --allow-root ./allowed-workspace --backend <spec>
 ```
+For `discover`, `decipher cognates`, and `langpack draft`: pass only bounded regular non-symlink files, inspect `abstained`, `is_speech_like`, and `abstention_reason` cleanly (noise and pure-sine controls abstain rather than hallucinating units or cognates), and never promote provisional cognate/discovery outputs or compositional SVO drafts into confirmed language packs or human-verified translations without explicit `langpack verify` checks and user confirmation.
+
 MCP mode supports MCP `2026-07-28` (`server/discover`, `outputSchema`, `structuredContent`) and `2024-11-05` (`initialize`), strictly confines all file reads/writes inside `--allow-root` (blocking `..`, mixed-separator UNC paths, and symlink escapes with `PATH_CONFINEMENT_DENIED`), forbids file overwrite, requires `--backend <spec>` at server startup for any real local model backend (`ollama:`, `llama-cli:`, `llama-server-gguf:`, `pack:`), supports bounded `time_budget_ms` calls with `ut_resume_job` / `ut_cancel_job`, and emits `SYNTHETIC_BACKEND` in `warnings[]` whenever `execution_mode` is `deterministic_fake`.
