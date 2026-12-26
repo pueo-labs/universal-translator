@@ -1198,6 +1198,7 @@ mod tests {
 
         // Preview-only plan (explicit_opt_in = false) cannot write.
         let mut unarmed = preview.to_insert_plan("Unser Zug fährt um 09:30 Uhr ab.", "rail", false);
+        unarmed.backend = SelectionBackend::WindowsUia;
         assert_eq!(unarmed.phase, PreviewInsertPhase::PreviewOnly);
         let mut insert_host = FakeInsertHost::new("Our train leaves at 09:30.");
         let cancel = CancelToken::new();
@@ -1209,7 +1210,6 @@ mod tests {
         assert_eq!(insert_host.clipboard_writes, 0);
 
         // Explicit opt-in arms the plan and succeeds only when WindowsUia guards pass.
-        unarmed.backend = SelectionBackend::WindowsUia;
         unarmed.arm();
         assert_eq!(unarmed.phase, PreviewInsertPhase::InsertArmed);
         assert_eq!(
