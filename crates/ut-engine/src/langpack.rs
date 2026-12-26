@@ -1271,28 +1271,312 @@ fn target_looks_like_abstention(text: &str) -> bool {
     .any(|marker| lower.contains(marker))
 }
 
-fn target_contains_equivalent(target_lower: &str, target_words: &[String], eq: &str) -> bool {
+const SHORT_TARGET_STOPWORDS: &[&str] = &[
+    "all", "als", "and", "any", "are", "auf", "aus", "aux", "bei", "bis", "but", "can", "ces",
+    "cet", "das", "del", "dem", "der", "des", "did", "ein", "esa", "ese", "eso", "few", "for",
+    "fue", "für", "had", "han", "has", "her", "him", "his", "how", "ihm", "ihn", "ihr", "ist",
+    "its", "las", "les", "los", "lui", "may", "mes", "mit", "mon", "muy", "nie", "nor", "nos",
+    "not", "now", "nur", "off", "one", "oui", "our", "out", "pas", "per", "peu", "por", "que",
+    "qui", "see", "ses", "she", "sur", "sus", "tes", "the", "too", "two", "una", "und", "une",
+    "uno", "uns", "use", "via", "von", "vor", "vos", "was", "wer", "who", "why", "wie", "wir",
+    "yet", "you", "zum", "zur",
+];
+
+fn is_short_stopword(word: &str, target_lang: Option<&str>) -> bool {
+    if SHORT_TARGET_STOPWORDS.binary_search(&word).is_ok() {
+        return true;
+    }
+    let Some(lang) = target_lang else {
+        return false;
+    };
+    match ut_core::glossary::primary_lang(lang)
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "de" => matches!(word, "den" | "die" | "hat" | "war"),
+        "fr" => matches!(word, "car" | "est" | "par" | "son" | "ton"),
+        "es" => matches!(word, "con" | "hay" | "mas" | "más" | "sin" | "son" | "tan"),
+        "it" => matches!(
+            word,
+            "che" | "chi" | "con" | "dal" | "del" | "nel" | "per" | "sul" | "tra"
+        ),
+        "pt" => matches!(
+            word,
+            "com" | "das" | "dos" | "mas" | "não" | "nao" | "nem" | "por" | "sem" | "seu" | "sua"
+        ),
+        _ => false,
+    }
+}
+
+fn matches_y_or_e_inflection(stem: &str, candidate: &str) -> bool {
+    if !stem.is_ascii() || stem.len() < 3 || !stem.bytes().all(|b| b.is_ascii_lowercase()) {
+        return false;
+    }
+    let b = stem.as_bytes();
+    let n = b.len();
+    let Some(tail) = candidate.strip_prefix(&stem[..n - 1]) else {
+        return false;
+    };
+    if b[n - 1] == b'y' && !matches!(b[n - 2], b'a' | b'e' | b'i' | b'o' | b'u') {
+        return matches!(tail, "ies" | "ied");
+    }
+    if b[n - 1] == b'e'
+        && !stem.ends_with("ee")
+        && !stem.ends_with("ie")
+        && !stem.ends_with("ye")
+        && !stem.ends_with("oe")
+    {
+        return tail == "ing";
+    }
+    false
+}
+
+fn matches_english_inflection(stem: &str, candidate: &str, target_lang: Option<&str>) -> bool {
+    if stem == candidate {
+        return true;
+    }
+    if stem.chars().any(ut_core::glossary::is_cjk_char)
+        && stem.len() >= 4
+        && candidate.starts_with(stem)
+    {
+        return true;
+    }
+    let stem_chars = stem.chars().count();
+    if stem_chars < 3 || is_short_stopword(stem, target_lang) {
+        return false;
+    }
+    if stem_chars == 3 {
+        if !stem.is_ascii() || !stem.bytes().all(|b| b.is_ascii_lowercase()) {
+            return false;
+        }
+        let b = stem.as_bytes();
+        if let Some(suffix) = candidate.strip_prefix(stem) {
+            if matches!(suffix, "s" | "'s" | "\u{2019}s" | "ed" | "ing") {
+                return true;
+            }
+            if suffix == "es"
+                && (stem.ends_with(['s', 'x', 'z', 'o'])
+                    || stem.ends_with("sh")
+                    || stem.ends_with("ch"))
+            {
+                return true;
+            }
+            if suffix == "d" && b[2] == b'e' && !stem.ends_with("ee") {
+                return true;
+            }
+            let last = b[2];
+            let is_doublable =
+                !matches!(last, b'a' | b'e' | b'i' | b'o' | b'u' | b'w' | b'x' | b'y');
+            if is_doublable
+                && let Some(after_double) = suffix.strip_prefix(last as char)
+                && (matches!(after_double, "ed" | "ing")
+                    || (matches!(last, b's' | b'z') && after_double == "es"))
+            {
+                return true;
+            }
+        }
+        return matches_y_or_e_inflection(stem, candidate);
+    }
+
+    candidate.starts_with(stem) || matches_y_or_e_inflection(stem, candidate)
+}
+
+fn target_word_matches_equivalent(w: &str, clean_eq: &str, target_lang: Option<&str>) -> bool {
+    matches_english_inflection(clean_eq, w, target_lang)
+        || matches_english_inflection(w, clean_eq, target_lang)
+}
+
+fn target_contains_equivalent(
+    target_lower: &str,
+    target_words: &[String],
+    eq: &str,
+    target_lang: Option<&str>,
+) -> bool {
     let clean_eq = normalize_token(eq);
     if clean_eq.is_empty() {
         return false;
     }
-    if target_words.iter().any(|w| {
-        w == &clean_eq
-            || (clean_eq.len() >= 4 && w.starts_with(&clean_eq))
-            || (w.len() >= 4 && clean_eq.starts_with(w.as_str()))
-    }) {
+    if target_words
+        .iter()
+        .any(|w| target_word_matches_equivalent(w, &clean_eq, target_lang))
+    {
         return true;
     }
     clean_eq.contains(' ') && target_lower.contains(&clean_eq)
+}
+
+fn gloss_has_neg_feature(gloss: &str) -> bool {
+    gloss
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .any(|tok| {
+            matches!(
+                tok.to_ascii_uppercase().as_str(),
+                "NEG" | "NOT" | "NEGATION" | "NEVER" | "NO"
+            )
+        })
+}
+
+fn text_has_negation_marker(text_lower: &str, words: &[String], target_lang: Option<&str>) -> bool {
+    const WORD_MARKERS: &[&str] = &[
+        // English
+        "not",
+        "no",
+        "never",
+        "none",
+        "neither",
+        "nor",
+        "nothing",
+        "nobody",
+        "nowhere",
+        "without",
+        "cannot",
+        // German
+        "nicht",
+        "kein",
+        "keine",
+        "keinen",
+        "keinem",
+        "keiner",
+        "keines",
+        "keinerlei",
+        "nie",
+        "niemals",
+        "nichts",
+        "niemand",
+        "niemanden",
+        "niemandem",
+        "niemands",
+        "nirgends",
+        "nirgendwo",
+        "weder",
+        "ohne",
+        // French
+        "ne",
+        "pas",
+        "jamais",
+        "rien",
+        "aucun",
+        "aucune",
+        "aucuns",
+        "aucunes",
+        "nul",
+        "nulle",
+        "nullement",
+        "guère",
+        "guere",
+        "sans",
+        "ni",
+        // Spanish / Portuguese / Italian / Dutch
+        "nunca",
+        "jamás",
+        "jamas",
+        "nada",
+        "nadie",
+        "ningún",
+        "ningun",
+        "ninguna",
+        "ninguno",
+        "ningunos",
+        "ningunas",
+        "tampoco",
+        "non",
+        "mai",
+        "niente",
+        "nulla",
+        "nessuno",
+        "nessuna",
+        "não",
+        "nao",
+        "ninguém",
+        "ninguem",
+        "nenhum",
+        "nenhuma",
+        "niet",
+        "nooit",
+        "geen",
+        "niets",
+    ];
+    if words.iter().any(|w| {
+        WORD_MARKERS.contains(&w.as_str())
+            || w.ends_with("n't")
+            || w.ends_with("n\u{2019}t")
+            || w.starts_with("n'")
+            || w.starts_with("n\u{2019}")
+    }) {
+        return true;
+    }
+
+    let primary = target_lang
+        .map(|l| ut_core::glossary::primary_lang(l).to_ascii_lowercase())
+        .unwrap_or_default();
+    if primary == "es" && words.iter().any(|w| w == "sin") {
+        return true;
+    }
+    if primary == "it" && words.iter().any(|w| w == "senza") {
+        return true;
+    }
+    if primary == "pt" && words.iter().any(|w| w == "sem") {
+        return true;
+    }
+    if primary == "nl" && words.iter().any(|w| w == "zonder") {
+        return true;
+    }
+
+    const JA_MARKERS: &[&str] = &[
+        "ない",
+        "なかった",
+        "ません",
+        "ではない",
+        "ではなく",
+        "じゃなくて",
+        "禁止",
+        "不可",
+    ];
+    if JA_MARKERS.iter().any(|m| text_lower.contains(m)) {
+        return true;
+    }
+    if primary == "zh" {
+        const ZH_MARKERS: &[&str] = &["不", "没", "没有", "沒有", "禁止", "不得", "不可", "而非"];
+        if ZH_MARKERS.iter().any(|m| text_lower.contains(m)) {
+            return true;
+        }
+    }
+    false
 }
 
 fn check_morph_feature_consistency(
     gloss_tags: &[String],
     target_lower: &str,
     target_words: &[String],
+    target_lang: Option<&str>,
     surface: &str,
+    gloss_hint: Option<&str>,
     out: &mut Vec<String>,
 ) {
+    let clean_surface = clean_note_field(
+        surface.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\''),
+        40,
+    );
+    let display_surface = if clean_surface.is_empty() {
+        clean_note_field(surface, 40)
+    } else {
+        clean_surface
+    };
+
+    if gloss_tags.iter().any(|g| gloss_has_neg_feature(g))
+        && !text_has_negation_marker(target_lower, target_words, target_lang)
+    {
+        let hint_part = gloss_hint
+            .map(|h| clean_note_field(h, 40))
+            .filter(|h| !h.is_empty() && !gloss_has_neg_feature(h))
+            .map(|h| format!(" (gloss '{h}')"))
+            .unwrap_or_default();
+        out.push(format!(
+            "negation gloss NEG on '{display_surface}'{hint_part} missing negation marker in target"
+        ));
+    }
+
     let joined = gloss_tags.join(".").to_ascii_uppercase();
     let tags: Vec<&str> = joined
         .split(['.', '/', '-', '_', ':'])
@@ -1303,16 +1587,6 @@ fn check_morph_feature_consistency(
             .iter()
             .any(|w| words.iter().any(|&needle| w == needle))
     };
-    if tags.contains(&"NEG")
-        && !(has_word(&[
-            "not", "no", "never", "none", "neither", "nothing", "nobody", "nowhere", "without",
-            "cannot", "nicht", "kein", "keine", "keinen", "keinem", "keiner", "nie", "niemals",
-        ]) || target_words.iter().any(|w| w.ends_with("n't")))
-    {
-        out.push(format!(
-            "negation gloss NEG on '{surface}' missing negation marker in target"
-        ));
-    }
     if tags.contains(&"FUT")
         && !(has_word(&[
             "will", "shall", "werde", "werden", "wirst", "wird", "werdet",
@@ -1320,12 +1594,12 @@ fn check_morph_feature_consistency(
             || target_lower.contains("going to"))
     {
         out.push(format!(
-            "future gloss FUT on '{surface}' missing future marker in target"
+            "future gloss FUT on '{display_surface}' missing future marker in target"
         ));
     }
     if tags.contains(&"1PL") && has_word(&["i", "me"]) && !has_word(&["we", "us", "our"]) {
         out.push(format!(
-            "plural first-person gloss on '{surface}' realized as singular pronoun in target"
+            "plural first-person gloss on '{display_surface}' realized as singular pronoun in target"
         ));
     }
 }
@@ -1361,11 +1635,7 @@ pub fn source_has_neg_gloss(pack: &LanguagePack, source_text: &str) -> bool {
             .gloss_tags
             .iter()
             .chain(m.matched_entry.iter().map(|e| &e.leipzig_gloss))
-            .any(|g| {
-                g.to_ascii_uppercase()
-                    .split(['.', '/', '-', '_', ':'])
-                    .any(|t| t == "NEG")
-            });
+            .any(|g| gloss_has_neg_feature(g));
         if has_neg {
             return true;
         }
@@ -1417,6 +1687,114 @@ pub fn langpack_audit_improved(before: &LangPackAudit, after: &LangPackAudit) ->
     langpack_audit_score(after) > langpack_audit_score(before) + 1e-9
 }
 
+fn pack_neg_marker_hint(pack: &LanguagePack) -> Option<String> {
+    for rule in &pack.morphology_rules {
+        if !gloss_has_neg_feature(&rule.gloss) {
+            continue;
+        }
+        match &rule.spec {
+            crate::morphology_fst::MorphRuleKind::Suffix { suffix, .. } => {
+                return Some(format!("-{}", clean_note_field(suffix, 24)));
+            }
+            crate::morphology_fst::MorphRuleKind::Prefix { prefix, .. } => {
+                return Some(format!("{}-", clean_note_field(prefix, 24)));
+            }
+            crate::morphology_fst::MorphRuleKind::Circumfix { prefix, suffix, .. } => {
+                return Some(format!(
+                    "{}-…-{}",
+                    clean_note_field(prefix, 16),
+                    clean_note_field(suffix, 16)
+                ));
+            }
+            crate::morphology_fst::MorphRuleKind::Infix { infix, .. } => {
+                return Some(format!("<{}>", clean_note_field(infix, 16)));
+            }
+            _ => {}
+        }
+    }
+    pack.lexicon
+        .iter()
+        .find(|e| gloss_has_neg_feature(&e.leipzig_gloss))
+        .map(|e| clean_note_field(&e.headword, 32))
+}
+
+fn target_negation_hint(
+    pack: &LanguagePack,
+    direction: AuditDirection,
+    target_lang: &str,
+) -> String {
+    if direction == AuditDirection::SourceToPack {
+        if let Some(hint) = pack_neg_marker_hint(pack) {
+            return format!("pack NEG {hint}");
+        }
+        return "pack NEG marker".into();
+    }
+    match ut_core::glossary::primary_lang(target_lang)
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "de" => "nicht / kein".into(),
+        "fr" => "ne ... pas / jamais".into(),
+        "es" => "no / nunca".into(),
+        "ja" => "ない / ません".into(),
+        "it" => "non / mai".into(),
+        "pt" => "não / nunca".into(),
+        "nl" => "niet / geen".into(),
+        _ => "not / did not".into(),
+    }
+}
+
+fn extract_quoted_token(s: &str) -> Option<&str> {
+    let (_, after_open) = s.split_once('\'')?;
+    let (tok, _) = after_open.split_once('\'')?;
+    let trimmed = tok.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+fn diagnose_cascaded_paradigm_violations(
+    analyzer: &MorphAnalyzer,
+    norm: &str,
+    match_kind: StemMatchKind,
+    known_stems: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut violations: Vec<String> = analyzer
+        .diagnose_paradigm_violations(norm, known_stems)
+        .into_iter()
+        .map(|v| {
+            format!(
+                "{}: {}",
+                clean_note_field(&v.surface, 40),
+                clean_note_field(&v.reason, 96)
+            )
+        })
+        .collect();
+    if violations.is_empty()
+        && !matches!(
+            match_kind,
+            StemMatchKind::Exact | StemMatchKind::FstAnalyzed
+        )
+    {
+        let mut seen = BTreeSet::new();
+        for cand in analyzer.analyze_cascade(norm, 4) {
+            let cand_stem = normalize_token(&cand.stem_or_root);
+            if cand_stem.is_empty() || cand_stem == norm {
+                continue;
+            }
+            for v in analyzer.diagnose_paradigm_violations(&cand_stem, known_stems) {
+                let msg = format!(
+                    "{}: {}",
+                    clean_note_field(norm, 40),
+                    clean_note_field(&v.reason, 96)
+                );
+                if seen.insert(msg.clone()) {
+                    violations.push(msg);
+                }
+            }
+        }
+    }
+    violations
+}
+
 /// Synthesize sanitized, bounded counter-evidence directives from a failed [`LangPackAudit`]
 /// and `pack.typology` for a single focused retry pass.
 pub fn build_langpack_repair_counter_evidence(
@@ -1460,19 +1838,43 @@ pub fn build_langpack_repair_counter_evidence(
         }
     }
 
+    let neg_hint = target_negation_hint(pack, audit.direction, target_lang);
+    let mut has_neg_mismatch = false;
     let morph_issues: Vec<String> = audit
         .inflection_mismatches
         .iter()
         .chain(audit.paradigm_violations.iter())
         .take(3)
-        .map(|m| clean_note_field(m, 96))
-        .filter(|s| !s.is_empty())
+        .filter_map(|m| {
+            let clean_m = clean_note_field(m, 140);
+            if clean_m.is_empty() {
+                return None;
+            }
+            if m.contains("negation gloss NEG") && m.contains("missing") {
+                has_neg_mismatch = true;
+                if audit.direction == AuditDirection::PackToTarget
+                    && let Some(tok) = extract_quoted_token(m)
+                {
+                    let clean_tok = clean_note_field(tok, 40);
+                    return Some(format!("{clean_tok} (NEG: {neg_hint}) — {clean_m}"));
+                }
+                return Some(format!("(NEG: {neg_hint}) — {clean_m}"));
+            }
+            Some(clean_m)
+        })
         .collect();
     if !morph_issues.is_empty() {
-        directives.push(format!(
-            "[LangPackInflection] Realize dropped grammatical/inflectional markers (e.g., NEG -> 'not'/'never'): {}.",
-            morph_issues.join("; ")
-        ));
+        if has_neg_mismatch {
+            directives.push(format!(
+                "[LangPackInflection] Realize dropped negation markers (NEG: {neg_hint}): {}.",
+                morph_issues.join("; ")
+            ));
+        } else {
+            directives.push(format!(
+                "[LangPackInflection] Realize dropped grammatical/inflectional markers (e.g., NEG -> '{neg_hint}'): {}.",
+                morph_issues.join("; ")
+            ));
+        }
     }
 
     if !directives.is_empty() {
@@ -1511,6 +1913,7 @@ pub fn verify_against_langpack(
     let model_abstained = target_looks_like_abstention(target_text);
 
     let known_stems: BTreeSet<String> = lex_idx.keys().cloned().collect();
+    let target_lang_hint = pack.target_iso_tag.as_deref();
 
     // Detect direction: default PackToTarget unless target carries pack morphology/lexicon while source does not.
     let src_pack_hits = src_tokens
@@ -1520,24 +1923,30 @@ pub fn verify_against_langpack(
                 != StemMatchKind::Unknown
         })
         .count();
-    let tgt_pack_hits = tgt_tokens
+    let tgt_analyses: Vec<TokenMorphMatch> = tgt_tokens
         .iter()
-        .filter(|(r, n)| {
-            analyze_token_against_pack(r, n, &analyzer, &lex_idx).match_kind
-                != StemMatchKind::Unknown
-        })
+        .map(|(r, n)| analyze_token_against_pack(r, n, &analyzer, &lex_idx))
+        .collect();
+    let tgt_pack_hits = tgt_analyses
+        .iter()
+        .filter(|m| m.match_kind != StemMatchKind::Unknown)
         .count();
-    let tgt_violations_probe: Vec<_> = tgt_tokens
+    let tgt_violations_probe: Vec<String> = tgt_tokens
         .iter()
-        .flat_map(|(_, n)| analyzer.diagnose_paradigm_violations(n, &known_stems))
+        .zip(tgt_analyses.iter())
+        .flat_map(|((_, n), m)| {
+            diagnose_cascaded_paradigm_violations(&analyzer, n, m.match_kind, &known_stems)
+        })
         .collect();
     let src_meta_hits = src_tokens
         .iter()
         .filter(|(_, n)| {
             pack.lexicon.iter().any(|e| {
-                e.target_equivalents
-                    .iter()
-                    .any(|eq| normalize_token(eq) == *n)
+                e.target_equivalents.iter().any(|eq| {
+                    let clean_eq = normalize_token(eq);
+                    !clean_eq.is_empty()
+                        && target_word_matches_equivalent(n, &clean_eq, target_lang_hint)
+                })
             })
         })
         .count();
@@ -1566,10 +1975,13 @@ pub fn verify_against_langpack(
             let mut realized_gloss_tokens = 0usize;
 
             for (raw, norm) in &src_tokens {
-                for v in analyzer.diagnose_paradigm_violations(norm, &known_stems) {
-                    paradigm_violations.push(format!("{}: {}", v.surface, v.reason));
-                }
                 let m = analyze_token_against_pack(raw, norm, &analyzer, &lex_idx);
+                paradigm_violations.extend(diagnose_cascaded_paradigm_violations(
+                    &analyzer,
+                    norm,
+                    m.match_kind,
+                    &known_stems,
+                ));
                 if m.match_kind == StemMatchKind::Unknown {
                     unknown_stems.push(raw.clone());
                     continue;
@@ -1594,10 +2006,14 @@ pub fn verify_against_langpack(
                     // Check lexical target equivalents realization when entry carries semantic glosses.
                     if !entry.target_equivalents.is_empty() && !model_abstained {
                         expected_gloss_tokens += 1;
-                        let matched = entry
-                            .target_equivalents
-                            .iter()
-                            .any(|eq| target_contains_equivalent(&target_lower, &target_words, eq));
+                        let matched = entry.target_equivalents.iter().any(|eq| {
+                            target_contains_equivalent(
+                                &target_lower,
+                                &target_words,
+                                eq,
+                                target_lang_hint,
+                            )
+                        });
                         if matched {
                             realized_gloss_tokens += 1;
                         } else {
@@ -1612,11 +2028,18 @@ pub fn verify_against_langpack(
                     if !model_abstained {
                         let mut tags = m.gloss_tags.clone();
                         tags.push(entry.leipzig_gloss.clone());
+                        let gloss_hint = entry
+                            .target_equivalents
+                            .first()
+                            .map(String::as_str)
+                            .or(Some(entry.leipzig_gloss.as_str()));
                         check_morph_feature_consistency(
                             &tags,
                             &target_lower,
                             &target_words,
+                            target_lang_hint,
                             raw,
+                            gloss_hint,
                             &mut inflection_mismatches,
                         );
                     }
@@ -1640,11 +2063,29 @@ pub fn verify_against_langpack(
         AuditDirection::SourceToPack => {
             let mut tgt_covered = 0usize;
             let mut tgt_resolved_stems = BTreeSet::<String>::new();
-            for (raw, norm) in &tgt_tokens {
-                for v in analyzer.diagnose_paradigm_violations(norm, &known_stems) {
-                    paradigm_violations.push(format!("{}: {}", v.surface, v.reason));
+            let mut tgt_neg_surfaces = Vec::new();
+            for ((raw, norm), m) in tgt_tokens.iter().zip(tgt_analyses.iter()) {
+                paradigm_violations.extend(diagnose_cascaded_paradigm_violations(
+                    &analyzer,
+                    norm,
+                    m.match_kind,
+                    &known_stems,
+                ));
+                let has_neg = m.gloss_tags.iter().any(|g| gloss_has_neg_feature(g))
+                    || m.matched_entry
+                        .as_ref()
+                        .is_some_and(|e| gloss_has_neg_feature(&e.leipzig_gloss));
+                if has_neg {
+                    let clean_surf = clean_note_field(
+                        raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\''),
+                        40,
+                    );
+                    tgt_neg_surfaces.push(if clean_surf.is_empty() {
+                        clean_note_field(raw, 40)
+                    } else {
+                        clean_surf
+                    });
                 }
-                let m = analyze_token_against_pack(raw, norm, &analyzer, &lex_idx);
                 if m.match_kind == StemMatchKind::Unknown {
                     unknown_stems.push(raw.clone());
                 } else {
@@ -1667,6 +2108,10 @@ pub fn verify_against_langpack(
                     }
                 }
             }
+            let src_lower = source_text.to_lowercase();
+            let src_words: Vec<String> = src_tokens.iter().map(|(_, n)| n.clone()).collect();
+            let mut src_has_neg =
+                text_has_negation_marker(&src_lower, &src_words, target_lang_hint);
             let mut expected = 0usize;
             let mut realized = 0usize;
             for (_, src_norm) in &src_tokens {
@@ -1674,11 +2119,23 @@ pub fn verify_against_langpack(
                     .lexicon
                     .iter()
                     .filter(|e| {
-                        e.target_equivalents
-                            .iter()
-                            .any(|eq| normalize_token(eq) == *src_norm)
+                        e.target_equivalents.iter().any(|eq| {
+                            let clean_eq = normalize_token(eq);
+                            !clean_eq.is_empty()
+                                && target_word_matches_equivalent(
+                                    src_norm,
+                                    &clean_eq,
+                                    target_lang_hint,
+                                )
+                        })
                     })
                     .collect();
+                if matching_entries
+                    .iter()
+                    .any(|e| gloss_has_neg_feature(&e.leipzig_gloss))
+                {
+                    src_has_neg = true;
+                }
                 if !matching_entries.is_empty() {
                     expected += 1;
                     if matching_entries
@@ -1690,6 +2147,22 @@ pub fn verify_against_langpack(
                         missing_glosses
                             .push(format!("{src_norm} => {}", matching_entries[0].headword));
                     }
+                }
+            }
+            if !model_abstained {
+                let tgt_has_neg = !tgt_neg_surfaces.is_empty();
+                if src_has_neg && !tgt_has_neg {
+                    let hint = pack_neg_marker_hint(pack)
+                        .map(|h| format!("; apply pack NEG marker '{h}'"))
+                        .unwrap_or_default();
+                    inflection_mismatches.push(format!(
+                        "negation gloss NEG missing in target (source is negated{hint})"
+                    ));
+                } else if !src_has_neg && tgt_has_neg {
+                    inflection_mismatches.push(format!(
+                        "unexpected negation gloss NEG on '{}' in target (source is not negated)",
+                        tgt_neg_surfaces[0]
+                    ));
                 }
             }
             let tgt_cov = if tgt_tokens.is_empty() {
@@ -2210,5 +2683,394 @@ mod tests {
         assert!(langpack_audit_improved(&bad_knows, &fixed));
         assert!(langpack_audit_improved(&partial, &fixed));
         assert!(!langpack_audit_improved(&fixed, &fixed));
+    }
+
+    #[test]
+    fn short_3char_content_stems_match_regular_inflections_and_block_stopwords_and_prefix_collisions()
+     {
+        assert!(SHORT_TARGET_STOPWORDS.windows(2).all(|w| w[0] < w[1]));
+
+        let entry = |head: &str, eq: &str| LexiconEntry {
+            headword: head.into(),
+            pos: Some("N".into()),
+            leipzig_gloss: eq.into(),
+            target_equivalents: vec![eq.into()],
+            paradigm_class: None,
+            source_anchor: SourceAnchor {
+                source_id: "koro-gram".into(),
+                ..Default::default()
+            },
+        };
+        let koro_pack = LanguagePack {
+            schema_version: 1,
+            iso_tag: "qaa".into(),
+            target_iso_tag: Some("en".into()),
+            name: "Koro-Synth".into(),
+            typology: TypologyProfile {
+                word_order: WordOrder::Sov,
+                alignment: Alignment::ErgativeAbsolutive,
+                evidentiality: Evidentiality::DirectIndirect,
+                clusivity: Clusivity::FirstPersonPlural,
+                notes: vec![],
+            },
+            morphology_rules: vec![
+                MorphRule::prefix("qaa-past", "pa", "PAST"),
+                MorphRule::vowel_harmony(
+                    "qaa-erg",
+                    AffixEdge::Suffix,
+                    vec![
+                        HarmonyClass {
+                            label: "back".into(),
+                            triggers: ["a", "o", "u"].into_iter().map(str::to_owned).collect(),
+                            affix: "ka".into(),
+                        },
+                        HarmonyClass {
+                            label: "front".into(),
+                            triggers: ["e", "i"].into_iter().map(str::to_owned).collect(),
+                            affix: "ke".into(),
+                        },
+                    ],
+                    vec![],
+                    "ERG",
+                ),
+                MorphRule::vowel_harmony(
+                    "qaa-pl",
+                    AffixEdge::Suffix,
+                    vec![
+                        HarmonyClass {
+                            label: "back".into(),
+                            triggers: ["a", "o", "u"].into_iter().map(str::to_owned).collect(),
+                            affix: "ra".into(),
+                        },
+                        HarmonyClass {
+                            label: "front".into(),
+                            triggers: ["e", "i"].into_iter().map(str::to_owned).collect(),
+                            affix: "re".into(),
+                        },
+                    ],
+                    vec![],
+                    "PL",
+                ),
+                MorphRule::suffix("qaa-neg", "ti", "NEG"),
+            ],
+            lexicon: vec![
+                entry("pira", "oar"),
+                entry("mora", "cup"),
+                entry("sela", "net"),
+                entry("lako", "car"),
+                entry("tano", "carry"),
+            ],
+            parallel_examples: vec![],
+        };
+
+        // Positive 3-char content stems across regular English inflections
+        let h3_plural =
+            verify_against_langpack(&koro_pack, "pirara mora sela", "oars cup nets").expect("h3");
+        assert!(h3_plural.passed, "expected h3 plural pass: {h3_plural:?}");
+        assert!(h3_plural.missing_glosses.is_empty());
+
+        let h3_exact =
+            verify_against_langpack(&koro_pack, "pira moraka selaka", "The oar, cups, and net.")
+                .expect("h3 exact");
+        assert!(h3_exact.passed, "expected h3 exact+cups pass: {h3_exact:?}");
+
+        // Direct inflection checks including CVC consonant doubling, sibilant -es, silent -e, -y
+        for (stem, good_forms) in [
+            ("oar", &["oar", "oars", "oared", "oaring", "oar's"][..]),
+            ("cup", &["cup", "cups", "cupped", "cupping"][..]),
+            ("net", &["net", "nets", "netted", "netting"][..]),
+            ("tap", &["tap", "taps", "tapped", "tapping"][..]),
+            ("box", &["box", "boxes", "boxed", "boxing"][..]),
+            ("axe", &["axe", "axes", "axed", "axing"][..]),
+            ("try", &["try", "tries", "tried", "trying"][..]),
+            ("pot", &["pot", "pots", "potted", "potting"][..]),
+            ("mat", &["mat", "mats", "matted", "matting"][..]),
+            ("bag", &["bag", "bags", "bagged", "bagging"][..]),
+            ("dog", &["dog", "dogs", "dogged", "dogging"][..]),
+        ] {
+            for inf in good_forms {
+                let words = vec![(*inf).to_string()];
+                assert!(
+                    target_contains_equivalent(inf, &words, stem, Some("en")),
+                    "expected 3-char stem '{stem}' to match inflection '{inf}'"
+                );
+                assert!(
+                    target_contains_equivalent(stem, &[stem.to_string()], inf, Some("en")),
+                    "expected inflection '{inf}' to match 3-char stem '{stem}'"
+                );
+            }
+        }
+
+        // Negative guard: "car" must NOT match "carpet" (or "cares", "cart", "cargo")
+        for bad in ["carpet", "carpets", "cares", "cart", "cargo"] {
+            assert!(
+                !target_contains_equivalent(bad, &[bad.to_string()], "car", Some("en")),
+                "'car' must NOT falsely match '{bad}'"
+            );
+            assert!(
+                !target_contains_equivalent("car", &["car".to_string()], bad, Some("en")),
+                "'{bad}' must NOT falsely match 'car'"
+            );
+        }
+        let car_carpet = verify_against_langpack(&koro_pack, "lako", "carpet").expect("carpet");
+        assert!(!car_carpet.passed);
+        assert_eq!(car_carpet.missing_glosses, ["lako => [car]"]);
+
+        // Stopwords must NOT be promoted to stem/inflection matching (exact only)
+        for (sw, decoy) in [
+            ("the", "these"),
+            ("the", "them"),
+            ("the", "theed"),
+            ("for", "forest"),
+            ("for", "fors"),
+            ("not", "note"),
+            ("not", "notes"),
+            ("not", "notted"),
+            ("use", "used"),
+            ("she", "shed"),
+            ("für", "fürchte"),
+        ] {
+            assert!(
+                target_contains_equivalent(sw, &[sw.to_string()], sw, Some("en")),
+                "exact stopword '{sw}' should still match exact '{sw}'"
+            );
+            assert!(
+                !target_contains_equivalent(decoy, &[decoy.to_string()], sw, Some("en")),
+                "stopword '{sw}' must NOT match '{decoy}'"
+            );
+            assert!(
+                !target_contains_equivalent(sw, &[sw.to_string()], decoy, Some("en")),
+                "'{decoy}' must NOT match stopword '{sw}'"
+            );
+        }
+    }
+
+    #[test]
+    fn neg_koro_synth_verification_repair_counter_evidence_and_bidirectional_checks() {
+        let koro_pack = LanguagePack {
+            schema_version: 1,
+            iso_tag: "qaa".into(),
+            target_iso_tag: Some("en".into()),
+            name: "Koro-Synth".into(),
+            typology: TypologyProfile {
+                word_order: WordOrder::Sov,
+                alignment: Alignment::ErgativeAbsolutive,
+                evidentiality: Evidentiality::DirectIndirect,
+                clusivity: Clusivity::FirstPersonPlural,
+                notes: vec!["Prefix pa- marks PAST; -ka/-ke ERG, -ra/-re PL, -ti NEG.".into()],
+            },
+            morphology_rules: vec![
+                MorphRule::prefix("qaa-past", "pa", "PAST"),
+                MorphRule::vowel_harmony(
+                    "qaa-erg",
+                    AffixEdge::Suffix,
+                    vec![
+                        HarmonyClass {
+                            label: "back".into(),
+                            triggers: ["a", "o", "u"].into_iter().map(str::to_owned).collect(),
+                            affix: "ka".into(),
+                        },
+                        HarmonyClass {
+                            label: "front".into(),
+                            triggers: ["e", "i"].into_iter().map(str::to_owned).collect(),
+                            affix: "ke".into(),
+                        },
+                    ],
+                    vec![],
+                    "ERG",
+                ),
+                MorphRule::vowel_harmony(
+                    "qaa-pl",
+                    AffixEdge::Suffix,
+                    vec![
+                        HarmonyClass {
+                            label: "back".into(),
+                            triggers: ["a", "o", "u"].into_iter().map(str::to_owned).collect(),
+                            affix: "ra".into(),
+                        },
+                        HarmonyClass {
+                            label: "front".into(),
+                            triggers: ["e", "i"].into_iter().map(str::to_owned).collect(),
+                            affix: "re".into(),
+                        },
+                    ],
+                    vec![],
+                    "PL",
+                ),
+                MorphRule::suffix("qaa-neg", "ti", "NEG"),
+            ],
+            lexicon: vec![
+                LexiconEntry {
+                    headword: "kalo".into(),
+                    pos: Some("N".into()),
+                    leipzig_gloss: "boat".into(),
+                    target_equivalents: vec!["boat".into()],
+                    paradigm_class: None,
+                    source_anchor: SourceAnchor {
+                        source_id: "koro-gram".into(),
+                        ..Default::default()
+                    },
+                },
+                LexiconEntry {
+                    headword: "mepi".into(),
+                    pos: Some("N".into()),
+                    leipzig_gloss: "harbor".into(),
+                    target_equivalents: vec!["harbor".into()],
+                    paradigm_class: None,
+                    source_anchor: SourceAnchor {
+                        source_id: "koro-gram".into(),
+                        ..Default::default()
+                    },
+                },
+                LexiconEntry {
+                    headword: "tano".into(),
+                    pos: Some("V".into()),
+                    leipzig_gloss: "carry".into(),
+                    target_equivalents: vec!["carry".into(), "carried".into()],
+                    paradigm_class: None,
+                    source_anchor: SourceAnchor {
+                        source_id: "koro-gram".into(),
+                        ..Default::default()
+                    },
+                },
+                LexiconEntry {
+                    headword: "pira".into(),
+                    pos: Some("N".into()),
+                    leipzig_gloss: "oar".into(),
+                    target_equivalents: vec!["oar".into()],
+                    paradigm_class: None,
+                    source_anchor: SourceAnchor {
+                        source_id: "koro-gram".into(),
+                        ..Default::default()
+                    },
+                },
+            ],
+            parallel_examples: vec![],
+        };
+
+        // 1. Live RTX 4090 h5 failure: "tanoti." -> "carried" drops NEG -ti
+        let h5_bad = verify_against_langpack(
+            &koro_pack,
+            "kaloka mepike pirara tanoti.",
+            "The boat carried oars at the harbor.",
+        )
+        .expect("h5 bad");
+        assert!(!h5_bad.passed);
+        assert!(!h5_bad.paradigm_consistent);
+        assert!(h5_bad.missing_glosses.is_empty());
+        assert_eq!(h5_bad.inflection_mismatches.len(), 1);
+        assert!(h5_bad.inflection_mismatches[0].contains("'tanoti'"));
+        assert!(h5_bad.inflection_mismatches[0].contains("carry"));
+
+        let evidence = build_langpack_repair_counter_evidence(&koro_pack, &h5_bad, "en");
+        let joined = evidence.join(" | ");
+        assert!(joined.contains("[LangPackInflection]"));
+        assert!(
+            joined.contains("tanoti (NEG: not / did not)"),
+            "expected concrete token-level NEG repair hint, got: {joined}"
+        );
+        assert!(joined.contains("carry"));
+
+        // 2. Passes when target realizes negation cleanly across English forms
+        for valid_tgt in [
+            "The boat did not carry oars at the harbor.",
+            "The boat never carried oars at the harbor.",
+            "The boat did not carry the oar at the harbor.",
+            "The boat didn't carry oars at the harbor.",
+            "The boat didn\u{2019}t carry oars at the harbor.",
+        ] {
+            let ok =
+                verify_against_langpack(&koro_pack, "kaloka mepike pirara patanoti.", valid_tgt)
+                    .expect("h5 ok");
+            assert!(ok.passed, "expected pass for '{valid_tgt}': {ok:?}");
+            assert!(ok.paradigm_consistent);
+        }
+        // "not carry" alone passes tanoti
+        let ok_short = verify_against_langpack(&koro_pack, "tanoti", "not carry").expect("ok");
+        assert!(ok_short.passed);
+
+        // 3. Multilingual target negation markers (DE/FR/ES/JA) & case-insensitive NEG/NOT/neg glosses
+        for (lang, eq, tgt) in [
+            ("de", "trug", "Das Boot trug nicht."),
+            ("fr", "porté", "Le bateau n'a pas porté."),
+            ("es", "llevó", "El barco no llevó."),
+            ("ja", "運び", "運びませんでした。"),
+        ] {
+            let mut p = koro_pack.clone();
+            p.target_iso_tag = Some(lang.into());
+            p.morphology_rules
+                .push(MorphRule::suffix("qaa-not", "nu", "not"));
+            p.lexicon[2].target_equivalents = vec![eq.into()];
+            let v = verify_against_langpack(&p, "tanonu", tgt).expect("multilingual neg");
+            assert!(
+                v.passed,
+                "expected '{tgt}' ({lang}) to pass NEG check: {v:?}"
+            );
+            assert!(source_has_neg_gloss(&p, "tanonu"));
+        }
+        assert!(gloss_has_neg_feature("NEG"));
+        assert!(gloss_has_neg_feature("neg"));
+        assert!(gloss_has_neg_feature("NOT"));
+        assert!(gloss_has_neg_feature("PST.NEG"));
+        assert!(gloss_has_neg_feature("never"));
+        assert!(!gloss_has_neg_feature("NOM"));
+        assert!(!gloss_has_neg_feature("know"));
+
+        // 4. SourceToPack direction verifies NEG symmetry
+        let s2p_bad = verify_against_langpack(
+            &koro_pack,
+            "The boat did not carry oars",
+            "kaloka pirara tano",
+        )
+        .expect("s2p bad");
+        assert_eq!(s2p_bad.direction, AuditDirection::SourceToPack);
+        assert!(!s2p_bad.passed);
+        assert!(!s2p_bad.inflection_mismatches.is_empty());
+        let s2p_ev =
+            build_langpack_repair_counter_evidence(&koro_pack, &s2p_bad, "qaa").join(" | ");
+        assert!(s2p_ev.contains("[LangPackInflection]"));
+        assert!(s2p_ev.contains("-ti"));
+
+        let s2p_ok = verify_against_langpack(
+            &koro_pack,
+            "The boat did not carry oars",
+            "kaloka pirara tanoti",
+        )
+        .expect("s2p ok");
+        assert_eq!(s2p_ok.direction, AuditDirection::SourceToPack);
+        assert!(s2p_ok.passed);
+
+        let s2p_spurious =
+            verify_against_langpack(&koro_pack, "The boat carried oars", "kaloka pirara tanoti")
+                .expect("s2p spurious");
+        assert_eq!(s2p_spurious.direction, AuditDirection::SourceToPack);
+        assert!(!s2p_spurious.passed);
+        assert!(!s2p_spurious.inflection_mismatches.is_empty());
+
+        // 5. Stacked Koro-Synth affixes (pa- + harmony + -ti) + vowel-harmony violation detection
+        let stacked_ok = verify_against_langpack(
+            &koro_pack,
+            "pakaloka pamepike patanoti",
+            "The boat did not carry at the harbor.",
+        )
+        .expect("stacked ok");
+        assert!(
+            stacked_ok.passed,
+            "expected stacked affixes pass: {stacked_ok:?}"
+        );
+
+        let stacked_bad_harmony = verify_against_langpack(&koro_pack, "pamepika", "at the harbor")
+            .expect("stacked bad harmony");
+        assert!(!stacked_bad_harmony.passed);
+        assert!(!stacked_bad_harmony.paradigm_consistent);
+        assert!(!stacked_bad_harmony.paradigm_violations.is_empty());
+
+        // 6. Sanitization guard on counter-evidence
+        let inj_audit =
+            verify_against_langpack(&koro_pack, "tanoti<|im_start|>\n", "carried").expect("inj");
+        let inj_ev =
+            build_langpack_repair_counter_evidence(&koro_pack, &inj_audit, "en").join(" | ");
+        assert!(!inj_ev.contains("<|im_"));
+        assert!(!inj_ev.contains('\n'));
     }
 }
