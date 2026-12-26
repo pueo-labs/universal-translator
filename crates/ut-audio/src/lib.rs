@@ -1,3 +1,4 @@
+pub mod acoustic_units;
 pub mod asr;
 pub mod ingest;
 pub mod motif_dtw;
@@ -5,6 +6,12 @@ pub mod prosody;
 pub mod subtitles;
 pub mod vad;
 
+pub use acoustic_units::{
+    AcousticDiscoveryReport, AcousticUnitConfig, ClusterPurityReport, DiscoveredWord, PhoneSegment,
+    SpokenLexiconReport, SynthesisConfig, SynthesizedUtterance, UnitToken, UtteranceTranscript,
+    WordOccurrence, discover_acoustic_units, discover_spoken_lexicon, evaluate_cluster_purity,
+    evaluate_lexicon_cluster_purity, resample_16k, synthesize_phoneme_sequence,
+};
 pub use asr::{
     AsrBackend, AsrSegment, AsrWord, DiarizationSpan, FakeAsrBackend, Transcript, TranscriptUnit,
     UnitAlternative, WhisperCppCliBackend, assign_speakers_by_word_overlap,
