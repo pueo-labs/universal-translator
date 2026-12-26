@@ -27,11 +27,12 @@ use ut_engine::live_captions::{SpeechSessionBenchReport, run_speech_session_benc
 use ut_engine::morphology_fst::segment_mdl;
 use ut_first_contact::{
     AbstentionReason, CcgCategory, CompositionalConfig, CompositionalGrammar, CompositionalLearner,
-    CompositionalObservation, CompositionalOntology, CompositionalOutcome, GraphAnchor,
-    ModifierPosition, OtAlignmentConfig, Phase2BenchReport, Polarity as FcPolarity,
-    PolarityPosition, Proposition, RepairContext, RsaConfig, RsaEngine, RsaLexicon, RsaMeaning,
-    RsaTurnResult, RsaUtterance, ScriptEntropyProfile, SignGraph, SlotRole, WordOrderTypology,
-    align_sign_graphs, analyze_script_profile, run_phase2_benchmark,
+    CompositionalObservation, CompositionalOntology, CompositionalOutcome, DEFAULT_ROBUST_SEEDS,
+    GraphAnchor, MAX_ROBUST_SEEDS, ModifierPosition, OtAlignmentConfig, Phase2BenchReport,
+    Polarity as FcPolarity, PolarityPosition, Proposition, RepairContext, RsaConfig, RsaEngine,
+    RsaLexicon, RsaMeaning, RsaTurnResult, RsaUtterance, ScriptEntropyProfile, SignGraph, SlotRole,
+    WordOrderTypology, align_sign_graphs, analyze_script_profile, run_phase2_benchmark,
+    run_robust_benchmark,
 };
 use ut_ooxml::{OoxmlPolicy, extract_segments_stream};
 use ut_store::StagedOutput;
@@ -1582,5 +1583,88 @@ mod phase2_tests {
         assert!(report.skip_non_evidence.passed);
         assert!(report.save_reopen_and_retraction.passed);
         assert!(report.two_partner_control.passed);
+    }
+}
+
+#[allow(dead_code)]
+fn parse_bounded_robust_seeds(raw: &str) -> UtResult<usize> {
+    let parsed = raw.trim().parse::<usize>().map_err(|_| {
+        UtError::Usage(format!(
+            "Use an integer between 1 and {MAX_ROBUST_SEEDS} for --seeds (got '{raw}')."
+        ))
+    })?;
+    if parsed == 0 || parsed > MAX_ROBUST_SEEDS {
+        return Err(UtError::Usage(format!(
+            "Use --seeds between 1 and {MAX_ROBUST_SEEDS} (got {parsed})."
+        )));
+    }
+    Ok(parsed)
+}
+
+#[allow(dead_code)]
+fn parse_robust_bench_seeds(args: &[String]) -> UtResult<usize> {
+    let mut seeds: Option<usize> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--json" {
+            i += 1;
+            continue;
+        }
+        if arg == "--seeds" {
+            let Some(val) = args.get(i + 1) else {
+                return Err(UtError::Usage(format!(
+                    "first-contact robust-bench requires a value after --seeds (1..={MAX_ROBUST_SEEDS})."
+                )));
+            };
+            seeds = Some(parse_bounded_robust_seeds(val)?);
+            i += 2;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--seeds=") {
+            seeds = Some(parse_bounded_robust_seeds(val)?);
+            i += 1;
+            continue;
+        }
+        return Err(UtError::Usage(format!(
+            "unknown first-contact robust-bench option '{arg}' (expected [--seeds 1..={MAX_ROBUST_SEEDS}] [--json])"
+        )));
+    }
+    Ok(seeds.unwrap_or(DEFAULT_ROBUST_SEEDS))
+}
+
+/// Handle `translator first-contact robust-bench [--seeds <n>] [--json]`.
+#[allow(dead_code)]
+pub fn cmd_first_contact_robust_bench(args: &[String], json_mode: bool) -> UtResult<()> {
+    let seeds = parse_robust_bench_seeds(args)?;
+    let report = run_robust_benchmark(seeds)?;
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", report.summary());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod robust_tests {
+    use super::*;
+
+    #[test]
+    fn robust_bench_command_parses_bounds_and_runs_json_and_text_modes() {
+        cmd_first_contact_robust_bench(&["--seeds".into(), "4".into()], true)
+            .expect("robust-bench --seeds 4 --json");
+        cmd_first_contact_robust_bench(&["--seeds=4".into()], false)
+            .expect("robust-bench --seeds=4 text");
+        assert!(cmd_first_contact_robust_bench(&["--seeds".into(), "0".into()], true).is_err());
+        assert!(
+            cmd_first_contact_robust_bench(
+                &["--seeds".into(), (MAX_ROBUST_SEEDS + 1).to_string()],
+                true,
+            )
+            .is_err()
+        );
+        assert!(cmd_first_contact_robust_bench(&["--seeds".into()], true).is_err());
+        assert!(cmd_first_contact_robust_bench(&["--bad-flag".into()], true).is_err());
     }
 }

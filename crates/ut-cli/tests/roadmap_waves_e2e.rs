@@ -2062,3 +2062,85 @@ fn translate_langpack_verifier_guided_repair_fixes_neg_and_rejects_regression() 
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn first_contact_robust_benchmark_and_regime_invariants_pass_end_to_end() {
+    use ut_first_contact::{
+        MAX_ROBUST_SEEDS, ROBUST_SCHEMA_VERSION, RobustConfig, RobustOutcome, RobustSession,
+        StressRegime, WorldOntology, run_robust_benchmark,
+    };
+
+    let report = run_robust_benchmark(8).expect("robust benchmark 8 seeds");
+    let json_str = serde_json::to_string_pretty(&report).expect("serialize report");
+    let parsed: Value = serde_json::from_str(&json_str).expect("parse report json");
+
+    assert_eq!(parsed["schema_version"], ROBUST_SCHEMA_VERSION);
+    assert_eq!(parsed["seeds"], 8);
+    assert_eq!(parsed["wrong_confident_actions"], 0);
+    assert_eq!(parsed["negative_controls_passed"], true);
+    assert_eq!(parsed["all_passed"], true);
+    assert!(
+        parsed["resolved_correct"].as_u64().unwrap_or(0) > 0,
+        "expected resolved_correct > 0: {parsed}"
+    );
+    assert!(
+        parsed["active_advantage"].as_i64().unwrap_or(0) > 0,
+        "expected active_advantage > 0: {parsed}"
+    );
+
+    let regimes = parsed["regimes"].as_array().expect("regimes array");
+    assert_eq!(regimes.len(), 4);
+    for (idx, expected_label) in [
+        "two_faults",
+        "declined_reply",
+        "synonyms",
+        "free_word_order",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(regimes[idx]["regime"], *expected_label);
+        assert_eq!(regimes[idx]["wrong_confident_actions"], 0);
+        assert_eq!(regimes[idx]["invariant_checks_ok"], true);
+        assert!(
+            regimes[idx]["active_advantage"].as_i64().unwrap_or(0) > 0,
+            "regime {} active_advantage <= 0: {}",
+            expected_label,
+            regimes[idx]
+        );
+    }
+
+    assert!(run_robust_benchmark(0).is_err());
+    assert!(run_robust_benchmark(MAX_ROBUST_SEEDS + 1).is_err());
+
+    // End-to-end interactive multi-turn session across ambiguity controls.
+    let ont = WorldOntology {
+        actions: vec!["give".into(), "take".into(), "drop".into()],
+        objects: vec!["cup".into(), "cube".into(), "key".into()],
+    };
+    let mut s_free = RobustSession::new(ont, RobustConfig::for_regime(StressRegime::FreeWordOrder))
+        .expect("free session");
+    s_free
+        .record_demonstration("give", "cup", ["T1".into(), "T2".into()])
+        .expect("t1");
+    assert!(matches!(
+        s_free.identify_token("T1").expect("ambig"),
+        RobustOutcome::Abstain { .. }
+    ));
+    let prop = s_free
+        .propose_next_question(|_, _| true)
+        .expect("propose")
+        .expect("next");
+    s_free
+        .record_declined(&prop.action, &prop.object)
+        .expect("decline");
+    assert_eq!(s_free.declined_count(), 1);
+    let next_prop = s_free
+        .propose_next_question(|_, _| true)
+        .expect("propose2")
+        .expect("next2");
+    assert_ne!(
+        (next_prop.action, next_prop.object),
+        (prop.action, prop.object)
+    );
+}

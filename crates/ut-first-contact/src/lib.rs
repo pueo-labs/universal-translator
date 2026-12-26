@@ -5,6 +5,7 @@ pub mod contrast;
 pub mod decipher;
 mod encounter;
 pub mod phase2;
+pub mod robust;
 pub mod rsa;
 pub mod schema;
 pub use encounter::{FirstContactSessionFile, load_fc_file};
@@ -17,6 +18,11 @@ pub use phase2::{
     RuleDemoProposal, RuleEvaluation, RuleOutcome, SaveReopenRetractionCheck, SceneState,
     SignalForm, SkipNonEvidenceCheck, TwoPartnerControlCheck, WorkbenchView, freq_to_semitone,
     run_phase2_benchmark, semitone_to_freq,
+};
+pub use robust::{
+    DEFAULT_ROBUST_SEEDS, MAX_ROBUST_SEEDS, PolicyScore, ROBUST_SCHEMA_VERSION, RegimeSummary,
+    RobustAbstainReason, RobustBenchReport, RobustConfig, RobustOutcome, RobustProposal,
+    RobustSession, StressRegime, run_robust_benchmark,
 };
 
 pub use benchmark::{
