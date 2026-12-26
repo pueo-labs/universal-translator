@@ -197,8 +197,20 @@ pub fn check_segment_qa(
     let src_inv = extract_invariants(source, &cfg.source_locale);
     let tgt_inv = extract_invariants(target, &cfg.target_locale);
 
-    // 2. Canonical numbers multiset
-    if src_inv.canonical_numbers != tgt_inv.canonical_numbers {
+    // 2. Canonical numbers multiset (with canonical-clock fallback so equivalent clock formats
+    // such as `5 p.m.`, `17 Uhr`, `17h00`, and `午後5時` do not raise NumberMismatch)
+    let only_one_es_equivalent = primary_lang(&cfg.source_locale) == "en"
+        && primary_lang(&cfg.target_locale) == "es"
+        && spanish_only_one_number_match(
+            &src_inv.canonical_numbers,
+            &tgt_inv.canonical_numbers,
+            &tgt_plain,
+        );
+    if !only_one_es_equivalent
+        && src_inv.canonical_numbers != tgt_inv.canonical_numbers
+        && numbers_with_canonical_clocks(&src_plain, &cfg.source_locale)
+            != numbers_with_canonical_clocks(&tgt_plain, &cfg.target_locale)
+    {
         warnings.push(Warning {
             code: WarningCode::NumberMismatch,
             severity: Severity::Warning,
@@ -361,7 +373,13 @@ pub fn check_segment_qa(
             && tgt_inv.modality_bucket != ModalityBucket::Prohibition)
             || (tgt_inv.modality_bucket == ModalityBucket::Prohibition
                 && src_inv.modality_bucket != ModalityBucket::Prohibition));
+    let es_restriction_upper_bound = primary_lang(&cfg.source_locale) == "en"
+        && primary_lang(&cfg.target_locale) == "es"
+        && src_inv.negation_events == 0
+        && tgt_inv.negation_events == 1
+        && english_spanish_no_mas_de_equivalent(&src_plain, &tgt_plain);
     if !both_prohibition
+        && !es_restriction_upper_bound
         && ((src_inv.negation_events == 0) != (tgt_inv.negation_events == 0) || prohibition_broken)
     {
         warnings.push(Warning {
@@ -743,30 +761,80 @@ pub(crate) fn numbers_in_prose(
     (numbers, structured)
 }
 
+fn numbers_with_canonical_clocks(plain: &str, locale: &str) -> BTreeMap<String, usize> {
+    let stripped_contacts = extract_contacts(plain).1;
+    let lang = primary_lang(locale);
+    let toks = crate::semantic_frame::extract_clock_tokens_in_lang(&stripped_contacts, Some(lang));
+    if toks.is_empty() {
+        return numbers_in_prose(&stripped_contacts, locale).0;
+    }
+    let mut normalized = stripped_contacts.into_owned();
+    for tok in toks.iter().rev() {
+        if normalized.is_char_boundary(tok.start) && normalized.is_char_boundary(tok.end) {
+            let hhmm = tok.key.strip_prefix("clock:").unwrap_or(&tok.key);
+            normalized.replace_range(tok.start..tok.end, &format!(" {hhmm} "));
+        }
+    }
+    numbers_in_prose(&normalized, locale).0
+}
+
 // Fold explicit localized hours and minutes into the existing clock parser.
 // A duration such as "2시간 5분", bare hours and spelled numbers stay separate.
 fn local_clocks<'a>(text: &'a str, lang: &str) -> std::borrow::Cow<'a, str> {
+    let base: std::borrow::Cow<'a, str> = if lang == "ja" && text.contains("時半") {
+        let mut han = String::new();
+        let mut cur = 0usize;
+        let spaces = [' ', '\t', '\u{00a0}', '\u{3000}', '\u{202f}'];
+        for (marker, _) in text.match_indices("時半") {
+            if marker < cur {
+                continue;
+            }
+            let before = text[..marker].trim_end_matches(spaces);
+            let start = before.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+            let hour = &before[start..];
+            if !hour.is_empty()
+                && hour.len() <= 2
+                && start >= cur
+                && !before[..start].ends_with(':')
+                && let Ok(h) = hour.parse::<u8>()
+                && h <= 23
+            {
+                han.push_str(&text[cur..start]);
+                han.push_str(&format!(" {h:02}:30 "));
+                cur = marker + "時半".len();
+            }
+        }
+        if cur > 0 {
+            han.push_str(&text[cur..]);
+            std::borrow::Cow::Owned(han)
+        } else {
+            std::borrow::Cow::Borrowed(text)
+        }
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    };
     let separators: &[char] = match lang {
-        "fr" => &['h'],
+        "fr" | "pt" => &['h'],
+        "nl" => &['u'],
         "ko" => &['시'],
         "ja" => &['時'],
         "zh" => &['点', '點'],
-        _ => return std::borrow::Cow::Borrowed(text),
+        _ => return base,
     };
     let mut result = String::new();
     let mut cursor = 0;
     let spaces = [' ', '\t', '\u{00a0}', '\u{3000}', '\u{202f}'];
-    for (marker, sep) in text.match_indices(separators) {
+    for (marker, sep) in base.match_indices(separators) {
         if marker < cursor {
             continue;
         }
-        let before = text[..marker].trim_end_matches(spaces);
+        let before = base[..marker].trim_end_matches(spaces);
         let start = before.trim_end_matches(|c: char| c.is_ascii_digit()).len();
         let hour = &before[start..];
         if hour.len() > 2 || start < cursor || before[..start].ends_with(':') {
             continue;
         }
-        let after = text[marker + sep.len()..].trim_start_matches(spaces);
+        let after = base[marker + sep.len()..].trim_start_matches(spaces);
         let rest = after.trim_start_matches(|c: char| c.is_ascii_digit());
         let minute = &after[..after.len() - rest.len()];
         if minute.len() > 2 {
@@ -793,15 +861,15 @@ fn local_clocks<'a>(text: &'a str, lang: &str) -> std::borrow::Cow<'a, str> {
             continue;
         };
         if h <= 23 && m <= 59 {
-            result.push_str(&text[cursor..start]);
+            result.push_str(&base[cursor..start]);
             result.push_str(&format!(" {h:02}:{m:02} "));
-            cursor = text.len() - tail.len();
+            cursor = base.len() - tail.len();
         }
     }
     if cursor == 0 {
-        return std::borrow::Cow::Borrowed(text);
+        return base;
     }
-    result.push_str(&text[cursor..]);
+    result.push_str(&base[cursor..]);
     std::borrow::Cow::Owned(result)
 }
 
@@ -836,10 +904,20 @@ fn extract_clock_values<'a>(
                 .next_back()
                 .unwrap_or("")
                 .trim_end_matches('.');
+            let right_cue = colon + 3 <= text.len() && text.is_char_boundary(colon + 3) && {
+                let tail = text[colon + 3..].trim_start();
+                let rw = tail
+                    .split(|c: char| !c.is_alphabetic())
+                    .next()
+                    .unwrap_or("");
+                (lang == "de" && rw.eq_ignore_ascii_case("uhr"))
+                    || (lang == "nl" && rw.eq_ignore_ascii_case("uur"))
+            };
             let named = ["kl", "klo", "kello", "kell", "kella"]
                 .iter()
                 .any(|word| cue.eq_ignore_ascii_case(word))
-                || (lang == "sl" && matches!(cue, "ob" | "pred"));
+                || (lang == "sl" && matches!(cue, "ob" | "pred"))
+                || right_cue;
             if !named
                 || (bytes.get(colon + 3) == Some(&b'.')
                     && bytes.get(colon + 4).is_some_and(u8::is_ascii_digit))
@@ -1431,6 +1509,254 @@ pub(crate) fn clause_has_negation(text: &str, locale: &str) -> bool {
     count_negation_events(text, locale) > 0
 }
 
+fn spanish_only_one_number_match(
+    src_nums: &BTreeMap<String, usize>,
+    tgt_nums: &BTreeMap<String, usize>,
+    tgt_plain: &str,
+) -> bool {
+    if src_nums.get("1") != Some(&1) || tgt_nums.contains_key("1") {
+        return false;
+    }
+    let mut reduced = src_nums.clone();
+    reduced.remove("1");
+    if &reduced != tgt_nums {
+        return false;
+    }
+    let lower = tgt_plain.to_lowercase();
+    let words: Vec<&str> = lower.unicode_words().collect();
+    words.windows(2).any(|pair| {
+        matches!(
+            pair,
+            ["un", "solo"]
+                | ["una", "sola"]
+                | ["un", "único"]
+                | ["una", "única"]
+                | ["solo", "un"]
+                | ["solo", "una"]
+                | ["sólo", "un"]
+                | ["sólo", "una"]
+                | ["únicamente", "un"]
+                | ["únicamente", "una"]
+                | ["solamente", "un"]
+                | ["solamente", "una"]
+        )
+    })
+}
+
+fn english_spanish_no_mas_de_equivalent(src_plain: &str, tgt_plain: &str) -> bool {
+    let sl = src_plain.to_lowercase();
+    let swords: Vec<&str> = sl.unicode_words().collect();
+    let has_rest = swords.iter().any(|w| {
+        matches!(
+            *w,
+            "only" | "just" | "merely" | "solely" | "exclusively" | "maximum"
+        )
+    }) || swords
+        .windows(2)
+        .any(|p| matches!(p, ["at", "most"] | ["up", "to"] | ["no", "more"]));
+    let has_gt = swords.windows(2).any(|p| {
+        matches!(
+            p,
+            ["more", "than"] | ["greater", "than"] | ["higher", "than"] | ["at", "least"]
+        )
+    }) || swords
+        .iter()
+        .any(|w| matches!(*w, "exceed" | "exceeds" | "minimum" | "above"));
+    if !has_rest || has_gt {
+        return false;
+    }
+    let tl = tgt_plain.to_lowercase();
+    let twords: Vec<&str> = tl.unicode_words().collect();
+    let has_concord = twords.iter().any(|w| {
+        matches!(
+            *w,
+            "nunca" | "nada" | "nadie" | "ningún" | "ninguna" | "ninguno"
+        )
+    });
+    !has_concord && twords.contains(&"no") && twords.windows(2).any(|p| p == ["más", "de"])
+}
+
+fn spanish_clause_has_exceptive_restriction(clause: &str) -> bool {
+    let words: Vec<&str> = clause.unicode_words().collect();
+    if words == ["no", "más"] {
+        return true;
+    }
+    let is_comparative_adj = |w: &str| {
+        matches!(
+            w,
+            "grande"
+                | "grandes"
+                | "alto"
+                | "alta"
+                | "altos"
+                | "altas"
+                | "bajo"
+                | "baja"
+                | "cara"
+                | "caro"
+                | "caros"
+                | "caras"
+                | "rápido"
+                | "rápida"
+                | "largo"
+                | "larga"
+                | "fuerte"
+                | "fuertes"
+                | "fácil"
+                | "difícil"
+                | "importante"
+                | "importantes"
+                | "cerca"
+                | "lejos"
+                | "tarde"
+                | "temprano"
+                | "de"
+        )
+    };
+    if words.windows(2).any(|pair| pair == ["más", "que"])
+        || words
+            .windows(3)
+            .any(|tri| tri[0] == "más" && tri[2] == "que" && !is_comparative_adj(tri[1]))
+        || words
+            .iter()
+            .any(|w| matches!(*w, "salvo" | "excepto" | "exceptuando"))
+        || words
+            .windows(2)
+            .any(|pair| matches!(pair, ["fuera", "de"] | ["aparte", "de"]))
+        || words.windows(3).any(|tri| tri == ["a", "excepción", "de"])
+    {
+        return true;
+    }
+    let has_neg_word = words.iter().any(|w| {
+        matches!(
+            *w,
+            "no" | "nada" | "nadie" | "ningún" | "ninguna" | "ninguno"
+        )
+    });
+    if has_neg_word
+        && (words.windows(3).any(|tri| tri == ["otra", "cosa", "que"])
+            || words.windows(3).any(|tri| {
+                matches!(tri[0], "otro" | "otra" | "otros" | "otras") && tri[2] == "que"
+            }))
+    {
+        return true;
+    }
+    if words.len() >= 3
+        && !words
+            .iter()
+            .any(|w| matches!(*w, "no" | "nunca" | "jamás" | "tampoco" | "ni" | "sin"))
+        && words.windows(2).any(|pair| pair == ["nada", "más"])
+    {
+        return true;
+    }
+    // `no <verb> ... sino <X>` (without comma before `sino`) is restrictive (`only`),
+    // whereas `no <prep> A, sino <prep> B` is contrastive negation.
+    if words.contains(&"sino")
+        && let Some(first_part) = clause.split(',').next()
+    {
+        let pwords: Vec<&str> = first_part.unicode_words().collect();
+        let has_no_prep = pwords.windows(2).any(|pair| {
+            pair[0] == "no" && matches!(pair[1], "en" | "a" | "de" | "con" | "por" | "para")
+        });
+        if !has_no_prep && pwords.contains(&"sino") {
+            return true;
+        }
+    }
+    false
+}
+
+fn spanish_negation_events(text: &str) -> usize {
+    let lower = text.to_lowercase();
+    let mut total = 0usize;
+    for sent in lower.split(['.', ';', '!', '?', '\n']) {
+        // Unsplit comma-free `no <verb> ... sino <X>` clauses are restrictive ("only"),
+        // whereas `no <prep> A, sino <prep> B` is contrastive negation.
+        let sent_words: Vec<&str> = sent.unicode_words().collect();
+        let has_unsplit_sino_only = !sent.contains(',')
+            && sent_words.contains(&"sino")
+            && sent_words
+                .iter()
+                .position(|&w| w == "no")
+                .is_some_and(|at| {
+                    !sent_words
+                        .get(at + 1)
+                        .is_some_and(|n| matches!(*n, "en" | "a" | "de" | "con" | "por" | "para"))
+                        && sent_words[at + 1..].contains(&"sino")
+                });
+        if has_unsplit_sino_only {
+            continue;
+        }
+        // `No <verb> ..., sino solo/únicamente/solamente/exclusivamente ...` is also restrictive.
+        let parts: Vec<&str> = sent.split(',').collect();
+        let mut comma_sino_skip_chunks = vec![false; parts.len()];
+        for idx in 0..parts.len().saturating_sub(1) {
+            let left_words: Vec<&str> = parts[idx].unicode_words().collect();
+            let right_words: Vec<&str> = parts[idx + 1].unicode_words().collect();
+            let left_has_no = left_words.contains(&"no");
+            let left_has_no_prep = left_words.windows(2).any(|pair| {
+                pair[0] == "no" && matches!(pair[1], "en" | "a" | "de" | "con" | "por" | "para")
+            });
+            let left_has_concord = left_words.iter().any(|w| {
+                matches!(
+                    *w,
+                    "nunca" | "nada" | "nadie" | "ningún" | "ninguna" | "ninguno"
+                )
+            });
+            let right_sino_only = right_words.first() == Some(&"sino")
+                && right_words.get(1..3).is_some_and(|tail| {
+                    tail.iter().any(|w| {
+                        matches!(
+                            *w,
+                            "solo" | "sólo" | "solamente" | "únicamente" | "exclusivamente"
+                        )
+                    })
+                });
+            if left_has_no && !left_has_no_prep && !left_has_concord && right_sino_only {
+                comma_sino_skip_chunks[idx] = true;
+            }
+        }
+        for (idx, sub) in parts.iter().enumerate() {
+            if comma_sino_skip_chunks[idx] {
+                continue;
+            }
+            let words: Vec<&str> = sub.unicode_words().collect();
+            if words.is_empty() {
+                continue;
+            }
+            let exceptive = spanish_clause_has_exceptive_restriction(sub);
+            let has_no = words.iter().enumerate().any(|(at, &w)| {
+                if w != "no" {
+                    return false;
+                }
+                if exceptive {
+                    let next_prep = words
+                        .get(at + 1)
+                        .is_some_and(|n| matches!(*n, "en" | "a" | "de" | "con" | "por" | "para"));
+                    if !next_prep {
+                        return false;
+                    }
+                }
+                true
+            });
+            let concord = if exceptive {
+                0
+            } else {
+                words
+                    .iter()
+                    .filter(|&&w| {
+                        matches!(
+                            w,
+                            "nunca" | "nada" | "nadie" | "ningún" | "ninguna" | "ninguno"
+                        )
+                    })
+                    .count()
+            };
+            total += if has_no { 1 } else { concord };
+        }
+    }
+    total
+}
+
 fn count_negation_events(text: &str, locale: &str) -> usize {
     let lang = primary_lang(locale);
     let lower = text.to_lowercase();
@@ -1456,48 +1782,7 @@ fn count_negation_events(text: &str, locale: &str) -> usize {
                 )
             })
             .count(),
-        "es" => {
-            // "no … más que" / "no … nada más que" restrict ("only").
-            // "no <verb> sino <NP>" also restricts, whereas "no <prep> ..., sino <prep> ..." is a real negation/contrast.
-            let restricts_mas_que = |at: usize| {
-                let win = &words[at + 1..words.len().min(at + 8)];
-                let stop = win
-                    .iter()
-                    .position(|w| matches!(*w, "no" | "y" | "pero" | "sino" | "ni"))
-                    .unwrap_or(win.len());
-                win[..stop].windows(2).any(|pair| pair == ["más", "que"])
-            };
-            let restricts_sino = |at: usize| {
-                let next_w = words.get(at + 1).copied().unwrap_or("");
-                if matches!(next_w, "en" | "a" | "de" | "con" | "por" | "para") {
-                    return false;
-                }
-                words[at + 1..].iter().enumerate().take(4).any(|(d, &w)| {
-                    w == "sino"
-                        && words.get(at + 1 + d + 1).is_none_or(|n| {
-                            !matches!(*n, "en" | "a" | "de" | "con" | "por" | "para" | "que")
-                        })
-                })
-            };
-            let has_no = words
-                .iter()
-                .enumerate()
-                .any(|(at, w)| *w == "no" && !restricts_mas_que(at) && !restricts_sino(at));
-            let concord = words
-                .iter()
-                .enumerate()
-                .filter(|(i, w)| {
-                    if **w == "nada"
-                        && words.get(i + 1).copied() == Some("más")
-                        && words.get(i + 2).copied() == Some("que")
-                    {
-                        return false;
-                    }
-                    matches!(**w, "nunca" | "nada" | "nadie" | "ningún" | "ninguna")
-                })
-                .count();
-            if has_no { 1 } else { concord }
-        }
+        "es" => spanish_negation_events(text),
         "ja" => {
             let markers = [
                 "ない",
@@ -1507,6 +1792,7 @@ fn count_negation_events(text: &str, locale: &str) -> usize {
                 "しない",
                 "ではない",
                 "ではなく",
+                "じゃなくて",
             ];
             let found = markers.iter().filter(|m| text.contains(*m)).count();
             // "しか … ない" restricts ("only"). Its negative ending is not a negation.
@@ -1726,6 +2012,7 @@ fn detect_modality(text: &str, locale: &str) -> ModalityBucket {
         }
         "fr" => {
             let ne_tokens = ["ne", "n", "n'a", "n'est", "n'ont", "personne"];
+            let fr_restrict_only = french_negation_events(&words) == 0;
             if has_any(&[
                 "interdit",
                 "interdite",
@@ -1735,19 +2022,20 @@ fn detect_modality(text: &str, locale: &str) -> ModalityBucket {
                 "prohibée",
                 "défendu",
                 "défendue",
-            ]) || has_phrase("pas le droit")
-                || has_phrase("pas autorisé")
-                || has_phrase("pas autorisée")
-                || has_phrase("pas permis")
-                || has_phrase("pas permise")
-                || clause_contains_pair(
-                    &lower,
-                    &ne_tokens,
-                    &["doit", "doivent", "dois", "devez", "faut"],
-                    true,
-                )
-                || (!has_phrase("peut-être")
-                    && clause_contains_pair(&lower, &ne_tokens, &["peut", "peuvent"], true))
+            ]) || (!fr_restrict_only
+                && (has_phrase("pas le droit")
+                    || has_phrase("pas autorisé")
+                    || has_phrase("pas autorisée")
+                    || has_phrase("pas permis")
+                    || has_phrase("pas permise")
+                    || clause_contains_pair(
+                        &lower,
+                        &ne_tokens,
+                        &["doit", "doivent", "dois", "devez", "faut"],
+                        true,
+                    )
+                    || (!has_phrase("peut-être")
+                        && clause_contains_pair(&lower, &ne_tokens, &["peut", "peuvent"], true))))
             {
                 ModalityBucket::Prohibition
             } else if has_phrase("peut-être") || has_any(&["probablement", "éventuellement"]) {
@@ -1761,25 +2049,27 @@ fn detect_modality(text: &str, locale: &str) -> ModalityBucket {
             }
         }
         "es" => {
+            let es_restrict_only = spanish_negation_events(text) == 0;
             if has_any(&[
                 "prohibido",
                 "prohibida",
                 "prohibidos",
                 "prohibidas",
                 "prohíbe",
-            ]) || has_phrase("no tiene permiso")
-                || has_phrase("no tienen permiso")
-                || has_phrase("no está permitido")
-                || has_phrase("no está permitida")
-                || has_phrase("no está autorizado")
-                || has_phrase("no se permite")
-                || has_phrase("sin permiso")
-                || clause_contains_pair(
-                    &lower,
-                    &["no"],
-                    &["debe", "deben", "debes", "debemos", "puede", "pueden"],
-                    true,
-                )
+            ]) || (!es_restrict_only
+                && (has_phrase("no tiene permiso")
+                    || has_phrase("no tienen permiso")
+                    || has_phrase("no está permitido")
+                    || has_phrase("no está permitida")
+                    || has_phrase("no está autorizado")
+                    || has_phrase("no se permite")
+                    || has_phrase("sin permiso")
+                    || clause_contains_pair(
+                        &lower,
+                        &["no"],
+                        &["debe", "deben", "debes", "debemos", "puede", "pueden"],
+                        true,
+                    )))
             {
                 ModalityBucket::Prohibition
             } else if has_any(&["quizá", "quizás", "acaso", "posiblemente", "probablemente"])
@@ -1795,22 +2085,24 @@ fn detect_modality(text: &str, locale: &str) -> ModalityBucket {
             }
         }
         "it" => {
+            let it_restrict_only = italian_negation_events(&lower) == 0;
             if has_any(&[
                 "vietato", "vietata", "vietati", "vietate", "proibito", "proibita",
-            ]) || has_phrase("non ha il permesso")
-                || has_phrase("non hanno il permesso")
-                || has_phrase("non è permesso")
-                || has_phrase("non è permessa")
-                || has_phrase("non è consentito")
-                || has_phrase("non è consentita")
-                || has_phrase("non è autorizzato")
-                || has_phrase("senza permesso")
-                || clause_contains_pair(
-                    &lower,
-                    &["non"],
-                    &["deve", "devono", "devi", "può", "possono"],
-                    true,
-                )
+            ]) || (!it_restrict_only
+                && (has_phrase("non ha il permesso")
+                    || has_phrase("non hanno il permesso")
+                    || has_phrase("non è permesso")
+                    || has_phrase("non è permessa")
+                    || has_phrase("non è consentito")
+                    || has_phrase("non è consentita")
+                    || has_phrase("non è autorizzato")
+                    || has_phrase("senza permesso")
+                    || clause_contains_pair(
+                        &lower,
+                        &["non"],
+                        &["deve", "devono", "devi", "può", "possono"],
+                        true,
+                    )))
             {
                 ModalityBucket::Prohibition
             } else if has_any(&["forse", "magari", "probabilmente", "eventualmente"]) {
@@ -2816,5 +3108,125 @@ mod tests {
                 .with_honorific_underspec(true),
         );
         assert!(formal_explicit.underspec_alerts.is_empty());
+    }
+
+    #[test]
+    fn canonical_clock_fallback_avoids_false_number_mismatch_while_catching_hour_errors() {
+        let ok = check_segment_qa(
+            &SegmentIr::plain("Check-out ends at 5 p.m."),
+            &SegmentIr::plain("Der Check-out endet um 17 Uhr."),
+            None,
+            None,
+            &QaConfig::new("en", "de"),
+        );
+        assert!(
+            !ok.warnings
+                .iter()
+                .any(|w| w.code == WarningCode::NumberMismatch),
+            "{:?}",
+            ok.warnings
+        );
+
+        let pt_ja_ok = check_segment_qa(
+            &SegmentIr::plain("O embarque começa às 9h30."),
+            &SegmentIr::plain("搭乗は9時半に始まります。"),
+            None,
+            None,
+            &QaConfig::new("pt", "ja"),
+        );
+        assert!(
+            !pt_ja_ok
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::NumberMismatch),
+            "{:?}",
+            pt_ja_ok.warnings
+        );
+
+        let nl_ok = check_segment_qa(
+            &SegmentIr::plain("Boarding starts at 09:30."),
+            &SegmentIr::plain("Het instappen begint om 09.30 uur."),
+            None,
+            None,
+            &QaConfig::new("en", "nl"),
+        );
+        assert!(
+            !nl_ok
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::NumberMismatch),
+            "{:?}",
+            nl_ok.warnings
+        );
+
+        let wrong_hour = check_segment_qa(
+            &SegmentIr::plain("Check-out ends at 5 p.m."),
+            &SegmentIr::plain("Der Check-out endet um 18 Uhr."),
+            None,
+            None,
+            &QaConfig::new("en", "de"),
+        );
+        assert!(
+            wrong_hour
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::NumberMismatch),
+            "{:?}",
+            wrong_hour.warnings
+        );
+    }
+
+    #[test]
+    fn spanish_negative_exceptive_restrictions_do_not_raise_polarity_shift() {
+        for es in [
+            "No puede acceder al sistema más que un administrador.",
+            "No se permite entrar sino en horario laboral.",
+            "No abre salvo los días lunes.",
+            "Nadie excepto el encargado tiene acceso.",
+            "No tiene más entradas que 3.",
+            "La clínica no abre todos los días, sino solo los lunes.",
+            "Tiene nada más 3 entradas.",
+            "No tiene más de 3 entradas.",
+            "Solo tiene una única entrada.",
+        ] {
+            let src_fixed = if es.contains("única") {
+                "It has only 1 ticket."
+            } else if es.contains('3') {
+                "It has only 3 tickets."
+            } else {
+                "Only an authorized person may enter."
+            };
+            let rep = check_segment_qa(
+                &SegmentIr::plain(src_fixed),
+                &SegmentIr::plain(es),
+                None,
+                None,
+                &QaConfig::new("en", "es"),
+            );
+            assert!(
+                !rep.warnings.iter().any(|w| matches!(
+                    w.code,
+                    WarningCode::PolarityShift | WarningCode::NumberMismatch
+                )),
+                "unexpected warning on `{es}`: {:?}",
+                rep.warnings
+            );
+        }
+
+        let bad_neg = check_segment_qa(
+            &SegmentIr::plain("It costs more than 5 euros."),
+            &SegmentIr::plain("No cuesta más de 5 euros."),
+            None,
+            None,
+            &QaConfig::new("en", "es"),
+        );
+        assert!(
+            bad_neg
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::PolarityShift),
+            "expected PolarityShift on flipped comparative `{:?}`",
+            bad_neg.warnings
+        );
     }
 }

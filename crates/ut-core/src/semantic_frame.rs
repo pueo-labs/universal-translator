@@ -358,23 +358,128 @@ impl TemporalGraph {
         }
 
         // Check event-to-time, phase-to-time, revision-to-time, and calendar/part-of-day bindings.
-        for category_filter in 0u8..8u8 {
+        let pairs_swapped =
+            |sp: &BTreeSet<(String, String)>, tp: &BTreeSet<(String, String)>| -> bool {
+                if sp.len() < 2 || tp.len() != sp.len() || sp == tp {
+                    return false;
+                }
+                let sa: BTreeSet<&str> = sp.iter().map(|p| p.0.as_str()).collect();
+                let ta: BTreeSet<&str> = tp.iter().map(|p| p.0.as_str()).collect();
+                let sv: BTreeSet<&str> = sp.iter().map(|p| p.1.as_str()).collect();
+                let tv: BTreeSet<&str> = tp.iter().map(|p| p.1.as_str()).collect();
+                sa == ta && sv == tv && sa.len() >= 2 && sv.len() >= 2
+            };
+        let unique_anchor_pairs = |graph: &TemporalGraph,
+                                   pred: &dyn Fn(&TemporalAnchor, &TemporalAnchor) -> bool|
+         -> BTreeSet<(String, String)> {
+            let mut by_anchor: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for e in &graph.edges {
+                if e.relation == TemporalOrder::CoOccurs && pred(&e.earlier, &e.later) {
+                    by_anchor
+                        .entry(e.earlier.canonical_key())
+                        .or_default()
+                        .insert(e.later.canonical_key());
+                }
+            }
+            by_anchor
+                .into_iter()
+                .filter_map(|(a, vs)| {
+                    (vs.len() == 1)
+                        .then(|| vs.into_iter().next().map(|v| (a, v)))
+                        .flatten()
+                })
+                .collect()
+        };
+
+        for kind in 0u8..8u8 {
+            let mut core_modes_matched = false;
+            for mode in 0u8..5u8 {
+                if mode == 4 && core_modes_matched {
+                    continue;
+                }
+                let pred = |a: &TemporalAnchor, t: &TemporalAnchor| -> bool {
+                    if time_kind_tag(t) != Some(kind) {
+                        return false;
+                    }
+                    match mode {
+                        0 => matches!(a, TemporalAnchor::Phase(_)),
+                        1 => matches!(a, TemporalAnchor::Revision(_)),
+                        2 => matches!(a, TemporalAnchor::Event(k) if !is_venue_or_vehicle_event(k)),
+                        3 => matches!(a, TemporalAnchor::Event(k) if is_venue_or_vehicle_event(k)),
+                        _ => matches!(a, TemporalAnchor::Event(_)),
+                    }
+                };
+                let sp = unique_anchor_pairs(self, &pred);
+                let tp = unique_anchor_pairs(other, &pred);
+                if pairs_swapped(&sp, &tp) {
+                    return TemporalComparison::EventTimeSwapped;
+                }
+                // Detect swaps of 2-element interval/set bindings across two anchors
+                // (e.g. `Morning shift 08:00-12:00 and evening shift 13:00-17:00` swapped).
+                let anchor_sets = |graph: &TemporalGraph| -> BTreeMap<String, BTreeSet<String>> {
+                    let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+                    for e in &graph.edges {
+                        if e.relation == TemporalOrder::CoOccurs && pred(&e.earlier, &e.later) {
+                            map.entry(e.earlier.canonical_key())
+                                .or_default()
+                                .insert(e.later.canonical_key());
+                        }
+                    }
+                    map
+                };
+                let ss = anchor_sets(self);
+                let ts = anchor_sets(other);
+                if ss.len() >= 2 && ss == ts {
+                    if matches!(mode, 0..=3) {
+                        core_modes_matched = true;
+                    }
+                } else if ss.len() >= 2 && ss.len() == ts.len() {
+                    let sa: BTreeSet<&str> = ss.keys().map(String::as_str).collect();
+                    let ta: BTreeSet<&str> = ts.keys().map(String::as_str).collect();
+                    let sv_sets: BTreeSet<&BTreeSet<String>> = ss.values().collect();
+                    let tv_sets: BTreeSet<&BTreeSet<String>> = ts.values().collect();
+                    if sa == ta
+                        && sv_sets == tv_sets
+                        && sv_sets.len() == sa.len()
+                        && ss.values().any(|v| v.len() == 2)
+                        && ss != ts
+                    {
+                        return TemporalComparison::EventTimeSwapped;
+                    }
+                }
+            }
+        }
+        // Mixed-granularity Phase / Revision / Event fallback (e.g. Phase(Origin)->May 4 vs Phase(Destination)->Friday).
+        let mut mixed_core_matched = false;
+        for mode in 0u8..4u8 {
+            if mode == 3 && mixed_core_matched {
+                continue;
+            }
+            let pred = |a: &TemporalAnchor, t: &TemporalAnchor| -> bool {
+                t.is_time_value()
+                    && match mode {
+                        0 => matches!(a, TemporalAnchor::Phase(_)),
+                        1 => matches!(a, TemporalAnchor::Revision(_)),
+                        2 => matches!(a, TemporalAnchor::Event(k) if !is_venue_or_vehicle_event(k)),
+                        _ => matches!(a, TemporalAnchor::Event(_)),
+                    }
+            };
+            let sp = unique_anchor_pairs(self, &pred);
+            let tp = unique_anchor_pairs(other, &pred);
+            if sp.len() >= 2 && sp == tp && matches!(mode, 0..=2) {
+                mixed_core_matched = true;
+            }
+            if pairs_swapped(&sp, &tp) {
+                return TemporalComparison::EventTimeSwapped;
+            }
+        }
+        for category_filter in 3u8..12u8 {
             let collect_pairs = |graph: &TemporalGraph| -> BTreeSet<(String, String)> {
                 graph
                     .edges
                     .iter()
                     .filter(|e| e.relation == TemporalOrder::CoOccurs)
                     .filter(|e| match category_filter {
-                        0 => {
-                            matches!(e.earlier, TemporalAnchor::Phase(_)) && e.later.is_time_value()
-                        }
-                        1 => {
-                            matches!(e.earlier, TemporalAnchor::Revision(_))
-                                && e.later.is_time_value()
-                        }
-                        2 => {
-                            matches!(e.earlier, TemporalAnchor::Event(_)) && e.later.is_time_value()
-                        }
                         3 => {
                             matches!(e.earlier, TemporalAnchor::Weekday(_))
                                 && matches!(e.later, TemporalAnchor::Clock(_))
@@ -391,9 +496,35 @@ impl TemporalGraph {
                             matches!(e.earlier, TemporalAnchor::RelativeDay(_))
                                 && matches!(e.later, TemporalAnchor::Clock(_))
                         }
-                        _ => {
+                        7 => {
                             matches!(e.earlier, TemporalAnchor::TimeOfDay(_))
                                 && matches!(e.later, TemporalAnchor::Clock(_))
+                        }
+                        8 => {
+                            matches!(e.earlier, TemporalAnchor::TimeOfDay(_))
+                                && matches!(
+                                    e.later,
+                                    TemporalAnchor::Weekday(_)
+                                        | TemporalAnchor::MonthDay(_)
+                                        | TemporalAnchor::Month(_)
+                                        | TemporalAnchor::RelativeDay(_)
+                                )
+                        }
+                        9 => {
+                            matches!(e.earlier, TemporalAnchor::Weekday(_))
+                                && matches!(e.later, TemporalAnchor::MonthDay(_))
+                        }
+                        10 => {
+                            matches!(e.earlier, TemporalAnchor::TimeOfDay(_))
+                                && matches!(e.later, TemporalAnchor::Duration(_))
+                        }
+                        _ => {
+                            matches!(
+                                e.earlier,
+                                TemporalAnchor::Weekday(_)
+                                    | TemporalAnchor::MonthDay(_)
+                                    | TemporalAnchor::Month(_)
+                            ) && matches!(e.later, TemporalAnchor::Duration(_))
                         }
                     })
                     .map(|e| (e.earlier.canonical_key(), e.later.canonical_key()))
@@ -401,12 +532,37 @@ impl TemporalGraph {
             };
             let sp = collect_pairs(self);
             let tp = collect_pairs(other);
-            if sp.len() >= 2 && tp.len() == sp.len() && sp != tp {
-                let sa: BTreeSet<&str> = sp.iter().map(|p| p.0.as_str()).collect();
-                let ta: BTreeSet<&str> = tp.iter().map(|p| p.0.as_str()).collect();
-                let sv: BTreeSet<&str> = sp.iter().map(|p| p.1.as_str()).collect();
-                let tv: BTreeSet<&str> = tp.iter().map(|p| p.1.as_str()).collect();
-                if sa == ta && sv == tv && sa.len() >= 2 && sv.len() >= 2 {
+            if pairs_swapped(&sp, &tp) {
+                return TemporalComparison::EventTimeSwapped;
+            }
+        }
+
+        // Check disjoint range endpoint pairing swaps (e.g. `09:00-12:00 & 14:00-17:00` vs `09:00-17:00 & 12:00-14:00`).
+        for kind in 0u8..9u8 {
+            let collect_ranges = |graph: &TemporalGraph| -> BTreeSet<(String, String)> {
+                graph
+                    .edges
+                    .iter()
+                    .filter(|e| {
+                        e.relation == TemporalOrder::ShiftedFromTo
+                            && time_kind_tag(&e.earlier) == Some(kind)
+                            && time_kind_tag(&e.later) == Some(kind)
+                    })
+                    .map(|e| (e.earlier.canonical_key(), e.later.canonical_key()))
+                    .collect()
+            };
+            let sr = collect_ranges(self);
+            let tr = collect_ranges(other);
+            if sr.len() >= 2 && tr.len() == sr.len() && sr != tr {
+                let s_nodes: BTreeSet<&str> = sr
+                    .iter()
+                    .flat_map(|(a, b)| [a.as_str(), b.as_str()])
+                    .collect();
+                let t_nodes: BTreeSet<&str> = tr
+                    .iter()
+                    .flat_map(|(a, b)| [a.as_str(), b.as_str()])
+                    .collect();
+                if s_nodes == t_nodes && s_nodes.len() >= 4 {
                     return TemporalComparison::EventTimeSwapped;
                 }
             }
@@ -475,32 +631,31 @@ impl TemporalGraph {
             return TemporalComparison::ShiftExcludedConflict;
         }
 
-        // Check ReplacedWith / Excluded anchor equivalence when both sides specify one.
-        let unique_single_rel =
-            |graph: &TemporalGraph, kind: TemporalOrder| -> Option<TemporalAnchor> {
-                let set: BTreeSet<&TemporalAnchor> = graph
-                    .edges
-                    .iter()
-                    .filter(|e| e.relation == kind)
-                    .map(|e| &e.earlier)
-                    .collect();
-                (set.len() == 1)
-                    .then(|| set.into_iter().next().cloned())
-                    .flatten()
-            };
-        if let (Some(sr), Some(tr)) = (
-            unique_single_rel(self, TemporalOrder::ReplacedWith),
-            unique_single_rel(other, TemporalOrder::ReplacedWith),
-        ) && sr != tr
-        {
-            return TemporalComparison::ShiftExcludedConflict;
-        }
-        if let (Some(se), Some(te)) = (
-            unique_single_rel(self, TemporalOrder::Excluded),
-            unique_single_rel(other, TemporalOrder::Excluded),
-        ) && se != te
-        {
-            return TemporalComparison::ShiftExcludedConflict;
+        // Check ReplacedWith / Excluded anchor equivalence per time-kind (including cross-paraphrase Excluded <-> ReplacedWith).
+        let unique_excluded_in_kind = |graph: &TemporalGraph, kind: u8| -> Option<TemporalAnchor> {
+            let set: BTreeSet<&TemporalAnchor> = graph
+                .edges
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e.relation,
+                        TemporalOrder::ReplacedWith | TemporalOrder::Excluded
+                    ) && time_kind_tag(&e.earlier) == Some(kind)
+                })
+                .map(|e| &e.earlier)
+                .collect();
+            (set.len() == 1)
+                .then(|| set.into_iter().next().cloned())
+                .flatten()
+        };
+        for kind in 0u8..8u8 {
+            if let (Some(se), Some(te)) = (
+                unique_excluded_in_kind(self, kind),
+                unique_excluded_in_kind(other, kind),
+            ) && se != te
+            {
+                return TemporalComparison::ShiftExcludedConflict;
+            }
         }
 
         // Check relative temporal shift direction (`earlier` vs `later`).
@@ -1358,7 +1513,7 @@ pub fn extract_temporal_graph(text: &str, locale: &str) -> TemporalGraph {
     let lang = primary_lang(locale);
     let mut graph = TemporalGraph::new();
     let sents = split_sentences_with_offsets(text);
-    let cross_sentence = sents.len() <= 2;
+    let cross_sentence = sents.len() <= 3;
 
     for (sent_start, sent) in sents {
         let _ = sent_start;
@@ -1368,24 +1523,95 @@ pub fn extract_temporal_graph(text: &str, locale: &str) -> TemporalGraph {
         extract_clause_and_local_attachments(text, lang, &mut graph);
     }
 
-    // Extract replacement & negation exclusions across clocks, weekdays, month-days, and relative/duration anchors.
+    // Extract replacement & negation exclusions across clocks, weekdays, month-days, months, and relative/duration anchors.
     let clocks = extract_clock_tokens_in_lang(text, Some(lang));
     let days = extract_weekday_tokens(text);
     let dates = extract_month_day_tokens(text, lang);
+    let months: Vec<TemporalToken> = extract_month_tokens(text)
+        .into_iter()
+        .filter(|m| !dates.iter().any(|d| m.start < d.end && m.end > d.start))
+        .collect();
     let tods = extract_time_of_day_tokens(text, lang);
     let rels = extract_relative_day_tokens(text, lang);
     let years = extract_year_tokens(text, lang);
     let durs = extract_duration_tokens(text, lang);
-    for toks in [&clocks, &days, &dates, &tods, &rels, &years, &durs] {
+    for toks in [&clocks, &days, &dates, &months, &tods, &rels, &years, &durs] {
         if let Some(tok) = find_replaced_temporal_token(text, toks, lang) {
             graph.add_relation(tok.clone(), tok, TemporalOrder::ReplacedWith);
         }
         if let Some(tok) = find_negated_temporal_token(text, toks, lang) {
             graph.add_relation(tok.clone(), tok, TemporalOrder::Excluded);
+        } else if let Some(tok) = find_contrastive_clause_negated_token(text, toks, lang, locale) {
+            graph.add_relation(tok.clone(), tok, TemporalOrder::Excluded);
         }
     }
 
     graph
+}
+
+fn time_kind_tag(anchor: &TemporalAnchor) -> Option<u8> {
+    match anchor {
+        TemporalAnchor::Clock(_) => Some(0),
+        TemporalAnchor::Weekday(_) => Some(1),
+        TemporalAnchor::MonthDay(_) => Some(2),
+        TemporalAnchor::Month(_) => Some(3),
+        TemporalAnchor::RelativeDay(_) => Some(4),
+        TemporalAnchor::TimeOfDay(_) => Some(5),
+        TemporalAnchor::Year(_) => Some(6),
+        TemporalAnchor::Duration(_) => Some(7),
+        TemporalAnchor::Event(_)
+        | TemporalAnchor::Phase(_)
+        | TemporalAnchor::Revision(_)
+        | TemporalAnchor::ClauseAction => None,
+    }
+}
+
+fn is_venue_or_vehicle_event(key: &str) -> bool {
+    matches!(
+        key,
+        "ev:train"
+            | "ev:flight"
+            | "ev:bus"
+            | "ev:ferry"
+            | "ev:tram"
+            | "ev:clinic"
+            | "ev:office"
+            | "ev:library"
+            | "ev:museum"
+            | "ev:pharmacy"
+            | "ev:gate"
+            | "ev:counter"
+            | "ev:shop"
+            | "ev:bank"
+            | "ev:hotel"
+            | "ev:restaurant"
+            | "ev:hospital"
+            | "ev:school"
+            | "ev:station"
+            | "ev:airport"
+            | "ev:harbor"
+            | "ev:market"
+            | "ev:gym"
+            | "ev:pool"
+            | "ev:hall"
+            | "ev:room"
+            | "ev:lobby"
+            | "ev:cafe"
+            | "ev:bakery"
+            | "ev:gallery"
+            | "ev:theater"
+            | "ev:warehouse"
+            | "ev:report"
+            | "ev:invoice"
+            | "ev:contract"
+            | "ev:form"
+            | "ev:order"
+            | "ev:ticket"
+            | "ev:summary"
+            | "ev:deposit"
+            | "ev:email"
+            | "ev:shipment"
+    )
 }
 
 fn is_sentence_period(text: &str, byte_pos: usize, prev: Option<char>, next: Option<char>) -> bool {
@@ -1411,7 +1637,8 @@ fn is_sentence_period(text: &str, byte_pos: usize, prev: Option<char>, next: Opt
             let next_word = text[byte_pos + 1..]
                 .split_whitespace()
                 .next()
-                .unwrap_or_default();
+                .unwrap_or_default()
+                .trim_end_matches(|c: char| !c.is_alphabetic());
             if next_word.is_empty() {
                 return true;
             }
@@ -1506,10 +1733,14 @@ fn is_shift_predicate(text: &str, lang: &str) -> bool {
             "前倒し",
             "繰り上げ",
             "繰り下げ",
+            "繰上",
+            "繰下",
             "後ろ倒し",
+            "後ろに",
             "ずらし",
             "ずれ",
             "改定",
+            "見直",
             "更新",
             "早まり",
             "早め",
@@ -1520,6 +1751,7 @@ fn is_shift_predicate(text: &str, lang: &str) -> bool {
             "変え",
             "差し替え",
             "振替",
+            "振り替",
         ]
         .iter()
         .any(|p| text.contains(p));
@@ -1531,30 +1763,37 @@ fn is_shift_predicate(text: &str, lang: &str) -> bool {
             "move",
             "moves",
             "moved",
+            "moving",
             "shift",
             "shifts",
             "shifted",
+            "shifting",
             "reschedule",
             "reschedules",
             "rescheduled",
+            "rescheduling",
             "postpone",
             "postpones",
             "postponed",
+            "postponing",
             "delay",
             "delays",
             "delayed",
             "push",
             "pushes",
             "pushed",
+            "pushing",
             "advance",
             "advances",
             "advanced",
             "change",
             "changes",
             "changed",
+            "changing",
             "update",
             "updates",
             "updated",
+            "updating",
             "extend",
             "extends",
             "extended",
@@ -1567,6 +1806,8 @@ fn is_shift_predicate(text: &str, lang: &str) -> bool {
             "brought",
             "switched",
             "switch",
+            "rebooked",
+            "reset",
         ],
         "de" => &[
             "verschoben",
@@ -1577,6 +1818,8 @@ fn is_shift_predicate(text: &str, lang: &str) -> bool {
             "verlegen",
             "verlegte",
             "vorverlegt",
+            "vorverlegen",
+            "zurückverlegt",
             "aufgeschoben",
             "vertagt",
             "verspätet",
@@ -1590,136 +1833,209 @@ fn is_shift_predicate(text: &str, lang: &str) -> bool {
             "verlängert",
             "verlängern",
             "verkürzt",
+            "umgebucht",
+            "umbuchen",
+            "umgelegt",
+            "umlegen",
+            "angepasst",
+            "anpassen",
+            "aktualisiert",
         ],
         "fr" => &[
             "reporté",
             "reportée",
             "reporter",
+            "reporte",
             "décalé",
             "décalée",
             "décaler",
+            "décale",
             "avancé",
             "avancée",
             "avancer",
+            "avance",
             "repoussé",
             "repoussée",
+            "repousse",
             "retardé",
             "retardée",
+            "retarde",
             "modifié",
             "modifiée",
+            "modifie",
             "prolongé",
             "prolongée",
+            "prolonge",
             "déplacé",
             "déplacée",
+            "déplace",
             "passé",
             "passée",
             "passe",
             "changé",
             "changée",
+            "change",
+            "remis",
+            "remise",
+            "ajourné",
+            "ajournée",
+            "reprogrammé",
+            "reprogrammée",
         ],
         "es" => &[
             "trasladado",
             "trasladada",
             "trasladó",
+            "traslada",
             "pospuesto",
             "pospuesta",
             "pospuso",
+            "pospone",
             "adelantado",
             "adelantada",
             "adelantó",
+            "adelanta",
             "retrasado",
             "retrasada",
             "retrasó",
+            "retrasa",
             "cambiado",
             "cambiada",
             "cambió",
+            "cambia",
             "aplazado",
             "aplazada",
             "aplazó",
+            "aplaza",
             "reprogramado",
             "reprogramada",
             "reprogramó",
+            "reprograma",
+            "pasado",
+            "pasada",
             "pasó",
             "movido",
             "movida",
             "movió",
+            "mueve",
+            "mudado",
+            "muda",
             "extendido",
             "extendió",
             "prorrogó",
+            "actualizado",
+            "actualizada",
+            "modificado",
+            "modificada",
         ],
         "it" => &[
             "spostato",
             "spostata",
             "spostare",
             "spostò",
+            "sposta",
             "rimandato",
             "rimandata",
             "rimandò",
+            "rimanda",
             "posticipato",
             "posticipata",
             "posticipò",
+            "posticipa",
             "anticipato",
             "anticipata",
             "anticipò",
+            "anticipa",
             "cambiato",
             "cambiata",
             "cambiò",
+            "cambia",
             "rinviato",
             "rinviata",
             "rinviò",
+            "rinvia",
             "prorogato",
             "prorogata",
+            "proroga",
             "passato",
             "passata",
             "passò",
             "esteso",
             "estesa",
+            "riprogrammato",
+            "riprogrammata",
+            "aggiornato",
+            "aggiornata",
+            "modificato",
+            "modificata",
         ],
         "pt" => &[
             "adiado",
             "adiada",
             "adiar",
             "adiou",
+            "adia",
             "transferido",
             "transferida",
             "transferiu",
+            "transfere",
             "antecipado",
             "antecipada",
             "antecipou",
+            "antecipa",
             "alterado",
             "alterada",
             "alterou",
+            "altera",
             "remarcado",
             "remarcada",
             "remarcou",
+            "remarca",
+            "reagendado",
+            "reagendada",
+            "reagenda",
             "mudado",
             "mudada",
             "mudou",
+            "muda",
             "atrasado",
             "atrasada",
             "atrasou",
+            "atrasa",
             "passou",
             "estendido",
             "estendida",
             "prorrogado",
             "prorrogou",
+            "atualizado",
+            "atualizada",
+            "modificado",
+            "modificada",
         ],
         "nl" => &[
             "verplaatst",
             "verplaatsen",
             "verplaatste",
+            "verplaatsten",
             "verzet",
             "verzetten",
             "verzette",
             "uitgesteld",
             "uitstellen",
+            "uitstelt",
             "vervroegd",
             "vervroegen",
+            "vervroegt",
             "gewijzigd",
             "wijzigen",
+            "wijzigt",
             "verlengd",
             "verschoven",
             "verschoof",
+            "verschuift",
+            "aangepast",
+            "herpland",
+            "omgezet",
         ],
         _ => &[],
     };
@@ -1730,9 +2046,12 @@ fn is_origin_prep(w: &str, lang: &str) -> bool {
     match lang {
         "en" => matches!(w, "from" | "since"),
         "de" => matches!(w, "von" | "vom" | "ab"),
-        "fr" => matches!(w, "de" | "du" | "dès" | "depuis"),
+        "fr" => matches!(w, "de" | "du" | "des" | "dès" | "depuis"),
         "es" => matches!(w, "de" | "desde" | "del"),
-        "it" => matches!(w, "da" | "dal" | "dalla" | "dalle" | "dallo" | "dall"),
+        "it" => matches!(
+            w,
+            "da" | "dal" | "dalla" | "dalle" | "dallo" | "dall" | "dai" | "dagli"
+        ),
         "pt" => matches!(w, "de" | "das" | "do" | "da" | "dos" | "desde"),
         "nl" => matches!(w, "van" | "vanaf" | "vanuit"),
         _ => false,
@@ -1741,18 +2060,41 @@ fn is_origin_prep(w: &str, lang: &str) -> bool {
 
 fn is_goal_prep(w: &str, lang: &str) -> bool {
     match lang {
-        "en" => matches!(w, "to" | "until" | "till" | "through" | "into"),
+        "en" => matches!(w, "to" | "until" | "till" | "through" | "thru" | "into"),
         "de" => matches!(w, "bis" | "auf" | "zu" | "zum" | "zur"),
         "fr" => matches!(
             w,
-            "à" | "a" | "au" | "aux" | "jusqu'à" | "jusqu'au" | "pour"
+            "à" | "a"
+                | "au"
+                | "aux"
+                | "jusqu'à"
+                | "jusqu’à"
+                | "jusqu'au"
+                | "jusqu’au"
+                | "jusqu'en"
+                | "jusqu’en"
+                | "pour"
         ),
         "es" => matches!(w, "a" | "al" | "hasta" | "para"),
-        "it" => matches!(w, "a" | "al" | "alle" | "all" | "alla" | "fino" | "per"),
+        "it" => matches!(
+            w,
+            "a" | "ad" | "al" | "alle" | "all" | "alla" | "allo" | "ai" | "agli" | "fino" | "per"
+        ),
         "pt" => matches!(w, "a" | "ao" | "à" | "aos" | "às" | "as" | "até" | "para"),
         "nl" => matches!(w, "tot" | "naar" | "op"),
         _ => false,
     }
+}
+
+fn preceding_word_across_weekday(text: &str, byte_offset: usize) -> Option<String> {
+    let direct = preceding_word_skippable(text, byte_offset)?;
+    if weekday_canonical(&direct).is_some() {
+        let prefix = &text[..byte_offset];
+        if let Some(pos) = prefix.to_lowercase().rfind(&direct) {
+            return preceding_word_skippable(text, pos);
+        }
+    }
+    Some(direct)
 }
 
 fn extract_directional_ranges_and_shifts(
@@ -1779,7 +2121,24 @@ fn extract_directional_ranges_and_shifts(
 
         let is_bare_dash = matches!(
             between_trim.as_str(),
-            "-" | "–" | "—" | "->" | "〜" | "～" | "to" | "bis" | "until" | "till"
+            "-" | "–"
+                | "—"
+                | "->"
+                | "〜"
+                | "～"
+                | "to"
+                | "bis"
+                | "until"
+                | "till"
+                | "through"
+                | "thru"
+                | "au"
+                | "al"
+                | "ao"
+                | "até"
+                | "hasta"
+                | "tot"
+                | "tot en met"
         );
         if is_bare_dash {
             graph.add_relation(
@@ -1792,6 +2151,31 @@ fn extract_directional_ranges_and_shifts(
 
         if lang == "ja" {
             let after_trim = after_b.trim_start_matches('頃').trim_start_matches('に');
+            if !has_choice_verb(between_raw, "ja")
+                && !has_choice_verb(after_b, "ja")
+                && (between_raw.trim() == "と" || between_raw.contains("から"))
+                && after_b.starts_with("の間")
+            {
+                graph.add_relation(
+                    a.anchor.clone(),
+                    b.anchor.clone(),
+                    TemporalOrder::ShiftedFromTo,
+                );
+                continue;
+            }
+            // Fronted goal in Japanese (`11:00に09:00から変更されました`).
+            if has_shift
+                && (between_raw.contains('に') || between_raw.contains('へ'))
+                && !between_raw.contains("から")
+                && after_b.starts_with("から")
+            {
+                graph.add_relation(
+                    b.anchor.clone(),
+                    a.anchor.clone(),
+                    TemporalOrder::ShiftedFromTo,
+                );
+                continue;
+            }
             let ja_range = between_raw.contains("から")
                 && (after_trim.starts_with("まで")
                     || after_b.starts_with("へ")
@@ -1815,11 +2199,39 @@ fn extract_directional_ranges_and_shifts(
             continue;
         }
 
-        let prev_a = preceding_word_skippable(sent, a.start).unwrap_or_default();
-        let prev_b = preceding_word_skippable(sent, b.start).unwrap_or_default();
+        let prev_a = preceding_word_across_weekday(sent, a.start).unwrap_or_default();
+        let prev_b = preceding_word_across_weekday(sent, b.start).unwrap_or_default();
+        let between_spans_clause = between_raw.contains(',')
+            || (between_trim != "tot en met"
+                && between_trim.unicode_words().any(|w| {
+                    matches!(
+                        w,
+                        "and"
+                            | "or"
+                            | "but"
+                            | "while"
+                            | "whereas"
+                            | "und"
+                            | "oder"
+                            | "aber"
+                            | "sondern"
+                            | "et"
+                            | "ou"
+                            | "mais"
+                            | "y"
+                            | "o"
+                            | "pero"
+                            | "e"
+                            | "ma"
+                            | "mas"
+                            | "en"
+                            | "of"
+                            | "maar"
+                    )
+                }));
 
         // Check fronted goal before origin: "moved to 11:00 from 09:00".
-        if is_goal_prep(&prev_a, lang) && is_origin_prep(&prev_b, lang) {
+        if !between_spans_clause && is_goal_prep(&prev_a, lang) && is_origin_prep(&prev_b, lang) {
             graph.add_relation(
                 b.anchor.clone(),
                 a.anchor.clone(),
@@ -1828,9 +2240,10 @@ fn extract_directional_ranges_and_shifts(
             continue;
         }
 
-        let between_has_goal = between_trim
-            .unicode_words()
-            .any(|w| is_goal_prep(&w.to_lowercase(), lang));
+        let between_has_goal = !between_spans_clause
+            && between_trim
+                .unicode_words()
+                .any(|w| is_goal_prep(&w.to_lowercase(), lang));
         if is_origin_prep(&prev_a, lang) && between_has_goal {
             graph.add_relation(
                 a.anchor.clone(),
@@ -1844,6 +2257,7 @@ fn extract_directional_ranges_and_shifts(
         // e.g. "The 09:30 meeting was moved to 11:00", "La réunion prévue pour 09:30 a été déplacée à 11:00".
         let prev_scheduled = is_scheduled_marker_before(sent, a.start, lang);
         if has_shift
+            && !between_spans_clause
             && is_goal_prep(&prev_b, lang)
             && (!is_goal_prep(&prev_a, lang) || prev_scheduled)
         {
@@ -1856,7 +2270,14 @@ fn extract_directional_ranges_and_shifts(
         }
 
         // Handle temporal interval `between T1 and T2` (excluding disjunctive choice verbs).
-        if !has_choice_verb(sent, lang) {
+        let local_start = sent[..a.start]
+            .rfind(['.', ';', '!', '?'])
+            .map_or(0, |p| p + 1);
+        let local_end = sent[b.end..]
+            .find(['.', ';', '!', '?'])
+            .map_or(sent.len(), |p| b.end + p);
+        let local_slice = &sent[local_start..local_end];
+        if !has_choice_verb(local_slice, lang) {
             let is_between_pair = match lang {
                 "en" => prev_a == "between" && between_trim.unicode_words().any(|w| w == "and"),
                 "de" => prev_a == "zwischen" && between_trim.unicode_words().any(|w| w == "und"),
@@ -2008,12 +2429,20 @@ fn is_wait_verb(text: &str, lang: &str) -> bool {
                 | "waiting"
                 | "warten"
                 | "wartet"
+                | "warte"
                 | "attendre"
                 | "attendez"
+                | "attends"
+                | "attend"
+                | "patientez"
                 | "esperar"
                 | "espere"
+                | "espera"
+                | "aguardar"
+                | "aguarde"
                 | "aspettare"
                 | "aspetti"
+                | "aspetta"
                 | "wachten"
                 | "wacht"
                 | "vent"
@@ -2024,15 +2453,73 @@ fn is_wait_verb(text: &str, lang: &str) -> bool {
 fn is_scheduled_marker_before(sent: &str, offset: usize, lang: &str) -> bool {
     let prefix = &sent[..offset];
     let lower = prefix.to_lowercase();
-    let tail_words: Vec<&str> = lower.unicode_words().rev().take(3).collect();
+    let tail_words: Vec<&str> = lower.unicode_words().rev().take(5).collect();
     let cues: &[&str] = match lang {
-        "en" => &["scheduled", "planned", "set", "slated", "originally"],
-        "de" => &["geplant", "vorgesehen", "angesetzt", "ursprünglich"],
-        "fr" => &["prévu", "prévue", "planifié", "planifiée", "initialement"],
-        "es" => &["previsto", "prevista", "programado", "programada"],
-        "it" => &["previsto", "prevista", "pianificato", "pianificata"],
-        "pt" => &["previsto", "prevista", "agendado", "agendada"],
-        "nl" => &["gepland", "geplande", "oorspronkelijk"],
+        "en" => &[
+            "scheduled",
+            "planned",
+            "set",
+            "slated",
+            "originally",
+            "initially",
+        ],
+        "de" => &[
+            "geplant",
+            "vorgesehen",
+            "angesetzt",
+            "festgelegt",
+            "ursprünglich",
+            "zunächst",
+        ],
+        "fr" => &[
+            "prévu",
+            "prévue",
+            "planifié",
+            "planifiée",
+            "programmé",
+            "programmée",
+            "fixé",
+            "fixée",
+            "initialement",
+        ],
+        "es" => &[
+            "previsto",
+            "prevista",
+            "programado",
+            "programada",
+            "fijado",
+            "fijada",
+            "inicialmente",
+            "originalmente",
+        ],
+        "it" => &[
+            "previsto",
+            "prevista",
+            "pianificato",
+            "pianificata",
+            "fissato",
+            "fissata",
+            "inizialmente",
+            "originariamente",
+        ],
+        "pt" => &[
+            "previsto",
+            "prevista",
+            "agendado",
+            "agendada",
+            "marcado",
+            "marcada",
+            "inicialmente",
+            "originalmente",
+        ],
+        "nl" => &[
+            "gepland",
+            "geplande",
+            "voorzien",
+            "vastgesteld",
+            "oorspronkelijk",
+            "aanvankelijk",
+        ],
         _ => &[],
     };
     tail_words.iter().any(|w| cues.contains(w))
@@ -2163,6 +2650,7 @@ fn extract_order_subordination_and_bounds(
             ("depuis", false, false),
         ],
         "es" => &[
+            ("antes del", true, true),
             ("antes de", true, true),
             ("antes que", true, true),
             ("previo a", true, true),
@@ -2171,6 +2659,7 @@ fn extract_order_subordination_and_bounds(
             ("antes", true, true),
             ("hasta que", true, true),
             ("hasta", true, true),
+            ("después del", false, true),
             ("después de", false, true),
             ("después que", false, true),
             ("luego de", false, true),
@@ -2235,6 +2724,7 @@ fn extract_order_subordination_and_bounds(
             ("eerder dan", true, true),
             ("voordat", true, true),
             ("uiterlijk", true, false),
+            ("vóór", true, true),
             ("voor", true, true),
             ("totdat", true, true),
             ("tot", true, true),
@@ -2330,14 +2820,27 @@ fn extract_order_subordination_and_bounds(
                 // `<left_clause> before/after <right_clause>`
                 let left_anchors = {
                     let direct = extract_primary_clause_anchors(clean_left, lang);
-                    if direct.is_empty() && matches!(lang, "de" | "nl") {
+                    if (direct.is_empty()
+                        || direct.iter().all(|a| {
+                            matches!(a, TemporalAnchor::Event(k) if is_venue_or_vehicle_event(k))
+                        }))
+                        && matches!(lang, "de" | "nl")
+                    {
                         let split_at = sub.len().saturating_sub(raw_right.len() + marker.len());
-                        let uniq: BTreeSet<TemporalAnchor> =
-                            extract_schedule_event_tokens(&sub, lang)
-                                .into_iter()
-                                .filter(|e| e.end <= split_at)
-                                .map(|e| e.anchor)
-                                .collect();
+                        let sub_evs: Vec<TemporalToken> = extract_schedule_event_tokens(&sub, lang)
+                            .into_iter()
+                            .filter(|e| e.end <= split_at)
+                            .collect();
+                        let primary_uniq: BTreeSet<TemporalAnchor> = sub_evs
+                            .iter()
+                            .filter(|e| !is_venue_or_vehicle_event(&e.key))
+                            .map(|e| e.anchor.clone())
+                            .collect();
+                        let uniq: BTreeSet<TemporalAnchor> = if primary_uniq.len() == 1 {
+                            primary_uniq
+                        } else {
+                            sub_evs.into_iter().map(|e| e.anchor).collect()
+                        };
                         if uniq.len() == 1 {
                             uniq.into_iter().collect()
                         } else {
@@ -2348,6 +2851,35 @@ fn extract_order_subordination_and_bounds(
                     }
                 };
                 let right_anchors = extract_primary_clause_anchors(raw_right, lang);
+                let is_venue_anchor = |a: &TemporalAnchor| matches!(a, TemporalAnchor::Event(k) if is_venue_or_vehicle_event(k));
+                let (left_anchors, right_anchors) =
+                    if right_anchors.len() == 1 && is_venue_anchor(&right_anchors[0]) {
+                        let left_venues: BTreeSet<TemporalAnchor> =
+                            extract_schedule_event_tokens(clean_left, lang)
+                                .into_iter()
+                                .filter(|e| is_venue_or_vehicle_event(&e.key))
+                                .map(|e| e.anchor)
+                                .collect();
+                        if left_venues.len() == 1 {
+                            (left_venues.into_iter().collect(), right_anchors)
+                        } else {
+                            (left_anchors, right_anchors)
+                        }
+                    } else if left_anchors.len() == 1 && is_venue_anchor(&left_anchors[0]) {
+                        let right_venues: BTreeSet<TemporalAnchor> =
+                            extract_schedule_event_tokens(raw_right, lang)
+                                .into_iter()
+                                .filter(|e| is_venue_or_vehicle_event(&e.key))
+                                .map(|e| e.anchor)
+                                .collect();
+                        if right_venues.len() == 1 {
+                            (left_anchors, right_venues.into_iter().collect())
+                        } else {
+                            (left_anchors, right_anchors)
+                        }
+                    } else {
+                        (left_anchors, right_anchors)
+                    };
                 let is_until_m = matches!(
                     marker,
                     "until"
@@ -2369,9 +2901,13 @@ fn extract_order_subordination_and_bounds(
                 if right_anchors.len() == 1 && left_anchors.len() == 1 {
                     let left_a = &left_anchors[0];
                     let right_a = &right_anchors[0];
-                    let neg =
-                        clause_has_negation(clean_left, locale) && !is_wait_verb(clean_left, lang);
-                    let eff_before = if neg { !is_before } else { is_before };
+                    let wait_until = is_until_m && is_wait_verb(clean_left, lang);
+                    let neg = clause_has_negation(clean_left, locale) && !wait_until;
+                    let eff_before = if neg ^ wait_until {
+                        !is_before
+                    } else {
+                        is_before
+                    };
                     if left_a != right_a {
                         let (e, l) = if eff_before {
                             (left_a, right_a)
@@ -2381,12 +2917,11 @@ fn extract_order_subordination_and_bounds(
                         graph.add_relation(e.clone(), l.clone(), TemporalOrder::Before);
                     }
                     if right_a.is_time_value() {
-                        let raw_bound =
-                            if is_before && !(is_until_m && is_wait_verb(clean_left, lang)) {
-                                TimeBoundKind::UpperBound
-                            } else {
-                                TimeBoundKind::LowerBound
-                            };
+                        let raw_bound = if is_before && !wait_until {
+                            TimeBoundKind::UpperBound
+                        } else {
+                            TimeBoundKind::LowerBound
+                        };
                         let eff_bound = if neg {
                             flip_bound(raw_bound)
                         } else {
@@ -2470,67 +3005,67 @@ fn extract_time_token_bounds(
     graph: &mut TemporalGraph,
 ) {
     let time_tokens = extract_all_time_tokens(clause, lang);
-    if time_tokens.len() != 1 {
+    if time_tokens.is_empty() {
         return;
-    }
-    let tok = &time_tokens[0];
-    let prefix = clause[..tok.start].trim_end();
-    let prefix_lower = prefix.to_lowercase();
-    let mut trimmed = prefix_lower.as_str();
-    for _ in 0..2 {
-        let stripped = strip_trailing_article_prep(trimmed);
-        if stripped == trimmed {
-            break;
-        }
-        trimmed = stripped;
     }
 
     let neg = clause_has_negation(clause, locale) && !is_wait_verb(clause, lang);
     let wait_until = is_wait_verb(clause, lang);
 
-    for &(marker, is_upper, _) in markers {
-        let matched = trimmed.strip_suffix(marker).is_some_and(|before| {
-            before.is_empty() || before.ends_with(|c: char| !c.is_alphanumeric())
-        });
-        if matched {
-            // Avoid spatial/non-temporal `by <author>` or `from <place>` (we already know `tok` is a TimeAnchor)
-            // Wait: `"wait until 09:30"` = LowerBound (`>= 09:30`), whereas `"open until 09:30"` = UpperBound!
-            let raw_bound = if is_upper {
-                if wait_until
-                    && matches!(
-                        marker,
-                        "until"
-                            | "till"
-                            | "bis"
-                            | "jusqu'à"
-                            | "jusqu’à"
-                            | "hasta"
-                            | "fino a"
-                            | "fino alle"
-                            | "até"
-                            | "tot"
-                    )
-                {
-                    TimeBoundKind::LowerBound
+    for tok in &time_tokens {
+        let prefix = clause[..tok.start].trim_end();
+        let prefix_lower = prefix.to_lowercase();
+        let mut trimmed = prefix_lower.as_str();
+        for _ in 0..2 {
+            let stripped = strip_trailing_article_prep(trimmed);
+            if stripped == trimmed {
+                break;
+            }
+            trimmed = stripped;
+        }
+
+        for &(marker, is_upper, _) in markers {
+            let matched = trimmed.strip_suffix(marker).is_some_and(|before| {
+                before.is_empty() || before.ends_with(|c: char| !c.is_alphanumeric())
+            });
+            if matched {
+                let raw_bound = if is_upper {
+                    if wait_until
+                        && matches!(
+                            marker,
+                            "until"
+                                | "till"
+                                | "bis"
+                                | "jusqu'à"
+                                | "jusqu’à"
+                                | "hasta"
+                                | "fino a"
+                                | "fino alle"
+                                | "até"
+                                | "tot"
+                        )
+                    {
+                        TimeBoundKind::LowerBound
+                    } else {
+                        TimeBoundKind::UpperBound
+                    }
                 } else {
-                    TimeBoundKind::UpperBound
-                }
-            } else {
-                TimeBoundKind::LowerBound
-            };
-            let eff_bound = if neg {
-                flip_bound(raw_bound)
-            } else {
-                raw_bound
-            };
-            let ev_anchors = extract_schedule_event_tokens(clause, lang);
-            let ev_anchor = if ev_anchors.len() == 1 {
-                ev_anchors[0].anchor.clone()
-            } else {
-                TemporalAnchor::ClauseAction
-            };
-            graph.add_bound(ev_anchor, eff_bound, tok.anchor.clone());
-            break;
+                    TimeBoundKind::LowerBound
+                };
+                let eff_bound = if neg {
+                    flip_bound(raw_bound)
+                } else {
+                    raw_bound
+                };
+                let ev_anchors = extract_schedule_event_tokens(clause, lang);
+                let ev_anchor = if ev_anchors.len() == 1 {
+                    ev_anchors[0].anchor.clone()
+                } else {
+                    TemporalAnchor::ClauseAction
+                };
+                graph.add_bound(ev_anchor, eff_bound, tok.anchor.clone());
+                break;
+            }
         }
     }
 }
@@ -2565,9 +3100,6 @@ fn strip_trailing_article_prep(s: &str) -> &str {
 }
 
 fn extract_ja_order_and_bounds(sent: &str, locale: &str, graph: &mut TemporalGraph) {
-    let neg = clause_has_negation(sent, locale) && !is_wait_verb(sent, "ja");
-    let wait_until = is_wait_verb(sent, "ja");
-
     let ja_markers: &[(&str, bool)] = &[
         ("より前に", true),
         ("より前", true),
@@ -2592,85 +3124,107 @@ fn extract_ja_order_and_bounds(sent: &str, locale: &str, graph: &mut TemporalGra
         ("以降", false),
     ];
 
-    for &(marker, is_before) in ja_markers {
-        if let Some(pos) = sent.find(marker) {
-            let left = &sent[..pos];
-            let right = &sent[pos + marker.len()..];
+    // Split on Japanese comma unless the left part ends right after a temporal subordinator (`会議の前に、...`).
+    let mut sub_clauses = Vec::new();
+    let mut start = 0usize;
+    for (pos, ch) in sent.char_indices() {
+        if matches!(ch, '、' | '，') {
+            let left = sent[start..pos].trim();
+            let ends_with_subord = ja_markers.iter().any(|(m, _)| left.ends_with(m));
+            if !left.is_empty() && !ends_with_subord {
+                sub_clauses.push(left);
+                start = pos + ch.len_utf8();
+            }
+        }
+    }
+    let tail = sent[start..].trim();
+    if !tail.is_empty() {
+        sub_clauses.push(tail);
+    }
 
-            // Handle topic-marked `Tは/が Lの前に/後に`.
-            let (topic_part, landmark_part) = if let Some(tp) = left.rfind(['は', 'が']) {
-                (Some(left[..tp].trim()), left[tp + 'は'.len_utf8()..].trim())
-            } else {
-                (None, left.trim())
-            };
-            let landmark_anchors = extract_primary_clause_anchors(landmark_part, "ja");
-            let other_part = topic_part.unwrap_or(right);
-            let other_anchors = extract_primary_clause_anchors(other_part, "ja");
-            if landmark_anchors.is_empty() {
-                if other_anchors.len() == 1
+    for sub in sub_clauses {
+        let neg = clause_has_negation(sub, locale) && !is_wait_verb(sub, "ja");
+        let wait_until = is_wait_verb(sub, "ja");
+        for &(marker, is_before) in ja_markers {
+            if let Some(pos) = sub.find(marker) {
+                let left = &sub[..pos];
+                let right = &sub[pos + marker.len()..];
+
+                // Handle topic-marked `Tは/が Lの前に/後に`.
+                let (topic_part, landmark_part) = if let Some(tp) = left.rfind(['は', 'が']) {
+                    (Some(left[..tp].trim()), left[tp + 'は'.len_utf8()..].trim())
+                } else {
+                    (None, left.trim())
+                };
+                let landmark_anchors = extract_primary_clause_anchors(landmark_part, "ja");
+                let other_part = topic_part.unwrap_or(right);
+                let other_anchors = extract_primary_clause_anchors(other_part, "ja");
+                if landmark_anchors.is_empty() {
+                    if other_anchors.len() == 1
+                        && !neg
+                        && !(wait_until && matches!(marker, "までに" | "まで"))
+                    {
+                        let (e, l) = if is_before {
+                            (other_anchors[0].clone(), TemporalAnchor::ClauseAction)
+                        } else {
+                            (TemporalAnchor::ClauseAction, other_anchors[0].clone())
+                        };
+                        graph.add_relation(e, l, TemporalOrder::Before);
+                    }
+                    continue;
+                }
+                if landmark_anchors.len() != 1 {
+                    continue;
+                }
+                let landmark_a = &landmark_anchors[0];
+
+                if landmark_a.is_time_value() {
+                    let raw_bound = if is_before {
+                        if wait_until && matches!(marker, "までに" | "まで") {
+                            TimeBoundKind::LowerBound
+                        } else {
+                            TimeBoundKind::UpperBound
+                        }
+                    } else {
+                        TimeBoundKind::LowerBound
+                    };
+                    let eff_bound = if neg {
+                        flip_bound(raw_bound)
+                    } else {
+                        raw_bound
+                    };
+                    let ev_a = if other_anchors.len() == 1 && !other_anchors[0].is_time_value() {
+                        other_anchors[0].clone()
+                    } else {
+                        TemporalAnchor::ClauseAction
+                    };
+                    graph.add_bound(ev_a, eff_bound, landmark_a.clone());
+                }
+
+                if other_anchors.len() == 1 {
+                    let other_a = &other_anchors[0];
+                    let eff_before = if neg { !is_before } else { is_before };
+                    if other_a != landmark_a {
+                        let (e, l) = if eff_before {
+                            (other_a, landmark_a)
+                        } else {
+                            (landmark_a, other_a)
+                        };
+                        graph.add_relation(e.clone(), l.clone(), TemporalOrder::Before);
+                    }
+                } else if other_anchors.is_empty()
                     && !neg
                     && !(wait_until && matches!(marker, "までに" | "まで"))
                 {
                     let (e, l) = if is_before {
-                        (other_anchors[0].clone(), TemporalAnchor::ClauseAction)
+                        (TemporalAnchor::ClauseAction, landmark_a.clone())
                     } else {
-                        (TemporalAnchor::ClauseAction, other_anchors[0].clone())
+                        (landmark_a.clone(), TemporalAnchor::ClauseAction)
                     };
                     graph.add_relation(e, l, TemporalOrder::Before);
                 }
-                continue;
+                break;
             }
-            if landmark_anchors.len() != 1 {
-                continue;
-            }
-            let landmark_a = &landmark_anchors[0];
-
-            if landmark_a.is_time_value() {
-                let raw_bound = if is_before {
-                    if wait_until && matches!(marker, "までに" | "まで") {
-                        TimeBoundKind::LowerBound
-                    } else {
-                        TimeBoundKind::UpperBound
-                    }
-                } else {
-                    TimeBoundKind::LowerBound
-                };
-                let eff_bound = if neg {
-                    flip_bound(raw_bound)
-                } else {
-                    raw_bound
-                };
-                let ev_a = if other_anchors.len() == 1 && !other_anchors[0].is_time_value() {
-                    other_anchors[0].clone()
-                } else {
-                    TemporalAnchor::ClauseAction
-                };
-                graph.add_bound(ev_a, eff_bound, landmark_a.clone());
-            }
-
-            if other_anchors.len() == 1 {
-                let other_a = &other_anchors[0];
-                let eff_before = if neg { !is_before } else { is_before };
-                if other_a != landmark_a {
-                    let (e, l) = if eff_before {
-                        (other_a, landmark_a)
-                    } else {
-                        (landmark_a, other_a)
-                    };
-                    graph.add_relation(e.clone(), l.clone(), TemporalOrder::Before);
-                }
-            } else if other_anchors.is_empty()
-                && !neg
-                && !(wait_until && matches!(marker, "までに" | "まで"))
-            {
-                let (e, l) = if is_before {
-                    (TemporalAnchor::ClauseAction, landmark_a.clone())
-                } else {
-                    (landmark_a.clone(), TemporalAnchor::ClauseAction)
-                };
-                graph.add_relation(e, l, TemporalOrder::Before);
-            }
-            break;
         }
     }
 }
@@ -2737,19 +3291,26 @@ pub(crate) fn compare_entity_temporal_order(
                 "en" => &["before", "prior to", "earlier than", "precedes"],
                 "de" => &["bevor", "vor", "früher als"],
                 "fr" => &["avant de", "avant", "précède"],
-                "es" => &["antes de", "antes", "precede a"],
+                "es" => &["antes del", "antes de", "antes", "precede a"],
                 "it" => &["prima di", "prima del", "prima della", "prima", "precede"],
                 "pt" => &["antes de", "antes do", "antes da", "antes", "precede"],
-                "nl" => &["voordat", "voor", "eerder dan"],
+                "nl" => &["voordat", "vóór", "voor", "eerder dan"],
                 _ => &[],
             };
             let after_markers: &[&str] = match lang {
                 "en" => &["after", "later than", "following", "follows"],
                 "de" => &["nachdem", "nach", "später als", "folgt auf"],
                 "fr" => &["après", "suite à", "suit"],
-                "es" => &["después de", "después", "tras", "sigue a"],
+                "es" => &["después del", "después de", "después", "tras", "sigue a"],
                 "it" => &["dopo", "segue"],
-                "pt" => &["depois de", "depois", "após", "segue"],
+                "pt" => &[
+                    "depois de",
+                    "depois do",
+                    "depois da",
+                    "depois",
+                    "após",
+                    "segue",
+                ],
                 "nl" => &["nadat", "na", "later dan", "volgt op"],
                 _ => &[],
             };
@@ -2962,7 +3523,7 @@ fn starts_with_temporal_subordinator(rest: &str, lang: &str) -> bool {
         "pt" => matches!(first_word.as_str(), "antes" | "depois" | "após" | "até"),
         "nl" => matches!(
             first_word.as_str(),
-            "voordat" | "nadat" | "voor" | "na" | "tot"
+            "voordat" | "nadat" | "vóór" | "voor" | "na" | "tot"
         ),
         _ => false,
     }
@@ -2976,11 +3537,49 @@ fn split_for_subordination(sent: &str, lang: &str) -> Vec<String> {
         let (byte_pos, ch) = chars[idx];
         let prev = idx.checked_sub(1).map(|p| chars[p].1);
         let next = chars.get(idx + 1).map(|n| n.1);
-        let comma_split = (ch == ','
+        let comma_split = if ch == ','
             && !(prev.is_some_and(|p| p.is_ascii_digit())
                 && next.is_some_and(|n| n.is_ascii_digit()))
-            && !starts_with_temporal_subordinator(&sent[byte_pos + 1..], lang))
-            || matches!(ch, '、' | '，');
+        {
+            let tail_after = &sent[byte_pos + ch.len_utf8()..];
+            let tail_first = tail_after
+                .trim_start()
+                .unicode_words()
+                .next()
+                .map(str::to_lowercase)
+                .unwrap_or_default();
+            let tail_starts_coord = matches!(
+                tail_first.as_str(),
+                "and"
+                    | "but"
+                    | "while"
+                    | "whereas"
+                    | "und"
+                    | "aber"
+                    | "während"
+                    | "sondern"
+                    | "et"
+                    | "mais"
+                    | "y"
+                    | "pero"
+                    | "mientras"
+                    | "e"
+                    | "ma"
+                    | "mentre"
+                    | "mas"
+                    | "porém"
+                    | "enquanto"
+                    | "en"
+                    | "maar"
+                    | "terwijl"
+            );
+            let keeps_fronted_subord = !cur.contains(',')
+                && !tail_starts_coord
+                && starts_with_temporal_subordinator(cur.trim_start(), lang);
+            !starts_with_temporal_subordinator(tail_after, lang) && !keeps_fronted_subord
+        } else {
+            matches!(ch, '、' | '，')
+        };
         if comma_split {
             if !cur.trim().is_empty() {
                 comma_clauses.push(cur.trim().to_string());
@@ -3027,13 +3626,43 @@ fn split_for_subordination(sent: &str, lang: &str) -> Vec<String> {
 
 fn extract_primary_clause_anchors(clause: &str, lang: &str) -> Vec<TemporalAnchor> {
     let times = extract_all_time_tokens(clause, lang);
-    if !times.is_empty() {
-        let uniq: BTreeSet<TemporalAnchor> = times.into_iter().map(|t| t.anchor).collect();
+    let non_dur_times: Vec<&TemporalToken> = times
+        .iter()
+        .filter(|t| !matches!(t.anchor, TemporalAnchor::Duration(_)))
+        .collect();
+    if !non_dur_times.is_empty() {
+        let uniq: BTreeSet<TemporalAnchor> =
+            non_dur_times.iter().map(|t| t.anchor.clone()).collect();
         if uniq.len() == 1 {
             return uniq.into_iter().collect();
         }
+        let clocks: Vec<TemporalAnchor> = non_dur_times
+            .iter()
+            .filter(|t| matches!(t.anchor, TemporalAnchor::Clock(_)))
+            .map(|t| t.anchor.clone())
+            .collect();
+        if clocks.len() == 1 {
+            return clocks;
+        }
+        let dates: Vec<TemporalAnchor> = non_dur_times
+            .iter()
+            .filter(|t| matches!(t.anchor, TemporalAnchor::MonthDay(_)))
+            .map(|t| t.anchor.clone())
+            .collect();
+        if dates.len() == 1 {
+            return dates;
+        }
     }
     let events = extract_schedule_event_tokens(clause, lang);
+    let primary_events: Vec<TemporalAnchor> = events
+        .iter()
+        .filter(|e| !is_venue_or_vehicle_event(&e.key))
+        .map(|e| e.anchor.clone())
+        .collect();
+    let uniq_primary: BTreeSet<TemporalAnchor> = primary_events.into_iter().collect();
+    if uniq_primary.len() == 1 {
+        return uniq_primary.into_iter().collect();
+    }
     let uniq_events: BTreeSet<TemporalAnchor> = events.into_iter().map(|e| e.anchor).collect();
     if uniq_events.len() == 1 {
         return uniq_events.into_iter().collect();
@@ -3041,172 +3670,239 @@ fn extract_primary_clause_anchors(clause: &str, lang: &str) -> Vec<TemporalAncho
     if let Some(phase) = classify_activity_phase(clause, lang) {
         return vec![TemporalAnchor::Phase(phase)];
     }
+    if times.len() == 1 {
+        return vec![times[0].anchor.clone()];
+    }
     Vec::new()
 }
 
 fn extract_clause_and_local_attachments(sent: &str, lang: &str, graph: &mut TemporalGraph) {
     let clauses = split_temporal_clauses(sent, lang);
-    let mut rev_orig_times = Vec::new();
-    let mut rev_upd_times = Vec::new();
-    let mut phase_orig_times = Vec::new();
-    let mut phase_dest_times = Vec::new();
-    let mut past_copula_times = Vec::new();
+    let mut rev_orig_by_kind: BTreeMap<u8, Vec<TemporalAnchor>> = BTreeMap::new();
+    let mut rev_upd_by_kind: BTreeMap<u8, Vec<TemporalAnchor>> = BTreeMap::new();
+    let mut phase_orig_by_kind: BTreeMap<u8, Vec<TemporalAnchor>> = BTreeMap::new();
+    let mut phase_dest_by_kind: BTreeMap<u8, Vec<TemporalAnchor>> = BTreeMap::new();
+    let mut past_copula_by_kind: BTreeMap<u8, Vec<TemporalAnchor>> = BTreeMap::new();
 
     for clause in &clauses {
         let times = extract_all_time_tokens(clause, lang);
         let events = extract_schedule_event_tokens(clause, lang);
+        let action_events: Vec<&TemporalToken> = events
+            .iter()
+            .filter(|e| !is_venue_or_vehicle_event(&e.key))
+            .collect();
+        let venue_events: Vec<&TemporalToken> = events
+            .iter()
+            .filter(|e| is_venue_or_vehicle_event(&e.key))
+            .collect();
         let phase = classify_activity_phase(clause, lang);
         let rev = classify_revision_order(clause, lang);
 
-        if times.len() == 1 {
-            let t_anchor = &times[0].anchor;
-            if let Some(p) = phase {
-                graph.add_relation(
-                    TemporalAnchor::Phase(p),
-                    t_anchor.clone(),
-                    TemporalOrder::CoOccurs,
-                );
-                match p {
-                    TemporalPhaseTag::Origin => phase_orig_times.push(t_anchor.clone()),
-                    TemporalPhaseTag::Destination => phase_dest_times.push(t_anchor.clone()),
-                }
+        let mut by_kind: BTreeMap<u8, Vec<&TemporalToken>> = BTreeMap::new();
+        for t in &times {
+            if let Some(k) = time_kind_tag(&t.anchor) {
+                by_kind.entry(k).or_default().push(t);
             }
-            if let Some(r) = rev {
-                graph.add_relation(
-                    TemporalAnchor::Revision(r),
-                    t_anchor.clone(),
-                    TemporalOrder::CoOccurs,
-                );
-                match r {
-                    RevisionOrder::Original => rev_orig_times.push(t_anchor.clone()),
-                    RevisionOrder::Updated => rev_upd_times.push(t_anchor.clone()),
-                }
-            } else if phase.is_none() && clause_has_past_copula(clause, lang) {
-                past_copula_times.push(t_anchor.clone());
+        }
+        let has_multi_same_kind = by_kind.values().any(|v| v.len() >= 2);
+        let single_kind_tokens: Vec<(u8, &TemporalToken)> = by_kind
+            .iter()
+            .filter(|&(&_, v)| v.len() == 1)
+            .map(|(&k, v)| (k, v[0]))
+            .collect();
+
+        let bind_event_targets = |g: &mut TemporalGraph, t_anchor: &TemporalAnchor| {
+            for ev in &action_events {
+                g.add_relation(ev.anchor.clone(), t_anchor.clone(), TemporalOrder::CoOccurs);
             }
-            if events.len() == 1 {
-                graph.add_relation(
-                    events[0].anchor.clone(),
+            if venue_events.len() == 1 {
+                g.add_relation(
+                    venue_events[0].anchor.clone(),
                     t_anchor.clone(),
                     TemporalOrder::CoOccurs,
                 );
             }
-        } else if times.len() >= 2 {
-            let clocks: Vec<&TemporalToken> = times
+        };
+
+        if !has_multi_same_kind && !single_kind_tokens.is_empty() {
+            let single_clock = single_kind_tokens
                 .iter()
-                .filter(|t| matches!(t.anchor, TemporalAnchor::Clock(_)))
-                .collect();
-            let qualifiers: Vec<&TemporalToken> = times
-                .iter()
-                .filter(|t| {
-                    matches!(
-                        t.anchor,
-                        TemporalAnchor::Weekday(_)
-                            | TemporalAnchor::MonthDay(_)
-                            | TemporalAnchor::Month(_)
-                            | TemporalAnchor::Year(_)
-                            | TemporalAnchor::RelativeDay(_)
-                            | TemporalAnchor::TimeOfDay(_)
-                    )
-                })
-                .collect();
-            if clocks.len() == 1 && !qualifiers.is_empty() {
-                let c_a = &clocks[0].anchor;
-                for q in &qualifiers {
-                    graph.add_relation(q.anchor.clone(), c_a.clone(), TemporalOrder::CoOccurs);
+                .find(|(k, _)| *k == 0)
+                .map(|(_, t)| t);
+            if let Some(clock_tok) = single_clock {
+                for &(k, q) in &single_kind_tokens {
+                    if k != 0 {
+                        graph.add_relation(
+                            q.anchor.clone(),
+                            clock_tok.anchor.clone(),
+                            TemporalOrder::CoOccurs,
+                        );
+                    }
                 }
+            } else {
+                let single_tod = single_kind_tokens
+                    .iter()
+                    .find(|(k, _)| *k == 5)
+                    .map(|(_, t)| t);
+                let single_dur = single_kind_tokens
+                    .iter()
+                    .find(|(k, _)| *k == 7)
+                    .map(|(_, t)| t);
+                let single_day = single_kind_tokens
+                    .iter()
+                    .find(|(k, _)| *k == 1)
+                    .map(|(_, t)| t);
+                let single_date = single_kind_tokens
+                    .iter()
+                    .find(|(k, _)| *k == 2)
+                    .map(|(_, t)| t);
+                if let Some(tod_tok) = single_tod {
+                    for &(k, q) in &single_kind_tokens {
+                        if matches!(k, 1..=4) {
+                            graph.add_relation(
+                                tod_tok.anchor.clone(),
+                                q.anchor.clone(),
+                                TemporalOrder::CoOccurs,
+                            );
+                        }
+                    }
+                    if let Some(dur_tok) = single_dur {
+                        graph.add_relation(
+                            tod_tok.anchor.clone(),
+                            dur_tok.anchor.clone(),
+                            TemporalOrder::CoOccurs,
+                        );
+                    }
+                }
+                if let (Some(day_tok), Some(date_tok)) = (single_day, single_date) {
+                    graph.add_relation(
+                        day_tok.anchor.clone(),
+                        date_tok.anchor.clone(),
+                        TemporalOrder::CoOccurs,
+                    );
+                }
+                if let Some(dur_tok) = single_dur {
+                    for &(k, q) in &single_kind_tokens {
+                        if matches!(k, 1..=3) {
+                            graph.add_relation(
+                                q.anchor.clone(),
+                                dur_tok.anchor.clone(),
+                                TemporalOrder::CoOccurs,
+                            );
+                        }
+                    }
+                }
+            }
+            for &(k, tok) in &single_kind_tokens {
+                let t_anchor = &tok.anchor;
                 if let Some(p) = phase {
                     graph.add_relation(
                         TemporalAnchor::Phase(p),
-                        c_a.clone(),
+                        t_anchor.clone(),
                         TemporalOrder::CoOccurs,
                     );
                     match p {
-                        TemporalPhaseTag::Origin => phase_orig_times.push(c_a.clone()),
-                        TemporalPhaseTag::Destination => phase_dest_times.push(c_a.clone()),
+                        TemporalPhaseTag::Origin => {
+                            phase_orig_by_kind
+                                .entry(k)
+                                .or_default()
+                                .push(t_anchor.clone());
+                        }
+                        TemporalPhaseTag::Destination => {
+                            phase_dest_by_kind
+                                .entry(k)
+                                .or_default()
+                                .push(t_anchor.clone());
+                        }
                     }
                 }
                 if let Some(r) = rev {
                     graph.add_relation(
                         TemporalAnchor::Revision(r),
-                        c_a.clone(),
+                        t_anchor.clone(),
                         TemporalOrder::CoOccurs,
                     );
                     match r {
-                        RevisionOrder::Original => rev_orig_times.push(c_a.clone()),
-                        RevisionOrder::Updated => rev_upd_times.push(c_a.clone()),
+                        RevisionOrder::Original => {
+                            rev_orig_by_kind
+                                .entry(k)
+                                .or_default()
+                                .push(t_anchor.clone());
+                        }
+                        RevisionOrder::Updated => {
+                            rev_upd_by_kind.entry(k).or_default().push(t_anchor.clone());
+                        }
                     }
+                } else if phase.is_none() && clause_has_past_copula(clause, lang) {
+                    past_copula_by_kind
+                        .entry(k)
+                        .or_default()
+                        .push(t_anchor.clone());
                 }
-                if events.len() == 1 {
-                    graph.add_relation(
-                        events[0].anchor.clone(),
-                        c_a.clone(),
-                        TemporalOrder::CoOccurs,
-                    );
-                }
-            } else {
-                // Intra-clause local event/phase-to-time attachment!
-                extract_intra_clause_bindings(clause, lang, &times, &events, graph);
-                // Also bind a single clause-level qualifier/event/revision across a two-clock interval (`Morning session: 09:00-12:00`).
-                if clocks.len() == 2 {
-                    for c in &clocks {
-                        for q in &qualifiers {
+                bind_event_targets(graph, t_anchor);
+            }
+        } else if times.len() >= 2 {
+            let clocks: Vec<&TemporalToken> = by_kind.get(&0).cloned().unwrap_or_default();
+            // Intra-clause local event/phase-to-time attachment!
+            extract_intra_clause_bindings(clause, lang, &times, &events, graph);
+            // Also bind a single clause-level qualifier/event/revision across a two-clock interval (`Morning session: 09:00-12:00`).
+            if clocks.len() == 2 {
+                for c in &clocks {
+                    for &(k, q) in &single_kind_tokens {
+                        if k != 0 {
                             graph.add_relation(
                                 q.anchor.clone(),
                                 c.anchor.clone(),
                                 TemporalOrder::CoOccurs,
                             );
                         }
-                        if events.len() == 1 {
-                            graph.add_relation(
-                                events[0].anchor.clone(),
-                                c.anchor.clone(),
-                                TemporalOrder::CoOccurs,
-                            );
-                        }
-                        if let Some(r) = rev {
-                            graph.add_relation(
-                                TemporalAnchor::Revision(r),
-                                c.anchor.clone(),
-                                TemporalOrder::CoOccurs,
-                            );
-                        }
+                    }
+                    bind_event_targets(graph, &c.anchor);
+                    if let Some(r) = rev {
+                        graph.add_relation(
+                            TemporalAnchor::Revision(r),
+                            c.anchor.clone(),
+                            TemporalOrder::CoOccurs,
+                        );
                     }
                 }
             }
         }
     }
 
-    if rev_orig_times.is_empty() && past_copula_times.len() == 1 && rev_upd_times.len() == 1 {
-        rev_orig_times.push(past_copula_times[0].clone());
-    }
-
-    if rev_orig_times.len() == 1
-        && rev_upd_times.len() == 1
-        && rev_orig_times[0] != rev_upd_times[0]
-    {
-        graph.add_relation(
-            rev_orig_times[0].clone(),
-            rev_upd_times[0].clone(),
-            TemporalOrder::ShiftedFromTo,
-        );
-    }
-    let eff_orig = if phase_orig_times.is_empty() {
-        &rev_orig_times
-    } else {
-        &phase_orig_times
-    };
-    let eff_dest = if phase_dest_times.is_empty() {
-        &rev_upd_times
-    } else {
-        &phase_dest_times
-    };
-    if eff_orig.len() == 1 && eff_dest.len() == 1 && eff_orig[0] != eff_dest[0] {
-        graph.add_relation(
-            eff_orig[0].clone(),
-            eff_dest[0].clone(),
-            TemporalOrder::Before,
-        );
+    for kind in 0u8..8u8 {
+        let mut rev_orig = rev_orig_by_kind.remove(&kind).unwrap_or_default();
+        let rev_upd = rev_upd_by_kind.remove(&kind).unwrap_or_default();
+        let past_cop = past_copula_by_kind.remove(&kind).unwrap_or_default();
+        if rev_orig.is_empty() && past_cop.len() == 1 && rev_upd.len() == 1 {
+            rev_orig.push(past_cop[0].clone());
+        }
+        if rev_orig.len() == 1 && rev_upd.len() == 1 && rev_orig[0] != rev_upd[0] {
+            graph.add_relation(
+                rev_orig[0].clone(),
+                rev_upd[0].clone(),
+                TemporalOrder::ShiftedFromTo,
+            );
+        }
+        let phase_orig = phase_orig_by_kind.remove(&kind).unwrap_or_default();
+        let phase_dest = phase_dest_by_kind.remove(&kind).unwrap_or_default();
+        let eff_orig = if phase_orig.is_empty() {
+            &rev_orig
+        } else {
+            &phase_orig
+        };
+        let eff_dest = if phase_dest.is_empty() {
+            &rev_upd
+        } else {
+            &phase_dest
+        };
+        if eff_orig.len() == 1 && eff_dest.len() == 1 && eff_orig[0] != eff_dest[0] {
+            graph.add_relation(
+                eff_orig[0].clone(),
+                eff_dest[0].clone(),
+                TemporalOrder::Before,
+            );
+        }
     }
 }
 
@@ -3218,7 +3914,19 @@ fn clause_has_past_copula(clause: &str, lang: &str) -> bool {
     lower.unicode_words().any(|w| {
         matches!(
             w,
-            "was" | "were" | "war" | "waren" | "était" | "étaient" | "era" | "eran" | "fue" | "foi"
+            "was"
+                | "were"
+                | "war"
+                | "waren"
+                | "était"
+                | "étaient"
+                | "era"
+                | "eran"
+                | "estaba"
+                | "estuvieron"
+                | "fue"
+                | "foi"
+                | "estava"
         )
     })
 }
@@ -3231,21 +3939,66 @@ fn extract_intra_clause_bindings(
     graph: &mut TemporalGraph,
 ) {
     // Only bind homogeneous time types when multiple times exist inside one clause.
-    let clocks: Vec<&TemporalToken> = times
+    let mut target_times: Vec<&TemporalToken> = Vec::new();
+    for kind in 0u8..8u8 {
+        let same_kind: Vec<&TemporalToken> = times
+            .iter()
+            .filter(|t| time_kind_tag(&t.anchor) == Some(kind))
+            .collect();
+        if same_kind.len() >= 2 {
+            target_times = same_kind;
+            break;
+        }
+    }
+    if target_times.is_empty() {
+        target_times = times.iter().collect();
+    }
+
+    let action_events: Vec<TemporalToken> = events
         .iter()
-        .filter(|t| matches!(t.anchor, TemporalAnchor::Clock(_)))
+        .filter(|e| !is_venue_or_vehicle_event(&e.key))
+        .cloned()
         .collect();
-    let target_times = if clocks.len() >= 2 {
-        clocks
+    let active_events: &[TemporalToken] = if !action_events.is_empty() {
+        &action_events
     } else {
-        times.iter().collect()
+        events
     };
 
     if lang == "ja" {
-        // Head-final: each time attaches to the nearest following event/phase before the next time.
         for (i, t) in target_times.iter().enumerate() {
+            let prev_t_end = i.checked_sub(1).map_or(0, |p| target_times[p].end);
             let next_t_start = target_times.get(i + 1).map_or(clause.len(), |n| n.start);
+            let head = &clause[prev_t_end..t.start];
             let tail = &clause[t.end..next_t_start];
+
+            // Topic-preceded `[Event]は/が [Time]`
+            let topic_evs: Vec<&TemporalToken> = active_events
+                .iter()
+                .filter(|e| {
+                    e.start >= prev_t_end
+                        && e.end <= t.start
+                        && clause[e.end..t.start]
+                            .trim_start()
+                            .starts_with(['は', 'が'])
+                })
+                .collect();
+            if topic_evs.len() == 1 {
+                graph.add_relation(
+                    topic_evs[0].anchor.clone(),
+                    t.anchor.clone(),
+                    TemporalOrder::CoOccurs,
+                );
+                if let Some(p) = classify_activity_phase(head, "ja") {
+                    graph.add_relation(
+                        TemporalAnchor::Phase(p),
+                        t.anchor.clone(),
+                        TemporalOrder::CoOccurs,
+                    );
+                }
+                continue;
+            }
+
             // Shorthand `09:30発`, `14:05着`
             if tail.trim_start().starts_with('発') && !tail.trim_start().starts_with("発表") {
                 graph.add_relation(
@@ -3273,9 +4026,15 @@ fn extract_intra_clause_bindings(
                 );
                 continue;
             }
-            let local_evs: Vec<&TemporalToken> = events
+            let local_evs: Vec<&TemporalToken> = active_events
                 .iter()
-                .filter(|e| e.start >= t.end && e.end <= next_t_start)
+                .filter(|e| {
+                    e.start >= t.end
+                        && e.end <= next_t_start
+                        && !clause[e.end..next_t_start]
+                            .trim_start()
+                            .starts_with(['は', 'が'])
+                })
                 .collect();
             if local_evs.len() == 1 {
                 graph.add_relation(
@@ -3284,7 +4043,8 @@ fn extract_intra_clause_bindings(
                     TemporalOrder::CoOccurs,
                 );
             }
-            if let Some(p) = classify_activity_phase(tail, "ja") {
+            let tail_before_next_topic = tail.split(['は', 'が']).next().unwrap_or(tail);
+            if let Some(p) = classify_activity_phase(tail_before_next_topic, "ja") {
                 graph.add_relation(
                     TemporalAnchor::Phase(p),
                     t.anchor.clone(),
@@ -3296,25 +4056,30 @@ fn extract_intra_clause_bindings(
     }
 
     // Head-initial languages: pair local event/phase anchors to nearest adjacent time within window.
-    if events.len() >= 2 && events.len() == target_times.len() {
+    if active_events.len() >= 2 && active_events.len() == target_times.len() {
         for t in &target_times {
             let mut best_ev: Option<(&TemporalToken, usize)> = None;
             let mut second_dist = usize::MAX;
-            for ev in events {
+            for ev in active_events {
                 let dist = if ev.end <= t.start {
                     let gap = &clause[ev.end..t.start];
                     if gap.contains([',', ';']) {
                         continue;
                     }
-                    t.start - ev.end
+                    let raw_dist = t.start - ev.end;
+                    if gap.unicode_words().count() <= 1 {
+                        raw_dist.min(1)
+                    } else {
+                        raw_dist
+                    }
                 } else if t.end <= ev.start {
                     let gap = &clause[t.end..ev.start];
                     if gap.contains([',', ';']) {
                         continue;
                     }
-                    // Pre-nominal `[Time] [Event]` modifier is slightly tighter than distant cross-clause gap.
+                    // Post-time events only attach tightly (`[Time] [Event]` modifier) and yield to prepositional `[Event] [prep] [Time]`.
                     if gap.unicode_words().count() <= 1 {
-                        ev.start - t.end
+                        (ev.start - t.end) + 2
                     } else {
                         continue;
                     }
@@ -3340,7 +4105,8 @@ fn extract_intra_clause_bindings(
         }
     }
 
-    // Also detect single-clause dual-phase phrases like "The train leaving at 09:30 arrives at 14:05."
+    // Also detect single-clause dual-phase or asymmetric anchored phrases like
+    // "The train leaving at 09:30 arrives at 14:05." or "The 09:30 train arrives at 14:05."
     if target_times.len() == 2 {
         let mid_start = target_times[0].end;
         let mid_end = target_times[1].start;
@@ -3348,24 +4114,48 @@ fn extract_intra_clause_bindings(
         let mid_seg = &clause[mid_start..mid_end];
         let right_seg = &clause[target_times[1].end..];
 
-        let p0 = classify_activity_phase(left_seg, lang)
-            .or_else(|| classify_activity_phase(&clause[..target_times[0].end], lang));
+        let p0 = classify_activity_phase(left_seg, lang);
         let p1 = classify_activity_phase(mid_seg, lang)
-            .or_else(|| classify_activity_phase(right_seg, lang))
-            .or_else(|| classify_activity_phase(&clause[mid_start..], lang));
-        if let (Some(a), Some(b)) = (p0, p1)
-            && a != b
-        {
-            graph.add_relation(
-                TemporalAnchor::Phase(a),
-                target_times[0].anchor.clone(),
-                TemporalOrder::CoOccurs,
-            );
-            graph.add_relation(
-                TemporalAnchor::Phase(b),
-                target_times[1].anchor.clone(),
-                TemporalOrder::CoOccurs,
-            );
+            .or_else(|| classify_activity_phase(right_seg, lang));
+        match (p0, p1) {
+            (Some(a), Some(b)) if a != b => {
+                graph.add_relation(
+                    TemporalAnchor::Phase(a),
+                    target_times[0].anchor.clone(),
+                    TemporalOrder::CoOccurs,
+                );
+                graph.add_relation(
+                    TemporalAnchor::Phase(b),
+                    target_times[1].anchor.clone(),
+                    TemporalOrder::CoOccurs,
+                );
+            }
+            (None, Some(TemporalPhaseTag::Destination)) => {
+                let has_prenominal_vehicle = events.iter().any(|ev| {
+                    matches!(
+                        ev.key.as_str(),
+                        "ev:train" | "ev:flight" | "ev:bus" | "ev:ferry" | "ev:tram"
+                    ) && ev.start >= target_times[0].end
+                        && ev.end <= target_times[1].start
+                        && clause[target_times[0].end..ev.start]
+                            .unicode_words()
+                            .count()
+                            <= 2
+                });
+                if has_prenominal_vehicle {
+                    graph.add_relation(
+                        TemporalAnchor::Phase(TemporalPhaseTag::Origin),
+                        target_times[0].anchor.clone(),
+                        TemporalOrder::CoOccurs,
+                    );
+                    graph.add_relation(
+                        TemporalAnchor::Phase(TemporalPhaseTag::Destination),
+                        target_times[1].anchor.clone(),
+                        TemporalOrder::CoOccurs,
+                    );
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -3373,60 +4163,181 @@ fn extract_intra_clause_bindings(
 pub(crate) fn split_temporal_clauses(text: &str, lang: &str) -> Vec<String> {
     let base = split_clauses_with_coordinators(text, lang);
     let splits: &[&str] = match lang {
-        "en" => &[" before ", " after ", " followed by ", " prior to "],
+        "en" => &[
+            " before ",
+            " after ",
+            " followed by ",
+            " prior to ",
+            " whereas ",
+            " while ",
+            " when ",
+            " once ",
+        ],
         "de" => &[
             " bevor ",
             " vor ",
             " nachdem ",
             " danach ",
             " anschließend ",
+            " während ",
+            " wenn ",
+            " sobald ",
         ],
-        "fr" => &[" avant de ", " avant ", " après ", " ensuite "],
-        "es" => &[" antes de ", " antes ", " después de ", " después "],
-        "it" => &[" prima di ", " prima ", " dopo ", " in seguito "],
+        "fr" => &[
+            " tandis que ",
+            " alors que ",
+            " pendant que ",
+            " avant de ",
+            " avant ",
+            " après ",
+            " ensuite ",
+            " quand ",
+            " lorsque ",
+        ],
+        "es" => &[
+            " mientras que ",
+            " antes de ",
+            " antes ",
+            " después de ",
+            " después ",
+            " cuando ",
+        ],
+        "it" => &[
+            " prima di ",
+            " prima ",
+            " dopo ",
+            " in seguito ",
+            " mentre ",
+            " quando ",
+        ],
         "pt" => &[
             " antes de ",
             " antes ",
             " depois de ",
             " depois ",
             " em seguida ",
+            " enquanto ",
+            " quando ",
         ],
-        "nl" => &[" voordat ", " voor ", " nadat ", " daarna ", " vervolgens "],
+        "nl" => &[
+            " voordat ",
+            " vóór ",
+            " voor ",
+            " nadat ",
+            " daarna ",
+            " vervolgens ",
+            " terwijl ",
+            " wanneer ",
+        ],
         _ => &[],
     };
     let mut out = Vec::new();
     for clause in base {
         let clocks = extract_clock_tokens_in_lang(&clause, Some(lang));
+        let days = extract_weekday_tokens(&clause);
+        let dates = extract_month_day_tokens(&clause, lang);
+        let months = extract_month_tokens(&clause);
+
+        let split_kind: Option<u8> = if clocks.len() == 2 {
+            Some(0)
+        } else if days.len() == 2 {
+            Some(1)
+        } else if dates.len() == 2 {
+            Some(2)
+        } else if months.len() == 2 {
+            Some(3)
+        } else {
+            None
+        };
+        let count_of_kind = |sub: &str, kind: u8| -> usize {
+            match kind {
+                0 => extract_clock_tokens_in_lang(sub, Some(lang)).len(),
+                1 => extract_weekday_tokens(sub).len(),
+                2 => extract_month_day_tokens(sub, lang).len(),
+                _ => extract_month_tokens(sub).len(),
+            }
+        };
+
         let mut split_done = false;
-        if clocks.len() == 2 {
+        if let Some(kind) = split_kind {
             if lang == "ja" {
-                for marker in [
-                    "して",
-                    "出し",
-                    "発し",
-                    "着し",
-                    "まり",
-                    "開き",
-                    "始し",
-                    "了し",
-                    "閉館し",
-                    "終了し",
-                    "到着し",
-                    "出発し",
-                    "発車し",
-                    "離陸し",
-                    "着陸し",
-                    "終わり",
-                ] {
-                    if let Some(pos) = clause.find(marker) {
-                        let cut = pos + marker.len();
-                        let left = clause[..cut].trim();
-                        let right = clause[cut..].trim();
-                        if !left.is_empty() && !right.is_empty() {
-                            out.push(left.to_string());
-                            out.push(right.to_string());
-                            split_done = true;
-                            break;
+                let toks = match kind {
+                    0 => &clocks,
+                    1 => &days,
+                    2 => &dates,
+                    _ => &months,
+                };
+                let (t0, t1) = (&toks[0], &toks[1]);
+                let between = &clause[t0.end..t1.start];
+                // Split `[Ev1は][T1]で[Ev2は][T2]`
+                if between.starts_with('で') && between['で'.len_utf8()..].contains(['は', 'が'])
+                {
+                    let cut = t0.end + 'で'.len_utf8();
+                    let left = clause[..cut].trim();
+                    let right = clause[cut..].trim();
+                    if !left.is_empty() && !right.is_empty() {
+                        out.push(left.to_string());
+                        out.push(right.to_string());
+                        split_done = true;
+                    }
+                }
+                if !split_done {
+                    for marker in [
+                        "して",
+                        "されて",
+                        "され",
+                        "出し",
+                        "発し",
+                        "着し",
+                        "まり",
+                        "開き",
+                        "始し",
+                        "了し",
+                        "閉館し",
+                        "終了し",
+                        "到着し",
+                        "出発し",
+                        "発車し",
+                        "離陸し",
+                        "着陸し",
+                        "終わり",
+                    ] {
+                        if let Some(rel) = between.find(marker) {
+                            let cut = t0.end + rel + marker.len();
+                            let left = clause[..cut].trim();
+                            let right = clause[cut..].trim();
+                            if !left.is_empty() && !right.is_empty() {
+                                out.push(left.to_string());
+                                out.push(right.to_string());
+                                split_done = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !split_done {
+                    // Any Kanji/Katakana stem + `し` inside `between` (e.g. `搭乗し`, `発行し`, `チェックインし`)
+                    let bchars: Vec<(usize, char)> = between.char_indices().collect();
+                    for idx in 1..bchars.len() {
+                        let (pos, ch) = bchars[idx];
+                        let prev_ch = bchars[idx - 1].1;
+                        let next_ch = bchars.get(idx + 1).map(|x| x.1);
+                        let is_stem = ('\u{4E00}'..='\u{9FFF}').contains(&prev_ch)
+                            || ('\u{30A1}'..='\u{30FA}').contains(&prev_ch)
+                            || prev_ch == 'ン';
+                        if ch == 'し'
+                            && is_stem
+                            && !matches!(next_ch, Some('か' | 'な' | 'ま' | 'た' | 'ば'))
+                        {
+                            let cut = t0.end + pos + ch.len_utf8();
+                            let left = clause[..cut].trim();
+                            let right = clause[cut..].trim();
+                            if !left.is_empty() && !right.is_empty() {
+                                out.push(left.to_string());
+                                out.push(right.to_string());
+                                split_done = true;
+                                break;
+                            }
                         }
                     }
                 }
@@ -3439,9 +4350,7 @@ pub(crate) fn split_temporal_clauses(text: &str, lang: &str) -> Vec<String> {
                     {
                         let left = clause[..pos].trim();
                         let right = clause[pos + 1..].trim();
-                        if extract_clock_tokens_in_lang(left, Some(lang)).len() == 1
-                            && extract_clock_tokens_in_lang(right, Some(lang)).len() == 1
-                        {
+                        if count_of_kind(left, kind) == 1 && count_of_kind(right, kind) == 1 {
                             out.push(left.to_string());
                             out.push(right.to_string());
                             split_done = true;
@@ -3472,6 +4381,15 @@ fn should_split_at_comma(left: &str, right_tail: &str, lang: &str) -> bool {
     if right_preview.is_empty() {
         return true;
     }
+    let right_first_word = right_preview.unicode_words().next().unwrap_or_default();
+    if right_first_word.len() == 4
+        && right_first_word.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(yr) = right_first_word.parse::<u32>()
+        && (1900..=2100).contains(&yr)
+        && !extract_month_day_tokens(left_t, lang).is_empty()
+    {
+        return false;
+    }
     let left_times = extract_all_time_tokens(left_t, lang);
     if !left_times.is_empty()
         && extract_schedule_event_tokens(left_t, lang).is_empty()
@@ -3485,8 +4403,10 @@ fn should_split_at_comma(left: &str, right_tail: &str, lang: &str) -> bool {
             .unicode_word_indices()
             .filter(|(off, _)| !left_times.iter().any(|t| *off >= t.start && *off < t.end))
             .count();
-        if non_time_words <= 2 && covered_bytes > 0 {
-            let right_times = extract_all_time_tokens(right_preview, lang);
+        let right_times = extract_all_time_tokens(right_preview, lang);
+        if (non_time_words <= 2 || (right_times.is_empty() && non_time_words <= 4))
+            && covered_bytes > 0
+        {
             let same_kind = |pred: fn(&TemporalAnchor) -> bool| {
                 left_times.iter().any(|t| pred(&t.anchor))
                     && right_times.iter().any(|t| pred(&t.anchor))
@@ -3599,34 +4519,76 @@ pub(crate) fn split_clauses_with_coordinators(text: &str, lang: &str) -> Vec<Str
     out
 }
 
+fn strip_latin_elision(word: &str) -> &str {
+    for prefix in [
+        "dall'", "dall’", "dell'", "dell’", "nell'", "nell’", "sull'", "sull’", "coll'", "coll’",
+        "all'", "all’", "qu'", "qu’", "un'", "un’", "l'", "l’", "d'", "d’", "s'", "s’", "n'", "n’",
+        "c'", "c’", "j'", "j’", "m'", "m’", "t'", "t’",
+    ] {
+        if let Some(rest) = word
+            .get(..prefix.len())
+            .filter(|p| p.eq_ignore_ascii_case(prefix))
+            .map(|_| &word[prefix.len()..])
+            && !rest.is_empty()
+        {
+            return rest;
+        }
+    }
+    word
+}
+
 pub(crate) fn classify_activity_phase(clause: &str, lang: &str) -> Option<TemporalPhaseTag> {
     if lang == "ja" {
-        let origin = [
-            "出発",
-            "発車",
-            "開館",
-            "開店",
-            "開演",
-            "開始",
-            "始発",
-            "離陸",
-            "出航",
-            "往路",
-            "搭乗",
-            "乗車",
-            "チェックイン",
-            "朝",
-            "午前",
-            "朝食",
-        ]
-        .iter()
-        .any(|p| clause.contains(p));
+        let origin_early = ["夜明け", "早朝", "朝", "朝食"]
+            .iter()
+            .any(|p| clause.contains(p));
+        let origin = origin_early
+            || [
+                "出発",
+                "発車",
+                "開館",
+                "開店",
+                "開場",
+                "開演",
+                "開始",
+                "開く",
+                "開き",
+                "開通",
+                "公開",
+                "始発",
+                "離陸",
+                "出航",
+                "往路",
+                "搭乗",
+                "乗車",
+                "乗船",
+                "入場",
+                "受付開始",
+                "販売開始",
+                "チェックイン",
+                "発行",
+                "交付",
+                "発券",
+                "有効開始",
+                "適用開始",
+                "発効",
+                "集荷",
+                "受取",
+                "受け取り",
+                "午前",
+            ]
+            .iter()
+            .any(|p| clause.contains(p));
         let dest = [
             "到着",
             "終着",
             "閉館",
             "閉店",
+            "閉場",
             "閉演",
+            "閉鎖",
+            "閉まる",
+            "閉まり",
             "終了",
             "終電",
             "着陸",
@@ -3634,14 +4596,30 @@ pub(crate) fn classify_activity_phase(clause: &str, lang: &str) -> Option<Tempor
             "復路",
             "帰着",
             "降車",
+            "下船",
+            "退室",
+            "退館",
+            "退去",
             "チェックアウト",
+            "失効",
+            "満了",
+            "有効期限",
+            "期限",
+            "締切",
+            "締め切り",
+            "配達",
+            "配送",
+            "納品",
+            "お届け",
             "夕方",
             "午後",
             "夕食",
             "深夜",
+            "夜間",
         ]
         .iter()
-        .any(|p| clause.contains(p));
+        .any(|p| clause.contains(p))
+            || (!origin_early && (clause.contains('夜') || clause.contains('晩')));
         return match (origin, dest) {
             (true, false) => Some(TemporalPhaseTag::Origin),
             (false, true) => Some(TemporalPhaseTag::Destination),
@@ -3650,306 +4628,661 @@ pub(crate) fn classify_activity_phase(clause: &str, lang: &str) -> Option<Tempor
     }
 
     let lower = clause.to_lowercase();
-    let words: Vec<&str> = lower.unicode_words().collect();
+    let raw_words: Vec<&str> = lower.unicode_words().collect();
+    let words: Vec<&str> = raw_words.iter().map(|w| strip_latin_elision(w)).collect();
     let has_any = |list: &[&str]| words.iter().any(|w| list.contains(w));
+    let has_phrase = |list: &[&str]| {
+        list.iter()
+            .any(|p| find_phrase_boundary_from(&lower, p, 0).is_some())
+    };
 
-    let origin_core = has_any(&[
-        "leave",
-        "leaves",
-        "left",
-        "leaving",
-        "depart",
-        "departs",
-        "departed",
-        "departing",
-        "departure",
-        "abfahrend",
-        "partant",
-        "saliendo",
-        "partendo",
-        "partindo",
-        "vertrekkend",
-        "starting",
-        "commençant",
-        "takeoff",
-        "pickup",
-        "checkin",
-        "outbound",
-        "dawn",
-        "sunrise",
-        "breakfast",
-        "abfährt",
-        "abfahrt",
-        "abfahren",
-        "abflug",
-        "frühstück",
-        "hinfahrt",
-        "hinflug",
-        "einstieg",
-        "start",
-        "starts",
-        "started",
-        "startet",
-        "begin",
-        "begins",
-        "began",
-        "beginnt",
-        "beginn",
-        "part",
-        "partir",
-        "départ",
-        "décollage",
-        "ouverture",
-        "aller",
-        "sale",
-        "salida",
-        "apertura",
-        "ida",
-        "madrugada",
-        "desayuno",
-        "parte",
-        "partenza",
-        "andata",
-        "colazione",
-        "partida",
-        "saída",
-        "abertura",
-        "início",
-        "vertrekt",
-        "vertrek",
-        "vertrok",
-        "opening",
-        "instappen",
-        "heenreis",
-        "ontbijt",
-        "commence",
-        "empieza",
-        "comienza",
-        "inizia",
-        "comincia",
-        "começa",
-        "begint",
-        "open",
-        "opens",
-        "opened",
-        "öffnet",
-        "ouvre",
-        "abre",
-        "apre",
-        "opent",
-        "board",
-        "boarding",
-        "boards",
-        "boarded",
-        "embarque",
-        "embarquement",
-        "imbarco",
-        "embark",
-        "embarks",
-        "embarked",
-        "sail",
-        "sails",
-        "sailed",
-        "zarpa",
-        "salpa",
-        "décolle",
-        "despega",
-        "decolla",
-        "decola",
-        "opstijgen",
-        "allume",
-        "enciende",
-        "accende",
-        "déverrouille",
-        "desbloquea",
-        "sblocca",
-        "desbloqueia",
-        "ontgrendelt",
-        "unterschreiben",
-    ]) || (lang == "en"
-        && (lower.contains("takes off")
-            || lower.contains("take off")
-            || lower.contains("took off")
-            || lower.contains("check in")
-            || lower.contains("checks in")
-            || lower.contains("checked in")
-            || lower.contains("sets sail")
-            || lower.contains("set sail")
-            || lower.contains("picks up")
-            || lower.contains("pick up")
-            || lower.contains("picked up")
-            || lower.contains("logs in")
-            || lower.contains("signs in")
-            || lower.contains("turns on")
-            || lower.contains("switches on")
-            || lower.contains("powers on")))
+    let valid_from_phrase = has_phrase(&[
+        "valid from",
+        "valid starting",
+        "valid as of",
+        "effective from",
+        "effective as of",
+        "effective on",
+        "takes effect",
+        "comes into force",
+        "gültig ab",
+        "wirksam ab",
+        "in kraft",
+        "valable à partir",
+        "valable dès",
+        "valide à partir",
+        "valide dès",
+        "entre en vigueur",
+        "válido desde",
+        "válida desde",
+        "válido a partir",
+        "válida a partir",
+        "entra en vigor",
+        "valido dal",
+        "valido da",
+        "valida dal",
+        "valido a partire",
+        "entra in vigore",
+        "válido desde",
+        "válido a partir",
+        "entra em vigor",
+        "geldig vanaf",
+        "geldig per",
+        "treedt in werking",
+    ]);
+    let valid_until_phrase = has_phrase(&[
+        "valid until",
+        "valid through",
+        "valid thru",
+        "valid till",
+        "valid to",
+        "effective until",
+        "effective through",
+        "gültig bis",
+        "valable jusqu",
+        "valide jusqu",
+        "válido hasta",
+        "válida hasta",
+        "valido fino",
+        "valida fino",
+        "válido até",
+        "válida até",
+        "geldig tot",
+    ]);
+
+    let origin_core = valid_from_phrase
+        || has_any(&[
+            "leave",
+            "leaves",
+            "left",
+            "leaving",
+            "depart",
+            "departs",
+            "departed",
+            "departing",
+            "departure",
+            "abfahrend",
+            "partant",
+            "saliendo",
+            "partendo",
+            "partindo",
+            "vertrekkend",
+            "starting",
+            "commençant",
+            "takeoff",
+            "pickup",
+            "checkin",
+            "outbound",
+            "dawn",
+            "sunrise",
+            "breakfast",
+            "abfährt",
+            "abfahrt",
+            "abfahren",
+            "abflug",
+            "abgeflogen",
+            "abgereist",
+            "abreise",
+            "frühstück",
+            "hinfahrt",
+            "hinflug",
+            "hinreise",
+            "einstieg",
+            "start",
+            "starts",
+            "started",
+            "startet",
+            "gestartet",
+            "begin",
+            "begins",
+            "began",
+            "begun",
+            "beginnt",
+            "beginn",
+            "begonnen",
+            "anfang",
+            "angefangen",
+            "partir",
+            "départ",
+            "parti",
+            "partie",
+            "décollage",
+            "ouverture",
+            "ouvert",
+            "ouverte",
+            "salir",
+            "salida",
+            "salido",
+            "apertura",
+            "abierto",
+            "abierta",
+            "madrugada",
+            "desayuno",
+            "parte",
+            "partenza",
+            "partito",
+            "partita",
+            "andata",
+            "colazione",
+            "apertura",
+            "aperto",
+            "aperta",
+            "partida",
+            "saída",
+            "sair",
+            "saiu",
+            "abertura",
+            "aberto",
+            "aberta",
+            "início",
+            "vertrekt",
+            "vertrek",
+            "vertrokken",
+            "vertrok",
+            "opening",
+            "geopend",
+            "instappen",
+            "heenreis",
+            "ontbijt",
+            "commence",
+            "commencé",
+            "empieza",
+            "empezó",
+            "empezado",
+            "comienza",
+            "comenzó",
+            "comenzado",
+            "inizia",
+            "iniziato",
+            "comincia",
+            "cominciato",
+            "começa",
+            "começou",
+            "começado",
+            "begint",
+            "begon",
+            "open",
+            "opens",
+            "opened",
+            "öffnet",
+            "geöffnet",
+            "eröffnung",
+            "eröffnet",
+            "ouvre",
+            "abre",
+            "apre",
+            "opent",
+            "board",
+            "boarding",
+            "boards",
+            "boarded",
+            "einsteigen",
+            "embarque",
+            "embarquement",
+            "embarqué",
+            "embarquée",
+            "embarcado",
+            "imbarco",
+            "imbarcato",
+            "embark",
+            "embarks",
+            "embarked",
+            "sail",
+            "sails",
+            "sailed",
+            "zarpa",
+            "salpa",
+            "décolle",
+            "décollé",
+            "despega",
+            "despegó",
+            "decolla",
+            "decollato",
+            "decola",
+            "decolou",
+            "opstijgen",
+            "allume",
+            "enciende",
+            "accende",
+            "déverrouille",
+            "desbloquea",
+            "sblocca",
+            "desbloqueia",
+            "ontgrendelt",
+            "unlock",
+            "unlocks",
+            "unlocked",
+            "entriegelt",
+            "aufsperrt",
+            "enable",
+            "enables",
+            "enabled",
+            "aktiviert",
+            "active",
+            "activa",
+            "attiva",
+            "ativa",
+            "activeert",
+            "activate",
+            "activates",
+            "activated",
+            "resumes",
+            "resumed",
+            "reprend",
+            "reanuda",
+            "riprende",
+            "retoma",
+            "hervat",
+            "unterschreiben",
+            "issued",
+            "issuance",
+            "ausgestellt",
+            "ausstellung",
+            "ausgabe",
+            "ausgegeben",
+            "erstellt",
+            "émis",
+            "émise",
+            "émission",
+            "délivré",
+            "délivrée",
+            "délivrance",
+            "emitido",
+            "emitida",
+            "emisión",
+            "emesso",
+            "emessa",
+            "emissione",
+            "rilasciato",
+            "rilasciata",
+            "rilascio",
+            "emissão",
+            "uitgegeven",
+            "uitgifte",
+            "afgegeven",
+            "afgifte",
+            "abholung",
+            "abgeholt",
+            "abholen",
+            "retrait",
+            "retiré",
+            "retirée",
+            "recogida",
+            "recogido",
+            "ritiro",
+            "ritirato",
+            "recolha",
+            "retirada",
+            "retirado",
+            "ophalen",
+            "opgehaald",
+            "afhalen",
+            "afgehaald",
+            "enregistrement",
+            "enregistré",
+            "facturación",
+            "einchecken",
+            "eingecheckt",
+            "inchecken",
+            "ingecheckt",
+            "launch",
+            "launched",
+        ])
+        || (lang == "fr" && has_any(&["part", "aller"]))
+        || (lang == "es" && has_any(&["sale", "ida"]))
+        || (lang == "pt" && has_any(&["ida"]))
+        || (lang == "en" && has_any(&["earliest", "resume"]))
+        || has_phrase(&[
+            "check-in",
+            "check in",
+            "checks in",
+            "checked in",
+            "pick-up",
+            "pick up",
+            "picks up",
+            "picked up",
+            "take-off",
+            "take off",
+            "takes off",
+            "took off",
+            "sets sail",
+            "set sail",
+            "logs in",
+            "log in",
+            "logged in",
+            "signs in",
+            "sign in",
+            "signed in",
+            "turns on",
+            "turn on",
+            "turned on",
+            "switches on",
+            "switch on",
+            "switched on",
+            "powers on",
+            "power on",
+            "powered on",
+        ])
         || (lang == "de"
-            && ((has_any(&["fährt", "fuhr", "hebt", "hob", "legt", "holt", "flogen"])
-                && has_any(&["ab"]))
+            && ((has_any(&[
+                "fährt", "fuhr", "hebt", "hob", "legt", "holt", "flogen", "reist",
+            ]) && has_any(&["ab"]))
+                || (has_any(&["fängt", "fing"]) && has_any(&["an"]))
                 || (has_any(&["checkt", "checkte", "schaltet", "steigt"]) && has_any(&["ein"]))
                 || (has_any(&["meldet", "meldete"]) && has_any(&["an"]))
                 || (has_any(&["schließt", "schloss"]) && has_any(&["auf"]))))
         || (lang == "nl"
             && ((has_any(&["stijgt", "steeg", "haalt"]) && has_any(&["op"]))
+                || (has_any(&["haalt"]) && has_any(&["af"]))
                 || (has_any(&["checkt", "stapt"]) && has_any(&["in"]))
                 || (has_any(&["vaart"]) && has_any(&["uit"]))
                 || (has_any(&["zet", "schakelt", "meldt"]) && has_any(&["aan"]))));
 
-    let dest_core = has_any(&[
-        "arrive",
-        "arrives",
-        "arrived",
-        "arriving",
-        "arrival",
-        "ankommend",
-        "arrivant",
-        "llegando",
-        "arrivando",
-        "chegando",
-        "aankomend",
-        "ending",
-        "finissant",
-        "checkout",
-        "dropoff",
-        "touchdown",
-        "inbound",
-        "dusk",
-        "sunset",
-        "midnight",
-        "dinner",
-        "supper",
-        "ankommt",
-        "ankunft",
-        "rückfahrt",
-        "rückflug",
-        "rückkehr",
-        "ausstieg",
-        "mitternacht",
-        "abendessen",
-        "reach",
-        "reaches",
-        "reached",
-        "arriver",
-        "arrivée",
-        "fermeture",
-        "clôture",
-        "retour",
-        "dîner",
-        "minuit",
-        "llega",
-        "llegada",
-        "cierre",
-        "finaliza",
-        "regreso",
-        "vuelta",
-        "cena",
-        "medianoche",
-        "arriva",
-        "arrivo",
-        "chiusura",
-        "ritorno",
-        "mezzanotte",
-        "chega",
-        "chegada",
-        "fechamento",
-        "encerramento",
-        "retorno",
-        "volta",
-        "jantar",
-        "desembarque",
-        "aankomst",
-        "sluiting",
-        "terugkeer",
-        "terugkomst",
-        "diner",
-        "middernacht",
-        "end",
-        "ends",
-        "ended",
-        "endet",
-        "eindigt",
-        "finish",
-        "finishes",
-        "termine",
-        "termina",
-        "finisce",
-        "close",
-        "closes",
-        "closed",
-        "schließt",
-        "ferme",
-        "cierra",
-        "chiude",
-        "fecha",
-        "sluit",
-        "land",
-        "lands",
-        "landed",
-        "landet",
-        "landete",
-        "landung",
-        "atterrissage",
-        "atterrit",
-        "aterrizaje",
-        "aterriza",
-        "atterraggio",
-        "atterra",
-        "aterrissagem",
-        "aterra",
-        "landt",
-        "landde",
-        "stop",
-        "stops",
-        "stopped",
-        "hält",
-        "stoppt",
-        "arrête",
-        "ferma",
-        "stopt",
-        "dock",
-        "docks",
-        "docked",
-        "accoste",
-        "atraca",
-        "attracca",
-        "expire",
-        "expires",
-        "expired",
-        "verfällt",
-        "caduca",
-        "vence",
-        "scade",
-        "expira",
-        "verloopt",
-        "éteint",
-        "spegne",
-        "verrouille",
-        "bloquea",
-        "blocca",
-        "tranca",
-    ]) || (lang == "en"
-        && (lower.contains("check out")
-            || lower.contains("checks out")
-            || lower.contains("checked out")
-            || lower.contains("drops off")
-            || lower.contains("drop off")
-            || lower.contains("dropped off")
-            || lower.contains("logs out")
-            || lower.contains("signs out")
-            || lower.contains("turns off")
-            || lower.contains("switches off")
-            || lower.contains("powers off")
-            || lower.contains("shuts down")))
+    let dest_core = valid_until_phrase
+        || has_any(&[
+            "arrive",
+            "arrives",
+            "arrived",
+            "arriving",
+            "arrival",
+            "ankommend",
+            "arrivant",
+            "llegando",
+            "arrivando",
+            "chegando",
+            "aankomend",
+            "ending",
+            "finissant",
+            "checkout",
+            "dropoff",
+            "touchdown",
+            "inbound",
+            "dusk",
+            "sunset",
+            "midnight",
+            "dinner",
+            "supper",
+            "ankommt",
+            "ankunft",
+            "angekommen",
+            "angereist",
+            "anreise",
+            "rückfahrt",
+            "rückflug",
+            "rückkehr",
+            "zurückgekehrt",
+            "ausstieg",
+            "mitternacht",
+            "abendessen",
+            "reach",
+            "reaches",
+            "reached",
+            "arriver",
+            "arrivée",
+            "arrivé",
+            "fermeture",
+            "fermé",
+            "fermée",
+            "clôture",
+            "clôturé",
+            "retour",
+            "dîner",
+            "minuit",
+            "llega",
+            "llegada",
+            "llegado",
+            "cierre",
+            "cerrado",
+            "cerrada",
+            "finaliza",
+            "finalizado",
+            "regreso",
+            "vuelta",
+            "cena",
+            "medianoche",
+            "arriva",
+            "arrivo",
+            "arrivato",
+            "arrivata",
+            "chiusura",
+            "chiuso",
+            "chiusa",
+            "ritorno",
+            "mezzanotte",
+            "chega",
+            "chegada",
+            "chegado",
+            "fechamento",
+            "fechado",
+            "fechada",
+            "encerramento",
+            "encerrado",
+            "retorno",
+            "volta",
+            "jantar",
+            "desembarque",
+            "aankomst",
+            "aangekomen",
+            "sluiting",
+            "gesloten",
+            "terugkeer",
+            "terugkomst",
+            "terugreis",
+            "teruggekeerd",
+            "diner",
+            "middernacht",
+            "end",
+            "ends",
+            "ended",
+            "endet",
+            "beendet",
+            "eindigt",
+            "geëindigd",
+            "beëindigd",
+            "finish",
+            "finishes",
+            "finished",
+            "fini",
+            "termine",
+            "terminé",
+            "terminée",
+            "termina",
+            "terminado",
+            "terminato",
+            "finisce",
+            "finito",
+            "finita",
+            "close",
+            "closes",
+            "closed",
+            "schließt",
+            "geschlossen",
+            "schließung",
+            "ferme",
+            "cierra",
+            "chiude",
+            "fecha",
+            "sluit",
+            "land",
+            "lands",
+            "landed",
+            "landet",
+            "landete",
+            "gelandet",
+            "landung",
+            "atterrissage",
+            "atterrit",
+            "atterri",
+            "aterrizaje",
+            "aterriza",
+            "aterrizado",
+            "atterraggio",
+            "atterra",
+            "atterrato",
+            "aterrissagem",
+            "aterra",
+            "aterrissou",
+            "landt",
+            "landde",
+            "geland",
+            "stop",
+            "stops",
+            "stopped",
+            "hält",
+            "stoppt",
+            "arrête",
+            "ferma",
+            "stopt",
+            "dock",
+            "docks",
+            "docked",
+            "accoste",
+            "atraca",
+            "attracca",
+            "expire",
+            "expires",
+            "expired",
+            "expiry",
+            "expiration",
+            "verfällt",
+            "verfall",
+            "verfallsdatum",
+            "ablauf",
+            "ablaufdatum",
+            "abgelaufen",
+            "expiré",
+            "expirée",
+            "caduca",
+            "caducado",
+            "caducidad",
+            "vence",
+            "vencido",
+            "vencimiento",
+            "scade",
+            "scaduto",
+            "scaduta",
+            "scadenza",
+            "expira",
+            "expirado",
+            "expiração",
+            "validade",
+            "verloopt",
+            "verlopen",
+            "vervaldatum",
+            "verstreken",
+            "deadline",
+            "deadlines",
+            "frist",
+            "abgabefrist",
+            "échéance",
+            "plazo",
+            "prazo",
+            "uiterste",
+            "delivery",
+            "deliver",
+            "delivered",
+            "lieferung",
+            "geliefert",
+            "zustellung",
+            "zugestellt",
+            "livraison",
+            "livré",
+            "livrée",
+            "entrega",
+            "entregado",
+            "entregue",
+            "consegna",
+            "consegnato",
+            "levering",
+            "afgeleverd",
+            "bezorging",
+            "bezorgd",
+            "auschecken",
+            "ausgecheckt",
+            "uitchecken",
+            "uitgecheckt",
+            "éteint",
+            "spegne",
+            "lock",
+            "locks",
+            "locked",
+            "verriegelt",
+            "verschließt",
+            "vergrendelt",
+            "verrouille",
+            "bloquea",
+            "blocca",
+            "tranca",
+            "disable",
+            "disables",
+            "disabled",
+            "deactivates",
+            "deactivated",
+            "deactivate",
+            "deaktiviert",
+            "désactive",
+            "desactiva",
+            "disattiva",
+            "desativa",
+            "deactiveert",
+            "pause",
+            "pauses",
+            "paused",
+            "pausiert",
+            "suspend",
+            "suspends",
+            "suspended",
+            "suspendiert",
+            "suspendu",
+            "suspende",
+            "sospende",
+        ])
+        || (lang == "en" && has_any(&["due", "latest"]))
+        || has_phrase(&[
+            "check-out",
+            "check out",
+            "checks out",
+            "checked out",
+            "drop-off",
+            "drop off",
+            "drops off",
+            "dropped off",
+            "date limite",
+            "fecha límite",
+            "due date",
+            "logs out",
+            "log out",
+            "logged out",
+            "signs out",
+            "sign out",
+            "signed out",
+            "turns off",
+            "turn off",
+            "turned off",
+            "switches off",
+            "switch off",
+            "switched off",
+            "powers off",
+            "power off",
+            "powered off",
+            "shuts down",
+            "shut down",
+            "schließt ab",
+            "sperrt ab",
+        ])
         || (lang == "de"
-            && ((has_any(&["komm", "kommt", "kam", "legt"]) && has_any(&["an"]))
+            && ((has_any(&["komm", "kommt", "kam", "legt", "reist"]) && has_any(&["an"]))
                 || (has_any(&["checkt", "checkte", "schaltet", "steigt"]) && has_any(&["aus"]))
                 || (has_any(&["meldet", "läuft", "schließt", "gibt"]) && has_any(&["ab"]))
+                || (has_any(&["hört"]) && has_any(&["auf"]))
+                || (has_any(&["stellt", "liefert"]) && has_any(&["zu", "aus"]))
+                || (has_any(&["kehrt", "kommt"]) && has_any(&["zurück"]))
                 || (has_any(&["fährt"]) && has_any(&["herunter"]))))
         || (lang == "nl"
             && ((has_any(&["kom", "komt", "kwam", "meert"]) && has_any(&["aan"]))
                 || (has_any(&["checkt", "stapt", "zet", "schakelt"]) && has_any(&["uit"]))
-                || (has_any(&["zet", "meldt", "sluit", "geeft"]) && has_any(&["af"]))
-                || (has_any(&["keer", "keert", "keerde"]) && has_any(&["terug"]))));
+                || (has_any(&["zet", "meldt", "sluit", "geeft", "levert"]) && has_any(&["af"]))
+                || (has_any(&["keer", "keert", "keerde", "komt"]) && has_any(&["terug"]))));
 
     let (origin, dest) = if origin_core || dest_core {
         (origin_core, dest_core)
@@ -3958,6 +5291,7 @@ pub(crate) fn classify_activity_phase(clause: &str, lang: &str) -> Option<Tempor
             "morning",
             "morgens",
             "vormittags",
+            "vormittag",
             "matin",
             "matinée",
             "mattina",
@@ -4003,12 +5337,37 @@ pub(crate) fn classify_activity_phase(clause: &str, lang: &str) -> Option<Tempor
 
 pub(crate) fn classify_revision_order(clause: &str, lang: &str) -> Option<RevisionOrder> {
     if lang == "ja" {
-        let orig = ["最初", "当初", "以前", "もともと", "元々", "変更前", "旧"]
-            .iter()
-            .any(|p| clause.contains(p));
-        let upd = ["最後", "最終", "現在", "今は", "変更後", "新しい", "新たな"]
-            .iter()
-            .any(|p| clause.contains(p));
+        let orig = [
+            "最初",
+            "当初",
+            "以前",
+            "もともと",
+            "元々",
+            "元は",
+            "従来",
+            "これまで",
+            "かつて",
+            "変更前",
+            "旧",
+        ]
+        .iter()
+        .any(|p| clause.contains(p));
+        let upd = [
+            "最後",
+            "最終",
+            "現在",
+            "今は",
+            "今回",
+            "改め",
+            "変更後",
+            "新しい",
+            "新たな",
+        ]
+        .iter()
+        .any(|p| clause.contains(p))
+            || (is_shift_predicate(clause, "ja")
+                && (clause.contains('に') || clause.contains('へ'))
+                && !clause.contains("から"));
         return match (orig, upd) {
             (true, false) => Some(RevisionOrder::Original),
             (false, true) => Some(RevisionOrder::Updated),
@@ -4017,7 +5376,7 @@ pub(crate) fn classify_revision_order(clause: &str, lang: &str) -> Option<Revisi
     }
 
     let lower = clause.to_lowercase();
-    let words: Vec<&str> = lower.unicode_words().collect();
+    let words: Vec<&str> = lower.unicode_words().map(strip_latin_elision).collect();
     let has_any = |list: &[&str]| words.iter().any(|w| list.contains(w));
 
     let orig = has_any(&[
@@ -4092,10 +5451,11 @@ pub(crate) fn classify_revision_order(clause: &str, lang: &str) -> Option<Revisi
         "final",
         "finally",
         "now",
+        "currently",
+        "presently",
         "later",
         "subsequently",
         "afterwards",
-        "currently",
         "updated",
         "revised",
         "rescheduled",
@@ -4171,25 +5531,28 @@ pub(crate) fn classify_revision_order(clause: &str, lang: &str) -> Option<Revisi
 pub(crate) fn fold_ascii_latin(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
-        let lower = ch.to_ascii_lowercase();
-        match lower {
-            'ä' | 'á' | 'à' | 'â' | 'ã' | 'å' => out.push('a'),
-            'é' | 'è' | 'ê' | 'ë' => out.push('e'),
-            'í' | 'ì' | 'î' | 'ï' => out.push('i'),
-            'ó' | 'ò' | 'ô' | 'õ' | 'ö' | 'ø' => out.push('o'),
-            'ú' | 'ù' | 'û' | 'ü' => out.push('u'),
-            'ñ' => out.push('n'),
-            'ç' => out.push('c'),
-            'ß' => out.push_str("ss"),
-            'ý' | 'ÿ' => out.push('y'),
-            'ž' => out.push('z'),
-            'š' => out.push('s'),
-            'č' => out.push('c'),
-            'ł' => out.push('l'),
-            _ => {
-                for lc in ch.to_lowercase() {
-                    out.push(lc);
-                }
+        for lc in ch.to_lowercase() {
+            match lc {
+                'ä' | 'á' | 'à' | 'â' | 'ã' | 'å' | 'ā' | 'ă' | 'ą' => out.push('a'),
+                'é' | 'è' | 'ê' | 'ë' | 'ē' | 'ė' | 'ę' | 'ě' => out.push('e'),
+                'í' | 'ì' | 'î' | 'ï' | 'ī' | 'į' | 'ı' => out.push('i'),
+                'ó' | 'ò' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ő' => out.push('o'),
+                'ú' | 'ù' | 'û' | 'ü' | 'ū' | 'ű' | 'ų' | 'ů' => out.push('u'),
+                'ñ' | 'ń' | 'ň' => out.push('n'),
+                'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => out.push('c'),
+                'ß' => out.push_str("ss"),
+                'æ' => out.push_str("ae"),
+                'œ' => out.push_str("oe"),
+                'þ' => out.push_str("th"),
+                'ý' | 'ÿ' => out.push('y'),
+                'ž' | 'ź' | 'ż' => out.push('z'),
+                'š' | 'ś' | 'ş' | 'ș' => out.push('s'),
+                'ł' => out.push('l'),
+                'ğ' => out.push('g'),
+                'ř' => out.push('r'),
+                'ď' | 'ð' | 'đ' => out.push('d'),
+                'ť' | 'ţ' | 'ț' => out.push('t'),
+                other => out.push(other),
             }
         }
     }
@@ -4213,10 +5576,11 @@ pub(crate) fn preceding_word_skippable(text: &str, byte_offset: usize) -> Option
     let after_prep = ["a", "la", "der", "die", "das", "dem", "den", "des"];
     let mut cur = text[..byte_offset].trim_end();
     for _ in 0..2 {
+        cur = cur.trim_end_matches([',', '.']);
         let word = cur
             .unicode_words()
             .next_back()
-            .filter(|w| cur.ends_with(w) || cur.trim_end_matches('.').ends_with(w))?;
+            .filter(|w| cur.ends_with(w))?;
         let lower = word.to_lowercase();
         let cut = cur.rfind(word)?;
         let before = cur[..cut].trim_end();
@@ -4236,8 +5600,10 @@ pub(crate) fn preceding_word_skippable(text: &str, byte_offset: usize) -> Option
                         | "by"
                         | "before"
                         | "after"
+                        | "between"
                         | "in"
                         | "on"
+                        | "during"
                         | "von"
                         | "vom"
                         | "ab"
@@ -4245,21 +5611,41 @@ pub(crate) fn preceding_word_skippable(text: &str, byte_offset: usize) -> Option
                         | "zu"
                         | "bis"
                         | "auf"
+                        | "vor"
+                        | "zwischen"
+                        | "während"
                         | "de"
                         | "du"
                         | "des"
                         | "depuis"
                         | "dès"
+                        | "entre"
+                        | "avant"
+                        | "après"
+                        | "pendant"
                         | "para"
                         | "até"
                         | "desde"
                         | "hasta"
+                        | "antes"
+                        | "después"
+                        | "depois"
+                        | "após"
+                        | "durante"
                         | "da"
                         | "fino"
+                        | "tra"
+                        | "fra"
+                        | "prima"
+                        | "dopo"
                         | "van"
                         | "vanaf"
                         | "tot"
                         | "naar"
+                        | "tussen"
+                        | "voor"
+                        | "vóór"
+                        | "na"
                 )
             });
             if prev_ok {
@@ -4272,8 +5658,20 @@ pub(crate) fn preceding_word_skippable(text: &str, byte_offset: usize) -> Option
     None
 }
 
+fn count_inline_spaces(s: &str) -> usize {
+    let mut bytes = 0usize;
+    for ch in s.chars() {
+        if matches!(ch, ' ' | '\u{00a0}' | '\u{202f}') {
+            bytes += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
 fn parse_am_pm_suffix(after: &str) -> Option<(bool, usize)> {
-    let ws = after.bytes().take_while(|&b| b == b' ').count();
+    let ws = count_inline_spaces(after);
     let rest = &after[ws..];
     for (pat, is_pm) in [("a.m.", false), ("p.m.", true), ("am", false), ("pm", true)] {
         if rest
@@ -4413,6 +5811,12 @@ pub(crate) fn extract_clock_tokens_in_lang(text: &str, lang: Option<&str>) -> Ve
                         || rl.starts_with("di sera")
                         || rl.starts_with("nachmittags")
                         || rl.starts_with("abends")
+                        || rl.starts_with("in the afternoon")
+                        || rl.starts_with("in the evening")
+                        || rl.starts_with("'s middags")
+                        || rl.starts_with("’s middags")
+                        || rl.starts_with("'s avonds")
+                        || rl.starts_with("’s avonds")
                     {
                         hh = adjust_12h(hh, true);
                     }
@@ -4437,36 +5841,43 @@ pub(crate) fn extract_clock_tokens_in_lang(text: &str, lang: Option<&str>) -> Ve
                 && mm <= 59
             {
                 let mut end = min_start + min_bytes;
-                let after = text[end..].trim_start().to_lowercase();
+                let after_raw = &text[end..];
+                let after_is_date = after_raw.starts_with('.')
+                    && after_raw[1..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_digit());
+                let after = after_raw.trim_start().to_lowercase();
                 let before_word = preceding_word_lower(text, start).unwrap_or_default();
                 let ampm = parse_am_pm_suffix(&text[end..]);
-                let clock_cue = after.starts_with("uhr")
-                    || after.starts_with("uur")
-                    || after.starts_with('u') && !after[1..].starts_with(char::is_alphabetic)
-                    || ampm.is_some()
-                    || matches!(
-                        before_word.as_str(),
-                        "um" | "vom"
-                            | "von"
-                            | "ab"
-                            | "bis"
-                            | "vor"
-                            | "nach"
-                            | "seit"
-                            | "gegen"
-                            | "om"
-                            | "van"
-                            | "vanaf"
-                            | "tot"
-                            | "voor"
-                            | "na"
-                            | "kl"
-                            | "alle"
-                            | "dalle"
-                            | "fino"
-                            | "às"
-                            | "das"
-                    );
+                let clock_cue = !after_is_date
+                    && (after.starts_with("uhr")
+                        || after.starts_with("uur")
+                        || after.starts_with('u') && !after[1..].starts_with(char::is_alphabetic)
+                        || ampm.is_some()
+                        || matches!(
+                            before_word.as_str(),
+                            "um" | "vom"
+                                | "von"
+                                | "ab"
+                                | "bis"
+                                | "vor"
+                                | "nach"
+                                | "seit"
+                                | "gegen"
+                                | "om"
+                                | "van"
+                                | "vanaf"
+                                | "tot"
+                                | "voor"
+                                | "na"
+                                | "kl"
+                                | "alle"
+                                | "dalle"
+                                | "fino"
+                                | "às"
+                                | "das"
+                        ));
                 if clock_cue {
                     if let Some((is_pm, extra)) = ampm
                         && hh <= 12
@@ -4487,7 +5898,7 @@ pub(crate) fn extract_clock_tokens_in_lang(text: &str, lang: Option<&str>) -> Ve
         }
 
         // 3. French / Portuguese / Dutch `08h30`, `8 h 30`, `14u30`, or whole hour `à 9h`.
-        let ws_after = after_num.bytes().take_while(|&b| b == b' ').count();
+        let ws_after = count_inline_spaces(after_num);
         if let Some(unit_ch) = after_num[ws_after..]
             .chars()
             .next()
@@ -4495,7 +5906,7 @@ pub(crate) fn extract_clock_tokens_in_lang(text: &str, lang: Option<&str>) -> Ve
         {
             let unit_pos = num_end + ws_after;
             let after_unit = &text[unit_pos + 1..];
-            let ws_min = after_unit.bytes().take_while(|&b| b == b' ').count();
+            let ws_min = count_inline_spaces(after_unit);
             let min_start = unit_pos + 1 + ws_min;
             if let Some((mm, min_digits, min_bytes)) = read_two_digits(&text[min_start..])
                 && min_digits == 2
@@ -4515,7 +5926,7 @@ pub(crate) fn extract_clock_tokens_in_lang(text: &str, lang: Option<&str>) -> Ve
                 });
                 i = end;
                 continue;
-            } else if ws_after == 0
+            } else if (ws_after == 0 || (unit_ch == 'h' && ws_after <= 1 && lang == Some("fr")))
                 && !after_unit
                     .chars()
                     .next()
@@ -4524,6 +5935,10 @@ pub(crate) fn extract_clock_tokens_in_lang(text: &str, lang: Option<&str>) -> Ve
             {
                 let prev_w = preceding_word_lower(text, start).unwrap_or_default();
                 let prev_dash = text[..start].trim_end().ends_with(['-', '–', '—']);
+                let is_dur_prefix = matches!(
+                    prev_w.as_str(),
+                    "pendant" | "durant" | "dans" | "en" | "durante" | "por" | "em" | "binnen"
+                );
                 let valid_prefix = prev_dash
                     || matches!(
                         prev_w.as_str(),
@@ -4549,7 +5964,8 @@ pub(crate) fn extract_clock_tokens_in_lang(text: &str, lang: Option<&str>) -> Ve
                             | "tot"
                             | "voor"
                             | "na"
-                    );
+                    )
+                    || (unit_ch == 'h' && matches!(lang, Some("fr" | "pt")) && !is_dur_prefix);
                 if valid_prefix {
                     let end = unit_pos + 1;
                     out.push(TemporalToken {
@@ -4562,7 +5978,6 @@ pub(crate) fn extract_clock_tokens_in_lang(text: &str, lang: Option<&str>) -> Ve
                     continue;
                 }
             }
-            let _ = unit_ch;
         }
 
         // 4. Japanese `9時30分`, `9時半`, `9時` (with optional `午前`/`午後`, skipping durations like `9時間`).
@@ -4630,20 +6045,36 @@ pub(crate) fn extract_clock_tokens_in_lang(text: &str, lang: Option<&str>) -> Ve
 
         // 5. German `9 Uhr` / `9 Uhr 30` and Dutch `9 uur` / `9 uur 30`.
         if ws_after >= 1
-            && (after_num[ws_after..].starts_with("Uhr")
-                || after_num[ws_after..].starts_with("uur"))
+            && after_num[ws_after..]
+                .get(..3)
+                .is_some_and(|u| u.eq_ignore_ascii_case("uhr") || u.eq_ignore_ascii_case("uur"))
+            && !after_num[ws_after + 3..]
+                .chars()
+                .next()
+                .is_some_and(char::is_alphabetic)
             && hh <= 24
         {
             let mut end = num_end + ws_after + 3;
             let mut mm = 0u32;
             let after_uhr = &text[end..];
-            let ws2 = after_uhr.bytes().take_while(|&b| b == b' ').count();
+            let ws2 = count_inline_spaces(after_uhr);
             if let Some((parsed_m, min_digits, min_bytes)) = read_two_digits(&after_uhr[ws2..])
                 && min_digits == 2
                 && parsed_m <= 59
             {
-                mm = parsed_m;
-                end += ws2 + min_bytes;
+                let after_min_w = after_uhr[ws2 + min_bytes..]
+                    .trim_start()
+                    .unicode_words()
+                    .next()
+                    .map(str::to_lowercase)
+                    .unwrap_or_default();
+                if !matches!(
+                    after_min_w.as_str(),
+                    "minuten" | "min" | "personen" | "euro" | "tage" | "stunden" | "uren"
+                ) {
+                    mm = parsed_m;
+                    end += ws2 + min_bytes;
+                }
             }
             let rest_lower = text[end..].trim_start().to_lowercase();
             if hh <= 12
@@ -4713,21 +6144,44 @@ pub(crate) fn extract_clock_tokens_in_lang(text: &str, lang: Option<&str>) -> Ve
             i = end;
             continue;
         }
-        if hh <= 24
-            && after_lower.starts_with("heures")
+        let heure_word_len = if after_lower.starts_with("heures")
             && !after_lower["heures".len()..].starts_with(char::is_alphabetic)
         {
-            let base_end = num_end + after_ws + "heures".len();
+            Some("heures".len())
+        } else if after_lower.starts_with("heure")
+            && !after_lower["heure".len()..].starts_with(char::is_alphabetic)
+        {
+            Some("heure".len())
+        } else {
+            None
+        };
+        if hh <= 24
+            && let Some(hlen) = heure_word_len
+        {
+            let base_end = num_end + after_ws + hlen;
             let rest_after = &text[base_end..];
-            let ws2 = rest_after.bytes().take_while(|&b| b == b' ').count();
+            let ws2 = count_inline_spaces(rest_after);
+            let adjust_fr_pm = |h: u32, tail: &str| -> u32 {
+                let tl = tail.trim_start().to_lowercase();
+                if h <= 12
+                    && (tl.starts_with("de l'après-midi")
+                        || tl.starts_with("de l’après-midi")
+                        || tl.starts_with("du soir"))
+                {
+                    adjust_12h(h, true)
+                } else {
+                    h
+                }
+            };
             if let Some((mm, min_digits, min_bytes)) = read_two_digits(&rest_after[ws2..])
                 && min_digits == 2
                 && mm <= 59
             {
                 let end = base_end + ws2 + min_bytes;
+                let h24 = adjust_fr_pm(hh, &text[end..]);
                 out.push(TemporalToken {
-                    anchor: TemporalAnchor::Clock(format!("{hh:02}:{mm:02}")),
-                    key: format!("{hh:02}:{mm:02}"),
+                    anchor: TemporalAnchor::Clock(format!("{h24:02}:{mm:02}")),
+                    key: format!("{h24:02}:{mm:02}"),
                     start,
                     end,
                 });
@@ -4735,13 +6189,16 @@ pub(crate) fn extract_clock_tokens_in_lang(text: &str, lang: Option<&str>) -> Ve
                 continue;
             }
             let prev_w = preceding_word_lower(text, start).unwrap_or_default();
+            let tail_ok = !rest_after.trim_start().to_lowercase().starts_with("de ");
             if matches!(
                 prev_w.as_str(),
-                "à" | "de" | "dès" | "vers" | "avant" | "après" | "jusqu" | "entre"
-            ) {
+                "à" | "de" | "dès" | "depuis" | "vers" | "avant" | "après" | "jusqu" | "entre"
+            ) || (prev_w == "et" && !out.is_empty() && tail_ok)
+            {
+                let h24 = adjust_fr_pm(hh, rest_after);
                 out.push(TemporalToken {
-                    anchor: TemporalAnchor::Clock(format!("{hh:02}:00")),
-                    key: format!("{hh:02}:00"),
+                    anchor: TemporalAnchor::Clock(format!("{h24:02}:00")),
+                    key: format!("{h24:02}:00"),
                     start,
                     end: base_end,
                 });
@@ -4805,27 +6262,60 @@ pub(crate) fn extract_clock_tokens_in_lang(text: &str, lang: Option<&str>) -> Ve
             let allow_pt = matches!(lang, None | Some("pt"));
             let is_es_clock = allow_es
                 && (prev_prefix.ends_with("a las")
+                    || prev_prefix.ends_with("a la")
                     || prev_prefix.ends_with("de las")
+                    || prev_prefix.ends_with("de la")
                     || prev_prefix.ends_with("desde las")
+                    || prev_prefix.ends_with("desde la")
                     || prev_prefix.ends_with("hasta las")
+                    || prev_prefix.ends_with("hasta la")
                     || prev_prefix.ends_with("para las")
-                    || prev_prefix.ends_with("entre las"));
+                    || prev_prefix.ends_with("para la")
+                    || prev_prefix.ends_with("entre las")
+                    || prev_prefix.ends_with("entre la")
+                    || prev_prefix.ends_with("y las")
+                    || prev_prefix.ends_with("y la")
+                    || prev_prefix.ends_with("hacia las")
+                    || prev_prefix.ends_with("sobre las"));
             let is_it_clock = allow_it
                 && (prev_prefix.ends_with("alle")
                     || prev_prefix.ends_with("dalle")
+                    || prev_prefix.ends_with("all'")
+                    || prev_prefix.ends_with("all’")
+                    || prev_prefix.ends_with("dall'")
+                    || prev_prefix.ends_with("dall’")
                     || prev_prefix.ends_with("fino alle")
+                    || prev_prefix.ends_with("prima delle")
+                    || prev_prefix.ends_with("dopo le")
+                    || prev_prefix.ends_with("entro le")
+                    || prev_prefix.ends_with("verso le")
+                    || prev_prefix.ends_with("tra le")
+                    || prev_prefix.ends_with("fra le")
+                    || prev_prefix.ends_with("e le")
                     || prev_prefix.ends_with("alle ore"));
             let is_pt_clock = allow_pt
                 && (prev_prefix.ends_with("às")
+                    || prev_prefix.ends_with("à")
                     || prev_prefix.ends_with("para as")
                     || prev_prefix.ends_with("até às")
+                    || prev_prefix.ends_with("até as")
+                    || prev_prefix.ends_with("entre as")
+                    || prev_prefix.ends_with("antes das")
+                    || prev_prefix.ends_with("depois das")
+                    || prev_prefix.ends_with("e as")
+                    || prev_prefix.ends_with("e às")
                     || (prev_prefix.ends_with("das") && !after_num.starts_with('.')));
-            let is_es_it_pt_clock =
-                !followed_by_unit && (is_es_clock || is_it_clock || is_pt_clock);
+            let explicit_hour_noun = (is_es_clock && next_word == "horas")
+                || (is_it_clock && next_word == "ore")
+                || (is_pt_clock && next_word == "horas");
+            let is_es_it_pt_clock = (!followed_by_unit || explicit_hour_noun)
+                && (is_es_clock || is_it_clock || is_pt_clock);
             if is_es_it_pt_clock {
                 let mut end = num_end;
                 let mut mm = 0u32;
-                if let Some(after_e) = after_trim.strip_prefix("e ") {
+                if explicit_hour_noun {
+                    end = num_end + after_ws + next_word.len();
+                } else if let Some(after_e) = after_trim.strip_prefix("e ") {
                     let al = after_e.to_lowercase();
                     if al.starts_with("mezza") {
                         mm = 30;
@@ -4872,18 +6362,40 @@ pub(crate) fn extract_clock_tokens_in_lang(text: &str, lang: Option<&str>) -> Ve
                 .unwrap_or_default()
                 .to_lowercase();
             let valid_bare_prep = match lang {
-                Some("en") => matches!(
-                    prev_w.as_str(),
-                    "at" | "by" | "until" | "till" | "before" | "after" | "from" | "to" | "since"
-                ),
-                Some("de") => matches!(
-                    prev_w.as_str(),
-                    "um" | "gegen" | "bis" | "vor" | "nach" | "ab" | "seit" | "von"
-                ),
-                Some("nl") => matches!(
-                    prev_w.as_str(),
-                    "om" | "tot" | "voor" | "na" | "vanaf" | "van"
-                ),
+                Some("en") => {
+                    matches!(
+                        prev_w.as_str(),
+                        "at" | "by"
+                            | "until"
+                            | "till"
+                            | "before"
+                            | "after"
+                            | "from"
+                            | "to"
+                            | "since"
+                            | "between"
+                            | "through"
+                    ) || (prev_w == "and" && !out.is_empty())
+                }
+                Some("de") => {
+                    matches!(
+                        prev_w.as_str(),
+                        "um" | "gegen"
+                            | "bis"
+                            | "vor"
+                            | "nach"
+                            | "ab"
+                            | "seit"
+                            | "von"
+                            | "zwischen"
+                    ) || (prev_w == "und" && !out.is_empty())
+                }
+                Some("nl") => {
+                    matches!(
+                        prev_w.as_str(),
+                        "om" | "tot" | "voor" | "na" | "vanaf" | "van" | "tussen"
+                    ) || (prev_w == "en" && !out.is_empty())
+                }
                 _ => false,
             };
             let after_trimmed = after_num.trim_start();
@@ -4893,36 +6405,86 @@ pub(crate) fn extract_clock_tokens_in_lang(text: &str, lang: Option<&str>) -> Ve
                 .next()
                 .map(str::to_lowercase)
                 .unwrap_or_default();
+            let after_lower = after_trimmed.to_lowercase();
+            let has_daypart_in_tail = after_lower.starts_with("in the morning")
+                || after_lower.starts_with("in the afternoon")
+                || after_lower.starts_with("in the evening");
             let dot_not_decimal = first_after == Some('.')
                 && !after_trimmed[1..].chars().next().is_some_and(|c| {
                     c.is_ascii_digit() || matches!(lang, Some("de" | "nl")) && after_word.is_empty()
                 });
-            let clean_right = first_after.is_none()
+            let is_unit_after = matches!(
+                after_word.as_str(),
+                "minute"
+                    | "minutes"
+                    | "min"
+                    | "hour"
+                    | "hours"
+                    | "hr"
+                    | "hrs"
+                    | "day"
+                    | "days"
+                    | "week"
+                    | "weeks"
+                    | "month"
+                    | "months"
+                    | "year"
+                    | "years"
+                    | "percent"
+                    | "euro"
+                    | "euros"
+                    | "dollar"
+                    | "dollars"
+                    | "ticket"
+                    | "tickets"
+                    | "seat"
+                    | "seats"
+                    | "person"
+                    | "people"
+                    | "guest"
+                    | "guests"
+                    | "item"
+                    | "items"
+                    | "stop"
+                    | "stops"
+                    | "room"
+                    | "rooms"
+                    | "gate"
+                    | "gates"
+                    | "floor"
+                    | "floors"
+                    | "minuten"
+                    | "stunden"
+                    | "tage"
+                    | "wochen"
+                    | "monate"
+                    | "jahre"
+                    | "personen"
+                    | "uren"
+                    | "dagen"
+                    | "weken"
+                    | "maanden"
+                    | "jaren"
+            );
+            let clean_right = (first_after.is_none()
                 || matches!(first_after, Some(',' | ';' | '!' | '?' | ')' | ']'))
                 || dot_not_decimal
-                || matches!(
-                    after_word.as_str(),
-                    "and"
-                        | "or"
-                        | "but"
-                        | "then"
-                        | "to"
-                        | "until"
-                        | "till"
-                        | "sharp"
-                        | "today"
-                        | "tomorrow"
-                        | "und"
-                        | "oder"
-                        | "aber"
-                        | "dann"
-                        | "bis"
-                        | "en"
-                        | "of"
-                        | "maar"
-                        | "tot"
-                );
+                || has_daypart_in_tail
+                || !is_unit_after)
+                && !after_trimmed.starts_with(['%', '$', '€', '£']);
             if valid_bare_prep && clean_right {
+                if hh <= 12
+                    && (after_lower.starts_with("in the afternoon")
+                        || after_lower.starts_with("in the evening")
+                        || after_lower.starts_with("'s middags")
+                        || after_lower.starts_with("’s middags")
+                        || after_lower.starts_with("'s avonds")
+                        || after_lower.starts_with("’s avonds")
+                        || after_lower.starts_with("nachmittags")
+                        || after_lower.starts_with("abends"))
+                {
+                    hh = adjust_12h(hh, true);
+                }
                 out.push(TemporalToken {
                     anchor: TemporalAnchor::Clock(format!("{hh:02}:00")),
                     key: format!("{hh:02}:00"),
@@ -5029,22 +6591,24 @@ fn weekday_canonical(word: &str) -> Option<&'static str> {
 pub(crate) fn extract_weekday_tokens(text: &str) -> Vec<TemporalToken> {
     let mut out = Vec::new();
     for (offset, word) in text.unicode_word_indices() {
-        if let Some(canon) = weekday_canonical(word) {
+        let stripped = strip_latin_elision(word);
+        let adj_off = offset + word.len().saturating_sub(stripped.len());
+        if let Some(canon) = weekday_canonical(stripped) {
             out.push(TemporalToken {
                 anchor: TemporalAnchor::Weekday(canon.to_string()),
                 key: canon.to_string(),
-                start: offset,
+                start: adj_off,
                 end: offset + word.len(),
             });
             continue;
         }
-        if let Some(base) = word.split('-').next()
+        if let Some(base) = stripped.split('-').next()
             && let Some(canon) = weekday_canonical(base)
         {
             out.push(TemporalToken {
                 anchor: TemporalAnchor::Weekday(canon.to_string()),
                 key: canon.to_string(),
-                start: offset,
+                start: adj_off,
                 end: offset + word.len(),
             });
             continue;
@@ -5162,41 +6726,86 @@ fn month_canonical(word: &str) -> Option<&'static str> {
 
 pub(crate) fn extract_month_tokens(text: &str) -> Vec<TemporalToken> {
     let mut out = Vec::new();
-    for (offset, word) in text.unicode_word_indices() {
+    let words: Vec<(usize, &str)> = text.unicode_word_indices().collect();
+    for (i, &(offset, word)) in words.iter().enumerate() {
         if word == "may" {
             continue;
         }
-        if let Some(canon) = month_canonical(word) {
+        // Skip sentence-initial modal `"May I/we/you/he/she/it/they/there/the/a..."` unless preceded by a temporal cue.
+        if word == "May"
+            && text[..offset].trim_end().is_empty()
+            && words.get(i + 1).is_some_and(|&(_, nw)| {
+                matches!(
+                    nw.to_lowercase().as_str(),
+                    "i" | "we"
+                        | "you"
+                        | "he"
+                        | "she"
+                        | "it"
+                        | "they"
+                        | "there"
+                        | "one"
+                        | "all"
+                        | "any"
+                        | "each"
+                        | "every"
+                        | "this"
+                        | "that"
+                        | "these"
+                        | "those"
+                        | "the"
+                        | "a"
+                        | "an"
+                        | "our"
+                        | "your"
+                        | "my"
+                        | "their"
+                        | "users"
+                        | "visitors"
+                        | "guests"
+                        | "members"
+                )
+            })
+        {
+            continue;
+        }
+        let stripped = strip_latin_elision(word);
+        let adj_off = offset + word.len().saturating_sub(stripped.len());
+        if let Some(canon) = month_canonical(stripped) {
             out.push(TemporalToken {
                 anchor: TemporalAnchor::Month(canon.to_string()),
                 key: canon.to_string(),
-                start: offset,
+                start: adj_off,
                 end: offset + word.len(),
             });
         }
     }
     if out.is_empty() {
-        for m in (1u8..=12).rev() {
-            let needle = format!("{m}月");
-            let mut search_from = 0usize;
-            while let Some(rel) = text[search_from..].find(&needle) {
-                let pos = search_from + rel;
-                let end = pos + needle.len();
-                let left_digit = text[..pos]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_ascii_digit());
+        for (pos, _) in text.match_indices('月') {
+            let before = &text[..pos];
+            let mut m_start = pos;
+            for (bi, ch) in before.char_indices().rev() {
+                if digit_value(ch).is_some() {
+                    m_start = bi;
+                } else {
+                    break;
+                }
+            }
+            if m_start < pos
+                && let Some((m, _, _)) = read_two_digits(&before[m_start..])
+                && (1..=12).contains(&m)
+            {
+                let end = pos + '月'.len_utf8();
                 let right_day = text[end..].chars().next().is_some_and(|c| c == '日');
-                if !left_digit && !right_day {
+                if !right_day {
                     let key = format!("mon:{m:02}");
                     out.push(TemporalToken {
                         anchor: TemporalAnchor::Month(key.clone()),
                         key,
-                        start: pos,
+                        start: m_start,
                         end,
                     });
                 }
-                search_from = end;
             }
         }
         out.sort_by_key(|t| t.start);
@@ -5207,13 +6816,18 @@ pub(crate) fn extract_month_tokens(text: &str) -> Vec<TemporalToken> {
 fn parse_day_ordinal(raw: &str) -> Option<u32> {
     let lower = raw.to_lowercase();
     let core = lower
-        .strip_suffix("st")
+        .strip_suffix("ste")
+        .or_else(|| lower.strip_suffix("st"))
         .or_else(|| lower.strip_suffix("nd"))
         .or_else(|| lower.strip_suffix("rd"))
         .or_else(|| lower.strip_suffix("th"))
         .or_else(|| lower.strip_suffix("er"))
+        .or_else(|| lower.strip_suffix("de"))
+        .or_else(|| lower.strip_suffix("te"))
+        .or_else(|| lower.strip_suffix('e'))
         .or_else(|| lower.strip_suffix('º'))
         .or_else(|| lower.strip_suffix('ª'))
+        .or_else(|| lower.strip_suffix('°'))
         .unwrap_or(&lower);
     let day = core.parse::<u32>().ok()?;
     (1..=31).contains(&day).then_some(day)
@@ -5223,23 +6837,36 @@ pub(crate) fn extract_month_day_tokens(text: &str, lang: &str) -> Vec<TemporalTo
     let mut out = Vec::new();
     let words: Vec<(usize, &str)> = text.unicode_word_indices().collect();
     for i in 0..words.len() {
-        let (off, w) = words[i];
-        if w == "may" {
+        let (off, raw_w) = words[i];
+        if raw_w == "may" {
             continue;
         }
+        let w = strip_latin_elision(raw_w);
+        let adj_off = off + raw_w.len().saturating_sub(w.len());
         let Some(mon) = month_canonical(w) else {
             continue;
         };
         let mon_num = &mon[4..];
-        if let Some(&(next_off, nw)) = words.get(i + 1)
-            && !text[off + w.len()..next_off].contains([',', '.', ';', ':', '\n'])
+        let next_idx = words.get(i + 1).map(|&(_, nw)| {
+            if matches!(
+                nw.to_lowercase().as_str(),
+                "the" | "den" | "le" | "el" | "il" | "o"
+            ) {
+                i + 2
+            } else {
+                i + 1
+            }
+        });
+        if let Some(ni) = next_idx
+            && let Some(&(next_off, nw)) = words.get(ni)
+            && !text[off + raw_w.len()..next_off].contains([',', '.', ';', ':', '\n'])
             && let Some(day) = parse_day_ordinal(nw)
         {
             let key = format!("date:{mon_num}-{day:02}");
             out.push(TemporalToken {
                 anchor: TemporalAnchor::MonthDay(key.clone()),
                 key,
-                start: off,
+                start: adj_off,
                 end: next_off + nw.len(),
             });
             continue;
@@ -5252,16 +6879,18 @@ pub(crate) fn extract_month_day_tokens(text: &str, lang: &str) -> Vec<TemporalTo
             }
         });
         if let Some(pi) = prev_idx {
-            let (poff, pw) = words[pi];
-            if !text[poff + pw.len()..off].contains([',', ';', ':', '\n'])
+            let (poff, raw_pw) = words[pi];
+            let pw = strip_latin_elision(raw_pw);
+            let adj_poff = poff + raw_pw.len().saturating_sub(pw.len());
+            if !text[poff + raw_pw.len()..off].contains([',', ';', ':', '\n'])
                 && let Some(day) = parse_day_ordinal(pw)
             {
                 let key = format!("date:{mon_num}-{day:02}");
                 out.push(TemporalToken {
                     anchor: TemporalAnchor::MonthDay(key.clone()),
                     key,
-                    start: poff,
-                    end: off + w.len(),
+                    start: adj_poff,
+                    end: off + raw_w.len(),
                 });
             }
         }
@@ -5295,91 +6924,99 @@ pub(crate) fn extract_month_day_tokens(text: &str, lang: &str) -> Vec<TemporalTo
         }
     }
 
-    // Numeric ISO (`2026-06-04`) and European dotted (`04.06.2026`) dates.
-    for (offset, tok) in text.split_whitespace().map(|s| {
-        let start = s.as_ptr() as usize - text.as_ptr() as usize;
-        (
-            start,
-            s.trim_matches(|c: char| !c.is_ascii_digit() && c != '-' && c != '.'),
-        )
-    }) {
-        let delta = tok.as_ptr() as usize - (text.as_ptr() as usize + offset);
-        let tok_start = offset + delta;
-        let tok_end = tok_start + tok.len();
-        if let Some((y, md)) = tok.split_once('-')
-            && y.len() == 4
-            && y.bytes().all(|b| b.is_ascii_digit())
-            && let Some((m_s, d_s)) = md.split_once('-')
-            && let (Ok(m), Ok(d)) = (m_s.parse::<u32>(), d_s.parse::<u32>())
-            && (1..=12).contains(&m)
-            && (1..=31).contains(&d)
-        {
-            let key = format!("date:{m:02}-{d:02}");
-            out.push(TemporalToken {
-                anchor: TemporalAnchor::MonthDay(key.clone()),
-                key,
-                start: tok_start,
-                end: tok_end,
-            });
-        } else if let Some((y, md)) = tok.split_once('/')
-            && y.len() == 4
-            && y.bytes().all(|b| b.is_ascii_digit())
-            && let Some((m_s, d_s)) = md.split_once('/')
-            && let (Ok(m), Ok(d)) = (m_s.parse::<u32>(), d_s.parse::<u32>())
-            && (1..=12).contains(&m)
-            && (1..=31).contains(&d)
-        {
-            let key = format!("date:{m:02}-{d:02}");
-            out.push(TemporalToken {
-                anchor: TemporalAnchor::MonthDay(key.clone()),
-                key,
-                start: tok_start,
-                end: tok_end,
-            });
-        } else if tok.split('/').count() == 3 {
-            let parts: Vec<&str> = tok.split('/').collect();
-            if parts[2].len() == 4
-                && let (Ok(d), Ok(m), Ok(y)) = (
-                    parts[0].parse::<u32>(),
-                    parts[1].parse::<u32>(),
-                    parts[2].parse::<u32>(),
-                )
-                && (1900..=2199).contains(&y)
-                && (1..=12).contains(&m)
-                && (1..=31).contains(&d)
-                && (d > 12 || matches!(lang, "de" | "nl" | "fr" | "es" | "it" | "pt"))
-            {
-                let key = format!("date:{m:02}-{d:02}");
-                out.push(TemporalToken {
-                    anchor: TemporalAnchor::MonthDay(key.clone()),
-                    key,
-                    start: tok_start,
-                    end: tok_end,
-                });
-            }
-        } else {
-            let parts: Vec<&str> = tok.split('.').collect();
-            if parts.len() == 3
-                && parts[2].len() == 4
-                && let (Ok(d), Ok(m), Ok(y)) = (
-                    parts[0].parse::<u32>(),
-                    parts[1].parse::<u32>(),
-                    parts[2].parse::<u32>(),
-                )
-                && (1900..=2199).contains(&y)
-                && (1..=12).contains(&m)
-                && (1..=31).contains(&d)
-                && (d > 12 || matches!(lang, "de" | "nl" | "fr" | "es" | "it" | "pt"))
-            {
-                let key = format!("date:{m:02}-{d:02}");
-                out.push(TemporalToken {
-                    anchor: TemporalAnchor::MonthDay(key.clone()),
-                    key,
-                    start: tok_start,
-                    end: tok_end,
-                });
+    // Numeric ISO (`2026-06-04`, `2026/06/04`) and European (`04.06.2026`, `04/06/2026`) dates,
+    // scanned directly so trailing periods and spaceless CJK wrappers parse cleanly.
+    let bytes = text.as_bytes();
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        if !bytes[idx].is_ascii_digit() {
+            let ch_len = text[idx..].chars().next().map_or(1, char::len_utf8);
+            idx += ch_len;
+            continue;
+        }
+        let left_ok = idx == 0
+            || (!bytes[idx - 1].is_ascii_alphanumeric()
+                && !matches!(bytes[idx - 1], b'-' | b'/' | b'.' | b':'));
+        let run_end = idx
+            + bytes[idx..]
+                .iter()
+                .take_while(|b| b.is_ascii_digit() || matches!(b, b'-' | b'/' | b'.'))
+                .count();
+        if left_ok {
+            let raw_run = &text[idx..run_end];
+            let tok = raw_run.trim_end_matches(|c: char| !c.is_ascii_digit());
+            let tok_end = idx + tok.len();
+            let right_ok = tok_end == bytes.len()
+                || (!bytes[tok_end].is_ascii_alphanumeric()
+                    && !matches!(bytes[tok_end], b'-' | b'/' | b':'));
+            if right_ok {
+                let mut matched_date: Option<(u32, u32)> = None;
+                if let Some((y, md)) = tok.split_once('-')
+                    && y.len() == 4
+                    && y.bytes().all(|b| b.is_ascii_digit())
+                    && let Some((m_s, d_s)) = md.split_once('-')
+                    && (1..=2).contains(&m_s.len())
+                    && (1..=2).contains(&d_s.len())
+                    && let (Ok(y_n), Ok(m), Ok(d)) =
+                        (y.parse::<u32>(), m_s.parse::<u32>(), d_s.parse::<u32>())
+                    && (1900..=2199).contains(&y_n)
+                    && (1..=12).contains(&m)
+                    && (1..=31).contains(&d)
+                {
+                    matched_date = Some((m, d));
+                } else if let Some((y, md)) = tok.split_once('/')
+                    && y.len() == 4
+                    && y.bytes().all(|b| b.is_ascii_digit())
+                    && let Some((m_s, d_s)) = md.split_once('/')
+                    && (1..=2).contains(&m_s.len())
+                    && (1..=2).contains(&d_s.len())
+                    && let (Ok(y_n), Ok(m), Ok(d)) =
+                        (y.parse::<u32>(), m_s.parse::<u32>(), d_s.parse::<u32>())
+                    && (1900..=2199).contains(&y_n)
+                    && (1..=12).contains(&m)
+                    && (1..=31).contains(&d)
+                {
+                    matched_date = Some((m, d));
+                } else {
+                    let sep = if tok.contains('/') && !tok.contains('.') && !tok.contains('-') {
+                        Some('/')
+                    } else if tok.contains('.') && !tok.contains('/') && !tok.contains('-') {
+                        Some('.')
+                    } else {
+                        None
+                    };
+                    if let Some(s) = sep {
+                        let parts: Vec<&str> = tok.split(s).collect();
+                        if parts.len() == 3
+                            && parts[2].len() == 4
+                            && (1..=2).contains(&parts[0].len())
+                            && (1..=2).contains(&parts[1].len())
+                            && let (Ok(d), Ok(m), Ok(y)) = (
+                                parts[0].parse::<u32>(),
+                                parts[1].parse::<u32>(),
+                                parts[2].parse::<u32>(),
+                            )
+                            && (1900..=2199).contains(&y)
+                            && (1..=12).contains(&m)
+                            && (1..=31).contains(&d)
+                            && (d > 12 || matches!(lang, "de" | "nl" | "fr" | "es" | "it" | "pt"))
+                        {
+                            matched_date = Some((m, d));
+                        }
+                    }
+                }
+                if let Some((m, d)) = matched_date {
+                    let key = format!("date:{m:02}-{d:02}");
+                    out.push(TemporalToken {
+                        anchor: TemporalAnchor::MonthDay(key.clone()),
+                        key,
+                        start: idx,
+                        end: tok_end,
+                    });
+                }
             }
         }
+        idx = run_end.max(idx + 1);
     }
 
     out.sort_by_key(|t| t.start);
@@ -5399,18 +7036,24 @@ fn extract_all_time_tokens(text: &str, lang: &str) -> Vec<TemporalToken> {
     let mut all = extract_clock_tokens_in_lang(text, Some(lang));
     extend_non_overlapping(&mut all, extract_weekday_tokens(text));
     extend_non_overlapping(&mut all, extract_month_day_tokens(text, lang));
+    let has_clock_or_date = all.iter().any(|t| {
+        matches!(
+            t.anchor,
+            TemporalAnchor::Clock(_) | TemporalAnchor::MonthDay(_)
+        )
+    });
     extend_non_overlapping(&mut all, extract_month_tokens(text));
     extend_non_overlapping(&mut all, extract_year_tokens(text, lang));
     extend_non_overlapping(&mut all, extract_relative_day_tokens(text, lang));
     extend_non_overlapping(&mut all, extract_time_of_day_tokens(text, lang));
-    if all.is_empty() {
-        all.extend(extract_duration_tokens(text, lang));
+    if all.is_empty() || !has_clock_or_date {
+        extend_non_overlapping(&mut all, extract_duration_tokens(text, lang));
     }
     all.sort_by_key(|t| t.start);
     all
 }
 
-fn extract_time_of_day_tokens(text: &str, lang: &str) -> Vec<TemporalToken> {
+pub(crate) fn extract_time_of_day_tokens(text: &str, lang: &str) -> Vec<TemporalToken> {
     let mut out = Vec::new();
     if lang == "ja" {
         for (pat, key) in [
@@ -5427,6 +7070,12 @@ fn extract_time_of_day_tokens(text: &str, lang: &str) -> Vec<TemporalToken> {
             ("真夜中", "tod:midnight"),
             ("夜", "tod:night"),
             ("深夜", "tod:midnight"),
+            ("平日", "cal:weekday"),
+            ("週末", "cal:weekend"),
+            ("春", "cal:spring"),
+            ("夏", "cal:summer"),
+            ("秋", "cal:autumn"),
+            ("冬", "cal:winter"),
         ] {
             let mut from = 0usize;
             while let Some(rel) = text[from..].find(pat) {
@@ -5462,6 +7111,14 @@ fn extract_time_of_day_tokens(text: &str, lang: &str) -> Vec<TemporalToken> {
         ("après-midi", "tod:afternoon"),
         ("meio-dia", "tod:noon"),
         ("meia-noite", "tod:midnight"),
+        ("en semaine", "cal:weekday"),
+        ("entre semana", "cal:weekday"),
+        ("giorni feriali", "cal:weekday"),
+        ("dias úteis", "cal:weekday"),
+        ("fin de semana", "cal:weekend"),
+        ("fine settimana", "cal:weekend"),
+        ("fim de semana", "cal:weekend"),
+        ("week-end", "cal:weekend"),
     ] {
         let mut from = 0usize;
         while let Some((pos, end)) = find_phrase_boundary_from(text, phrase, from) {
@@ -5480,13 +7137,13 @@ fn extract_time_of_day_tokens(text: &str, lang: &str) -> Vec<TemporalToken> {
         if out.iter().any(|t| off >= t.start && off < t.end) {
             continue;
         }
-        let w = raw_w.to_lowercase();
+        let clean_raw = strip_latin_elision(raw_w);
+        let w = clean_raw.to_lowercase();
         let prev = preceding_word_lower(text, off).unwrap_or_default();
         let key = match w.as_str() {
-            "morning" | "morgens" | "vormittag" | "vormittags" | "matin" | "matinée"
-            | "mattina" | "mattino" | "manhã" | "ochtend" | "ochtends" | "voormiddag" => {
-                Some("tod:morning")
-            }
+            "morning" | "morgens" | "vormittag" | "vormittags" | "matin" | "matins" | "matinée"
+            | "mattina" | "mattino" | "stamattina" | "manhã" | "ochtend" | "ochtends"
+            | "voormiddag" | "vanmorgen" | "vanochtend" => Some("tod:morning"),
             "morgen"
                 if lang == "de" && matches!(prev.as_str(), "am" | "des" | "heute" | "jeden") =>
             {
@@ -5500,22 +7157,120 @@ fn extract_time_of_day_tokens(text: &str, lang: &str) -> Vec<TemporalToken> {
             "noon" | "midday" | "mittag" | "mittags" | "midi" | "mediodía" | "mezzogiorno" => {
                 Some("tod:noon")
             }
-            "afternoon" | "nachmittag" | "nachmittags" | "pomeriggio" | "namiddag" => {
-                Some("tod:afternoon")
-            }
+            "afternoon" | "nachmittag" | "nachmittags" | "pomeriggio" | "namiddag"
+            | "vanmiddag" => Some("tod:afternoon"),
             "tarde" if matches!(lang, "es" | "pt") => Some("tod:afternoon"),
             "middag" | "middags" if lang == "nl" => Some("tod:afternoon"),
             "dusk" | "sunset" | "abenddämmerung" | "sonnenuntergang" | "crépuscule"
             | "atardecer" | "tramonto" | "crepuscolo" | "anoitecer" | "schemering" => {
                 Some("tod:dusk")
             }
-            "evening" | "abend" | "abends" | "soir" | "soirée" | "sera" | "serata" | "avond"
-            | "avonds" => Some("tod:evening"),
-            "night" | "nacht" | "nachts" | "nuit" | "noche" | "notte" | "noite" => {
-                Some("tod:night")
-            }
+            "evening" | "abend" | "abends" | "soir" | "soirée" | "sera" | "serata" | "stasera"
+            | "avond" | "avonds" | "vanavond" => Some("tod:evening"),
+            "night" | "nacht" | "nachts" | "nuit" | "noche" | "notte" | "stanotte" | "noite"
+            | "vannacht" => Some("tod:night"),
             "midnight" | "mitternacht" | "minuit" | "medianoche" | "mezzanotte" | "middernacht" => {
                 Some("tod:midnight")
+            }
+            "weekday" | "weekdays" | "werktags" | "wochentags" | "doordeweeks" | "werkdagen" => {
+                Some("cal:weekday")
+            }
+            "weekend" | "weekends" | "wochenende" | "weekenden" => Some("cal:weekend"),
+            "spring" | "frühling" | "printemps" | "primavera" | "lente"
+                if matches!(
+                    prev.as_str(),
+                    "in" | "for"
+                        | "during"
+                        | "this"
+                        | "next"
+                        | "last"
+                        | "every"
+                        | "by"
+                        | "until"
+                        | "before"
+                        | "after"
+                        | "from"
+                        | "to"
+                        | "im"
+                        | "ab"
+                        | "bis"
+                        | "en"
+                        | "au"
+                        | "dans"
+                        | "del"
+                        | "nel"
+                        | "no"
+                        | "na"
+                        | "de"
+                        | "van"
+                        | "tot"
+                ) =>
+            {
+                Some("cal:spring")
+            }
+            "summer" | "sommer" | "été" | "verano" | "estate" | "verão" | "zomer" => {
+                Some("cal:summer")
+            }
+            "autumn" | "herbst" | "automne" | "otoño" | "autunno" | "outono" | "herfst" => {
+                Some("cal:autumn")
+            }
+            "fall"
+                if lang == "en"
+                    && matches!(
+                        prev.as_str(),
+                        "in" | "for"
+                            | "during"
+                            | "this"
+                            | "next"
+                            | "last"
+                            | "every"
+                            | "by"
+                            | "until"
+                            | "before"
+                            | "after"
+                            | "from"
+                            | "to"
+                    ) =>
+            {
+                Some("cal:autumn")
+            }
+            "winter" | "hiver" | "invierno" | "inverno" => Some("cal:winter"),
+            _ if matches!(lang, "de" | "nl") => {
+                let comp_suffixes = [
+                    "schicht",
+                    "dienst",
+                    "ploeg",
+                    "pause",
+                    "kurs",
+                    "termin",
+                    "sitzung",
+                    "besprechung",
+                    "vorstellung",
+                    "führung",
+                    "zug",
+                    "flug",
+                ];
+                let has_sched_suffix = comp_suffixes
+                    .iter()
+                    .any(|s| w.ends_with(s) && w.len() > s.len());
+                if !has_sched_suffix {
+                    None
+                } else if w.starts_with("früh")
+                    || w.starts_with("morgen")
+                    || w.starts_with("vormittag")
+                    || w.starts_with("ochtend")
+                {
+                    Some("tod:morning")
+                } else if w.starts_with("nachmittag") || w.starts_with("middag") {
+                    Some("tod:afternoon")
+                } else if w.starts_with("spät") || w.starts_with("abend") || w.starts_with("avond")
+                {
+                    Some("tod:evening")
+                } else if w.starts_with("nacht") {
+                    Some("tod:night")
+                } else {
+                    None
+                }
             }
             _ => None,
         };
@@ -5532,7 +7287,7 @@ fn extract_time_of_day_tokens(text: &str, lang: &str) -> Vec<TemporalToken> {
     out
 }
 
-fn extract_relative_day_tokens(text: &str, lang: &str) -> Vec<TemporalToken> {
+pub(crate) fn extract_relative_day_tokens(text: &str, lang: &str) -> Vec<TemporalToken> {
     let mut out = Vec::new();
     if lang == "ja" {
         for (pat, key) in [
@@ -5706,7 +7461,7 @@ fn duration_unit_code(word: &str, _lang: &str) -> Option<&'static str> {
     }
 }
 
-fn extract_duration_tokens(text: &str, lang: &str) -> Vec<TemporalToken> {
+pub(crate) fn extract_duration_tokens(text: &str, lang: &str) -> Vec<TemporalToken> {
     let mut out = Vec::new();
     if lang == "ja" {
         for (unit, code) in [
@@ -5846,7 +7601,8 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
                 "vorbesprechung",
                 "compte rendu",
                 "sesion informativa",
-                "informe",
+                "sesión informativa",
+                "reunión informativa",
                 "ブリーフィング",
                 "事前説明",
             ],
@@ -5871,6 +7627,8 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
             &[
                 "call",
                 "calls",
+                "called",
+                "calling",
                 "telefonat",
                 "anruf",
                 "appel",
@@ -5926,7 +7684,6 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
                 "flights",
                 "flug",
                 "flüge",
-                "vol",
                 "vols",
                 "vuelo",
                 "vuelos",
@@ -6039,7 +7796,6 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
                 "clase",
                 "lezione",
                 "aula",
-                "les",
                 "授業",
                 "講義",
             ],
@@ -6061,6 +7817,7 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
             "ev:delivery",
             &[
                 "delivery",
+                "deliveries",
                 "lieferung",
                 "zustellung",
                 "livraison",
@@ -6076,6 +7833,7 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
             "ev:pickup",
             &[
                 "pickup",
+                "pick-up",
                 "abholung",
                 "retrait",
                 "recogida",
@@ -6161,7 +7919,6 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
                 "signer",
                 "approbation",
                 "firmar",
-                "firma",
                 "aprobación",
                 "firmare",
                 "approvazione",
@@ -6179,7 +7936,6 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
             "ev:rehearsal",
             &[
                 "rehearsal",
-                "probe",
                 "répétition",
                 "ensayo",
                 "ensaio",
@@ -6270,7 +8026,6 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
                 "workshop",
                 "workshops",
                 "atelier",
-                "taller",
                 "laboratorio",
                 "ワークショップ",
             ],
@@ -6294,13 +8049,17 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
             &[
                 "checkin",
                 "check-in",
+                "check-ins",
+                "checked-in",
                 "check in",
                 "checks in",
                 "checked in",
                 "einchecken",
+                "eincheckt",
                 "enregistrement",
                 "facturación",
                 "inchecken",
+                "incheckt",
                 "チェックイン",
             ],
         ),
@@ -6309,26 +8068,43 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
             &[
                 "checkout",
                 "check-out",
+                "check-outs",
+                "checked-out",
                 "check out",
                 "checks out",
                 "checked out",
                 "auschecken",
+                "auscheckt",
                 "uitchecken",
+                "uitcheckt",
                 "チェックアウト",
+                "退館",
+                "退室",
             ],
         ),
         (
             "ev:departure",
             &[
+                "depart",
+                "departs",
+                "departed",
+                "departing",
                 "departure",
                 "departures",
                 "takeoff",
+                "take-off",
                 "abfahrt",
                 "abfahrtszeit",
                 "abflug",
                 "abflugzeit",
+                "abfährt",
+                "abfahren",
+                "fährt ab",
                 "départ",
+                "départs",
                 "décollage",
+                "décolle",
+                "partir",
                 "salida",
                 "salidas",
                 "partenza",
@@ -6337,6 +8113,8 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
                 "saída",
                 "vertrek",
                 "vertrektijd",
+                "vertrekt",
+                "vertrekken",
                 "出発",
                 "発車",
                 "離陸",
@@ -6352,13 +8130,17 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
                 "arriving",
                 "arrival",
                 "arrivals",
+                "lands",
+                "landed",
                 "landing",
                 "ankunft",
                 "ankunftszeit",
                 "landung",
+                "landet",
                 "arrivée",
                 "arriver",
                 "atterrissage",
+                "atterrit",
                 "llegada",
                 "llegadas",
                 "llega",
@@ -6386,21 +8168,26 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
                 "returned",
                 "returning",
                 "rückkehr",
+                "rückgabe",
                 "retour",
                 "retourne",
                 "revient",
                 "regreso",
                 "vuelta",
+                "devolución",
                 "regresa",
                 "vuelve",
                 "ritorno",
+                "restituzione",
                 "ritorna",
                 "torna",
                 "retorno",
+                "devolução",
                 "volta",
                 "retorna",
                 "terugkeer",
                 "terugkomst",
+                "teruggave",
                 "terugkeren",
                 "帰国",
                 "帰宅",
@@ -6410,14 +8197,27 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
         (
             "ev:opening",
             &[
+                "opens",
+                "opened",
                 "opening",
                 "öffnung",
                 "öffnungszeit",
                 "eröffnung",
+                "öffnet",
+                "öffnen",
                 "ouverture",
+                "ouvre",
+                "ouvrent",
                 "apertura",
+                "abre",
+                "abren",
+                "apre",
+                "aprono",
                 "abertura",
+                "abrem",
                 "openingstijd",
+                "opent",
+                "openen",
                 "開館",
                 "開店",
                 "開場",
@@ -6427,15 +8227,29 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
         (
             "ev:closing",
             &[
+                "closes",
+                "closed",
                 "closing",
                 "schließung",
                 "schließungszeit",
+                "schließt",
+                "schließen",
                 "fermeture",
+                "ferme",
+                "ferment",
                 "cierre",
+                "cierra",
+                "cierran",
                 "chiusura",
+                "chiude",
+                "chiudono",
                 "fechamento",
+                "fecha",
+                "fecham",
                 "sluiting",
                 "sluitingstijd",
+                "sluit",
+                "sluiten",
                 "閉館",
                 "閉店",
                 "閉場",
@@ -6458,16 +8272,39 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
         (
             "ev:boarding",
             &[
+                "board",
+                "boards",
+                "boarded",
                 "boarding",
                 "einsteigen",
+                "einstieg",
+                "steigt ein",
                 "embarquement",
                 "embarque",
+                "embarcar",
+                "abordaje",
                 "imbarco",
                 "instappen",
+                "stapt in",
                 "搭乗",
+                "乗船",
             ],
         ),
-        ("ev:gate", &["flugsteig", "搭乗口"]),
+        (
+            "ev:gate",
+            &[
+                "gate",
+                "gates",
+                "flugsteig",
+                "porte",
+                "puerta",
+                "porta",
+                "portão",
+                "uitgang",
+                "ゲート",
+                "搭乗口",
+            ],
+        ),
         (
             "ev:counter",
             &[
@@ -6512,13 +8349,13 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
             &[
                 "test",
                 "tests",
+                "tested",
+                "testing",
                 "prüfung",
-                "examen",
                 "prueba",
                 "prova",
                 "teste",
                 "toets",
-                "試験",
                 "テスト",
             ],
         ),
@@ -6645,6 +8482,9 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
             "ev:lock",
             &[
                 "lock",
+                "locks",
+                "locked",
+                "locking",
                 "lockdown",
                 "sperre",
                 "verriegelung",
@@ -6718,6 +8558,705 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
                 "再起動",
             ],
         ),
+        (
+            "ev:issuance",
+            &[
+                "issue",
+                "issued",
+                "issuance",
+                "ausgabe",
+                "ausstellung",
+                "émission",
+                "délivrance",
+                "emisión",
+                "emissione",
+                "emissão",
+                "uitgifte",
+                "afgifte",
+                "発行",
+                "交付",
+            ],
+        ),
+        (
+            "ev:expiration",
+            &[
+                "expire",
+                "expires",
+                "expired",
+                "expiration",
+                "expiry",
+                "ablauf",
+                "verfall",
+                "verfällt",
+                "expira",
+                "scadenza",
+                "scade",
+                "expiração",
+                "validade",
+                "vervaldatum",
+                "verloopt",
+                "失効",
+                "満了",
+            ],
+        ),
+        (
+            "ev:installation",
+            &[
+                "install",
+                "installation",
+                "einbau",
+                "montage",
+                "instalación",
+                "installazione",
+                "instalação",
+                "installatie",
+                "設置",
+                "導入",
+            ],
+        ),
+        (
+            "ev:training",
+            &[
+                "training",
+                "schulung",
+                "formation",
+                "capacitación",
+                "formación",
+                "formazione",
+                "formação",
+                "treinamento",
+                "opleiding",
+                "研修",
+                "トレーニング",
+            ],
+        ),
+        (
+            "ev:setup",
+            &[
+                "setup",
+                "set-up",
+                "aufbau",
+                "einrichtung",
+                "préparation",
+                "montaje",
+                "preparación",
+                "allestimento",
+                "preparazione",
+                "montagem",
+                "opbouw",
+                "準備",
+                "設営",
+            ],
+        ),
+        (
+            "ev:cleanup",
+            &[
+                "cleanup",
+                "clean-up",
+                "cleaning",
+                "abbau",
+                "reinigung",
+                "nettoyage",
+                "limpieza",
+                "pulizia",
+                "limpeza",
+                "opruimen",
+                "schoonmaak",
+                "片付け",
+                "清掃",
+            ],
+        ),
+        (
+            "ev:loading",
+            &[
+                "loading",
+                "beladung",
+                "verladung",
+                "chargement",
+                "carga",
+                "caricamento",
+                "carregamento",
+                "laden",
+                "積み込み",
+                "搬入",
+            ],
+        ),
+        (
+            "ev:unloading",
+            &[
+                "unloading",
+                "entladung",
+                "déchargement",
+                "descarga",
+                "scarico",
+                "descarregamento",
+                "lossen",
+                "荷降ろし",
+                "搬出",
+            ],
+        ),
+        (
+            "ev:payment",
+            &[
+                "payment",
+                "zahlung",
+                "bezahlung",
+                "paiement",
+                "pago",
+                "pagamento",
+                "betaling",
+                "支払い",
+                "決済",
+            ],
+        ),
+        (
+            "ev:screening",
+            &[
+                "screening",
+                "vorführung",
+                "projektion",
+                "projection",
+                "proyección",
+                "proiezione",
+                "exibição",
+                "vertoning",
+                "上映",
+            ],
+        ),
+        (
+            "ev:reception",
+            &[
+                "reception",
+                "empfang",
+                "réception",
+                "recepción",
+                "ricevimento",
+                "recepção",
+                "receptie",
+                "レセプション",
+                "懇親会",
+            ],
+        ),
+        (
+            "ev:orientation",
+            &[
+                "orientation",
+                "orientierung",
+                "accueil",
+                "orientación",
+                "orientamento",
+                "orientação",
+                "oriëntatie",
+                "オリエンテーション",
+            ],
+        ),
+        (
+            "ev:transfer",
+            &[
+                "transfer",
+                "umstieg",
+                "wechsel",
+                "correspondance",
+                "transbordo",
+                "trasferimento",
+                "baldeação",
+                "overstap",
+                "乗換",
+                "乗り換え",
+                "移動",
+            ],
+        ),
+        (
+            "ev:handover",
+            &[
+                "handover",
+                "hand-over",
+                "übergabe",
+                "remise",
+                "passaggio",
+                "overdracht",
+                "引き継ぎ",
+                "引継ぎ",
+            ],
+        ),
+        (
+            "ev:announcement",
+            &[
+                "announcement",
+                "ankündigung",
+                "annonce",
+                "anuncio",
+                "annuncio",
+                "anúncio",
+                "aankondiging",
+                "告知",
+                "アナウンス",
+            ],
+        ),
+        (
+            "ev:shop",
+            &[
+                "shop",
+                "shops",
+                "store",
+                "stores",
+                "geschäft",
+                "laden",
+                "magasin",
+                "boutique",
+                "tienda",
+                "negozio",
+                "loja",
+                "winkel",
+                "店",
+                "店舗",
+            ],
+        ),
+        (
+            "ev:bank",
+            &["bank", "banks", "banque", "banco", "banca", "銀行"],
+        ),
+        (
+            "ev:hotel",
+            &["hotel", "hotels", "hôtel", "albergo", "ホテル"],
+        ),
+        (
+            "ev:restaurant",
+            &["restaurant", "restaurante", "ristorante", "レストラン"],
+        ),
+        (
+            "ev:hospital",
+            &[
+                "hospital",
+                "krankenhaus",
+                "hôpital",
+                "ospedale",
+                "ziekenhuis",
+                "病院",
+            ],
+        ),
+        (
+            "ev:school",
+            &[
+                "school", "schule", "école", "escuela", "scuola", "escola", "学校",
+            ],
+        ),
+        (
+            "ev:station",
+            &[
+                "station",
+                "bahnhof",
+                "gare",
+                "estación",
+                "stazione",
+                "estação",
+                "駅",
+            ],
+        ),
+        (
+            "ev:airport",
+            &[
+                "airport",
+                "flughafen",
+                "aéroport",
+                "aeropuerto",
+                "aeroporto",
+                "luchthaven",
+                "空港",
+            ],
+        ),
+        (
+            "ev:pool",
+            &[
+                "pool",
+                "schwimmbad",
+                "piscine",
+                "piscina",
+                "zwembad",
+                "プール",
+            ],
+        ),
+        (
+            "ev:gym",
+            &[
+                "gym",
+                "fitnessstudio",
+                "palestra",
+                "academia",
+                "sportschool",
+                "ジム",
+            ],
+        ),
+        (
+            "ev:report",
+            &[
+                "report",
+                "reports",
+                "bericht",
+                "rapport",
+                "informe",
+                "relazione",
+                "relatório",
+                "verslag",
+                "報告",
+                "報告書",
+                "レポート",
+            ],
+        ),
+        (
+            "ev:invoice",
+            &[
+                "invoice",
+                "invoices",
+                "rechnung",
+                "facture",
+                "factura",
+                "fattura",
+                "fatura",
+                "factuur",
+                "請求書",
+            ],
+        ),
+        (
+            "ev:contract",
+            &[
+                "contract",
+                "contracts",
+                "vertrag",
+                "contrat",
+                "contrato",
+                "contratto",
+                "契約",
+                "契約書",
+            ],
+        ),
+        (
+            "ev:form",
+            &[
+                "form",
+                "forms",
+                "formular",
+                "formulaire",
+                "formulario",
+                "modulo",
+                "formulário",
+                "formulier",
+                "申込書",
+                "フォーム",
+            ],
+        ),
+        (
+            "ev:order",
+            &[
+                "order",
+                "orders",
+                "bestellung",
+                "commande",
+                "pedido",
+                "ordine",
+                "bestelling",
+                "注文",
+            ],
+        ),
+        (
+            "ev:ticket",
+            &[
+                "ticket",
+                "tickets",
+                "fahrkarte",
+                "billet",
+                "billete",
+                "biglietto",
+                "bilhete",
+                "kaartje",
+                "チケット",
+                "切符",
+            ],
+        ),
+        (
+            "ev:break",
+            &["break", "pause", "pausa", "pauze", "descanso", "休憩"],
+        ),
+        (
+            "ev:summary",
+            &[
+                "summary",
+                "zusammenfassung",
+                "résumé",
+                "resumen",
+                "riassunto",
+                "resumo",
+                "samenvatting",
+                "要約",
+            ],
+        ),
+        (
+            "ev:deposit",
+            &[
+                "deposit",
+                "anzahlung",
+                "acompte",
+                "depósito",
+                "acconto",
+                "aanbetaling",
+                "手付金",
+                "デポジット",
+            ],
+        ),
+        (
+            "ev:email",
+            &["email", "e-mail", "emails", "correo", "メール"],
+        ),
+        (
+            "ev:shipment",
+            &[
+                "shipment",
+                "parcel",
+                "package",
+                "paket",
+                "sendung",
+                "colis",
+                "paquete",
+                "pacco",
+                "encomenda",
+                "pakket",
+                "小包",
+                "荷物",
+            ],
+        ),
+        (
+            "ev:conference",
+            &[
+                "conference",
+                "conferences",
+                "seminar",
+                "seminars",
+                "konferenz",
+                "conférence",
+                "séminaire",
+                "conferencia",
+                "seminario",
+                "conferenza",
+                "conferência",
+                "conferentie",
+                "カンファレンス",
+                "セミナー",
+                "学会",
+            ],
+        ),
+        (
+            "ev:exhibition",
+            &[
+                "exhibition",
+                "fair",
+                "ausstellung",
+                "messe",
+                "exposition",
+                "foire",
+                "exposición",
+                "feria",
+                "mostra",
+                "fiera",
+                "exposição",
+                "feira",
+                "tentoonstelling",
+                "beurs",
+                "展示会",
+                "博覧会",
+            ],
+        ),
+        (
+            "ev:cafe",
+            &[
+                "cafe",
+                "café",
+                "bakery",
+                "bäckerei",
+                "boulangerie",
+                "panadería",
+                "panetteria",
+                "padaria",
+                "bakkerij",
+                "カフェ",
+                "喫茶店",
+                "パン屋",
+            ],
+        ),
+        (
+            "ev:gallery",
+            &[
+                "gallery",
+                "theater",
+                "theatre",
+                "galerie",
+                "galería",
+                "galleria",
+                "galeria",
+                "teatro",
+                "ギャラリー",
+                "劇場",
+            ],
+        ),
+        (
+            "ev:harbor",
+            &[
+                "harbor", "harbour", "port", "hafen", "puerto", "porto", "haven", "港",
+            ],
+        ),
+        (
+            "ev:market",
+            &[
+                "market", "markets", "markt", "marché", "mercado", "mercato", "市場",
+            ],
+        ),
+        (
+            "ev:hall",
+            &[
+                "hall",
+                "halle",
+                "salle",
+                "salón",
+                "sala",
+                "salão",
+                "zaal",
+                "ホール",
+            ],
+        ),
+        (
+            "ev:room",
+            &[
+                "room",
+                "rooms",
+                "raum",
+                "zimmer",
+                "chambre",
+                "habitación",
+                "stanza",
+                "quarto",
+                "kamer",
+                "部屋",
+            ],
+        ),
+        (
+            "ev:lobby",
+            &["lobby", "foyer", "vestíbulo", "atrio", "hal", "ロビー"],
+        ),
+        (
+            "ev:warehouse",
+            &[
+                "warehouse",
+                "depot",
+                "lager",
+                "entrepôt",
+                "almacén",
+                "magazzino",
+                "armazém",
+                "magazijn",
+                "倉庫",
+            ],
+        ),
+        (
+            "ev:booking",
+            &[
+                "booking",
+                "bookings",
+                "reservation",
+                "reservations",
+                "reservierung",
+                "buchung",
+                "réservation",
+                "reserva",
+                "prenotazione",
+                "boeking",
+                "reservering",
+                "予約受付",
+            ],
+        ),
+        (
+            "ev:service",
+            &[
+                "service",
+                "services",
+                "support",
+                "wartezimmer",
+                "kundendienst",
+                "service client",
+                "atención",
+                "servicio",
+                "servizio",
+                "serviço",
+                "servicebalie",
+                "サービス",
+                "サポート",
+            ],
+        ),
+        (
+            "ev:downtime",
+            &[
+                "downtime",
+                "outage",
+                "ausfallzeit",
+                "interruption",
+                "interrupción",
+                "interruzione",
+                "interrupção",
+                "onderbreking",
+                "停止",
+                "ダウンタイム",
+            ],
+        ),
+        (
+            "ev:deployment",
+            &[
+                "deployment",
+                "migration",
+                "onboarding",
+                "bereitstellung",
+                "déploiement",
+                "despliegue",
+                "distribuzione",
+                "implantação",
+                "implementatie",
+                "デプロイ",
+                "移行",
+            ],
+        ),
+        (
+            "ev:snack",
+            &[
+                "snack",
+                "coffee",
+                "kaffee",
+                "café",
+                "merienda",
+                "merenda",
+                "lanche",
+                "tussendoortje",
+                "軽食",
+                "コーヒー",
+            ],
+        ),
+    ];
+
+    // Language-scoped aliases prevent cross-language homonyms such as `les` (NL class vs FR article),
+    // `taller` (ES workshop vs EN comparative), `vol` (FR flight vs NL full), `probe` (DE rehearsal
+    // vs EN probe), `firma` (ES/IT signature vs DE company), `part` (FR departs), `sale` (ES departs).
+    const SCOPED_TABLE: &[(&str, &str, &[&str])] = &[
+        ("en", "ev:sale", &["sale", "sales"]),
+        ("de", "ev:sale", &["ausverkauf"]),
+        ("fr", "ev:sale", &["solde", "soldes"]),
+        ("es", "ev:sale", &["rebajas", "venta"]),
+        ("it", "ev:sale", &["saldi", "vendita"]),
+        ("pt", "ev:sale", &["saldos", "liquidação"]),
+        ("nl", "ev:sale", &["uitverkoop"]),
+        ("de", "ev:rehearsal", &["probe"]),
+        ("fr", "ev:flight", &["vol"]),
+        ("fr", "ev:departure", &["part"]),
+        ("es", "ev:workshop", &["taller"]),
+        ("es", "ev:departure", &["sale"]),
+        ("es", "ev:approval", &["firma"]),
+        ("it", "ev:approval", &["firma"]),
+        ("nl", "ev:class", &["les"]),
     ];
 
     let mut found = Vec::new();
@@ -6752,47 +9291,35 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
         .map(|(off, w)| (off, w, w.to_lowercase()))
         .collect();
     for &(offset, raw_word, ref w_lower) in &words_with_offsets {
-        let stem_lower = w_lower
-            .split_once(['\'', '’'])
-            .and_then(|(pref, stem)| {
-                (matches!(
-                    pref,
-                    "l" | "d"
-                        | "s"
-                        | "n"
-                        | "c"
-                        | "j"
-                        | "m"
-                        | "t"
-                        | "qu"
-                        | "un"
-                        | "all"
-                        | "dall"
-                        | "dell"
-                        | "nell"
-                        | "sull"
-                        | "coll"
-                ) && !stem.is_empty())
-                .then_some(stem)
+        let stem_lower = strip_latin_elision(w_lower);
+        let mut matched_key = TABLE
+            .iter()
+            .find(|&&(_, aliases)| {
+                aliases.iter().any(|alias| {
+                    !alias.contains('-')
+                        && !alias.contains(' ')
+                        && (w_lower == alias || stem_lower == *alias)
+                })
             })
-            .unwrap_or(w_lower.as_str());
-        for &(key, aliases) in TABLE {
-            let hit = aliases.iter().any(|alias| {
-                if alias.contains('-') || alias.contains(' ') {
-                    false
-                } else {
-                    w_lower == alias || stem_lower == *alias
-                }
+            .map(|&(key, _)| key);
+        if matched_key.is_none() {
+            matched_key = SCOPED_TABLE
+                .iter()
+                .find(|&&(alias_lang, _, aliases)| {
+                    alias_lang == lang
+                        && aliases
+                            .iter()
+                            .any(|alias| w_lower == alias || stem_lower == *alias)
+                })
+                .map(|&(_, key, _)| key);
+        }
+        if let Some(key) = matched_key {
+            found.push(TemporalToken {
+                anchor: TemporalAnchor::Event(key.to_string()),
+                key: key.to_string(),
+                start: offset,
+                end: offset + raw_word.len(),
             });
-            if hit {
-                found.push(TemporalToken {
-                    anchor: TemporalAnchor::Event(key.to_string()),
-                    key: key.to_string(),
-                    start: offset,
-                    end: offset + raw_word.len(),
-                });
-                break;
-            }
         }
     }
     if matches!(lang, "de" | "nl") {
@@ -6857,6 +9384,15 @@ pub(crate) fn extract_schedule_event_tokens(text: &str, lang: &str) -> Vec<Tempo
     found
 }
 
+fn strip_ja_temporal_particle(tail: &str) -> &str {
+    for p in ["から", "まで", "より", "に", "で", "へ", "の"] {
+        if let Some(rest) = tail.strip_prefix(p) {
+            return rest;
+        }
+    }
+    tail
+}
+
 fn find_replaced_temporal_token(
     text: &str,
     tokens: &[TemporalToken],
@@ -6869,9 +9405,11 @@ fn find_replaced_temporal_token(
                 continue;
             }
             let tail = text[t.end..].trim_start();
+            let after_p = strip_ja_temporal_particle(tail);
             let is_rep = tail.starts_with("の代わりに")
-                || tail.starts_with("ではなく")
-                || tail.starts_with("じゃなく");
+                || after_p.starts_with("ではなく")
+                || after_p.starts_with("ではなくて")
+                || after_p.starts_with("じゃなく");
             if is_rep {
                 match &found {
                     None => found = Some(t.anchor.clone()),
@@ -6940,26 +9478,52 @@ fn find_replaced_temporal_token(
                     | "by"
                     | "from"
                     | "to"
+                    | "the"
                     | "um"
                     | "am"
+                    | "dem"
+                    | "der"
+                    | "den"
+                    | "das"
+                    | "die"
                     | "à"
                     | "a"
                     | "au"
                     | "aux"
+                    | "le"
+                    | "les"
+                    | "du"
+                    | "des"
                     | "en"
                     | "alle"
                     | "all'"
                     | "alla"
+                    | "il"
+                    | "lo"
+                    | "gli"
+                    | "i"
+                    | "del"
+                    | "della"
+                    | "dal"
+                    | "dalla"
                     | "às"
                     | "as"
                     | "ao"
-                    | "das"
                     | "las"
                     | "los"
                     | "el"
                     | "la"
+                    | "do"
+                    | "da"
+                    | "os"
+                    | "o"
+                    | "no"
+                    | "na"
+                    | "em"
                     | "om"
                     | "op"
+                    | "het"
+                    | "de"
             ) {
                 prefix = head.trim_end();
                 continue;
@@ -6982,11 +9546,9 @@ fn find_negated_temporal_token(
                 continue;
             }
             let tail = text[t.end..].trim_start();
-            let after_p = tail
-                .strip_prefix('に')
-                .or_else(|| tail.strip_prefix('で'))
-                .unwrap_or(tail);
-            if after_p.starts_with("ではなく")
+            let after_p = strip_ja_temporal_particle(tail);
+            if after_p.starts_with("ではなくて")
+                || after_p.starts_with("ではなく")
                 || after_p.starts_with("ではない")
                 || after_p.starts_with("ではありません")
                 || after_p.starts_with("じゃなくて")
@@ -7018,23 +9580,34 @@ fn find_negated_temporal_token(
         }
         let prefix_owned = text[..t.start].to_lowercase();
         let mut prefix = prefix_owned.trim_end();
-        for _ in 0..3 {
-            let is_neg = neg_words.iter().any(|nw| {
+        for _ in 0..4 {
+            let matched_kw = neg_words.iter().any(|nw| {
                 prefix
                     .strip_suffix(*nw)
                     .is_some_and(|b| b.is_empty() || b.ends_with(|c: char| !c.is_alphanumeric()))
             }) || (lang == "fr"
-                && prefix.strip_suffix("plus").is_some_and(|b| {
-                    (b.is_empty() || b.ends_with(|c: char| !c.is_alphanumeric()))
-                        && b.rsplit(&[',', ';', '.', ':'][..])
-                            .next()
-                            .is_some_and(|seg| {
-                                seg.contains("n'")
-                                    || seg.contains("n’")
-                                    || seg.split_whitespace().any(|w| w == "ne")
-                            })
+                && ["plus", "pas"].iter().any(|nw| {
+                    prefix.strip_suffix(*nw).is_some_and(|b| {
+                        (b.is_empty() || b.ends_with(|c: char| !c.is_alphanumeric()))
+                            && b.rsplit(&[',', ';', '.', ':'][..])
+                                .next()
+                                .is_some_and(|seg| {
+                                    seg.contains("n'")
+                                        || seg.contains("n’")
+                                        || seg.split_whitespace().any(|w| w == "ne")
+                                })
+                    })
                 }));
-            if is_neg {
+            let is_scalar_only = prefix.ends_with("not only")
+                || prefix.ends_with("nicht nur")
+                || prefix.ends_with("non seulement")
+                || prefix.ends_with("pas seulement")
+                || prefix.ends_with("no solo")
+                || prefix.ends_with("no sólo")
+                || prefix.ends_with("non solo")
+                || prefix.ends_with("não só")
+                || prefix.ends_with("niet alleen");
+            if matched_kw && !is_scalar_only {
                 match &found {
                     None => found = Some(t.anchor.clone()),
                     Some(prev) if prev != &t.anchor => return None,
@@ -7052,14 +9625,33 @@ fn find_negated_temporal_token(
                     | "by"
                     | "from"
                     | "to"
+                    | "the"
                     | "um"
                     | "am"
+                    | "dem"
+                    | "der"
+                    | "den"
+                    | "das"
+                    | "die"
                     | "à"
                     | "a"
                     | "au"
+                    | "aux"
+                    | "le"
+                    | "les"
+                    | "du"
+                    | "des"
                     | "en"
                     | "alle"
                     | "allem"
+                    | "il"
+                    | "lo"
+                    | "gli"
+                    | "i"
+                    | "del"
+                    | "della"
+                    | "dal"
+                    | "dalla"
                     | "às"
                     | "ao"
                     | "as"
@@ -7071,9 +9663,13 @@ fn find_negated_temporal_token(
                     | "la"
                     | "om"
                     | "op"
+                    | "het"
+                    | "de"
                     | "em"
                     | "no"
                     | "na"
+                    | "do"
+                    | "da"
             ) {
                 prefix = head.trim_end();
                 continue;
@@ -7082,6 +9678,126 @@ fn find_negated_temporal_token(
         }
     }
     found
+}
+
+fn find_contrastive_clause_negated_token(
+    text: &str,
+    tokens: &[TemporalToken],
+    lang: &str,
+    locale: &str,
+) -> Option<TemporalAnchor> {
+    if tokens.len() < 2 {
+        return None;
+    }
+    let uniq_keys: BTreeSet<&str> = tokens.iter().map(|t| t.key.as_str()).collect();
+    if uniq_keys.len() < 2 {
+        return None;
+    }
+    let clauses = split_temporal_clauses(text, lang);
+    if clauses.len() < 2 {
+        return None;
+    }
+
+    let bound_markers: &[&str] = match lang {
+        "en" => &[
+            "before",
+            "after",
+            "until",
+            "till",
+            "prior to",
+            "earlier than",
+            "later than",
+        ],
+        "de" => &[
+            "vor",
+            "nach",
+            "bis",
+            "bevor",
+            "nachdem",
+            "früher als",
+            "später als",
+        ],
+        "fr" => &["avant", "après", "jusqu", "plus tôt que", "plus tard que"],
+        "es" => &["antes", "después", "hasta", "más tarde que"],
+        "it" => &["prima", "dopo", "fino", "più tardi di"],
+        "pt" => &["antes", "depois", "até", "mais tarde que"],
+        "nl" => &["voor", "vóór", "na", "tot", "voordat", "nadat", "later dan"],
+        "ja" => &["前", "後", "まで", "以降", "以前"],
+        _ => &[],
+    };
+    let scalar_only: &[&str] = &[
+        "not only",
+        "nicht nur",
+        "non seulement",
+        "pas seulement",
+        "no solo",
+        "no sólo",
+        "non solo",
+        "não só",
+        "niet alleen",
+        "だけではなく",
+        "だけでなく",
+        "ばかりでなく",
+    ];
+
+    let mut cursor = 0usize;
+    let mut clause_records: Vec<(TemporalAnchor, String, bool)> = Vec::new();
+    for clause in &clauses {
+        let trimmed = clause.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let rel = text[cursor..].find(trimmed)?;
+        let c_start = cursor + rel;
+        let c_end = c_start + trimmed.len();
+        cursor = c_end;
+
+        let in_clause: Vec<&TemporalToken> = tokens
+            .iter()
+            .filter(|t| t.start >= c_start && t.end <= c_end)
+            .collect();
+        let clause_keys: BTreeSet<&str> = in_clause.iter().map(|t| t.key.as_str()).collect();
+        if clause_keys.len() != 1 {
+            continue;
+        }
+        let tok = in_clause[0];
+        let clower = trimmed.to_lowercase();
+        if scalar_only.iter().any(|s| clower.contains(s)) {
+            return None;
+        }
+        let has_fr_non = lang == "fr"
+            && !clower.contains("non-")
+            && find_phrase_boundary_from(trimmed, "non", 0).is_some()
+            && !clower.contains("sinon");
+        let is_neg = clause_has_negation(trimmed, locale) || has_fr_non;
+        if is_neg {
+            let local_start = tok.start - c_start;
+            let pre = &trimmed[..local_start];
+            let post = &trimmed[tok.end - c_start..];
+            let bound_in_pre = bound_markers
+                .iter()
+                .any(|m| find_phrase_boundary_from(pre, m, 0).is_some());
+            let bound_in_ja_post = lang == "ja"
+                && ["の前", "の後", "より前", "より後", "まで", "以降", "以前"]
+                    .iter()
+                    .any(|m| post.trim_start().contains(m));
+            if bound_in_pre || bound_in_ja_post {
+                return None;
+            }
+        }
+        clause_records.push((tok.anchor.clone(), tok.key.clone(), is_neg));
+    }
+
+    let neg_records: Vec<&(TemporalAnchor, String, bool)> =
+        clause_records.iter().filter(|(_, _, n)| *n).collect();
+    if neg_records.len() != 1 {
+        return None;
+    }
+    let neg_key = &neg_records[0].1;
+    let has_other_pos = clause_records
+        .iter()
+        .any(|(_, k, is_neg)| !is_neg && k != neg_key);
+    has_other_pos.then(|| neg_records[0].0.clone())
 }
 
 #[cfg(test)]
@@ -7563,6 +10279,267 @@ mod tests {
                 (ja_topic_bad, "ja", &[(0, 0, 5), (1, 8, 12)]),
             )
             .is_some()
+        );
+    }
+
+    #[test]
+    fn multilingual_phase_range_reschedule_and_event_bindings_work_without_order_false_alarms() {
+        // Phase verbs bound to diverse clock formats, weekdays, months, and month-day dates across 8 languages.
+        assert!(
+            compare_temporal_frames(
+                "Boarding starts at 9 a.m. and check-out ends at 5 p.m.",
+                "Das Einsteigen beginnt um 17 Uhr und der Check-out endet um 9 Uhr.",
+                "en",
+                "de",
+            )
+            .is_some()
+        );
+        assert!(
+            compare_temporal_frames(
+                "Check-out ends at 5 p.m.; boarding starts at 9 a.m.",
+                "Boarding starts at 9 a.m. and check-out ends at 5 p.m.",
+                "en",
+                "en",
+            )
+            .is_none()
+        );
+        assert!(
+            compare_temporal_frames(
+                "The pass is valid from May 4 until May 12.",
+                "Le laissez-passer est valable du 12 mai au 4 mai.",
+                "en",
+                "fr",
+            )
+            .is_some()
+        );
+        assert!(
+            compare_temporal_frames(
+                "La apertura es en abril y el cierre es en octubre.",
+                "L'apertura è ad ottobre e la chiusura è ad aprile.",
+                "es",
+                "it",
+            )
+            .is_some()
+        );
+        assert!(
+            compare_temporal_frames(
+                "A entrega ocorre na segunda-feira e a devolução na sexta-feira.",
+                "De bezorging is op vrijdag en het retour is op maandag.",
+                "pt",
+                "nl",
+            )
+            .is_some()
+        );
+        assert!(
+            compare_temporal_frames(
+                "受付は午前9時30分に始まり、午後4時に終わります。",
+                "Reception starts at 16:00 and ends at 09:30.",
+                "ja",
+                "en",
+            )
+            .is_some()
+        );
+
+        // Directional ranges, reschedules, contrastive negations, and before/after shifts.
+        assert!(
+            compare_temporal_frames(
+                "The workshop was moved from Tuesday to Thursday.",
+                "Der Workshop wurde von Donnerstag auf Dienstag verschoben.",
+                "en",
+                "de",
+            )
+            .is_some()
+        );
+        assert!(
+            compare_temporal_frames(
+                "Die Sitzung findet nicht am Dienstag statt, sondern am Freitag.",
+                "The session does not take place on Friday; it takes place on Tuesday.",
+                "de",
+                "en",
+            )
+            .is_some()
+        );
+        assert!(
+            compare_temporal_frames(
+                "Submit the report before May 4, and wait until 09:30 to sign.",
+                "Wait until 09:30 to sign, and submit the report before May 4.",
+                "en",
+                "en",
+            )
+            .is_none()
+        );
+
+        // Distinct common-noun events vs harmless clause reordering.
+        assert!(
+            compare_temporal_frames(
+                "Boarding is at 08:10 and departure is at 08:40.",
+                "El embarque es a las 08:40 y la salida es a las 08:10.",
+                "en",
+                "es",
+            )
+            .is_some()
+        );
+        assert!(
+            compare_temporal_frames(
+                "Departure is at 08:40; boarding is at 08:10.",
+                "L'embarquement est à 08:10 et le départ est à 08:40.",
+                "en",
+                "fr",
+            )
+            .is_none()
+        );
+        assert!(
+            compare_temporal_frames(
+                "Les ateliers commencent à 09:00 et se terminent à 17:00.",
+                "The workshops start at 09:00 and end at 17:00.",
+                "fr",
+                "en",
+            )
+            .is_none()
+        );
+        assert!(
+            compare_temporal_frames(
+                "A taller bridge is open from 09:00 to 18:00.",
+                "Een hogere brug is geopend van 09:00 tot 18:00.",
+                "en",
+                "nl",
+            )
+            .is_none()
+        );
+        assert!(
+            compare_temporal_frames(
+                "Die Firma öffnet um 08:00 und schließt um 18:00.",
+                "The company opens at 08:00 and closes at 18:00.",
+                "de",
+                "en",
+            )
+            .is_none()
+        );
+        assert!(
+            compare_temporal_frames(
+                "The gate does not open before 08:00; it closes at 17:00.",
+                "Le portail n'ouvre pas avant 08:00 ; il ferme à 17:00.",
+                "en",
+                "fr",
+            )
+            .is_none()
+        );
+        assert!(
+            compare_temporal_frames(
+                "The clinic opens at 08:00 and the pharmacy opens at 09:00.",
+                "Die Klinik öffnet um 09:00 Uhr und die Apotheke öffnet um 08:00 Uhr.",
+                "en",
+                "de",
+            )
+            .is_some()
+        );
+        assert!(
+            compare_temporal_frames(
+                "The report is due on Monday and the invoice is due on Friday.",
+                "El informe vence el viernes y la factura vence el lunes.",
+                "en",
+                "es",
+            )
+            .is_some()
+        );
+        assert!(
+            compare_temporal_frames(
+                "Support is open from 09:00 to 12:00 and from 14:00 to 17:00.",
+                "Il supporto è aperto dalle 09:00 alle 17:00 e dalle 12:00 alle 14:00.",
+                "en",
+                "it",
+            )
+            .is_some()
+        );
+        assert!(
+            compare_temporal_frames(
+                "Support runs from 14:00 to 17:00 and from 09:00 to 12:00.",
+                "Support runs from 09:00 to 12:00 and from 14:00 to 17:00.",
+                "en",
+                "en",
+            )
+            .is_none()
+        );
+        assert!(
+            compare_temporal_frames(
+                "Trains run every 15 minutes in the morning and every 30 minutes in the evening.",
+                "Os trens circulam a cada 30 minutos pela manhã e a cada 15 minutos à noite.",
+                "en",
+                "pt",
+            )
+            .is_some()
+        );
+        assert!(
+            compare_temporal_frames(
+                "The bus arrives 15 minutes after the train.",
+                "De trein komt 15 minuten na de bus aan.",
+                "en",
+                "nl",
+            )
+            .is_some()
+        );
+        assert!(
+            compare_temporal_frames(
+                "The clinic opens at 08:00 on weekdays and at 10:00 on weekends.",
+                "クリニックは平日は08:00に、週末は10:00に開きます。",
+                "en",
+                "ja",
+            )
+            .is_none()
+        );
+        assert!(
+            compare_temporal_frames(
+                "The clinic opens at 08:00 on weekdays and at 10:00 on weekends.",
+                "クリニックは平日は10:00に、週末は08:00に開きます。",
+                "en",
+                "ja",
+            )
+            .is_some()
+        );
+        assert!(
+            compare_temporal_frames(
+                "The 09:30 train arrives at 14:05.",
+                "The 14:05 train arrives at 09:30.",
+                "en",
+                "en",
+            )
+            .is_some()
+        );
+        assert!(
+            compare_temporal_frames(
+                "The 09:30 train arrives at 14:05.",
+                "Mit Ankunft um 14:05 fährt der Zug von 09:30.",
+                "en",
+                "de",
+            )
+            .is_none()
+        );
+        assert!(
+            compare_temporal_frames(
+                "The morning shift is from 08:00 to 12:00 and the evening shift is from 13:00 to 17:00.",
+                "Die Frühschicht ist von 13:00 bis 17:00 Uhr und die Spätschicht ist von 08:00 bis 12:00 Uhr.",
+                "en",
+                "de",
+            )
+            .is_some()
+        );
+        assert!(
+            compare_temporal_frames(
+                "The museum opens at 09:00 and the concert starts at 19:00.",
+                "Het museum opent om 19:00 uur en het concert begint om 09:00 uur.",
+                "en",
+                "nl",
+            )
+            .is_some()
+        );
+        assert!(
+            compare_temporal_frames(
+                "Support stays open from 4 to 9 May in Amsterdam.",
+                "De ondersteuning is geopend van 4 mei tot en met 9 mei in Amsterdam.",
+                "en",
+                "nl",
+            )
+            .is_none()
         );
     }
 }

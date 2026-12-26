@@ -308,6 +308,32 @@ fn extract_source_entities(src: &str) -> Vec<String> {
 
 fn strip_elision_prefix(word: &str) -> &str {
     for prefix in [
+        "dall'",
+        "dall\u{2019}",
+        "dell'",
+        "dell\u{2019}",
+        "nell'",
+        "nell\u{2019}",
+        "sull'",
+        "sull\u{2019}",
+        "coll'",
+        "coll\u{2019}",
+        "Dall'",
+        "Dall\u{2019}",
+        "Dell'",
+        "Dell\u{2019}",
+        "Nell'",
+        "Nell\u{2019}",
+        "Sull'",
+        "Sull\u{2019}",
+        "all'",
+        "all\u{2019}",
+        "All'",
+        "All\u{2019}",
+        "qu'",
+        "qu\u{2019}",
+        "Qu'",
+        "Qu\u{2019}",
         "d'",
         "d\u{2019}",
         "l'",
@@ -324,6 +350,35 @@ fn strip_elision_prefix(word: &str) -> &str {
         }
     }
     word
+}
+
+fn fold_umlaut_digraph_latin(raw: &str) -> String {
+    let mut expanded = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            'ä' | 'Ä' => expanded.push_str("ae"),
+            'ö' | 'Ö' => expanded.push_str("oe"),
+            'ü' | 'Ü' => expanded.push_str("ue"),
+            _ => expanded.push(ch),
+        }
+    }
+    fold_ascii_latin(&expanded)
+}
+
+fn latin_entity_words_match(candidate: &str, entity: &str) -> bool {
+    let fa = fold_ascii_latin(candidate);
+    let fb = fold_ascii_latin(entity);
+    if fa == fb {
+        return true;
+    }
+    let ua = fold_umlaut_digraph_latin(candidate);
+    let ub = fold_umlaut_digraph_latin(entity);
+    if ua == ub {
+        return true;
+    }
+    fb.len() >= 4
+        && ((fa.len() >= fb.len() && fa.starts_with(&fb))
+            || (ua.len() >= ub.len() && ua.starts_with(&ub)))
 }
 
 fn match_latin_entities(text: &str, entities: &[String]) -> Vec<EntitySpan> {
@@ -346,10 +401,10 @@ fn match_latin_entities(text: &str, entities: &[String]) -> Vec<EntitySpan> {
 
 fn match_target_entities(text: &str, entities: &[String], lang: &str) -> Vec<EntitySpan> {
     let mut spans = match_latin_entities(text, entities);
-    let mut matched_count: BTreeSet<usize> = spans.iter().map(|s| s.entity_idx).collect();
+    let latin_matched: BTreeSet<usize> = spans.iter().map(|s| s.entity_idx).collect();
+    let mut matched_count = latin_matched.clone();
 
-    if matched_count.len() < entities.len() {
-        let folded_entities: Vec<String> = entities.iter().map(|e| fold_ascii_latin(e)).collect();
+    if latin_matched.len() < entities.len() {
         let entity_clusters: Vec<Option<&'static str>> =
             entities.iter().map(|e| exonym_cluster(e)).collect();
         for (offset, raw_word) in text.unicode_word_indices() {
@@ -358,12 +413,14 @@ fn match_target_entities(text: &str, entities: &[String], lang: &str) -> Vec<Ent
                 .trim_end_matches("’s");
             let delta = raw_word.len().saturating_sub(stripped.len());
             let folded = fold_ascii_latin(stripped);
+            let umlaut_folded = fold_umlaut_digraph_latin(stripped);
             let cluster = exonym_cluster(stripped);
             for idx in 0..entities.len() {
-                if matched_count.contains(&idx) {
+                if latin_matched.contains(&idx) {
                     continue;
                 }
-                let exact_folded = folded == folded_entities[idx];
+                let exact_folded = folded == fold_ascii_latin(&entities[idx])
+                    || umlaut_folded == fold_umlaut_digraph_latin(&entities[idx]);
                 let exonym_hit = cluster.is_some() && cluster == entity_clusters[idx];
                 if exact_folded || exonym_hit {
                     spans.push(EntitySpan {
@@ -384,7 +441,32 @@ fn match_target_entities(text: &str, entities: &[String], lang: &str) -> Vec<Ent
                 .chars()
                 .any(|ch| ('\u{4E00}'..='\u{9FFF}').contains(&ch)))
     {
-        for kanji_form in ["日本", "東京", "大阪", "京都", "北京"] {
+        for kanji_form in [
+            "日本",
+            "東京",
+            "大阪",
+            "京都",
+            "横浜",
+            "名古屋",
+            "神戸",
+            "福岡",
+            "札幌",
+            "仙台",
+            "広島",
+            "奈良",
+            "沖縄",
+            "北京",
+            "上海",
+            "香港",
+            "中国",
+            "韓国",
+            "台湾",
+            "台北",
+            "米国",
+            "英国",
+            "欧州",
+            "アジア",
+        ] {
             if let Some(kc) = exonym_cluster(kanji_form)
                 && let Some(pos) = text.find(kanji_form)
             {
@@ -419,11 +501,17 @@ fn match_katakana_entities(
     entities: &[String],
     already_matched: &BTreeSet<usize>,
 ) -> Vec<EntitySpan> {
-    let src_keys: Vec<(usize, String)> = entities
+    let src_keys: Vec<(usize, String, String)> = entities
         .iter()
         .enumerate()
         .filter(|(i, _)| !already_matched.contains(i))
-        .map(|(i, name)| (i, latin_phonetic_skeleton(name)))
+        .map(|(i, name)| {
+            (
+                i,
+                latin_phonetic_skeleton(name),
+                latin_consonant_skeleton(name),
+            )
+        })
         .collect();
 
     let mut kat_spans = Vec::new();
@@ -446,9 +534,11 @@ fn match_katakana_entities(
     let entity_clusters: Vec<Option<&'static str>> =
         entities.iter().map(|e| exonym_cluster(e)).collect();
     let mut matched_entities = already_matched.clone();
+    let mut matched_kat = BTreeSet::new();
 
     let mut out = Vec::new();
-    for (start, end) in kat_spans {
+    let mut kat_decoded: Vec<(usize, usize, usize, String, String)> = Vec::new();
+    for (ki, &(start, end)) in kat_spans.iter().enumerate() {
         let raw_kat = &text[start..end];
         if raw_kat.chars().count() < 2 {
             continue;
@@ -458,6 +548,7 @@ fn match_katakana_entities(
                 .find(|&i| !matched_entities.contains(&i) && entity_clusters[i] == Some(kc))
         {
             matched_entities.insert(idx);
+            matched_kat.insert(ki);
             out.push(EntitySpan {
                 entity_idx: idx,
                 start,
@@ -467,12 +558,13 @@ fn match_katakana_entities(
         }
         let kat_rom = katakana_to_phonetic(raw_kat);
         let kat_key = latin_phonetic_skeleton(&kat_rom);
+        let kat_cons = latin_consonant_skeleton(&kat_rom);
         if kat_key.is_empty() {
             continue;
         }
         let mut best: Option<(usize, usize)> = None;
         let mut second_dist = usize::MAX;
-        for (entity_idx, src_key) in &src_keys {
+        for (entity_idx, src_key, _) in &src_keys {
             if matched_entities.contains(entity_idx) {
                 continue;
             }
@@ -498,11 +590,111 @@ fn match_katakana_entities(
             && best_d < second_dist
         {
             matched_entities.insert(entity_idx);
+            matched_kat.insert(ki);
             out.push(EntitySpan {
                 entity_idx,
                 start,
                 end,
             });
+        } else {
+            kat_decoded.push((ki, start, end, kat_key, kat_cons));
+        }
+    }
+
+    // Pass 2: consonant-skeleton fallback for common English/German names and cities whose vowels shift
+    // under katakana transliteration (`Peter`/`ピーター`, `Paul`/`ポール`, `Claire`/`クレア`, `Graz`/`グラーツ`).
+    for (ki, start, end, _, kat_cons) in kat_decoded {
+        if matched_kat.contains(&ki) || kat_cons.chars().count() < 2 {
+            continue;
+        }
+        let mut best: Option<(usize, usize)> = None;
+        let mut second_dist = usize::MAX;
+        for (entity_idx, _, src_cons) in &src_keys {
+            if matched_entities.contains(entity_idx) || src_cons.chars().count() < 2 {
+                continue;
+            }
+            let d = levenshtein(&kat_cons, src_cons);
+            let min_len = kat_cons.chars().count().min(src_cons.chars().count());
+            let limit = if min_len >= 3 { 1 } else { 0 };
+            if d <= limit {
+                match best {
+                    None => best = Some((*entity_idx, d)),
+                    Some((_, best_d)) if d < best_d => {
+                        second_dist = best_d;
+                        best = Some((*entity_idx, d));
+                    }
+                    Some((_, _)) => {
+                        second_dist = second_dist.min(d);
+                    }
+                }
+            } else {
+                second_dist = second_dist.min(d);
+            }
+        }
+        if let Some((entity_idx, best_d)) = best
+            && best_d < second_dist
+        {
+            matched_entities.insert(entity_idx);
+            matched_kat.insert(ki);
+            out.push(EntitySpan {
+                entity_idx,
+                start,
+                end,
+            });
+        }
+    }
+    out
+}
+
+fn latin_consonant_skeleton(raw: &str) -> String {
+    let lower = raw
+        .to_lowercase()
+        .replace("ph", "f")
+        .replace("qu", "k")
+        .replace("th", "t")
+        .replace("ck", "k")
+        .replace("ts", "z")
+        .replace("tz", "z")
+        .replace('x', "ks");
+    let trimmed = if lower.len() >= 4 && lower.ends_with('e') && !lower.ends_with("ee") {
+        &lower[..lower.len() - 1]
+    } else {
+        &lower
+    };
+    let mut out = String::with_capacity(trimmed.len());
+    let chars: Vec<char> = trimmed.chars().collect();
+    for (i, &ch) in chars.iter().enumerate() {
+        if !ch.is_ascii_alphabetic() {
+            continue;
+        }
+        if matches!(ch, 'a' | 'e' | 'i' | 'o' | 'u' | 'y' | 'h' | 'w') {
+            if i == 0 && ch == 'y' {
+                out.push('y');
+            }
+            continue;
+        }
+        let mapped = match ch {
+            'l' => 'r',
+            'v' => 'b',
+            'j' => 'y',
+            'g' => {
+                if chars.get(i + 1).is_some_and(|n| matches!(n, 'e' | 'i')) {
+                    'y'
+                } else {
+                    'g'
+                }
+            }
+            'c' => {
+                if chars.get(i + 1).is_some_and(|n| matches!(n, 'e' | 'i')) {
+                    's'
+                } else {
+                    'k'
+                }
+            }
+            other => other,
+        };
+        if !out.ends_with(mapped) {
+            out.push(mapped);
         }
     }
     out
@@ -525,17 +717,40 @@ fn levenshtein(a: &str, b: &str) -> usize {
 }
 
 fn latin_phonetic_skeleton(raw: &str) -> String {
-    let lower = raw.to_lowercase().replace("ph", "f").replace("qu", "k");
+    let lower = raw
+        .to_lowercase()
+        .replace("ph", "f")
+        .replace("qu", "k")
+        .replace("th", "t")
+        .replace("ck", "k")
+        .replace("ts", "z")
+        .replace("tz", "z")
+        .replace('x', "ks");
+    let lower = if lower.len() >= 4 && lower.ends_with('e') && !lower.ends_with("ee") {
+        &lower[..lower.len() - 1]
+    } else {
+        &lower
+    };
     let mut out = String::with_capacity(lower.len());
     let chars: Vec<char> = lower.chars().collect();
     for (i, &ch) in chars.iter().enumerate() {
         if !ch.is_ascii_alphabetic() {
             continue;
         }
+        if ch == 'h' && i > 0 && (i + 1 == chars.len() || !chars[i + 1].is_ascii_alphabetic()) {
+            continue;
+        }
         let mapped = match ch {
             'l' => 'r',
             'v' => 'b',
             'j' => 'y',
+            'g' => {
+                if chars.get(i + 1).is_some_and(|n| matches!(n, 'e' | 'i')) {
+                    'y'
+                } else {
+                    'g'
+                }
+            }
             'c' => {
                 if chars.get(i + 1).is_some_and(|n| matches!(n, 'e' | 'i')) {
                     's'
@@ -550,7 +765,8 @@ fn latin_phonetic_skeleton(raw: &str) -> String {
             out.push(mapped);
         }
     }
-    // Trim Japanese epenthetic trailing '-u' after a consonant (e.g. トマス -> tomasu -> tomas).
+    // Trim Japanese epenthetic trailing '-u' after a consonant (e.g. トマス -> tomasu -> tomas)
+    // and fold English/German trailing `-er/-or/-ar` to `-a` (`Peter` -> `peta` <-> `ピーター` `pita`).
     if out.ends_with('u')
         && out.len() >= 4
         && out
@@ -559,6 +775,16 @@ fn latin_phonetic_skeleton(raw: &str) -> String {
             .is_some_and(|b| !matches!(b, b'a' | b'e' | b'i' | b'o' | b'u'))
     {
         out.pop();
+    }
+    if out.len() >= 4
+        && (out.ends_with("er") || out.ends_with("or") || out.ends_with("ar"))
+        && out
+            .as_bytes()
+            .get(out.len() - 3)
+            .is_some_and(|b| !matches!(b, b'a' | b'e' | b'i' | b'o' | b'u'))
+    {
+        out.truncate(out.len() - 2);
+        out.push('a');
     }
     out
 }
@@ -640,7 +866,33 @@ fn kat_digraph(a: char, b: char) -> Option<&'static str> {
         ('ウ', 'ィ') => "wi",
         ('ウ', 'ェ') => "we",
         ('ウ', 'ォ') => "wo",
+        ('ス', 'ィ') => "si",
+        ('ズ', 'ィ') => "zi",
         ('ツ', 'ァ') => "tsa",
+        ('ツ', 'ィ') => "tsi",
+        ('ツ', 'ェ') => "tse",
+        ('ツ', 'ォ') => "tso",
+        ('テ', 'ェ') => "te",
+        ('デ', 'ェ') => "de",
+        ('フ', 'ュ') => "fyu",
+        ('ヴ', 'ュ') => "byu",
+        ('ク', 'ァ') => "kwa",
+        ('ク', 'ィ') => "kwi",
+        ('ク', 'ェ') => "kwe",
+        ('ク', 'ォ') => "kwo",
+        ('グ', 'ァ') => "gwa",
+        ('イ', 'ェ') => "ye",
+        ('ウ', 'ァ') => "wa",
+        ('キ', 'ェ') => "kye",
+        ('ニ', 'ェ') => "nye",
+        ('ヒ', 'ェ') => "hye",
+        ('ビ', 'ェ') => "bye",
+        ('ピ', 'ェ') => "pye",
+        ('リ', 'ェ') => "rye",
+        ('テ', 'ャ') => "tya",
+        ('テ', 'ョ') => "tyo",
+        ('デ', 'ャ') => "dya",
+        ('デ', 'ョ') => "dyo",
         _ => return None,
     };
     Some(out)
@@ -821,29 +1073,6 @@ where
         && src_pairs != tgt_pairs
 }
 
-fn check_clause_pair_bindings<FA, FV>(
-    src_plain: &str,
-    tgt_plain: &str,
-    src_lang: &str,
-    tgt_lang: &str,
-    extract_anchor: FA,
-    extract_value: FV,
-) -> bool
-where
-    FA: FnMut(&str, &str) -> Option<Vec<String>>,
-    FV: FnMut(&str, &str) -> Option<Vec<String>>,
-{
-    check_clause_pair_bindings_with_splitter(
-        src_plain,
-        tgt_plain,
-        src_lang,
-        tgt_lang,
-        false,
-        extract_anchor,
-        extract_value,
-    )
-}
-
 fn extract_entity_keys_in_clause(
     clause: &str,
     entities: &[String],
@@ -867,10 +1096,16 @@ fn extract_non_clock_amount_keys(clause: &str, locale: &str) -> Option<Vec<Strin
 }
 
 fn extract_clock_keys(clause: &str, lang: &str) -> Option<Vec<String>> {
-    let mut keys: Vec<String> = extract_clock_tokens_in_lang(clause, Some(lang))
-        .into_iter()
-        .map(|t| t.key)
-        .collect();
+    let toks = extract_clock_tokens_in_lang(clause, Some(lang));
+    if toks.len() == 2
+        && toks[0].key != toks[1].key
+        && clause.is_char_boundary(toks[0].end)
+        && clause.is_char_boundary(toks[1].start)
+        && has_range_connector(&clause[toks[0].end..toks[1].start], lang)
+    {
+        return Some(vec![format!("{}..{}", toks[0].key, toks[1].key)]);
+    }
+    let mut keys: Vec<String> = toks.into_iter().map(|t| t.key).collect();
     if keys.is_empty() {
         let (nums_map, _) = numbers_in_prose(clause, lang);
         for (k, c) in nums_map {
@@ -889,6 +1124,59 @@ fn extract_clock_keys(clause: &str, lang: &str) -> Option<Vec<String>> {
         }
     }
     Some(keys)
+}
+
+fn has_range_connector(between: &str, lang: &str) -> bool {
+    let b = between.trim().to_lowercase();
+    if matches!(b.as_str(), "-" | "–" | "—" | "->" | "〜" | "～") {
+        return true;
+    }
+    if lang == "ja" {
+        return b.contains("から") || b.contains('〜') || b.contains('～');
+    }
+    if between.contains([',', ';']) {
+        return false;
+    }
+    b.unicode_words().any(|w| {
+        matches!(
+            w,
+            "to" | "bis"
+                | "until"
+                | "till"
+                | "through"
+                | "thru"
+                | "à"
+                | "au"
+                | "a"
+                | "al"
+                | "ao"
+                | "até"
+                | "hasta"
+                | "tot"
+                | "and"
+                | "und"
+                | "et"
+                | "y"
+                | "e"
+                | "en"
+        )
+    })
+}
+
+fn collapse_two_token_range(
+    clause: &str,
+    lang: &str,
+    keys: Vec<(String, usize, usize)>,
+) -> Vec<String> {
+    if keys.len() == 2
+        && keys[0].0 != keys[1].0
+        && clause.is_char_boundary(keys[0].2)
+        && clause.is_char_boundary(keys[1].1)
+        && has_range_connector(&clause[keys[0].2..keys[1].1], lang)
+    {
+        return vec![format!("{}..{}", keys[0].0, keys[1].0)];
+    }
+    keys.into_iter().map(|(k, _, _)| k).collect()
 }
 
 fn check_entity_amount_bindings(
@@ -936,11 +1224,12 @@ fn check_entity_temporal_bindings(
     src_lang: &str,
     tgt_lang: &str,
 ) -> Option<String> {
-    if check_clause_pair_bindings(
+    if check_clause_pair_bindings_with_splitter(
         src_plain,
         tgt_plain,
         src_lang,
         tgt_lang,
+        true,
         |c, l| extract_entity_keys_in_clause(c, entities, l),
         extract_clock_keys,
     ) {
@@ -949,19 +1238,19 @@ fn check_entity_temporal_bindings(
                 .into(),
         );
     }
-    if check_clause_pair_bindings(
+    if check_clause_pair_bindings_with_splitter(
         src_plain,
         tgt_plain,
         src_lang,
         tgt_lang,
+        true,
         |c, l| extract_entity_keys_in_clause(c, entities, l),
-        |c, _| {
-            Some(
-                extract_weekday_tokens(c)
-                    .into_iter()
-                    .map(|t| t.key)
-                    .collect(),
-            )
+        |c, l| {
+            let pairs = extract_weekday_tokens(c)
+                .into_iter()
+                .map(|t| (t.key, t.start, t.end))
+                .collect();
+            Some(collapse_two_token_range(c, l, pairs))
         },
     ) {
         return Some(
@@ -969,28 +1258,56 @@ fn check_entity_temporal_bindings(
                 .into(),
         );
     }
-    if check_clause_pair_bindings(
+    if check_clause_pair_bindings_with_splitter(
         src_plain,
         tgt_plain,
         src_lang,
         tgt_lang,
+        true,
         |c, l| extract_entity_keys_in_clause(c, entities, l),
-        |c, _| Some(extract_month_tokens(c).into_iter().map(|t| t.key).collect()),
+        |c, l| {
+            let pairs = extract_month_tokens(c)
+                .into_iter()
+                .map(|t| (t.key, t.start, t.end))
+                .collect();
+            Some(collapse_two_token_range(c, l, pairs))
+        },
     ) {
         return Some(
             "Check schedule bindings across clauses: a month appears attached to a different entity or place."
                 .into(),
         );
     }
-    if check_clause_pair_bindings(
+    if check_clause_pair_bindings_with_splitter(
         src_plain,
         tgt_plain,
         src_lang,
         tgt_lang,
+        true,
+        |c, l| extract_entity_keys_in_clause(c, entities, l),
+        |c, l| {
+            let pairs = extract_month_day_tokens(c, l)
+                .into_iter()
+                .map(|t| (t.key, t.start, t.end))
+                .collect();
+            Some(collapse_two_token_range(c, l, pairs))
+        },
+    ) {
+        return Some(
+            "Check schedule bindings across clauses: a date appears attached to a different entity or place."
+                .into(),
+        );
+    }
+    if check_clause_pair_bindings_with_splitter(
+        src_plain,
+        tgt_plain,
+        src_lang,
+        tgt_lang,
+        true,
         |c, l| extract_entity_keys_in_clause(c, entities, l),
         |c, l| {
             Some(
-                extract_month_day_tokens(c, l)
+                crate::semantic_frame::extract_time_of_day_tokens(c, l)
                     .into_iter()
                     .map(|t| t.key)
                     .collect(),
@@ -998,7 +1315,49 @@ fn check_entity_temporal_bindings(
         },
     ) {
         return Some(
-            "Check schedule bindings across clauses: a date appears attached to a different entity or place."
+            "Check schedule bindings across clauses: a time of day appears attached to a different entity or place."
+                .into(),
+        );
+    }
+    if check_clause_pair_bindings_with_splitter(
+        src_plain,
+        tgt_plain,
+        src_lang,
+        tgt_lang,
+        true,
+        |c, l| extract_entity_keys_in_clause(c, entities, l),
+        |c, l| {
+            Some(
+                crate::semantic_frame::extract_relative_day_tokens(c, l)
+                    .into_iter()
+                    .map(|t| t.key)
+                    .collect(),
+            )
+        },
+    ) {
+        return Some(
+            "Check schedule bindings across clauses: a relative day appears attached to a different entity or place."
+                .into(),
+        );
+    }
+    if check_clause_pair_bindings_with_splitter(
+        src_plain,
+        tgt_plain,
+        src_lang,
+        tgt_lang,
+        true,
+        |c, l| extract_entity_keys_in_clause(c, entities, l),
+        |c, l| {
+            Some(
+                crate::semantic_frame::extract_duration_tokens(c, l)
+                    .into_iter()
+                    .map(|t| t.key)
+                    .collect(),
+            )
+        },
+    ) {
+        return Some(
+            "Check schedule bindings across clauses: a duration appears attached to a different entity or place."
                 .into(),
         );
     }
@@ -1026,17 +1385,19 @@ where
 {
     let (src_plain, src_lang, src_locale) = src;
     let (tgt_plain, tgt_lang, tgt_locale) = tgt;
-    let Some(sp) = collect_clause_pairs(
+    let Some(sp) = collect_clause_pairs_with_splitter(
         src_plain,
         src_lang,
+        true,
         |c, l| extract_anchor(c, l, src_locale),
         |c, l| extract_value(c, l, src_locale),
     ) else {
         return false;
     };
-    let Some(tp) = collect_clause_pairs(
+    let Some(tp) = collect_clause_pairs_with_splitter(
         tgt_plain,
         tgt_lang,
+        true,
         |c, l| extract_anchor(c, l, tgt_locale),
         |c, l| extract_value(c, l, tgt_locale),
     ) else {
@@ -1047,6 +1408,25 @@ where
     let sv: BTreeSet<&str> = sp.iter().map(|p| p.1.as_str()).collect();
     let tv: BTreeSet<&str> = tp.iter().map(|p| p.1.as_str()).collect();
     sp.len() == tp.len() && sa == ta && sv == tv && sp != tp
+}
+
+fn extract_non_clock_amount_keys_without_dates(
+    clause: &str,
+    lang: &str,
+    locale: &str,
+) -> Option<Vec<String>> {
+    let date_toks = extract_month_day_tokens(clause, lang);
+    if date_toks.is_empty() {
+        return extract_non_clock_amount_keys(clause, locale);
+    }
+    let mut masked = clause.to_string();
+    for t in date_toks.iter().rev() {
+        if masked.is_char_boundary(t.start) && masked.is_char_boundary(t.end) {
+            let replacement = " ".repeat(t.end - t.start);
+            masked.replace_range(t.start..t.end, &replacement);
+        }
+    }
+    extract_non_clock_amount_keys(&masked, locale)
 }
 
 fn check_schedule_pair_bindings(
@@ -1071,11 +1451,12 @@ fn check_schedule_pair_bindings(
                 .into(),
         );
     }
-    if check_clause_pair_bindings(
+    if check_clause_pair_bindings_with_splitter(
         src_plain,
         tgt_plain,
         src_lang,
         tgt_lang,
+        true,
         |c, _| {
             Some(
                 extract_weekday_tokens(c)
@@ -1091,11 +1472,12 @@ fn check_schedule_pair_bindings(
                 .into(),
         );
     }
-    if check_clause_pair_bindings(
+    if check_clause_pair_bindings_with_splitter(
         src_plain,
         tgt_plain,
         src_lang,
         tgt_lang,
+        true,
         |c, _| Some(extract_month_tokens(c).into_iter().map(|t| t.key).collect()),
         extract_clock_keys,
     ) {
@@ -1119,6 +1501,31 @@ fn check_schedule_pair_bindings(
     );
     if weekday_amt_swap {
         return Some("Check numeric bindings across weekdays: values swapped between days.".into());
+    }
+    let month_amt_swap = check_clause_pair_bindings_with_locales(
+        (src_plain, src_lang, src_locale),
+        (tgt_plain, tgt_lang, tgt_locale),
+        |c, _, _| Some(extract_month_tokens(c).into_iter().map(|t| t.key).collect()),
+        |c, _, loc| extract_non_clock_amount_keys(c, loc),
+    );
+    if month_amt_swap {
+        return Some("Check numeric bindings across months: values swapped between months.".into());
+    }
+    let date_amt_swap = check_clause_pair_bindings_with_locales(
+        (src_plain, src_lang, src_locale),
+        (tgt_plain, tgt_lang, tgt_locale),
+        |c, l, _| {
+            Some(
+                extract_month_day_tokens(c, l)
+                    .into_iter()
+                    .map(|t| t.key)
+                    .collect(),
+            )
+        },
+        extract_non_clock_amount_keys_without_dates,
+    );
+    if date_amt_swap {
+        return Some("Check numeric bindings across dates: values swapped between dates.".into());
     }
     let num_clock_swap = check_clause_pair_bindings_with_locales(
         (src_plain, src_lang, src_locale),
@@ -1144,6 +1551,94 @@ fn check_schedule_pair_bindings(
                 .into(),
         );
     }
+    let code_weekday_swap = check_clause_pair_bindings_with_locales(
+        (src_plain, src_lang, src_locale),
+        (tgt_plain, tgt_lang, tgt_locale),
+        |c, _, _| Some(extract_label_code_keys(c)),
+        |c, _, _| {
+            Some(
+                extract_weekday_tokens(c)
+                    .into_iter()
+                    .map(|t| t.key)
+                    .collect(),
+            )
+        },
+    );
+    if code_weekday_swap {
+        return Some(
+            "Check schedule bindings: weekdays swapped across labeled gates/zones between source and translation."
+                .into(),
+        );
+    }
+    let code_date_swap = check_clause_pair_bindings_with_locales(
+        (src_plain, src_lang, src_locale),
+        (tgt_plain, tgt_lang, tgt_locale),
+        |c, _, _| Some(extract_label_code_keys(c)),
+        |c, l, _| {
+            Some(
+                extract_month_day_tokens(c, l)
+                    .into_iter()
+                    .map(|t| t.key)
+                    .collect(),
+            )
+        },
+    );
+    if code_date_swap {
+        return Some(
+            "Check schedule bindings: dates swapped across labeled gates/zones between source and translation."
+                .into(),
+        );
+    }
+    let code_month_swap = check_clause_pair_bindings_with_locales(
+        (src_plain, src_lang, src_locale),
+        (tgt_plain, tgt_lang, tgt_locale),
+        |c, _, _| Some(extract_label_code_keys(c)),
+        |c, _, _| Some(extract_month_tokens(c).into_iter().map(|t| t.key).collect()),
+    );
+    if code_month_swap {
+        return Some(
+            "Check schedule bindings: months swapped across labeled gates/zones between source and translation."
+                .into(),
+        );
+    }
+    let code_dur_swap = check_clause_pair_bindings_with_locales(
+        (src_plain, src_lang, src_locale),
+        (tgt_plain, tgt_lang, tgt_locale),
+        |c, _, _| Some(extract_label_code_keys(c)),
+        |c, l, _| {
+            Some(
+                crate::semantic_frame::extract_duration_tokens(c, l)
+                    .into_iter()
+                    .map(|t| t.key)
+                    .collect(),
+            )
+        },
+    );
+    if code_dur_swap {
+        return Some(
+            "Check schedule bindings: durations swapped across labeled gates/zones between source and translation."
+                .into(),
+        );
+    }
+    let num_dur_swap = check_clause_pair_bindings_with_locales(
+        (src_plain, src_lang, src_locale),
+        (tgt_plain, tgt_lang, tgt_locale),
+        |c, _, loc| extract_non_clock_amount_keys(c, loc),
+        |c, l, _| {
+            Some(
+                crate::semantic_frame::extract_duration_tokens(c, l)
+                    .into_iter()
+                    .map(|t| t.key)
+                    .collect(),
+            )
+        },
+    );
+    if num_dur_swap {
+        return Some(
+            "Check schedule bindings: durations swapped across numbered items between source and translation."
+                .into(),
+        );
+    }
     None
 }
 
@@ -1158,7 +1653,7 @@ fn extract_label_code_keys(clause: &str) -> Vec<String> {
             && b[1..].iter().all(u8::is_ascii_digit);
         let is_single_code = b.len() == 1
             && b[0].is_ascii_uppercase()
-            && !matches!(b[0], b'I' | b'O' | b'E')
+            && !matches!(b[0], b'I' | b'O')
             && (b[0] != b'A'
                 || (idx > 0
                     && clause[..off]
@@ -1170,7 +1665,7 @@ fn extract_label_code_keys(clause: &str) -> Vec<String> {
         } else if !w.is_ascii()
             && let Some(last_ch) = w.chars().next_back()
             && last_ch.is_ascii_uppercase()
-            && !matches!(last_ch, 'I' | 'O' | 'E')
+            && !matches!(last_ch, 'I' | 'O')
         {
             keys.push(format!("code:{last_ch}"));
         }
@@ -1216,17 +1711,34 @@ fn check_clause_entity_polarity(
     None
 }
 
+fn strip_ja_entity_suffix(tail: &str) -> &str {
+    tail.strip_prefix("さん")
+        .or_else(|| tail.strip_prefix("様"))
+        .or_else(|| tail.strip_prefix("氏"))
+        .unwrap_or(tail)
+}
+
+fn strip_ja_entity_particle(tail: &str) -> &str {
+    for p in [
+        "から", "まで", "より", "で", "に", "へ", "と", "を", "が", "は", "も",
+    ] {
+        if let Some(rest) = tail.strip_prefix(p) {
+            return rest;
+        }
+    }
+    tail
+}
+
 fn find_replaced_entity(text: &str, spans: &[EntitySpan], lang: &str) -> Option<usize> {
     if lang == "ja" {
         let mut found = None;
         for span in spans {
-            let tail = &text[span.end..];
-            let trimmed = tail
-                .strip_prefix("さん")
-                .or_else(|| tail.strip_prefix("様"))
-                .or_else(|| tail.strip_prefix("氏"))
-                .unwrap_or(tail);
-            if trimmed.starts_with("の代わりに") || trimmed.starts_with("ではなく") {
+            let trimmed = strip_ja_entity_suffix(&text[span.end..]);
+            let after_p = strip_ja_entity_particle(trimmed);
+            if trimmed.starts_with("の代わりに")
+                || after_p.starts_with("ではなく")
+                || after_p.starts_with("じゃなく")
+            {
                 match found {
                     None => found = Some(span.entity_idx),
                     Some(prev) if prev != span.entity_idx => return None,
@@ -1377,13 +1889,14 @@ fn check_directional_place_bindings(
                 let mut dest = None;
                 for span in spans {
                     let tail = &text[span.end..];
-                    if tail.starts_with("から") {
+                    let trimmed = strip_ja_entity_suffix(tail);
+                    if trimmed.starts_with("から") || trimmed.starts_with("より") {
                         if origin.replace(span.entity_idx).is_some() {
                             return None;
                         }
-                    } else if tail.starts_with("へ")
-                        || tail.starts_with("まで")
-                        || tail.starts_with("に")
+                    } else if trimmed.starts_with("へ")
+                        || trimmed.starts_with("まで")
+                        || trimmed.starts_with("に")
                     {
                         if dest.replace(span.entity_idx).is_some() {
                             return None;
@@ -1499,26 +2012,22 @@ fn find_contrastive_negated_entity(text: &str, spans: &[EntitySpan], lang: &str)
     if lang == "ja" {
         let mut found: Option<usize> = None;
         for span in spans {
-            let tail = &text[span.end..];
-            let trimmed_tail = tail
-                .strip_prefix("さん")
-                .or_else(|| tail.strip_prefix("様"))
-                .or_else(|| tail.strip_prefix("氏"))
-                .unwrap_or(tail);
-            let after_particle = trimmed_tail
-                .strip_prefix('で')
-                .or_else(|| trimmed_tail.strip_prefix('に'))
-                .or_else(|| trimmed_tail.strip_prefix("から"))
-                .or_else(|| trimmed_tail.strip_prefix('へ'))
-                .unwrap_or(trimmed_tail);
+            let trimmed_tail = strip_ja_entity_suffix(&text[span.end..]);
+            let after_particle = strip_ja_entity_particle(trimmed_tail);
             let is_neg = trimmed_tail.starts_with("ではなく")
                 || trimmed_tail.starts_with("ではない")
                 || trimmed_tail.starts_with("ではありません")
                 || trimmed_tail.starts_with("じゃなくて")
+                || trimmed_tail.starts_with("じゃなく")
+                || trimmed_tail.starts_with("じゃない")
+                || trimmed_tail.starts_with("でなく")
                 || after_particle.starts_with("ではなく")
                 || after_particle.starts_with("ではない")
                 || after_particle.starts_with("ではありません")
-                || after_particle.starts_with("じゃなくて");
+                || after_particle.starts_with("じゃなくて")
+                || after_particle.starts_with("じゃなく")
+                || after_particle.starts_with("じゃない")
+                || after_particle.starts_with("でなく");
             if is_neg {
                 match found {
                     None => found = Some(span.entity_idx),
@@ -1607,7 +2116,15 @@ fn exonym_cluster(word: &str) -> Option<&'static str> {
         | "royaume-uni"
         | "reino unido"
         | "verenigde koninkrijk"
-        | "イギリス" => Some("country:uk"),
+        | "イギリス"
+        | "英国" => Some("country:uk"),
+        "usa" | "america" | "amerika" | "米国" | "アメリカ" => Some("country:us"),
+        "korea" | "sudkorea" | "coree" | "corea" | "coreia" | "zuid-korea" | "韓国" => {
+            Some("country:kr")
+        }
+        "taiwan" | "台湾" => Some("region:tw"),
+        "hong kong" | "hongkong" | "香港" => Some("city:hk"),
+        "china" | "chine" | "cina" | "中国" => Some("country:cn"),
         "switzerland" | "schweiz" | "suisse" | "suiza" | "svizzera" | "suica" | "zwitserland"
         | "スイス" => Some("country:ch"),
         "austria" | "osterreich" | "autriche" | "oostenrijk" | "オーストリア" => {
@@ -1635,40 +2152,51 @@ fn exonym_cluster(word: &str) -> Option<&'static str> {
         "norway" | "norwegen" | "norvege" | "noruega" | "norvegia" | "noorwegen" | "ノルウェー" => {
             Some("country:no")
         }
-        "denmark" | "danemark" | "dinamarca" | "danimarca" | "denemarken" | "デンマーク" => {
-            Some("country:dk")
-        }
+        "denmark" | "danemark" | "dinamarca" | "danimarca" | "denemarken" | "daenemark"
+        | "デンマーク" => Some("country:dk"),
         "finland" | "finnland" | "finlande" | "finlandia" | "フィンランド" => {
             Some("country:fi")
         }
         "russia" | "russland" | "russie" | "rusia" | "ロシア" => Some("country:ru"),
+        "romania" | "rumanien" | "roumanie" | "rumania" | "romenia" | "roemenie" | "ルーマニア" => {
+            Some("country:ro")
+        }
         "brazil" | "brasilien" | "bresil" | "brasil" | "ブラジル" => Some("country:br"),
+        "scotland"
+        | "schottland"
+        | "ecosse"
+        | "escocia"
+        | "scozia"
+        | "schotland"
+        | "スコットランド" => Some("region:scotland"),
+        "europe" | "europa" | "ヨーロッパ" | "欧州" => Some("region:europe"),
+        "asia" | "asien" | "asie" | "アジア" => Some("region:asia"),
+        "africa" | "afrika" | "afrique" | "アフリカ" => Some("region:africa"),
         "canada" | "kanada" | "カナダ" => Some("country:ca"),
-        "china" | "chine" | "cina" | "中国" => Some("country:cn"),
         "india" | "indien" | "inde" | "インド" => Some("country:in"),
-        "egypt" | "agypten" | "egypte" | "egipto" | "egitto" | "egito" | "エジプト" => {
-            Some("country:eg")
-        }
-        "turkey" | "turkei" | "turquie" | "turquia" | "turchia" | "turkije" | "トルコ" => {
-            Some("country:tr")
-        }
+        "egypt" | "agypten" | "aegypten" | "egypte" | "egipto" | "egitto" | "egito"
+        | "エジプト" => Some("country:eg"),
+        "turkey" | "turkei" | "tuerkei" | "turquie" | "turquia" | "turchia" | "turkije"
+        | "トルコ" => Some("country:tr"),
         "berlin" | "berlim" | "berlino" | "ベルリン" => Some("city:berlin"),
         "paris" | "parigi" | "parijs" | "パリ" => Some("city:paris"),
         "madrid" | "madri" | "マドリード" | "マドリッド" => Some("city:madrid"),
         "london" | "londres" | "londra" | "londen" | "ロンドン" => Some("city:london"),
-        "munich" | "munchen" | "monaco" | "munique" | "ミュンヘン" => Some("city:munich"),
+        "munich" | "munchen" | "muenchen" | "monaco" | "munique" | "ミュンヘン" => {
+            Some("city:munich")
+        }
         "vienna" | "wien" | "vienne" | "viena" | "wenen" | "ウィーン" => Some("city:vienna"),
         "rome" | "rom" | "roma" | "ローマ" => Some("city:rome"),
         "milan" | "mailand" | "milano" | "milao" | "milaan" | "ミラノ" => Some("city:milan"),
         "venice" | "venedig" | "venise" | "venecia" | "venezia" | "veneza" | "venetie"
         | "ベネチア" | "ヴェネツィア" => Some("city:venice"),
-        "cologne" | "koln" | "colonia" | "keulen" | "ケルン" => Some("city:cologne"),
-        "nuremberg" | "nurnberg" | "norimberga" | "nuremberga" | "ニュルンベルク" => {
+        "cologne" | "koln" | "koeln" | "colonia" | "keulen" | "ケルン" => Some("city:cologne"),
+        "nuremberg" | "nurnberg" | "nuernberg" | "norimberga" | "nuremberga" | "ニュルンベルク" => {
             Some("city:nuremberg")
         }
         "geneva" | "genf" | "geneve" | "ginebra" | "ginevra" | "genebra" | "ジュネーブ"
         | "ジュネーヴ" => Some("city:geneva"),
-        "zurich" | "zurigo" | "zurique" | "チューリッヒ" => Some("city:zurich"),
+        "zurich" | "zuerich" | "zurigo" | "zurique" | "チューリッヒ" => Some("city:zurich"),
         "brussels" | "brussel" | "bruxelles" | "bruselas" | "bruxelas" | "ブリュッセル" => {
             Some("city:brussels")
         }
@@ -1740,11 +2268,73 @@ fn exonym_cluster(word: &str) -> Option<&'static str> {
         "istanbul" | "istambul" | "イスタンブール" => Some("city:istanbul"),
         "riyadh" | "riad" | "riade" | "リヤド" => Some("city:riyadh"),
         "lyon" | "lione" | "リヨン" => Some("city:lyon"),
+        "nice" | "nizza" | "niza" | "ニース" => Some("city:nice"),
+        "bonn" | "ボン" => Some("city:bonn"),
+        "oslo" | "オスロ" => Some("city:oslo"),
+        "porto" | "oporto" | "ポルト" => Some("city:porto"),
+        "graz" | "グラーツ" => Some("city:graz"),
+        "linz" | "リンツ" => Some("city:linz"),
+        "mainz" | "maguncia" | "magonza" | "mayence" | "マインツ" => Some("city:mainz"),
+        "utrecht" | "ユトレヒト" => Some("city:utrecht"),
+        "leipzig" | "lipsia" | "ライプツィヒ" => Some("city:leipzig"),
+        "bruges" | "brugge" | "bruegge" | "brujas" | "bruggia" | "ブルージュ" => {
+            Some("city:bruges")
+        }
+        "barcelona" | "barcelone" | "barcellona" | "バルセロナ" => Some("city:barcelona"),
+        "valencia" | "valence" | "valenza" | "バレンシア" => Some("city:valencia"),
+        "krakow" | "krakau" | "cracovia" | "cracovie" | "クラクフ" => Some("city:krakow"),
+        "verona" | "verone" | "ベローナ" | "ヴェローナ" => Some("city:verona"),
+        "palermo" | "palerme" | "パレルモ" => Some("city:palermo"),
+        "new york" | "nueva york" | "nova york" | "nova iorque" | "ニューヨーク" => {
+            Some("city:newyork")
+        }
+        "san francisco" | "サンフランシスコ" => Some("city:sanfrancisco"),
+        "chicago" | "シカゴ" => Some("city:chicago"),
+        "boston" | "ボストン" => Some("city:boston"),
+        "seattle" | "シアトル" => Some("city:seattle"),
+        "toronto" | "トロント" => Some("city:toronto"),
+        "vancouver" | "バンクーバー" => Some("city:vancouver"),
+        "sydney" | "シドニー" => Some("city:sydney"),
+        "melbourne" | "メルボルン" => Some("city:melbourne"),
+        "yokohama" | "横浜" | "ヨコハマ" => Some("city:yokohama"),
+        "nagoya" | "名古屋" | "ナゴヤ" => Some("city:nagoya"),
+        "kobe" | "神戸" | "コウベ" => Some("city:kobe"),
+        "fukuoka" | "福岡" | "フクオカ" => Some("city:fukuoka"),
+        "sapporo" | "札幌" | "サッポロ" => Some("city:sapporo"),
+        "sendai" | "仙台" | "センダイ" => Some("city:sendai"),
+        "hiroshima" | "広島" | "ヒロシマ" => Some("city:hiroshima"),
+        "nara" | "奈良" | "ナラ" => Some("city:nara"),
+        "okinawa" | "沖縄" | "オキナワ" => Some("region:okinawa"),
+        "taipei" | "台北" | "タイペイ" => Some("city:taipei"),
         "danube" | "donau" | "danubio" | "danubiu" | "ドナウ" => Some("geo:danube"),
         "rhine" | "rhein" | "rhin" | "reno" | "rijn" | "ライン" => Some("geo:rhine"),
         "alps" | "alpen" | "alpes" | "alpi" | "アルプス" => Some("geo:alps"),
         _ => None,
     }
+}
+
+fn is_non_entity_hyphenated_compound(lower: &str) -> bool {
+    matches!(
+        lower,
+        "check-in"
+            | "check-out"
+            | "pick-up"
+            | "drop-off"
+            | "follow-up"
+            | "kick-off"
+            | "sign-in"
+            | "sign-up"
+            | "sign-out"
+            | "log-in"
+            | "log-out"
+            | "e-mail"
+            | "wi-fi"
+            | "t-shirt"
+            | "x-ray"
+            | "on-site"
+            | "off-site"
+            | "end-to-end"
+    )
 }
 
 fn is_non_entity_capitalized_word(word: &str) -> bool {
@@ -1797,6 +2387,26 @@ fn is_non_entity_capitalized_word(word: &str) -> bool {
             | "octubre"
             | "noviembre"
             | "diciembre"
+            | "gennaio"
+            | "febbraio"
+            | "aprile"
+            | "maggio"
+            | "giugno"
+            | "luglio"
+            | "settembre"
+            | "ottobre"
+            | "janeiro"
+            | "fevereiro"
+            | "marco"
+            | "maio"
+            | "junho"
+            | "julho"
+            | "outubro"
+            | "dezembro"
+            | "januari"
+            | "februari"
+            | "maart"
+            | "augustus"
             | "monday"
             | "tuesday"
             | "wednesday"
@@ -1840,11 +2450,23 @@ fn is_non_entity_capitalized_word(word: &str) -> bool {
             | "vrijdag"
             | "zaterdag"
             | "zondag"
+            | "segunda"
+            | "terca"
+            | "quarta"
+            | "quinta"
+            | "sexta"
+            | "feira"
             | "mr"
             | "mrs"
             | "ms"
             | "dr"
             | "prof"
+            | "st"
+            | "saint"
+            | "sainte"
+            | "sankt"
+            | "sint"
+            | "sao"
             | "sir"
             | "madam"
             | "herr"
@@ -1870,6 +2492,77 @@ fn is_non_entity_capitalized_word(word: &str) -> bool {
             | "deutsch"
             | "englisch"
             | "franzosisch"
+            | "european"
+            | "american"
+            | "asian"
+            | "african"
+            | "australian"
+            | "canadian"
+            | "brazilian"
+            | "mexican"
+            | "swiss"
+            | "austrian"
+            | "belgian"
+            | "british"
+            | "scottish"
+            | "irish"
+            | "welsh"
+            | "polish"
+            | "russian"
+            | "indian"
+            | "greek"
+            | "turkish"
+            | "swedish"
+            | "norwegian"
+            | "danish"
+            | "finnish"
+            | "hungarian"
+            | "czech"
+            | "europeo"
+            | "europea"
+            | "europaisch"
+            | "europeen"
+            | "europeenne"
+            | "europeu"
+            | "europees"
+            | "gate"
+            | "terminal"
+            | "platform"
+            | "track"
+            | "room"
+            | "hall"
+            | "desk"
+            | "counter"
+            | "zone"
+            | "floor"
+            | "airport"
+            | "station"
+            | "email"
+            | "wifi"
+            | "in"
+            | "out"
+            | "up"
+            | "off"
+            | "on"
+            | "at"
+            | "by"
+            | "to"
+            | "of"
+            | "for"
+            | "and"
+            | "or"
+            | "the"
+            | "van"
+            | "von"
+            | "de"
+            | "di"
+            | "da"
+            | "do"
+            | "du"
+            | "la"
+            | "le"
+            | "el"
+            | "il"
             | "euro"
             | "euros"
             | "dollar"
@@ -1883,7 +2576,6 @@ fn is_non_entity_capitalized_word(word: &str) -> bool {
 }
 
 fn target_has_entity_or_exonym(tgt_plain: &str, tgt_lang: &str, entity: &str) -> bool {
-    let folded_entity = fold_ascii_latin(entity);
     if !match_target_entities(tgt_plain, &[entity.to_string()], tgt_lang).is_empty() {
         return true;
     }
@@ -1892,12 +2584,7 @@ fn target_has_entity_or_exonym(tgt_plain: &str, tgt_lang: &str, entity: &str) ->
         let cleaned = strip_elision_prefix(raw_word)
             .trim_end_matches("'s")
             .trim_end_matches("’s");
-        let folded_w = fold_ascii_latin(cleaned);
-        if folded_w == folded_entity
-            || (folded_entity.len() >= 4
-                && folded_w.len() >= folded_entity.len()
-                && folded_w.starts_with(&folded_entity))
-        {
+        if latin_entity_words_match(cleaned, entity) {
             return true;
         }
         if let Some(c) = cluster
@@ -1928,10 +2615,32 @@ fn target_has_entity_or_exonym(tgt_plain: &str, tgt_lang: &str, entity: &str) ->
             "東京",
             "大阪",
             "京都",
+            "横浜",
+            "名古屋",
+            "神戸",
+            "福岡",
+            "札幌",
+            "仙台",
+            "広島",
+            "奈良",
+            "沖縄",
             "北京",
+            "上海",
+            "香港",
+            "中国",
+            "韓国",
+            "台湾",
+            "台北",
+            "米国",
+            "英国",
+            "欧州",
+            "アジア",
             "ドイツ",
             "フランス",
             "イギリス",
+            "イタリア",
+            "スペイン",
+            "スイス",
         ] {
             if tgt_plain.contains(kanji_form) && exonym_cluster(kanji_form) == Some(c) {
                 return true;
@@ -1939,6 +2648,50 @@ fn target_has_entity_or_exonym(tgt_plain: &str, tgt_lang: &str, entity: &str) ->
         }
     }
     false
+}
+
+fn enclosing_hyphen_compound(text: &str, start: usize, end: usize) -> Option<&str> {
+    let bytes = text.as_bytes();
+    let has_left = start > 0 && bytes.get(start - 1) == Some(&b'-');
+    let has_right = bytes.get(end) == Some(&b'-');
+    if !has_left && !has_right {
+        return None;
+    }
+    let mut s = start;
+    while s > 0 {
+        let prev = text[..s].chars().next_back()?;
+        if prev == '-' || prev.is_alphabetic() {
+            s -= prev.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let mut e = end;
+    while e < text.len() {
+        let next = text[e..].chars().next()?;
+        if next == '-' || next.is_alphabetic() {
+            e += next.len_utf8();
+        } else {
+            break;
+        }
+    }
+    Some(&text[s..e])
+}
+
+fn target_has_joined_compound(tgt_plain: &str, compound: &str) -> bool {
+    let joined_ascii = fold_ascii_latin(compound).replace('-', "");
+    let joined_umlaut = fold_umlaut_digraph_latin(compound).replace('-', "");
+    if joined_ascii.len() < 4 {
+        return false;
+    }
+    tgt_plain.unicode_word_indices().any(|(_, raw)| {
+        let cleaned = strip_elision_prefix(raw)
+            .trim_end_matches("'s")
+            .trim_end_matches("’s");
+        let fa = fold_ascii_latin(cleaned);
+        let ua = fold_umlaut_digraph_latin(cleaned);
+        fa == joined_ascii || ua == joined_umlaut
+    })
 }
 
 fn is_title_case_sentence(text: &str, offset: usize) -> bool {
@@ -1973,7 +2726,10 @@ fn check_entity_preservation(
     tgt_lang: &str,
 ) -> Option<String> {
     const LATIN_LANGS: &[&str] = &["en", "de", "fr", "es", "it", "pt", "nl"];
-    if src_lang == "de" || !LATIN_LANGS.contains(&src_lang) || !LATIN_LANGS.contains(&tgt_lang) {
+    if src_lang == "de"
+        || !LATIN_LANGS.contains(&src_lang)
+        || (!LATIN_LANGS.contains(&tgt_lang) && tgt_lang != "ja")
+    {
         return None;
     }
     let mut all_entities = Vec::new();
@@ -1992,6 +2748,12 @@ fn check_entity_preservation(
         {
             continue;
         }
+        if let Some(compound) = enclosing_hyphen_compound(src_plain, offset, offset + word.len())
+            && (is_non_entity_hyphenated_compound(&compound.to_lowercase())
+                || target_has_joined_compound(tgt_plain, compound))
+        {
+            continue;
+        }
         let sent_start = is_sentence_start(src_plain, offset);
         let lower = word.to_lowercase();
         if (sent_start && ENGLISH_SENTENCE_INITIAL_STOPWORDS.contains(&lower.as_str()))
@@ -2006,11 +2768,19 @@ fn check_entity_preservation(
     if all_entities.is_empty() {
         return None;
     }
+    let all_names: Vec<String> = all_entities.iter().map(|(e, _)| e.clone()).collect();
+    let joint_matched: BTreeSet<usize> = match_target_entities(tgt_plain, &all_names, tgt_lang)
+        .into_iter()
+        .map(|s| s.entity_idx)
+        .collect();
     let mut missing = Vec::new();
-    for (entity, sent_start) in &all_entities {
+    for (idx, (entity, sent_start)) in all_entities.iter().enumerate() {
         // Sentence-initial words in non-German sources can be ordinary nouns, imperatives, or
         // adverbs, so only enforce mid-sentence proper-entity preservation here.
-        if *sent_start || target_has_entity_or_exonym(tgt_plain, tgt_lang, entity) {
+        if *sent_start
+            || joint_matched.contains(&idx)
+            || (tgt_lang != "ja" && target_has_entity_or_exonym(tgt_plain, tgt_lang, entity))
+        {
             continue;
         }
         missing.push(entity.clone());
@@ -3108,6 +3878,192 @@ mod tests {
                 .any(|w| w.code == WarningCode::BindingMismatch),
             "{:?}",
             ja_ent_topic_bad.warnings
+        );
+    }
+
+    #[test]
+    fn multilingual_dates_labeled_slots_and_refined_entities_behave_cleanly() {
+        let code_date_swap = check_segment_qa(
+            &SegmentIr::plain("Gate A opens on May 4 and Gate B opens on May 9."),
+            &SegmentIr::plain("Steig A öffnet am 9. Mai und Steig B öffnet am 4. Mai."),
+            None,
+            None,
+            &QaConfig::new("en", "de"),
+        );
+        assert!(
+            code_date_swap
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch),
+            "{:?}",
+            code_date_swap.warnings
+        );
+
+        let date_amt_swap = check_segment_qa(
+            &SegmentIr::plain("Reserve 5 seats on May 4 and 12 seats on May 9."),
+            &SegmentIr::plain("Réservez 12 places le 4 mai et 5 places le 9 mai."),
+            None,
+            None,
+            &QaConfig::new("en", "fr"),
+        );
+        assert!(
+            date_amt_swap
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch),
+            "{:?}",
+            date_amt_swap.warnings
+        );
+
+        let german_umlaut_ok = check_segment_qa(
+            &SegmentIr::plain("Please contact Müller in Zürich about Check-In at Gate A."),
+            &SegmentIr::plain(
+                "Veuillez contacter Mueller à Zuerich pour l'enregistrement à la porte A.",
+            ),
+            None,
+            None,
+            &QaConfig::new("en", "fr"),
+        );
+        assert!(
+            german_umlaut_ok.warnings.is_empty(),
+            "{:?}",
+            german_umlaut_ok.warnings
+        );
+
+        let joined_hyphen_ok = check_segment_qa(
+            &SegmentIr::plain("Send the note to Jean-Luc before noon."),
+            &SegmentIr::plain("Envie a nota para Jeanluc antes do meio-dia."),
+            None,
+            None,
+            &QaConfig::new("en", "pt"),
+        );
+        assert!(
+            joined_hyphen_ok.warnings.is_empty(),
+            "{:?}",
+            joined_hyphen_ok.warnings
+        );
+
+        let hyphen_sub_bad = check_segment_qa(
+            &SegmentIr::plain("Send the note to Jean-Luc before noon."),
+            &SegmentIr::plain("Envie a nota para Jean-Pierre antes do meio-dia."),
+            None,
+            None,
+            &QaConfig::new("en", "pt"),
+        );
+        assert!(
+            hyphen_sub_bad
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch),
+            "{:?}",
+            hyphen_sub_bad.warnings
+        );
+
+        let ja_entity_sub = check_segment_qa(
+            &SegmentIr::plain("Mara will meet Nora in Lyon."),
+            &SegmentIr::plain("マラさんはボンでノラさんに会います。"),
+            None,
+            None,
+            &QaConfig::new("en", "ja"),
+        );
+        assert!(
+            ja_entity_sub
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch),
+            "{:?}",
+            ja_entity_sub.warnings
+        );
+
+        let ja_entity_drop = check_segment_qa(
+            &SegmentIr::plain("Mara will meet Nora in Lyon."),
+            &SegmentIr::plain("マラさんはリヨンに行きます。"),
+            None,
+            None,
+            &QaConfig::new("en", "ja"),
+        );
+        assert!(
+            ja_entity_drop
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch),
+            "{:?}",
+            ja_entity_drop.warnings
+        );
+
+        let ja_entity_ok = check_segment_qa(
+            &SegmentIr::plain("Mara will meet Nora in Lyon."),
+            &SegmentIr::plain("マラさんはリヨンでノラさんに会います。"),
+            None,
+            None,
+            &QaConfig::new("en", "ja"),
+        );
+        assert!(
+            ja_entity_ok.warnings.is_empty(),
+            "{:?}",
+            ja_entity_ok.warnings
+        );
+
+        let ja_katakana_city_neg_swap = check_segment_qa(
+            &SegmentIr::plain("Peter will meet Claire in Graz, not in Linz."),
+            &SegmentIr::plain("ピーターさんはリンツではなくグラーツでクレアさんに会います。"),
+            None,
+            None,
+            &QaConfig::new("en", "ja"),
+        );
+        assert!(
+            ja_katakana_city_neg_swap.warnings.is_empty(),
+            "{:?}",
+            ja_katakana_city_neg_swap.warnings
+        );
+        let ja_katakana_city_neg_bad = check_segment_qa(
+            &SegmentIr::plain("Peter will meet Claire in Graz, not in Linz."),
+            &SegmentIr::plain("ピーターさんはグラーツではなくリンツでクレアさんに会います。"),
+            None,
+            None,
+            &QaConfig::new("en", "ja"),
+        );
+        assert!(
+            ja_katakana_city_neg_bad
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch),
+            "{:?}",
+            ja_katakana_city_neg_bad.warnings
+        );
+
+        let ja_kanji_city_dir_bad = check_segment_qa(
+            &SegmentIr::plain("The shipment travels from Osaka to Yokohama."),
+            &SegmentIr::plain("荷物は横浜から大阪へ移動します。"),
+            None,
+            None,
+            &QaConfig::new("en", "ja"),
+        );
+        assert!(
+            ja_kanji_city_dir_bad
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch),
+            "{:?}",
+            ja_kanji_city_dir_bad.warnings
+        );
+
+        let entity_range_swap = check_segment_qa(
+            &SegmentIr::plain("Alice works from 09:00 to 12:00 and Bob works from 13:00 to 17:00."),
+            &SegmentIr::plain(
+                "Alice arbeitet von 13:00 bis 17:00 Uhr und Bob arbeitet von 09:00 bis 12:00 Uhr.",
+            ),
+            None,
+            None,
+            &QaConfig::new("en", "de"),
+        );
+        assert!(
+            entity_range_swap
+                .warnings
+                .iter()
+                .any(|w| w.code == WarningCode::BindingMismatch),
+            "{:?}",
+            entity_range_swap.warnings
         );
     }
 }

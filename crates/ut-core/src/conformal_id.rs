@@ -1152,12 +1152,12 @@ pub fn conformal_predict_alpha(text: &str, alpha: f64) -> ConformalPrediction {
         DEFAULT_CONFORMAL_ALPHA
     };
 
-    if detect_romanization(text).is_some() {
+    if is_bare_url_uri_or_path(text) || detect_romanization(text).is_some() {
         return ConformalPrediction {
             prediction_set: Vec::new(),
             alpha: eff_alpha,
             nonconformity_gap: 0.0,
-            open_set_energy: 3.0,
+            open_set_energy: 3.5,
             is_ood: true,
         };
     }
@@ -1597,6 +1597,116 @@ fn merge_path_to_spans(
         i = j;
     }
     spans
+}
+
+/// Returns `true` when `text` is a single whitespace-free URL, URI, or file path
+/// (with `scheme://` or host/path slashes) rather than natural-language prose.
+pub(crate) fn is_bare_url_uri_or_path(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let stripped = trimmed
+        .strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
+        .unwrap_or(trimmed)
+        .trim_end_matches(['.', ',', ';', ':', '!', '?']);
+    if stripped.is_empty() {
+        return false;
+    }
+    if let Some(pos) = stripped.find("://") {
+        let scheme = &stripped[..pos];
+        let rest = &stripped[pos + 3..];
+        let valid_scheme = !scheme.is_empty()
+            && scheme.len() <= 24
+            && scheme.as_bytes()[0].is_ascii_alphabetic()
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
+        return valid_scheme && !rest.is_empty();
+    }
+    if !stripped.is_ascii() {
+        return false;
+    }
+    let bytes = stripped.as_bytes();
+    if bytes.len() >= 4
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        return stripped[3..].chars().any(|c| c.is_ascii_alphabetic());
+    }
+    if stripped.starts_with("\\\\") && stripped[2..].contains('\\') {
+        return stripped[2..].chars().any(|c| c.is_ascii_alphabetic());
+    }
+    if !stripped.contains('/') {
+        return false;
+    }
+    let is_path_char = |c: char| {
+        c.is_ascii_alphanumeric()
+            || matches!(
+                c,
+                '-' | '_'
+                    | '.'
+                    | '~'
+                    | ':'
+                    | '/'
+                    | '?'
+                    | '#'
+                    | '['
+                    | ']'
+                    | '@'
+                    | '!'
+                    | '$'
+                    | '&'
+                    | '\''
+                    | '('
+                    | ')'
+                    | '*'
+                    | '+'
+                    | ','
+                    | ';'
+                    | '='
+                    | '%'
+            )
+    };
+    if !stripped.chars().all(is_path_char) || !stripped.chars().any(|c| c.is_ascii_alphabetic()) {
+        return false;
+    }
+    if stripped.starts_with('/')
+        || stripped.starts_with("./")
+        || stripped.starts_with("../")
+        || stripped.starts_with("~/")
+    {
+        return true;
+    }
+    let slash_count = stripped.bytes().filter(|&b| b == b'/').count();
+    if slash_count >= 2 && stripped.split('/').filter(|s| !s.is_empty()).count() >= 2 {
+        return true;
+    }
+    if let Some((head, tail)) = stripped.split_once('/')
+        && !head.is_empty()
+        && !tail.is_empty()
+    {
+        let head_host = head.split(':').next().unwrap_or(head);
+        let is_domain_like = head_host.contains('.')
+            && head_host.split('.').all(|lbl| {
+                !lbl.is_empty() && lbl.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+            && head_host
+                .rsplit('.')
+                .next()
+                .is_some_and(|tld| tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()));
+        let has_file_ext = tail.rsplit_once('.').is_some_and(|(stem, ext)| {
+            !stem.is_empty()
+                && (1..=8).contains(&ext.len())
+                && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        });
+        let has_locator_cue =
+            stripped.contains('_') || stripped.contains('?') || stripped.contains('=');
+        return is_domain_like || has_file_ext || has_locator_cue;
+    }
+    false
 }
 
 /// Detects non-Latin languages written in Latin transliteration (`Arabizi`, `Pinyin`,
@@ -2424,6 +2534,12 @@ mod tests {
             "0xdeadbeef 0xcafebabe",
             &"the ".repeat(60),
             &"Ääni ".repeat(50),
+            "http://intranet.corp.local/assets/2026/quarterly_report_v3.pdf",
+            "https://portal.example.org/api/v2/status?token=abc123def456",
+            "intranet.corp.local/assets/2026/quarterly_report_v3.pdf",
+            "/usr/local/share/app/quarterly_report.pdf",
+            "C:\\Users\\alice\\Documents\\quarterly_report.pdf",
+            "crates/ut-core/src/identify.rs",
             "Mae'r rhaglen hon yn helpu pobl i ddysgu Cymraeg bob dydd",
             "Kaixo mundua gaur egun oso polita da eta euskara ikasten ari gara",
             "Mi ŝatas lerni novajn lingvojn ĉar ĝi estas tre interesa",
@@ -2436,6 +2552,13 @@ mod tests {
                 "expected empty set for {ood:?}, got {pred:?}"
             );
         }
+        assert!(
+            !conformal_predict("Please check https://portal.example.org/docs before Friday.")
+                .is_ood
+        );
+        assert!(!is_bare_url_uri_or_path("and/or"));
+        assert!(!is_bare_url_uri_or_path("東京/大阪に行く。"));
+        assert!(!is_bare_url_uri_or_path("03/04/2026"));
     }
 
     #[test]

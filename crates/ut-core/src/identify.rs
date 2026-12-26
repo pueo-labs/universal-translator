@@ -128,11 +128,12 @@ pub fn identify_text(input: &str) -> Identification {
         .map_or("unknown", |(s, _)| *s);
     let letters = counts.values().sum::<usize>();
     let total_latin_letters = *counts.get("Latin").unwrap_or(&0);
+    let bare_locator = crate::lang_detect::conformal_id::is_bare_url_uri_or_path(text);
     // Sub-sentence Viterbi code-switch expansion for Latin spans without hard sentence breaks.
     let mut expanded_spans = Vec::with_capacity(spans.len());
     let mut sub_switch_spans = Vec::new();
     for span in spans {
-        if span.script == "Latin" && span.letters >= 12 {
+        if !bare_locator && span.script == "Latin" && span.letters >= 12 {
             let sample = &text[span.start..span.end];
             if detect_romanization(sample).is_none() {
                 let cs = segment_code_switches(sample);
@@ -256,8 +257,9 @@ pub fn identify_text(input: &str) -> Identification {
         }
     }
 
-    let switched = has_genuine_language_switch(&confident_spans, total_latin_letters);
-    mixed |= switched;
+    let switched =
+        !bare_locator && has_genuine_language_switch(&confident_spans, total_latin_letters);
+    mixed = !bare_locator && (mixed || switched);
     if mixed {
         for label in spans.iter().filter_map(|span| span.candidate.as_ref()) {
             if !candidates.contains(label) {
@@ -270,7 +272,7 @@ pub fn identify_text(input: &str) -> Identification {
             && text.contains([
                 'ј', 'љ', 'њ', 'ђ', 'ћ', 'џ', 'ў', 'қ', 'ғ', 'ә', 'ң', 'ү', 'ө',
             ]));
-    if unsupported || (!mixed && (conformal_ood || romanized.is_some())) {
+    if bare_locator || unsupported || (!mixed && (conformal_ood || romanized.is_some())) {
         candidates.clear();
         for span in &mut spans {
             span.candidate = None;
@@ -281,7 +283,13 @@ pub fn identify_text(input: &str) -> Identification {
         [only] if !detection.low_confidence => not_offered_name(only),
         _ => None,
     };
-    let (status, evidence, action) = if letters < 4 {
+    let (status, evidence, action) = if bare_locator {
+        (
+            Unknown,
+            "The sample is a bare URL, URI, or file path rather than natural-language prose.",
+            "Provide prose text or choose the source language explicitly.",
+        )
+    } else if letters < 4 {
         (
             Insufficient,
             "Too few letters to identify the language.",
@@ -930,5 +938,48 @@ mod tests {
             "{genuine_mixed:?}"
         );
         assert_eq!(genuine_mixed.detection.lang, "und");
+    }
+
+    #[test]
+    fn bare_urls_uris_and_paths_abstain_cleanly_while_prose_with_urls_passes() {
+        for bare in [
+            "http://intranet.corp.local/assets/2026/quarterly_report_v3.pdf",
+            "https://portal.example.org/api/v2/status?token=abc123def456",
+            "intranet.corp.local/assets/2026/quarterly_report_v3.pdf",
+            "/usr/local/share/app/quarterly_report.pdf",
+            "C:\\Users\\alice\\Documents\\quarterly_report.pdf",
+            "crates/ut-core/src/identify.rs",
+            "file:///var/log/system.log",
+        ] {
+            let report = identify_text(bare);
+            assert_eq!(
+                report.status,
+                IdentificationStatus::Unknown,
+                "{bare}: {report:?}"
+            );
+            assert_eq!(report.detection.lang, "und", "{bare}: {report:?}");
+            assert!(report.candidates.is_empty(), "{bare}: {report:?}");
+            assert!(report.spans.iter().all(|s| s.candidate.is_none()), "{bare}");
+            assert!(report.source().is_err(), "{bare}");
+        }
+
+        for (prose, expected) in [
+            (
+                "Please send SKU-4920-XJ7 to Dr. Elena Rostova at https://portal.example.org/docs before Friday.",
+                "en",
+            ),
+            (
+                "Bitte prüfen Sie Auftrag PN-00419-REV3 unter https://intern.beispiel.de/bericht mit Stefan Weber.",
+                "de",
+            ),
+        ] {
+            let report = identify_text(prose);
+            assert_eq!(
+                report.status,
+                IdentificationStatus::Identified,
+                "{prose}: {report:?}"
+            );
+            assert_eq!(report.detection.lang, expected, "{prose}: {report:?}");
+        }
     }
 }
