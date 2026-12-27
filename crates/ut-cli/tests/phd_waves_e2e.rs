@@ -1,3 +1,6 @@
+mod support;
+use support::ScratchDir;
+
 use std::f32::consts::PI;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -5,7 +8,6 @@ use std::process::{Command, Output};
 
 use serde_json::Value;
 use ut_audio::write_wav_16k_mono;
-use ut_core::JobId;
 
 fn translator_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_translator"))
@@ -37,12 +39,6 @@ fn run_cli_json(args: &[&str]) -> Value {
             String::from_utf8_lossy(&out.stdout)
         )
     })
-}
-
-fn temp_test_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ut-phd-waves-{tag}-{}", JobId::new()));
-    fs::create_dir_all(&dir).expect("create temp test dir");
-    dir
 }
 
 fn append_syllable(buf: &mut Vec<f32>, sr: u32, dur_ms: u32, f0_start: f32, f0_end: f32, amp: f32) {
@@ -90,7 +86,8 @@ fn append_silence(buf: &mut Vec<f32>, sr: u32, dur_ms: u32) {
 
 #[test]
 fn detect_conformal_ood_codeswitch_romanization_and_zero_mutation_contract() {
-    let dir = temp_test_dir("detect");
+    let scratch = ScratchDir::new("detect");
+    let dir = scratch.path();
     let sample_path = dir.join("mixed.txt");
     let sample_content = "Das Projekt ist ready for deployment";
     fs::write(&sample_path, sample_content).expect("write sample.txt");
@@ -236,13 +233,12 @@ fn detect_conformal_ood_codeswitch_romanization_and_zero_mutation_contract() {
         "--json",
     ]);
     assert_eq!(alpha_only["conformal_prediction"]["alpha"], 0.05);
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn frame_analyze_checks_temporal_order_and_underspecification_alerts() {
-    let dir = temp_test_dir("frame");
+    let scratch = ScratchDir::new("frame");
+    let dir = scratch.path();
     let src_file = dir.join("schedule.txt");
     fs::write(&src_file, "The 09:30 meeting was moved to 11:00.").expect("write schedule");
 
@@ -397,13 +393,12 @@ fn frame_analyze_checks_temporal_order_and_underspecification_alerts() {
         "--clusivity",
     ]);
     assert_eq!(missing_to.status.code(), Some(2));
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn langpack_igt_ingest_retrieve_and_verify_end_to_end() {
-    let dir = temp_test_dir("langpack");
+    let scratch = ScratchDir::new("langpack");
+    let dir = scratch.path();
     let igt_path = dir.join("sample.igt.txt");
     let pack_path = dir.join("kalamang.pack.json");
 
@@ -536,13 +531,12 @@ fn langpack_igt_ingest_retrieve_and_verify_end_to_end() {
     ]);
     assert_eq!(verified_abstain["passed"], true);
     assert_eq!(verified_abstain["model_abstained"], true);
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn morphology_mdl_segmentation_discovers_affixes_and_compresses() {
-    let dir = temp_test_dir("morph");
+    let scratch = ScratchDir::new("morph");
+    let dir = scratch.path();
     let corpus_path = dir.join("morph.txt");
     let corpus = "\
 walk walks walked walking rewalk
@@ -580,13 +574,12 @@ work works worked working rework
             .is_empty()
     );
     assert!(seg["iterations_run"].as_u64().unwrap_or(0) >= 1);
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn first_contact_ccg_bench_rsa_demo_and_decipher_controls_work_end_to_end() {
-    let dir = temp_test_dir("fc2");
+    let scratch = ScratchDir::new("fc2");
+    let dir = scratch.path();
 
     // 1. CCG + Active EIG + EquivalenceClass isomorphism bench
     let ccg = run_cli_json(&["first-contact", "ccg-bench", "--json"]);
@@ -705,8 +698,6 @@ fn first_contact_ccg_bench_rsa_demo_and_decipher_controls_work_end_to_end() {
         "--json",
     ]);
     assert_eq!(dec_noise["profile"]["regime"], "uniform_random_noise");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 fn build_synthetic_syllabary_lines(seed: u64, count: usize) -> Vec<String> {
@@ -766,7 +757,8 @@ fn build_synthetic_syllabary_lines(seed: u64, count: usize) -> Vec<String> {
 
 #[test]
 fn audio_prosody_and_dtw_motif_discovery_work_end_to_end() {
-    let dir = temp_test_dir("audio");
+    let scratch = ScratchDir::new("audio");
+    let dir = scratch.path();
     let sr = 16_000u32;
 
     // 1. Prosody rising-question WAV with stressed focus syllable and internal pause.
@@ -919,13 +911,12 @@ fn audio_prosody_and_dtw_motif_discovery_work_end_to_end() {
     let hr_rsa = run_cli(&["first-contact", "rsa-demo"]);
     assert!(hr_rsa.status.success());
     assert!(String::from_utf8_lossy(&hr_rsa.stdout).contains("First Contact RSA Demo"));
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn explicit_from_correction_preserves_exact_source_bytes_and_span_offsets() {
-    let dir = temp_test_dir("exact-bytes-spans");
+    let scratch = ScratchDir::new("exact-bytes-spans");
+    let dir = scratch.path();
     let src_path = dir.join("ambiguous-source.txt");
     let auto_out = dir.join("auto-should-not-exist.de.txt");
     let out_path = dir.join("explicit.de.txt");
@@ -1154,8 +1145,6 @@ fn explicit_from_correction_preserves_exact_source_bytes_and_span_offsets() {
             "På en dag med en bok",
         ],
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1276,11 +1265,12 @@ fn comedy_brief_audience_pun_guards_and_missing_voice_preserve_script_e2e() {
     );
 
     // Missing local voice leaves approved script text and cues byte-for-byte identical.
-    let missing_voice_dir = temp_test_dir("missing-voice-root");
+    let scratch = ScratchDir::new("missing-voice-root");
+    let missing_voice_dir = scratch.path();
     let voice_report = verify_missing_voice_preserves_text(
         approved_script,
         &ComedyCheckOptions::default(),
-        Some(&missing_voice_dir),
+        Some(missing_voice_dir),
     )
     .expect("verify missing voice");
     assert!(!voice_report.voice_available);
@@ -1290,14 +1280,14 @@ fn comedy_brief_audience_pun_guards_and_missing_voice_preserve_script_e2e() {
     assert_eq!(voice_report.preserved_script, approved_script);
     assert_eq!(voice_report.preserved_beats.len(), 4);
     assert_eq!(voice_report.preserved_beats[1].pause_ms, 600);
-    let _ = fs::remove_dir_all(&missing_voice_dir);
 }
 
 #[test]
 fn comedy_check_cli_enforces_brief_audience_protected_facts_and_pun_sources() {
     use ut_engine::comedy::{ComedyBrief, ComedyFormatKind};
 
-    let dir = temp_test_dir("comedy-cli-guard");
+    let scratch = ScratchDir::new("comedy-cli-guard");
+    let dir = scratch.path();
     let brief_path = dir.join("brief.json");
     let bad_script_path = dir.join("bad.txt");
     let good_script_path = dir.join("good.txt");
@@ -1466,13 +1456,12 @@ fn comedy_check_cli_enforces_brief_audience_protected_facts_and_pun_sources() {
         "--json",
     ]);
     assert!(!missing_brief.status.success());
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn discover_multimodal_solari_bench_artifacts_and_translate_langpack_work_end_to_end() {
-    let dir = temp_test_dir("discover-m2");
+    let scratch = ScratchDir::new("discover-m2");
+    let dir = scratch.path();
     let arts_dir = dir.join("solari");
     let pack_path = dir.join("solari-pack.json");
     let db_path = dir.join("jobs.utdb");
@@ -1688,13 +1677,12 @@ fn discover_multimodal_solari_bench_artifacts_and_translate_langpack_work_end_to
     assert_eq!(bad_seeds_over.status.code(), Some(2));
     let bad_sub = run_cli(&["discover", "unknown-mode", "--json"]);
     assert_eq!(bad_sub.status.code(), Some(2));
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn vaelor_stress_bench_bank_card_fixtures_decipher_cognates_and_langpack_draft_e2e() {
-    let dir = temp_test_dir("vaelor-p2");
+    let scratch = ScratchDir::new("vaelor-p2");
+    let dir = scratch.path();
     let fixtures_dir = dir.join("fixtures");
     let arts_dir = dir.join("vaelor-arts");
     let cog_pack_path = dir.join("cognate-pack.json");
@@ -2004,6 +1992,4 @@ fn vaelor_stress_bench_bank_card_fixtures_decipher_cognates_and_langpack_draft_e
     assert_eq!(bad_stress_seeds.status.code(), Some(2));
     let bad_decipher = run_cli(&["decipher", "cognates", neg_unk.to_str().expect("u")]);
     assert_eq!(bad_decipher.status.code(), Some(2));
-
-    let _ = fs::remove_dir_all(&dir);
 }

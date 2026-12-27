@@ -1033,10 +1033,7 @@ mod tests {
             "session term pair should match in-memory only"
         );
 
-        let dir = std::env::temp_dir().join(format!("ut-interpret-tm-{}", ut_core::JobId::new()));
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        let db_path = dir.join("interpret-session.utdb");
-        let mut store = UtStore::open(&db_path).expect("open store");
+        let mut store = UtStore::open_in_memory().expect("open store");
         let style = StyleProfile::default_for("de");
         store
             .ensure_project("rail-session", "Rail", "en", "de", &style)
@@ -1057,7 +1054,6 @@ mod tests {
                 .is_empty(),
             "session-only terms must NEVER be written to project TM"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

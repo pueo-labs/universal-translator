@@ -38,6 +38,8 @@ crates/ut-cli/tests/mcp_e2e.rs
 apps/desktop/entitlements-worker.plist
 crates/ut-cli/src/service.rs
 crates/ut-cli/tests/service_contract_e2e.rs
+crates/ut-cli/tests/support/mod.rs
+crates/ut-cli/src/service/dispatch.rs
 crates/ut-formats/src/linguistic_interop.rs
 crates/ut-first-contact/src/cognate.rs
 crates/ut-first-contact/src/visual_script.rs

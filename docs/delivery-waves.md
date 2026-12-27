@@ -14,6 +14,10 @@ The [issue table](../ROADMAP.md#open-work-at-a-glance) tracks follow-up work. Th
 | [Service contracts](../crates/ut-cli/tests/service_contract_e2e.rs) | Two simultaneous slow translations with the same key in different projects, duplicate and conflict handling, independent cancellation, authorization, input budget, readiness and retry after cancellation. |
 | [Schema and evidence checks](../scripts/verify_schemas.py) | Match the published methods to live health output. Test duplicate reviewer refusal, withheld gloss text, disagreement and no automatic promotion to memory. |
 
+On Windows, eight concurrent HTTP clients sent 1,024 authenticated translation requests to eight projects with 24 shared key names. The synthetic backend produced 192 distinct translations and 832 matching replays. The ephemeral working directory stayed empty.
+
+For a cleanup check, point both `TEMP` and `TMP` at an empty directory for the test process. Keep the Cargo target outside it. Run the workspace and desktop suites, then check for leftover fixtures. The [CLI test helper](../crates/ut-cli/tests/support/mod.rs) creates private directories under the system temporary directory and removes them after file handles close.
+
 Physical display and audio tests, spontaneous partner exchanges, screen-reader speech and actual listener ratings require separate trials. The Linux automation builds on the v1.1.0 manual checks below.
 
 ## v1.1.0 qualification

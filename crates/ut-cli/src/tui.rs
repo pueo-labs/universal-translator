@@ -569,7 +569,8 @@ mod tests {
             assert_eq!(glyphs, vec!["●", "●", "●", "●"]);
         }
 
-        let _ = fs::remove_dir_all(&dir);
+        drop((rail, other));
+        fs::remove_dir_all(&dir).expect("remove TUI database fixtures");
     }
 
     #[test]

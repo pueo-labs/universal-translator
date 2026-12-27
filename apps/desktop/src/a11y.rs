@@ -1198,12 +1198,8 @@ fn desktop_bounded_custom_avatar_accepts_small_png_and_refuses_invalid_inputs() 
 
 #[test]
 fn desktop_home_isolates_scoped_tkg_remember_and_retract_across_projects() {
-    use std::fs;
     use std::sync::{Arc, Mutex};
-    let dir = std::env::temp_dir().join(format!("ut-desktop-tkg-{}", ut_core::JobId::new()));
-    fs::create_dir_all(&dir).expect("mkdir");
-    let db_path = dir.join("desktop-tkg.utdb");
-    let store = ut_store::UtStore::open(&db_path).expect("open db");
+    let store = ut_store::UtStore::open_in_memory().expect("open db");
 
     let app = window();
     app.set_project_id("rail".into());
@@ -1250,8 +1246,6 @@ fn desktop_home_isolates_scoped_tkg_remember_and_retract_across_projects() {
             .object_text,
         "Steig"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1632,7 +1626,8 @@ fn desktop_review_session_edit_vs_saved_project_term_isolation_and_nearby_inspec
         "Project `other` TM must stay isolated from `rail`"
     );
 
-    let _ = fs::remove_dir_all(&dir);
+    drop(store);
+    fs::remove_dir_all(&dir).expect("remove review fixtures");
 }
 
 #[test]

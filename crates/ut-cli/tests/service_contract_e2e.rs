@@ -1,40 +1,17 @@
+mod support;
+use support::ScratchDir;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use ut_core::sha256_bytes;
 
 fn bin_path() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_translator"))
-}
-
-struct ScratchDir(PathBuf);
-
-impl ScratchDir {
-    fn new(tag: &str) -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let base = if PathBuf::from(r"D:\").exists() {
-            PathBuf::from(r"D:\")
-        } else {
-            std::env::temp_dir()
-        };
-        let path = base.join(format!("tmp-ut-{tag}-{}-{nanos}", std::process::id()));
-        fs::create_dir_all(&path).expect("create temp dir");
-        Self(path)
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 fn http_request(
@@ -105,9 +82,9 @@ fn serve_self_test_and_manifest_create_verify_sha256() {
     assert_eq!(report["checks"]["destructive_method_refused"], true);
     assert_eq!(report["checks"]["deadline_enforced"], true);
 
-    let src = scratch.0.join("source.txt");
-    let tgt = scratch.0.join("target.de.txt");
-    let manifest = scratch.0.join("run.manifest.json");
+    let src = scratch.path().join("source.txt");
+    let tgt = scratch.path().join("target.de.txt");
+    let manifest = scratch.path().join("run.manifest.json");
     fs::write(&src, b"Hello local pipeline.\n").expect("write src");
     fs::write(&tgt, b"[FAKE->de] Hello local pipeline.\n").expect("write tgt");
 
@@ -174,7 +151,7 @@ fn serve_self_test_and_manifest_create_verify_sha256() {
 #[test]
 fn serve_stdio_handles_rpc_idempotency_deadline_refusals_and_otel() {
     let scratch = ScratchDir::new("srv-stdio");
-    let otel = scratch.0.join("spans.jsonl");
+    let otel = scratch.path().join("spans.jsonl");
 
     let requests = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "healthz"}).to_string(),
@@ -293,21 +270,29 @@ fn parallel_rpc_handles_overload_duplicate_keys_cancellation_and_recovery() {
         "BUDGET_EXHAUSTED"
     );
     std::thread::scope(|scope| {
-        let a = scope.spawn(|| call(slow("a", "First")));
-        let b = scope.spawn(|| call(slow("b", "Second")));
-        // Synchronize on both execution slots being occupied, not a fixed sleep.
-        let start = std::time::Instant::now();
-        loop {
-            let version = call(json!({"jsonrpc":"2.0","id":0,"method":"version"}));
-            if version["error"]["status"] == "OVERLOAD" {
-                break;
-            }
-            assert!(
-                start.elapsed().as_secs() < 6,
-                "expected two concurrent translations"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(15));
+        // Submit each key twice. The duplicate response proves its original
+        // is running without a polling request competing for the second slot.
+        let (send, replies) = std::sync::mpsc::channel();
+        for (project, text) in [("a", "First"), ("b", "Second")].repeat(2) {
+            let send = send.clone();
+            scope.spawn(move || {
+                let reply = call(slow(project, text));
+                send.send((project, reply)).expect("send RPC response");
+            });
         }
+        drop(send);
+        let receive = |expected: &str| {
+            let (project, reply) = replies
+                .recv_timeout(std::time::Duration::from_secs(8))
+                .expect("receive RPC response");
+            assert_eq!(reply["error"]["status"], expected, "{project}: {reply}");
+            project
+        };
+        assert_ne!(receive("IN_PROGRESS"), receive("IN_PROGRESS"));
+        assert_eq!(
+            call(json!({"jsonrpc":"2.0","id":0,"method":"version"}))["error"]["status"],
+            "OVERLOAD"
+        );
         assert_eq!(
             http_request(addr, "GET", "/readyz", Some("offline-test"), None).0,
             200
@@ -330,11 +315,11 @@ fn parallel_rpc_handles_overload_duplicate_keys_cancellation_and_recovery() {
             401
         );
         assert_eq!(call(cancel("a"))["result"]["cancel_requested"], true);
-        assert_eq!(a.join().expect("a")["error"]["status"], "CANCELLED");
+        assert_eq!(receive("CANCELLED"), "a");
         assert_eq!(call(cancel("a"))["result"]["cancel_requested"], false);
         assert_eq!(call(slow("b", "Second"))["error"]["status"], "IN_PROGRESS");
         assert_eq!(call(cancel("b"))["result"]["cancel_requested"], true);
-        assert_eq!(b.join().expect("b")["error"]["status"], "CANCELLED");
+        assert_eq!(receive("CANCELLED"), "b");
     });
     let mut retry = slow("a", "Change");
     retry["deadline_ms"] = json!(5);
@@ -477,11 +462,7 @@ fn serve_native_ipc_uses_private_endpoint_and_rejects_collisions() {
     #[cfg(unix)]
     let scratch = ScratchDir::new("ipc");
     #[cfg(unix)]
-    let endpoint = {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o700)).expect("private dir");
-        scratch.0.join("ut.sock").display().to_string()
-    };
+    let endpoint = scratch.path().join("ut.sock").display().to_string();
     let mut child = Command::new(bin_path())
         .args(["serve", "--ipc", &endpoint, "--max-requests", "1"])
         .stdout(Stdio::piped())
@@ -529,7 +510,7 @@ fn serve_native_ipc_uses_private_endpoint_and_rejects_collisions() {
     assert_eq!(reply["result"]["abi_version"], 1);
     assert!(child.wait().expect("shutdown").success());
     #[cfg(unix)]
-    assert!(!scratch.0.join("ut.sock").exists());
+    assert!(!scratch.path().join("ut.sock").exists());
 }
 
 #[test]

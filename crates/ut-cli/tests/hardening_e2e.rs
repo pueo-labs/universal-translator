@@ -1,3 +1,6 @@
+mod support;
+use support::ScratchDir;
+
 use std::fs;
 use std::path::PathBuf;
 
@@ -19,15 +22,10 @@ fn translator_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_translator"))
 }
 
-fn temp_test_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("ut-hardening-{tag}-{}", JobId::new()));
-    fs::create_dir_all(&dir).expect("mkdir");
-    dir
-}
-
 #[test]
 fn worker_crash_mid_document_resumes_from_sqlite_checkpoints() {
-    let dir = temp_test_dir("crash-resume");
+    let scratch = ScratchDir::new("crash-resume");
+    let dir = scratch.path();
     let docx_path = dir.join("plan.docx");
     let out_path = dir.join("plan.de.docx");
     let db_path = dir.join("jobs.utdb");
@@ -92,13 +90,12 @@ fn worker_crash_mid_document_resumes_from_sqlite_checkpoints() {
     assert_eq!(receipt.job_id.0, job_id);
     assert!(out_path.exists(), "resumed output must commit atomically");
     assert_eq!(receipt.coverage.translated, rows_before.len());
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn live_project_tm_ice_reuses_approved_segments_and_isolates_projects() {
-    let dir = temp_test_dir("tm-ice");
+    let scratch = ScratchDir::new("tm-ice");
+    let dir = scratch.path();
     let docx_path = dir.join("plan.docx");
     let out1 = dir.join("plan.run1.de.docx");
     let out2 = dir.join("plan.run2.de.docx");
@@ -156,8 +153,6 @@ fn live_project_tm_ice_reuses_approved_segments_and_isolates_projects() {
         translate_file(&base_opts("proj-beta", out_other), &CancelToken::new()).expect("run beta");
     assert_eq!(r_other.coverage.reused_ice, 0);
     assert_eq!(r_other.coverage.reused_tm, 0);
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -263,7 +258,8 @@ fn prompt_injection_is_fenced_by_per_segment_fath_nonce() {
 
 #[test]
 fn review_polish_invariant_lock_xliff_and_clean_export_work_end_to_end() {
-    let dir = temp_test_dir("review-e2e");
+    let scratch = ScratchDir::new("review-e2e");
+    let dir = scratch.path();
     let docx_path = dir.join("plan.docx");
     let first_out = dir.join("plan.de.docx");
     let clean_out = dir.join("plan.reviewed.de.docx");
@@ -356,8 +352,6 @@ fn review_polish_invariant_lock_xliff_and_clean_export_work_end_to_end() {
             .any(|s| s.source_plain.contains("Human Reviewed Title 2026")),
         "reviewed segment must appear cleanly in re-exported DOCX"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -409,7 +403,8 @@ fn mid_generation_cancel_aborts_slow_worker_immediately() {
 
 #[test]
 fn auto_detect_live_revise_from_and_batch_directory_work_end_to_end() {
-    let dir = temp_test_dir("revise-batch");
+    let scratch = ScratchDir::new("revise-batch");
+    let dir = scratch.path();
     let docx_v1 = dir.join("plan-v1.docx");
     let out_v1 = dir.join("plan-v1.de.docx");
     let out_v2 = dir.join("plan-v2.de.docx");
@@ -522,13 +517,12 @@ fn auto_detect_live_revise_from_and_batch_directory_work_end_to_end() {
     );
     assert!(batch_out.join("batch-summary.json").exists());
     assert!(batch_out.join("nested").join("readme.de.md").exists());
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn batch_reuses_one_warm_worker_without_cross_file_canary_leakage() {
-    let dir = temp_test_dir("batch-warm-canary");
+    let scratch = ScratchDir::new("batch-warm-canary");
+    let dir = scratch.path();
     let batch_in = dir.join("in");
     let batch_out = dir.join("out");
     let db_path = dir.join("batch.utdb");
@@ -591,13 +585,12 @@ fn batch_reuses_one_warm_worker_without_cross_file_canary_leakage() {
             "{out_name} leaked canary across warm batch file boundary:\n{body}"
         );
     }
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_second_revision_keeps_the_first_and_changes_only_its_own_line() {
-    let dir = temp_test_dir("two-revisions");
+    let scratch = ScratchDir::new("two-revisions");
+    let dir = scratch.path();
     let deck = dir.join("deck.pptx");
     let db_path = dir.join("jobs.utdb");
     fs::write(&deck, fixtures::synthetic_master_text_pptx()).expect("write deck");
@@ -722,7 +715,8 @@ fn a_second_revision_keeps_the_first_and_changes_only_its_own_line() {
 
 #[test]
 fn paired_check_cases_match_their_recorded_baselines() {
-    let dir = temp_test_dir("twins");
+    let scratch = ScratchDir::new("twins");
+    let dir = scratch.path();
     let eval = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/eval");
     let run = |args: &[&str]| {
         std::process::Command::new(translator_bin())
@@ -900,11 +894,12 @@ fn windows_appcontainer_confinement_and_fallback_work_offline() {
 
     // 2. Copy binary into an isolated TempDir granted `ALL APPLICATION PACKAGES` (RX) only inside
     // that temporary folder and prove real zero-capability AppContainer network/FS denial.
-    let dir = temp_test_dir("appcontainer-live");
+    let scratch = ScratchDir::new("appcontainer-live");
+    let dir = scratch.path();
     let exe_copy = dir.join("translator.exe");
     fs::copy(translator_bin(), &exe_copy).expect("copy translator.exe");
     let acl = std::process::Command::new("icacls")
-        .arg(&dir)
+        .arg(dir)
         .args(["/grant", "*S-1-15-2-1:(OI)(CI)(RX)"])
         .output()
         .expect("run icacls");
@@ -943,13 +938,12 @@ fn windows_appcontainer_confinement_and_fallback_work_offline() {
         .expect("translate inside AppContainer");
     assert!(out_ac.contains("[de]"));
     sup_ac.shutdown();
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn translate_file_emits_redacted_discourse_warning_for_tkg_drift() {
-    let dir = temp_test_dir("discourse-tkg");
+    let scratch = ScratchDir::new("discourse-tkg");
+    let dir = scratch.path();
     let db_path = dir.join("jobs.utdb");
     let input = dir.join("plan.docx");
     let output = dir.join("plan.de.docx");
@@ -1006,8 +1000,6 @@ fn translate_file_emits_redacted_discourse_warning_for_tkg_drift() {
         assert!(!w.message.contains("Vierteljahr"), "{:?}", w.message);
         assert!(!w.message.contains("Quarterly"), "{:?}", w.message);
     }
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1078,7 +1070,8 @@ fn translate_many_preserves_order_speeds_up_slow_worker_and_cli_concurrency_work
     );
 
     // 2. CLI --concurrency 4 on DOCX, TXT, and PDF overlay, plus invalid --concurrency 0 / 9 refusal
-    let dir = temp_test_dir("concurrency-cli");
+    let scratch = ScratchDir::new("concurrency-cli");
+    let dir = scratch.path();
     let docx_in = dir.join("plan.docx");
     let docx_out = dir.join("plan.de.docx");
     let txt_in = dir.join("notes.txt");
@@ -1178,8 +1171,6 @@ fn translate_many_preserves_order_speeds_up_slow_worker_and_cli_concurrency_work
         ]);
         assert!(!err.status.success(), "--concurrency {bad} must fail");
     }
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
