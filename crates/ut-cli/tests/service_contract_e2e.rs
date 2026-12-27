@@ -294,6 +294,17 @@ fn serve_loopback_refuses_non_loopback_and_enforces_bearer_auth() {
     assert_eq!(c4, 200);
     let oa: Value = serde_json::from_str(&b4).expect("openapi json");
     assert_eq!(oa["openapi"], "3.1.0");
+    for (path, verb) in [("/healthz", "get"), ("/readyz", "get"), ("/v1/rpc", "post")] {
+        let reference = oa["paths"][path][verb]["responses"]["200"]["content"]["application/json"]
+            ["schema"]["$ref"]
+            .as_str()
+            .expect("response schema reference");
+        let pointer = reference.strip_prefix('#').expect("offline schema");
+        assert_eq!(
+            oa.pointer(pointer).expect("embedded schema")["type"],
+            "object"
+        );
+    }
 
     // 5. Valid bearer POST /v1/rpc -> 200
     let rpc_req = json!({"jsonrpc": "2.0", "id": 9, "method": "version"}).to_string();

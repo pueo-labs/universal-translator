@@ -1,0 +1,16 @@
+{
+  "agent-rpc-response.schema.json": "71c557d607f210220b468a70ea6b5bf4dd30d723814ca89fec2e365edbce836b",
+  "cognate-report.schema.json": "d3900d52cdfb983053cfb98fb2a429ef0da421537c4d7b168b9b60df1662eda6",
+  "discovery-audio-report.schema.json": "8a3bf5b7b8fff190f8d30953d2c032633a6dd2b43f71f47556e033d3505c28d3",
+  "discovery-text-report.schema.json": "a76718b5c0a7202d70ca63baeacfb79f17ab5a98b1a1946db012ef3bf99b65b5",
+  "discovery-visual-report.schema.json": "0bb06cf1d7cf0f2e4e104d4f3b406f9faff85a950630048dd5601b32841c1830",
+  "first-contact-session.schema.json": "dfffca43f969a215f8b6110454f7c2e019635b6339886356baf5f278a3e95982",
+  "health-status.schema.json": "fa37098a591e17a5da9ac36e85449160087f1ca310f6690f5b17ba1833a0e36b",
+  "language-pack.schema.json": "c6eda2bdca2b81affa5e4d7af0dde56c8fc299fe732237b4c6193ede02cc710a",
+  "mcp-response.schema.json": "eb2eb2fe7d2886609621335ebc5a01843c73cdc678b64e5d55aa8e366947b7a9",
+  "openapi-local-v1.json": "20d6f86a8031ecc119f2f03ea6ee26879692cf08c01f9dced61c009c20fe1fc6",
+  "run-manifest.schema.json": "456f79106e4ffb0791f61abde1b9cd19e8adbad88870c5c38e30dc59238c1a00",
+  "service-envelope.schema.json": "50ad04d8c9434dcebe88e43370246c32b1f9a37d78e898624ca70eb80028fcfb",
+  "translation-receipt.schema.json": "11d082113e46bd54af5d11fd427becf22ae6ecb4ad179f0af5d31618fdc96a68",
+  "version-abi.schema.json": "fc844477797355b6de2b67f07eb2ed99009c81af8822064b9e4daf9240993e9e"
+}

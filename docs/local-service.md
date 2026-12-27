@@ -57,6 +57,12 @@ The server processes requests serially. Use trusted local clients. A stalled cli
 - Deadlines are relative to dispatch. Translation workers observe cancellation cooperatively. A non-interruptible computation can finish after its deadline, in which case the response reports `DEADLINE_EXCEEDED`. Time spent waiting for a connection is outside this budget.
 - Optional `--otel-jsonl <file>` logs method, project ID, duration and status locally. Keep sensitive data out of identifiers. `--ephemeral` rejects tracing. External model runtimes can have their own storage policies.
 
+## Check contract changes
+
+The [OpenAPI file](../schemas/v1/openapi-local-v1.json) embeds its response schemas so clients can load it offline. CI compares those components with the standalone schemas and checks live responses. Run `python -I -B scripts/check_contracts.py` to compare the full v1 contract set with the [reviewed baseline](../schemas/v1/contracts.lock.json).
+
+The comparison ignores JSON whitespace, object key order and the OpenAPI release version. It flags additions, removals and edits, including compatible changes. Review the JSON diff for effects on existing clients. Keep breaking changes in a new version. For a reviewed compatible edit, inspect `python -I -B scripts/check_contracts.py --print-lock` and commit the corresponding baseline changes with the schemas and compatibility tests.
+
 ## Record a run
 
 ```sh

@@ -6,6 +6,12 @@ Updated December 27, 2026 for **Universal Translator [v1.1.0](release-notes.md)*
 
 See the [current issue table](../ROADMAP.md#open-work-at-a-glance) for the next acceptance checks. Use the [listening study](comedy.md#blind-listening-study) for consistent ratings and [private evidence mode](blade-validation-lab.md#private-media) to keep supplied clips out of the synthetic lab. The [service guide](local-service.md) documents the IPC client, backend pinning and retry model. The packaged Linux x64 tests exercise both clients and schema checks in two network-disabled containers. Container tests remain separate from physical desktop and audio trials.
 
+### Checks on the Windows development build
+
+- The selection fixture passed 29 cases. The live shortcut fixture passed 15 cases with clipboard writing disabled. Windows UI Automation inspected nine views at 100%, 150% and 200% scale. All 606 control observations had names and all tested Tab sequences stayed inside the app. These fixtures do not cover a real screen reader or arbitrary third-party editors.
+- Eight local clients sent 512 authenticated loopback calls to the synthetic backend, using 16 identical key names in each of eight projects. Each project received its own 16 translations and 48 successful replays. The ephemeral test directory remained empty. The server dispatched requests serially.
+- All 13 live payload contracts passed independent Draft 2020-12 validation. The OpenAPI validator accepted the embedded response schemas. PyCLDF 2.2.0 validated the four-row example export. The [ELAN 3.0 schema](https://www.mpi.nl/tools/elan/EAFv3.0.xsd) accepted the matching annotation document and pympi-ling 1.71 read the overlapping and rejected examples on distinct tiers. These checks used synthetic observations.
+
 ## Sequence after Preview 15
 
 A person should be able to find the original passage, correct it and see exactly which outputs changed. A passage might be a slide shape, a paragraph, an interval of speech or a region of a scan. Keep the original, the proposed interpretation and the user's decision distinct. [Field methods and professional revision](field-and-translation-methods.md) explain the distinction.

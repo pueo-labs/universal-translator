@@ -15,6 +15,74 @@
     }
   ],
   "components": {
+    "schemas": {
+      "HealthStatus": {
+        "title": "UniversalTranslatorHealthStatus",
+        "description": "Health and readiness status payload emitted by /healthz, /readyz, serve --self-test, and JSON-RPC healthz/readyz.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema_version",
+          "abi_version",
+          "crate_version",
+          "network_egress",
+          "check_kind",
+          "status",
+          "bind_policy",
+          "supported_methods",
+          "checks"
+        ],
+        "properties": {
+          "schema_version": { "type": "integer", "const": 1 },
+          "abi_version": { "type": "integer", "minimum": 1 },
+          "crate_version": { "type": "string", "minLength": 1 },
+          "network_egress": { "type": "string", "const": "denied" },
+          "check_kind": { "type": "string", "enum": ["healthz", "readyz", "self-test"] },
+          "status": { "type": "string", "enum": ["ok", "degraded"] },
+          "bind_policy": { "type": "string", "const": "loopback_only" },
+          "timestamp_ms": { "type": "integer", "minimum": 0 },
+          "supported_methods": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "checks": { "type": "object" }
+        }
+      },
+      "ServiceEnvelope": {
+        "title": "UniversalTranslatorServiceEnvelope",
+        "description": "Bounded offline JSON-RPC 2.0 response envelope returned by translator serve (--stdio, --ipc and loopback /v1/rpc).",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "jsonrpc",
+          "schema_version",
+          "abi_version",
+          "network_egress",
+          "id",
+          "idempotency_replay"
+        ],
+        "oneOf": [{ "required": ["result"] }, { "required": ["error"] }],
+        "properties": {
+          "jsonrpc": { "type": "string", "const": "2.0" },
+          "schema_version": { "type": "integer", "const": 1 },
+          "abi_version": { "type": "integer", "minimum": 1 },
+          "network_egress": { "type": "string", "const": "denied" },
+          "id": { "type": ["string", "integer", "null"] },
+          "idempotency_replay": { "type": "boolean" },
+          "result": { "type": "object" },
+          "error": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code", "status", "message"],
+            "properties": {
+              "code": { "type": "integer" },
+              "status": { "type": "string", "minLength": 1 },
+              "message": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
     "securitySchemes": {
       "localToken": { "type": "http", "scheme": "bearer", "description": "Required when the operator sets --token-env." }
     }
@@ -31,7 +99,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "https://pueo-labs.github.io/universal-translator/schemas/v1/health-status.schema.json"
+                  "$ref": "#/components/schemas/HealthStatus"
                 }
               }
             }
@@ -52,7 +120,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "https://pueo-labs.github.io/universal-translator/schemas/v1/health-status.schema.json"
+                  "$ref": "#/components/schemas/HealthStatus"
                 }
               }
             }
@@ -122,7 +190,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "https://pueo-labs.github.io/universal-translator/schemas/v1/service-envelope.schema.json"
+                  "$ref": "#/components/schemas/ServiceEnvelope"
                 }
               }
             }

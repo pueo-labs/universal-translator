@@ -102,6 +102,7 @@ jobs:
           print("All Markdown relative links and embedded screenshots verified.")
           PY
           python3 -I -B scripts/check-roadmap.py
+          python3 -I -B scripts/check_contracts.py
           python3 -I -B scripts/test_rehearsal.py
           python3 -I -B scripts/test_listening_study.py
 

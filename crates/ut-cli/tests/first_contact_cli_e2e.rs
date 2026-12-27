@@ -238,6 +238,11 @@ fn first_contact_stateful_cli_session_survives_restart_abstain_recover_and_expor
     let eaf = fs::read_to_string(&elan_file).expect("read eaf");
     assert!(eaf.contains("TIME_SLOT_ID=\"ts1\" TIME_VALUE=\"1000\""));
     assert!(eaf.contains("KA LU"));
+    assert!(
+        eaf.contains(
+            r#"xsi:noNamespaceSchemaLocation="https://www.mpi.nl/tools/elan/EAFv3.0.xsd""#
+        )
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

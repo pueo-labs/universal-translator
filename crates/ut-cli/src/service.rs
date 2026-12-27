@@ -1,6 +1,6 @@
 //! Local core service daemon (`serve`) and reproducible run-manifest (`manifest`) CLI commands.
 //!
-//! Pure `std` implementation: zero external crates, loopback-only TCP binding (refuses non-loopback),
+//! Synchronous local IPC, opt-in loopback-only TCP binding (refuses non-loopback),
 //! bounded NDJSON/HTTP frames, idempotency deduplication, deadline enforcement, destructive-method
 //! policy refusal, constant-time bearer auth, and local-only OpenTelemetry JSONL span emission.
 

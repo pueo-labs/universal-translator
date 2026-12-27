@@ -383,7 +383,7 @@ impl SessionBundle {
             );
         }
         let mut xml = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ANNOTATION_DOCUMENT AUTHOR=\"UniversalTranslator\" DATE=\"1970-01-01T00:00:00Z\" FORMAT=\"3.0\" VERSION=\"3.0\">\n  <HEADER MEDIA_FILE=\"\" TIME_UNITS=\"milliseconds\"/>\n  <TIME_ORDER>\n{slots}  </TIME_ORDER>\n"
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ANNOTATION_DOCUMENT xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:noNamespaceSchemaLocation=\"https://www.mpi.nl/tools/elan/EAFv3.0.xsd\" AUTHOR=\"UniversalTranslator\" DATE=\"1970-01-01T00:00:00Z\" FORMAT=\"3.0\" VERSION=\"3.0\">\n  <HEADER MEDIA_FILE=\"\" TIME_UNITS=\"milliseconds\"/>\n  <TIME_ORDER>\n{slots}  </TIME_ORDER>\n"
         );
         for (label, lanes) in tiers {
             for (index, (_, annotations)) in lanes.into_iter().enumerate() {

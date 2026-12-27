@@ -13,7 +13,7 @@
 | [#4](https://github.com/pueo-labs/universal-translator/issues/4) Selection | Bind preview actions to settings at capture and cancel stale replacement work | Interactive Notepad, browser and Word trials, additional OS support |
 | [#3](https://github.com/pueo-labs/universal-translator/issues/3) First Contact | Skip without inventing a signal, separate rejected and superseded audio, retain CLDF provenance | Consented independent partner exchanges |
 | [#46](https://github.com/pueo-labs/universal-translator/issues/46) Partial evidence | [Digest-pinned media inspection](docs/blade-validation-lab.md#private-media) | Rights-cleared primary material and independent gloss verification |
-| [#47](https://github.com/pueo-labs/universal-translator/issues/47) Integration | [Native IPC, service controls, 13 schemas and SDK testing](docs/local-service.md) | Bounded concurrency, quotas, cancellation API, compatibility checks, runtime guarantees and deeper SDK qualification |
+| [#47](https://github.com/pueo-labs/universal-translator/issues/47) Integration | [Native IPC, service controls, 13 schemas, offline OpenAPI, contract change detection and SDK testing](docs/local-service.md) | Bounded concurrency, quotas, cancellation API, runtime guarantees and deeper SDK qualification |
 
 ## What comes first
 

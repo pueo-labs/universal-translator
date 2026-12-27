@@ -266,6 +266,8 @@ def main() -> None:
         check("first-contact-session", json.loads(session.read_text(encoding="utf-8")))
         cli("first-contact", "export", session, "--format", "elan", "--out", "sample.eaf")
         document = ET.parse(tmp / "sample.eaf")
+        schema_hint = "{http://www.w3.org/2001/XMLSchema-instance}noNamespaceSchemaLocation"
+        assert document.getroot().get(schema_hint) == "https://www.mpi.nl/tools/elan/EAFv3.0.xsd"
         slots = document.findall("TIME_ORDER/TIME_SLOT")
         assert [int(node.attrib["TIME_VALUE"]) for node in slots] == [0, 100, 300, 400, 500, 600]
         assert document.findtext("TIER[@TIER_ID='rejected']//ANNOTATION_VALUE") == "ki &"
@@ -279,6 +281,16 @@ def main() -> None:
 
     openapi = json.loads((SCHEMA_DIR / "openapi-local-v1.json").read_text(encoding="utf-8"))
     assert openapi.get("openapi") == "3.1.0", "openapi version"
+    # A client downloading /v1/openapi.json must never need a second server.
+    for name, filename in (("HealthStatus", "health-status"), ("ServiceEnvelope", "service-envelope")):
+        schema = schemas[filename + ".schema.json"]
+        embedded = {k: v for k, v in schema.items() if k not in ("$schema", "$id")}
+        assert openapi["components"]["schemas"][name] == embedded, f"stale component {name}"
+    for route, verb, component in (("/healthz", "get", "HealthStatus"),
+                                   ("/readyz", "get", "HealthStatus"),
+                                   ("/v1/rpc", "post", "ServiceEnvelope")):
+        content = openapi["paths"][route][verb]["responses"]["200"]["content"]
+        assert content["application/json"]["schema"] == {"$ref": "#/components/schemas/" + component}
     for expected_path in ("/healthz", "/readyz", "/v1/openapi.json", "/v1/rpc"):
         assert expected_path in openapi.get("paths", {}), f"missing OpenAPI path {expected_path}"
 
