@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pueo-labs.github.io/universal-translator/schemas/v1/language-pack.schema.json",
+  "title": "LanguagePack",
+  "description": "Portable provenance-anchored MTOB language pack for deterministic verification and local specialist conditioning.",
+  "type": "object",
+  "required": ["schema_version", "iso_tag", "name", "typology"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "iso_tag": { "type": "string", "minLength": 2, "maxLength": 16 },
+    "target_iso_tag": { "type": "string", "minLength": 2, "maxLength": 16 },
+    "name": { "type": "string", "minLength": 1 },
+    "typology": {
+      "type": "object",
+      "required": ["word_order", "alignment", "evidentiality", "clusivity"],
+      "properties": {
+        "word_order": { "type": ["string", "object"] },
+        "alignment": { "type": ["string", "object"] },
+        "evidentiality": { "type": ["string", "object"] },
+        "clusivity": { "type": ["string", "object"] },
+        "notes": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "morphology_rules": { "type": "array", "items": { "type": "object" } },
+    "lexicon": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["headword", "leipzig_gloss", "source_anchor"],
+        "properties": {
+          "headword": { "type": "string", "minLength": 1 },
+          "pos": { "type": ["string", "null"] },
+          "leipzig_gloss": { "type": "string" },
+          "target_equivalents": { "type": "array", "items": { "type": "string" } },
+          "paradigm_class": { "type": ["string", "null"] },
+          "source_anchor": {
+            "type": "object",
+            "required": ["source_id"],
+            "properties": {
+              "source_id": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    "parallel_examples": { "type": "array", "items": { "type": "object" } }
+  }
+}

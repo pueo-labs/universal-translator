@@ -21,8 +21,25 @@ extern "C" {
 
 typedef struct UtCancelHandle UtCancelHandle;
 
+/** Integer C-ABI version (`UT_ABI_VERSION`, currently 1). */
+uint32_t ut_abi_version(void);
+
 /** Version and zero-egress ABI metadata JSON. */
 char* ut_version_json(void);
+
+/**
+ * Analyze unfamiliar UTF-8 text via pure-Rust MDL morphology and information-theoretic profiling.
+ */
+char* ut_discover_text_json(const char* text_utf8);
+
+/**
+ * Deterministically verify a target translation against a JSON `LanguagePack`.
+ */
+char* ut_langpack_verify_json(
+    const char* pack_json_utf8,
+    const char* source_utf8,
+    const char* target_utf8
+);
 
 /**
  * Pin the isolated worker executable path once at host app startup.

@@ -16,9 +16,18 @@ use ut_store::UtStore;
 
 static CONFIGURED_WORKER_EXE: OnceLock<PathBuf> = OnceLock::new();
 
+/// C-ABI contract version for runtime capability negotiation.
+pub const UT_ABI_VERSION: u32 = 1;
+
 /// Opaque cancellation token handle for native UI Cancel buttons across threads.
 pub struct UtCancelHandle {
     token: CancelToken,
+}
+
+/// Return integer C-ABI version (`UT_ABI_VERSION`) for host runtime compatibility checks.
+#[unsafe(no_mangle)]
+pub extern "C" fn ut_abi_version() -> u32 {
+    UT_ABI_VERSION
 }
 
 /// Return version & ABI metadata JSON.
@@ -27,6 +36,7 @@ pub extern "C" fn ut_version_json() -> *mut c_char {
     let result = std::panic::catch_unwind(|| {
         serde_json::json!({
             "schema_version": ut_core::SCHEMA_VERSION,
+            "abi_version": UT_ABI_VERSION,
             "crate_version": env!("CARGO_PKG_VERSION"),
             "network_egress": "denied"
         })
@@ -578,6 +588,67 @@ pub extern "C" fn ut_first_contact_benchmark_json(seeds: u32, budget: u32) -> *m
     )
 }
 
+/// Analyze unfamiliar UTF-8 text via pure-Rust MDL morphology and information-theoretic profiling.
+///
+/// # Safety
+/// `text_utf8` must be a valid null-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ut_discover_text_json(text_utf8: *const c_char) -> *mut c_char {
+    let result = std::panic::catch_unwind(|| {
+        let Some(text) = read_c_str(text_utf8) else {
+            return error_json("USAGE", "null or invalid UTF-8 text");
+        };
+        match ut_engine::multimodal_discover::discover_text(&text) {
+            Ok(report) => serde_json::to_string(&report)
+                .unwrap_or_else(|e| error_json("SERIALIZE", &e.to_string())),
+            Err(e) => error_json(&format!("EXIT_{}", e.exit_code()), &e.to_string()),
+        }
+    });
+    into_c_string(
+        result.unwrap_or_else(|_| error_json("PANIC", "internal panic caught at FFI boundary")),
+    )
+}
+
+/// Deterministically verify a candidate translation against an MTOB-style JSON `LanguagePack`.
+///
+/// # Safety
+/// `pack_json_utf8`, `source_utf8`, and `target_utf8` must be valid null-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ut_langpack_verify_json(
+    pack_json_utf8: *const c_char,
+    source_utf8: *const c_char,
+    target_utf8: *const c_char,
+) -> *mut c_char {
+    const MAX_PACK_JSON_BYTES: usize = 2 * 1024 * 1024;
+    let result = std::panic::catch_unwind(|| {
+        let (Some(pack_json), Some(source_text), Some(target_text)) = (
+            read_c_str(pack_json_utf8),
+            read_c_str(source_utf8),
+            read_c_str(target_utf8),
+        ) else {
+            return error_json("USAGE", "null or invalid UTF-8 langpack verify argument");
+        };
+        if pack_json.len() > MAX_PACK_JSON_BYTES {
+            return error_json(
+                "INPUT_FILE_TOO_LARGE",
+                "pack_json exceeds 2 MiB FFI safety limit",
+            );
+        }
+        let pack: ut_engine::langpack::LanguagePack = match serde_json::from_str(&pack_json) {
+            Ok(p) => p,
+            Err(e) => return error_json("USAGE", &format!("invalid LanguagePack JSON: {e}")),
+        };
+        match ut_engine::langpack::verify_against_langpack(&pack, &source_text, &target_text) {
+            Ok(audit) => serde_json::to_string(&audit)
+                .unwrap_or_else(|e| error_json("SERIALIZE", &e.to_string())),
+            Err(e) => error_json(&format!("EXIT_{}", e.exit_code()), &e.to_string()),
+        }
+    });
+    into_c_string(
+        result.unwrap_or_else(|_| error_json("PANIC", "internal panic caught at FFI boundary")),
+    )
+}
+
 /// Free a string previously returned by any `ut_*` FFI function.
 ///
 /// # Safety
@@ -687,10 +758,75 @@ mod tests {
 
         // SAFETY: valid C strings and handles freed symmetrically via `ut_free_string` / `ut_cancel_token_free`.
         unsafe {
+            assert_eq!(ut_abi_version(), UT_ABI_VERSION);
             let v_ptr = ut_version_json();
             let v_str = CStr::from_ptr(v_ptr).to_str().expect("utf8").to_string();
             ut_free_string(v_ptr);
-            assert!(v_str.contains("\"network_egress\":\"denied\""));
+            let v_val: serde_json::Value = serde_json::from_str(&v_str).expect("version json");
+            assert_eq!(v_val["network_egress"], "denied");
+            assert_eq!(v_val["abi_version"], UT_ABI_VERSION);
+
+            // Pure-Rust text discovery & LanguagePack verification over C-ABI.
+            let sample = CString::new(
+                "kalora mepi tano.\nkalora pira tano.\nmepi pira tano.\nkalora mepi pirara.",
+            )
+            .expect("cstr sample");
+            let disc_ptr = ut_discover_text_json(sample.as_ptr());
+            let disc_str = CStr::from_ptr(disc_ptr).to_str().expect("utf8").to_string();
+            ut_free_string(disc_ptr);
+            let disc: serde_json::Value = serde_json::from_str(&disc_str).expect("disc json");
+            assert_eq!(disc["schema_version"], ut_core::SCHEMA_VERSION);
+            assert!(disc["token_count"].as_u64().unwrap_or(0) >= 8);
+
+            let null_disc = ut_discover_text_json(std::ptr::null());
+            let null_disc_str = CStr::from_ptr(null_disc)
+                .to_str()
+                .expect("utf8")
+                .to_string();
+            ut_free_string(null_disc);
+            assert!(null_disc_str.contains("\"code\":\"USAGE\""));
+
+            let pack_json = serde_json::json!({
+                "schema_version": 1,
+                "iso_tag": "qaa",
+                "target_iso_tag": "en",
+                "name": "Koro-Test",
+                "typology": {
+                    "word_order": "sov",
+                    "alignment": "nominative_accusative",
+                    "evidentiality": "none",
+                    "clusivity": "none",
+                    "notes": []
+                },
+                "morphology_rules": [],
+                "lexicon": [{
+                    "headword": "kalo",
+                    "pos": "N",
+                    "leipzig_gloss": "boat",
+                    "target_equivalents": ["boat"],
+                    "source_anchor": { "source_id": "ffi-test" }
+                }],
+                "parallel_examples": []
+            })
+            .to_string();
+            let c_pack = CString::new(pack_json).expect("c pack");
+            let c_src = CString::new("kalo").expect("c src");
+            let c_tgt = CString::new("The boat.").expect("c tgt");
+            let lp_ptr = ut_langpack_verify_json(c_pack.as_ptr(), c_src.as_ptr(), c_tgt.as_ptr());
+            let lp_str = CStr::from_ptr(lp_ptr).to_str().expect("utf8").to_string();
+            ut_free_string(lp_ptr);
+            let lp: serde_json::Value = serde_json::from_str(&lp_str).expect("lp json");
+            assert_eq!(lp["passed"], true);
+
+            let bad_pack = CString::new("{not-json").expect("bad pack");
+            let bad_lp_ptr =
+                ut_langpack_verify_json(bad_pack.as_ptr(), c_src.as_ptr(), c_tgt.as_ptr());
+            let bad_lp_str = CStr::from_ptr(bad_lp_ptr)
+                .to_str()
+                .expect("utf8")
+                .to_string();
+            ut_free_string(bad_lp_ptr);
+            assert!(bad_lp_str.contains("\"code\":\"USAGE\""));
 
             let ptr = ut_inspect_file_json(c_path.as_ptr());
             assert!(!ptr.is_null());

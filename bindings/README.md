@@ -8,6 +8,7 @@ Native platform shells (SwiftUI on macOS/iOS, WinUI 3 / .NET NativeAOT on Window
 
 | Target Platform | Binding | Underlying Library |
 | --- | --- | --- |
+| Python 3 (zero external deps, `ctypes`) | [`python/universal_translator.py`](python/universal_translator.py) | `ut_ffi.dll` / `libut_ffi.so` / `libut_ffi.dylib` |
 | macOS / iOS (SwiftUI) | [`swift/module.modulemap`](swift/module.modulemap), [`swift/UniversalTranslator.swift`](swift/UniversalTranslator.swift) | `libut_ffi.a` / `libut_ffi.dylib` / XCFramework |
 | Windows (WinUI 3 / .NET 8–10 NativeAOT) | [`csharp/UniversalTranslator.cs`](csharp/UniversalTranslator.cs) | `ut_ffi.dll` |
 | Android (Jetpack Compose / Kotlin via JNA) | [`kotlin/UniversalTranslator.kt`](kotlin/UniversalTranslator.kt) | `libut_ffi.so` (per ABI via `cargo-ndk`, 16 KB aligned) |
@@ -15,10 +16,13 @@ Native platform shells (SwiftUI on macOS/iOS, WinUI 3 / .NET NativeAOT on Window
 
 ## Exported C-ABI Capabilities
 
-- `ut_version_json()` — version, `schema_version`, and `network_egress: "denied"`.
+- `ut_abi_version()` — integer C-ABI version (`1`) for host runtime negotiation.
+- `ut_version_json()` — version, `schema_version`, `abi_version`, and `network_egress: "denied"`.
 - `ut_doctor_json(verify_models)` — offline device diagnostics (CPU/RAM, recommended tier, local runtimes, loopback Ollama models, SQLite WAL writability, CAS model packs).
 - `ut_configure_worker_exe(path)` — one-time immutable pinning of the out-of-process worker executable at startup.
 - `ut_detect_language_json(text)` — pure-Rust script and language detection.
+- `ut_discover_text_json(text)` — pure-Rust MDL morphology and statistical script profiling ([`schemas/v1/discovery-text-report.schema.json`](../schemas/v1/discovery-text-report.schema.json)).
+- `ut_langpack_verify_json(pack_json, source_text, target_text)` — deterministic MTOB `LanguagePack` coverage/inflection audit ([`schemas/v1/language-pack.schema.json`](../schemas/v1/language-pack.schema.json)).
 - `ut_inspect_file_json(path)` — zero-worker structural inspection (including pure-Rust PDF blocker/metadata inspection).
 - `ut_translate_file_json(request_json, cancel_handle)` — full document/localization/subtitle/audio translation supporting `formality`, `style_instructions`, `glossary_path`, `revise_from_doc_rev_id`, and `collision`.
 - `ut_list_jobs_json(db_path, limit)`, `ut_load_review_rows_json(db_path, doc_rev_id)`, `ut_approve_segment_json(...)`, `ut_export_reviewed_doc_json(...)`.

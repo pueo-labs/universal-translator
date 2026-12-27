@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pueo-labs.github.io/universal-translator/schemas/v1/version-abi.schema.json",
+  "title": "UniversalTranslatorVersionAbi",
+  "description": "C-ABI metadata payload returned by ut_version_json().",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "abi_version",
+    "crate_version",
+    "network_egress"
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "abi_version": { "type": "integer", "minimum": 1 },
+    "crate_version": { "type": "string", "minLength": 1 },
+    "network_egress": { "type": "string", "const": "denied" }
+  }
+}

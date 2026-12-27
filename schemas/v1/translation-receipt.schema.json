@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pueo-labs.github.io/universal-translator/schemas/v1/translation-receipt.schema.json",
+  "title": "TranslationReceipt",
+  "description": "Deterministic job receipt emitted by translator CLI and ut_translate_file_json().",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "job_id",
+    "status",
+    "source_path",
+    "source_sha256",
+    "source_lang",
+    "target_lang",
+    "format",
+    "model",
+    "coverage",
+    "warnings",
+    "elapsed_ms"
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "job_id": { "type": "string", "minLength": 1 },
+    "status": {
+      "type": "string",
+      "enum": ["completed", "completed_with_warnings", "partial", "failed", "cancelled"]
+    },
+    "source_path": { "type": "string", "minLength": 1 },
+    "source_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "output_path": { "type": "string" },
+    "output_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "source_lang": { "type": "string", "minLength": 1 },
+    "target_lang": { "type": "string", "minLength": 1 },
+    "format": { "type": "string", "minLength": 1 },
+    "model": {
+      "type": "object",
+      "required": ["backend_id", "model_id", "execution_mode", "network_egress"],
+      "properties": {
+        "backend_id": { "type": "string", "minLength": 1 },
+        "model_id": { "type": "string", "minLength": 1 },
+        "model_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "execution_mode": {
+          "type": "string",
+          "enum": ["local_offline", "local_isolated_worker", "deterministic_fake"]
+        },
+        "network_egress": { "type": "string", "const": "denied" }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "required": [
+        "total_segments",
+        "translated",
+        "reused_ice",
+        "reused_tm",
+        "unchanged",
+        "skipped",
+        "suspicious",
+        "inaccessible"
+      ],
+      "properties": {
+        "total_segments": { "type": "integer", "minimum": 0 },
+        "translated": { "type": "integer", "minimum": 0 },
+        "reused_ice": { "type": "integer", "minimum": 0 },
+        "reused_tm": { "type": "integer", "minimum": 0 },
+        "unchanged": { "type": "integer", "minimum": 0 },
+        "skipped": { "type": "integer", "minimum": 0 },
+        "suspicious": { "type": "integer", "minimum": 0 },
+        "inaccessible": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "severity", "message"],
+        "properties": {
+          "code": { "type": "string", "minLength": 1 },
+          "severity": { "type": "string", "minLength": 1 },
+          "message": { "type": "string" },
+          "detail": { "type": "string" },
+          "locator": { "type": "object" }
+        }
+      }
+    },
+    "elapsed_ms": { "type": "integer", "minimum": 0 }
+  }
+}

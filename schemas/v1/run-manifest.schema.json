@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pueo-labs.github.io/universal-translator/schemas/v1/run-manifest.schema.json",
+  "title": "UniversalTranslatorRunManifest",
+  "description": "Reproducible offline experiment and pipeline provenance manifest for research and mission-critical consumers.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "manifest_kind",
+    "translator_version",
+    "network_egress",
+    "inputs",
+    "outputs",
+    "checks"
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "manifest_kind": { "type": "string", "const": "ut-run-manifest.v1" },
+    "translator_version": { "type": "string", "minLength": 1 },
+    "abi_version": { "type": "integer", "minimum": 1 },
+    "network_egress": { "type": "string", "const": "denied" },
+    "seed": { "type": "integer" },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "sha256"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "bytes": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "outputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "sha256"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "bytes": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "checks": { "type": "object" }
+  }
+}

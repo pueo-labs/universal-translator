@@ -288,6 +288,14 @@ try {
         if ($state.state -eq 'taken') { 'Another program holds Ctrl+Alt+T. Close it and run again.' } else { '' })
     if ($state.state -ne 'on') { throw 'The shortcut is not registered, so the other cases cannot run.' }
 
+    # Wait for the desktop main window's initial creation and activation to settle before focusing test fixtures.
+    $null = Wait-Until {
+        if ($app.HasExited) { return $true }
+        $app.Refresh()
+        $app.MainWindowHandle -ne [IntPtr]::Zero
+    } 10
+    Start-Sleep -Milliseconds 300
+
     $plain = New-Fixture ($before + $known + $after) $before.Length $known.Length $false
     $fixtures.Add($plain)
 
