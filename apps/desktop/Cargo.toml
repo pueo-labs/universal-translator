@@ -1,4 +1,9 @@
 [workspace]
+exclude = ["vendor/zbus"]
+
+# Slint, AccessKit and ashpd require the v5 API. See vendor/zbus/BACKPORT.md.
+[patch.crates-io]
+zbus = { path = "vendor/zbus" }
 
 [package]
 name = "ut-desktop"
@@ -51,6 +56,9 @@ windows = { version = "0.62", features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 fontique = { version = "0.12", features = ["fontconfig-dlopen"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = "5.19"
 
 [dev-dependencies]
 # Headless window for label and keyboard tests. Must match the slint version.

@@ -2,6 +2,7 @@
 
 ### What changed since v1.0.0
 
+- **Linux desktop.** The D-Bus client includes a [backport for RUSTSEC-2026-0724](https://github.com/pueo-labs/universal-translator/blob/v1.1.0/apps/desktop/vendor/zbus/BACKPORT.md). Optional header extensions now preserve the connection.
 - **Local service.** Run `translator serve --self-test --json` or connect over stdio, a private Unix socket, a Windows named pipe or explicitly enabled loopback HTTP. The operator selects the backend. Retries are scoped to a project and method. Requests over 64 KiB are rejected.
 - **Integration.** The archives include machine-readable schemas, OpenAPI, the Python ctypes client, a C++20 wrapper and the shared library. Use `translator manifest create` to record binary, source, output and optional model, pack and receipt hashes.
 - **Desktop.** Repeat any translated turn with an installed voice. A new turn keeps a correction attached to its original row. Corrected text stays marked in the saved transcript. Selection previews check the original project and language settings before handoff or replacement.
