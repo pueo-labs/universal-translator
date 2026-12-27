@@ -70,6 +70,12 @@ try {
     $env:UT_MODEL_DIR = Join-Path $dir 'models'
     $env:PATH = "$env:SystemRoot\System32"
     $version = Invoke-ReleaseCli --version
+    foreach ($relative in 'schemas\v1\service-envelope.schema.json','schemas\v1\openapi-local-v1.json',
+                            'bindings\cpp\universal_translator.hpp','bindings\python\universal_translator.py') {
+        if (!(Test-Path -LiteralPath (Join-Path $root $relative) -PathType Leaf)) { throw "Missing $relative" }
+    }
+    $service = Invoke-ReleaseCli serve --self-test
+    if ($service.status -ne 'ok' -or $service.crate_version -ne $version.version) { throw 'Service self-test failed' }
     & $bin fixtures generate $inputs | Out-Null
     if ($LASTEXITCODE -ne 0) {throw 'Fixture generation failed'}
     $deckPath = Join-Path $inputs 'product-deck.pptx'

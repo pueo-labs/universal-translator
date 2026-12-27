@@ -298,6 +298,7 @@ export component MainWindow inherits Window {
     in-out property <string> interpret-status: "Choose both languages. Nothing here is saved unless you choose Save.";
     callback interpret(string);
     callback correct-interpret-turn(int, string);
+    callback repeat-interpret-turn(int);
     in-out property <bool> dragging;
     in-out property <string> task-mode: "Translate";
     in-out property <string> audience;
@@ -1611,6 +1612,13 @@ export component MainWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 8px;
                                 Text { text: turn.who; color: Ink.muted; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                if root.voice-ready: Action {
+                                    label: "Repeat";
+                                    name: "Read translation for turn " + (i + 1);
+                                    size: 26px;
+                                    enabled: !root.is-busy;
+                                    clicked => { root.repeat-interpret-turn(i); }
+                                }
                                 Action {
                                     label: "Correct";
                                     name: "Correct turn " + (i + 1);

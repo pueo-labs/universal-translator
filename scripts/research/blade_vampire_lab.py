@@ -25,7 +25,6 @@ import random
 import shutil
 import struct
 import subprocess
-import sys
 import tempfile
 import wave
 from pathlib import Path
@@ -113,7 +112,7 @@ def _stdio_session(
     """Feed newline-delimited JSON to a live child over stdin, close stdin, parse every stdout line."""
     payload = "".join(json.dumps(m, ensure_ascii=False) + "\n" for m in lines)
     res = subprocess.run(
-        cmd, input=payload, capture_output=True, text=True, encoding="utf-8", env=env, cwd=cwd, timeout=180
+        cmd, input=payload, check=False, capture_output=True, text=True, encoding="utf-8", env=env, cwd=cwd, timeout=180
     )
     return _jsonl(res.stdout), res.returncode
 
@@ -530,15 +529,15 @@ def _loo_section(translator_bin: str, tmp: Path) -> dict[str, Any]:
         known_fold = {e["headword"] for e in fold_pack["lexicon"]}
         known_full = {e["headword"] for e in _blade_pack()["lexicon"]}
 
-        def draft_verify(pack: Path) -> tuple[Any, bool, bool]:
+        def draft_verify(pack: Path, clause: str, gold: str) -> tuple[Any, bool, bool]:
             d = _run_json([translator_bin, "langpack", "draft", str(pack), clause, "--to", "en", "--json"])
             v = _run_json(
                 [translator_bin, "langpack", "verify", str(pack), "--src", clause, "--tgt", gold, "--json"]
             )
             return d.get("structural_draft"), bool(v["passed"]), bool(v["abstention_recommended"])
 
-        full_draft, full_pass, full_abst = draft_verify(full_path)
-        fold_draft, fold_pass, fold_abst = draft_verify(fold_path)
+        full_draft, full_pass, _full_abst = draft_verify(full_path, clause, gold)
+        fold_draft, fold_pass, fold_abst = draft_verify(fold_path, clause, gold)
 
         # translate --langpack --backend fake over the held-out attested line(s)
         line = next(r for r in ATTESTED_LINES if r["source_id"] == held_src)
@@ -552,7 +551,7 @@ def _loo_section(translator_bin: str, tmp: Path) -> dict[str, Any]:
                     translator_bin, "translate", str(src_file), "--to", "en", "--from", "auto",
                     "--backend", "fake", "--langpack", str(pack), "--out", str(out_file), "--json",
                 ],
-                capture_output=True, text=True, encoding="utf-8", timeout=180,
+                check=False, capture_output=True, text=True, encoding="utf-8", timeout=180,
             )
             tx[label] = {
                 "exit_zero": res.returncode == 0,
@@ -653,7 +652,7 @@ def _agent_rpc_section(translator_bin: str, tmp: Path) -> dict[str, Any]:
     env = dict(os.environ)
     for key in ("HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_DATA_HOME"):
         env[key] = str(eph)
-    submit = lambda text: {"method": "submit", "text": text}  # noqa: E731
+    submit = lambda text: {"method": "submit", "text": text}
     msgs = [
         submit("/help"),
         submit(UNATTESTED_PROP_PROBE),
@@ -917,12 +916,112 @@ def _run_lab(translator_bin: str, tmp: Path) -> dict[str, Any]:
     return report
 
 
+def local_evidence(translator_bin: str, manifest: Path) -> list[dict[str, Any]]:
+    """Inspect only named, digest-pinned local clips. Never infer or save a translation."""
+    if manifest.is_symlink() or not manifest.is_file() or manifest.stat().st_size > 65536:
+        raise ValueError("Expected a regular evidence manifest up to 64 KiB")
+    rows = json.loads(manifest.read_text(encoding="utf-8"))
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 32:
+        raise ValueError("Supply 1 to 32 evidence entries")
+    result = []
+    identifiers = set()
+    digests = set()
+    with tempfile.TemporaryDirectory(prefix="ut-local-evidence-") as work:
+        for row in rows:
+            if not isinstance(row, dict) or set(row) != {
+                "source_id", "file", "sha256", "kind", "timestamp_ms", "origin"
+            }:
+                raise ValueError("Invalid evidence fields")
+            source_id = row["source_id"]
+            kind = row["kind"]
+            name = row["file"]
+            if (not isinstance(source_id, str) or not source_id.strip() or source_id in identifiers
+                    or not isinstance(name, str) or not name or Path(name).name != name
+                    or any(c in name for c in "/\\:") or name in {".", ".."}):
+                raise ValueError("Use unique source IDs and filenames beside the manifest")
+            if (type(row["timestamp_ms"]) is not int or row["timestamp_ms"] < 0
+                    or row["origin"] not in ("primary", "reconstruction", "synthetic")
+                    or kind not in ("audio", "visual")):
+                raise ValueError("Missing or invalid timestamp, origin or kind")
+            path = manifest.parent / name
+            allowed = (".wav",) if kind == "audio" else (".png", ".pgm")
+            if (path.suffix.lower() not in allowed or path.is_symlink() or not path.is_file()
+                    or path.stat().st_size > 32 * 1024**2):
+                raise ValueError("Use regular WAV, PNG or PGM files up to 32 MiB")
+            with path.open("rb") as handle:
+                content = handle.read(32 * 1024**2 + 1)
+            digest = hashlib.sha256(content).hexdigest()
+            if len(content) > 32 * 1024**2 or digest != row["sha256"] or digest in digests:
+                raise ValueError("Changed, oversized or duplicate evidence")
+            identifiers.add(source_id)
+            digests.add(digest)
+            # Analyze exactly the bytes that passed the digest check.
+            sample = Path(work) / f"clip-{len(result)}{path.suffix.lower()}"
+            sample.write_bytes(content)
+            report = _run_json([translator_bin, "discover", kind, str(sample), "--json"])
+            summary = _audio_summary(report) if kind == "audio" else _visual_summary(report)
+            result.append({
+                "source_id": source_id, "sha256": digest, "timestamp_ms": row["timestamp_ms"],
+                "kind": kind, "origin": row["origin"], "structure": summary,
+                "interpretation": "unverified", "promoted_to_memory": False,
+            })
+    return result
+
+
+def model_comparison(binary: str, backend: str) -> dict[str, Any]:
+    """Compare the same clause with and without its source entries, never a saved project."""
+    records = []
+    with tempfile.TemporaryDirectory(prefix="ut-blade-model-") as work:
+        root = Path(work)
+        for index, (source, clause, gold) in enumerate(LOO_FOLDS):
+            text = root / f"{index}.txt"
+            text.write_text(clause, encoding="utf-8")
+            for label, excluded in (("full", None), ("held_out", source)):
+                stem = f"{index}-{label}"
+                pack = root / f"{stem}.json"
+                output = root / f"{stem}.txt"
+                pack.write_text(json.dumps(_blade_pack(excluded)), encoding="utf-8")
+                receipt = _run_json([
+                    binary, "translate", str(text), "--from", "qab", "--to", "en", "--backend", backend,
+                    "--langpack", str(pack), "--db", str(root / f"{stem}.utdb"), "--out", str(output), "--json",
+                ])
+                candidate = output.read_text(encoding="utf-8-sig").strip()
+                audit = _run_json([
+                    binary, "langpack", "verify", str(pack), "--src", clause, "--tgt", candidate, "--json",
+                ])
+                records.append({
+                    "source_id": source, "condition": label, "clause": clause, "reference": gold,
+                    "pack_sha256": hashlib.sha256(pack.read_bytes()).hexdigest(), "model": receipt["model"],
+                    "candidate": candidate, "pack_passed": audit["passed"],
+                    "abstention_recommended": audit["abstention_recommended"],
+                    "model_abstained": audit["model_abstained"],
+                    "translation_supported": audit["passed"] and not audit["abstention_recommended"]
+                    and not audit["model_abstained"],
+                    "exact_reference": candidate.casefold() == gold.casefold(),
+                })
+    return {"backend": backend, "comparisons": records}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--translator", required=True, help="Path to translator executable")
     parser.add_argument("--json", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--compare-backend", help="Compare local full and held-out pack translations")
+    mode.add_argument("--evidence", type=Path, help="Inspect a private media manifest in isolation")
     args = parser.parse_args()
-    out = run_lab(args.translator)
+    binary = str(Path(args.translator).resolve(strict=True))
+    try:
+        if args.evidence:
+            out = {"local_evidence": local_evidence(binary, args.evidence)}
+        elif args.compare_backend:
+            out = model_comparison(binary, args.compare_backend)
+        else:
+            out = run_lab(binary)
+    except subprocess.CalledProcessError as exc:
+        parser.error(f"CLI failed ({exc.returncode}) {exc.stderr or exc.stdout}")
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
     print(json.dumps(out, indent=2 if not args.json else None, sort_keys=True))
 
 

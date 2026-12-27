@@ -1,5 +1,31 @@
 # *Blade* (1998/2002) Vampire Language & *Book of Erebus* `$0` Validation Lab
 
+## Measured local comparison
+
+On December 27, 2026 a Windows v1.1.0 build ran six local Qwen2.5 14B translations. All three full-pack candidates passed the pack check. Only one exactly matched the short reference. On removing each cited source, all three audits recommended abstaining. One initial output leaked a raw placeholder. The engine now normalizes marker-only responses to `[ABSTAIN]` when independently supported by the source audit. The same six trials were repeated after this change.
+
+| Clause | Full pack, both runs | Source removed, initial | Source removed, rerun |
+| --- | --- | --- | --- |
+| krat proto | you the nation | ABSTAIN ABSTAIN | `[ABSTAIN]` |
+| spuli litwa | break the treaty | ABSTAIN ABSTAIN | `[ABSTAIN]` |
+| kodobranku | the blood | UNKNOWN_STEM | `[ABSTAIN]` |
+
+An appropriate abstention can pass the verifier. The separate `translation_supported` field was false for all three rerun holdouts. These developer fixtures use approximate glosses. Neither lexical coverage nor this trial establishes historical or film accuracy.
+
+## Private media
+
+Run `python -I -B scripts/research/blade_vampire_lab.py --translator path/to/translator --evidence evidence.json --json` on local material you have permission to analyze. This mode runs independently of the built-in approximations. A manifest is a JSON array of 1 to 32 entries. Replace the example digest with the lowercase SHA-256 of the actual file.
+
+```json
+[{"source_id":"scene-01-crop-1","file":"crop.png","sha256":"<64 hex digits>","kind":"visual","timestamp_ms":12000,"origin":"primary"}]
+```
+
+Keep each file next to the manifest. Use `audio` for WAV and `visual` for PNG or PGM, up to 32 MiB each. Label every source as `primary`, `reconstruction` or `synthetic`. Origin and timestamp are supplied by the researcher. The lab refuses duplicate IDs, repeated bytes and mismatched hashes. It inspects temporary copies and reports structure only. No observation is promoted to a translation or project memory.
+
+## Local model comparison
+
+Run `python -I -B scripts/research/blade_vampire_lab.py --translator path/to/translator --compare-backend ollama:qwen2.5:14b --json` with an installed local model. Each of three built-in clauses is translated twice, with all entries and with the cited source removed, using fresh temporary job databases. The report retains candidate text, model metadata, pack digest, exact reference match and verifier outcome. A match to a short gloss does not validate a language or a proposed reading of the props.
+
 **Issue:** [#46](https://github.com/pueo-labs/universal-translator/issues/46) · **Harness:** [`scripts/research/blade_vampire_lab.py`](../scripts/research/blade_vampire_lab.py)  
 **Verified on:** `translator.exe` (`universal-translator 1.0.0`, `$0` local-only, zero external cloud calls)
 

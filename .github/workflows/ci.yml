@@ -100,6 +100,7 @@ jobs:
           PY
           python3 -I -B scripts/check-roadmap.py
           python3 -I -B scripts/test_rehearsal.py
+          python3 -I -B scripts/test_listening_study.py
 
       - name: Ensure Linux Desktop Native Libs
         if: matrix.os == 'Linux'
@@ -147,6 +148,15 @@ jobs:
       - name: Build C-ABI FFI Library (ut-ffi)
         run: cargo build --locked -p ut-ffi
 
+      - name: Compile and run the C++20 SDK against the Rust ABI
+        if: matrix.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          c++ -std=c++20 -Wall -Wextra -Werror -Icrates/ut-ffi/include bindings/cpp/smoke.cpp \
+            -Ltarget/debug -lut_ffi -Wl,-rpath,"$PWD/target/debug" -o "$RUNNER_TEMP/ut-sdk"
+          DYLD_LIBRARY_PATH="$PWD/target/debug" "$RUNNER_TEMP/ut-sdk"
+
       - name: Linux Isolated Network Namespace Zero-Egress Runtime Proof
         if: matrix.os == 'Linux'
         shell: bash
@@ -160,6 +170,8 @@ jobs:
           else
             UNSHARE=(sudo -n unshare -n -- sudo -u "$USER")
           fi
+          "${UNSHARE[@]}" python3 -I -B scripts/verify_schemas.py --translator target/release/translator --lib target/release/libut_ffi.so
+          "${UNSHARE[@]}" python3 -I -B bindings/python/universal_translator.py --self-test --lib target/release/libut_ffi.so
           "${UNSHARE[@]}" python3 -I -B scripts/research/repeat.py --translator target/release/translator --count 12 --history "$RUNNER_TEMP/language-runs-$GITHUB_RUN_ID"
           "${UNSHARE[@]}" python3 -I -B scripts/research/principal_parts.py --translator target/release/translator --self-test
           "${UNSHARE[@]}" python3 -I -B scripts/research/identification.py --translator target/release/translator --self-test

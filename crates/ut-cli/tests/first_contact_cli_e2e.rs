@@ -119,6 +119,18 @@ fn first_contact_stateful_cli_session_survives_restart_abstain_recover_and_expor
     let prop = run_cli_json(&["first-contact", "propose", &sess_str, "--json"]);
     assert!(prop["expected_information_gain"].as_f64().unwrap_or(0.0) > 0.0);
 
+    let before_skip = fs::read(&sess_str).expect("session");
+    let skipped = run_cli_json(&[
+        "first-contact",
+        "observe",
+        &sess_str,
+        "--feedback",
+        "skip",
+        "--json",
+    ]);
+    assert_eq!(skipped["skipped"], true);
+    assert_eq!(fs::read(&sess_str).expect("session"), before_skip);
+
     // 4. Observe grounded examples (true grammar: Action-Object: give=KA, take=MO, water=LU, stone=RI)
     //    Event 1: KA LU -> give:water (with audio range so ELAN export has real TIME_SLOTs!)
     run_cli_json(&[

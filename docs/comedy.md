@@ -1,6 +1,23 @@
 # Would you perform this in Japanese?
 
-[Priority 1, issue #13](https://github.com/pueo-labs/universal-translator/issues/13) · [Roadmap](../ROADMAP.md) · Updated December 26, 2026 (`v1.0.0`)
+## Blind listening study
+
+Render three PCM WAVs from the same incident, using simple prompting, Preview 15 and the current workflow. Keep the language, voice, sample rate, channel count and sample width consistent. Use distinct recordings, each at most 64 MiB. Record the room, brief and delivery conditions separately.
+
+```sh
+python -I -B scripts/listening_study.py prepare room-a --simple simple.wav --preview15 earlier.wav --current current.wav --listeners 6
+python -I -B scripts/listening_study.py score room-a
+```
+
+The [study tool](../scripts/listening_study.py) creates a new directory and balances all six playback orders for every complete group of six. Give each listener only their own randomly named subdirectory. Keep `private-key.json` with the facilitator until ratings are locked. WAV metadata is stripped. Spoken clues and recognizable voices can still reveal a condition.
+
+1. Give the same context to each listener. Play 1, 2 and 3 in order. In `ratings.csv`, score meaning preserved, surprise, willingness to perform, delivery and discomfort independently from 1 (low) to 5 (high). Higher discomfort is worse.
+2. Time any repair in whole seconds. Use zero for an observed attempt requiring no changes. Leave unobserved values blank and record failures or objections in notes. Keep the original clip names.
+3. Return each sheet to its original folder. Score after the session. Inspect counts, medians, ranges, missing answers and notes. Compare live delivery separately in another room with a fresh directory and independent listeners.
+
+Generated fixture tests exercise assignment and scoring only. The study has no listener ratings until someone fills in the sheets.
+
+[Priority 1, issue #13](https://github.com/pueo-labs/universal-translator/issues/13) · [Roadmap](../ROADMAP.md) · Updated December 27, 2026 (`v1.1.0`)
 
 Bring a situation, an existing joke or a rough set. Leave with a version you can actually say to a particular audience, a recording to rehearse against and a way to change one line after a show. The first test is an English-speaking performer addressing peers in Japanese. A Japanese-speaking writer starting from Japanese gets the same tools without a translation step.
 

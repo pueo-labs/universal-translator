@@ -359,6 +359,7 @@ pub fn reject_unsafe_raw_path(raw: &str) -> crate::UtResult<()> {
 /// Cooperative cancellation token shared across engine, worker supervisor, CLI, and desktop UI.
 #[derive(Debug, Clone, Default)]
 pub struct CancelToken {
+    deadline: Option<std::time::Instant>,
     flag: Arc<AtomicBool>,
 }
 
@@ -367,12 +368,23 @@ impl CancelToken {
         Self::default()
     }
 
+    /// All clones observe the same absolute monotonic deadline without a timer thread.
+    pub fn with_deadline(deadline: Option<std::time::Instant>) -> Self {
+        Self {
+            deadline,
+            ..Self::default()
+        }
+    }
+
     pub fn cancel(&self) {
         self.flag.store(true, Ordering::SeqCst);
     }
 
     pub fn is_cancelled(&self) -> bool {
         self.flag.load(Ordering::SeqCst)
+            || self
+                .deadline
+                .is_some_and(|limit| std::time::Instant::now() >= limit)
     }
 }
 

@@ -321,7 +321,7 @@ fn apply_replace_outcome(
 }
 
 /// The settings of the Translate view at one moment.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Settings {
     project: String,
     source: String,
@@ -492,6 +492,8 @@ struct Controller {
     taken: RefCell<Option<Taken>>,
     capture: RefCell<Option<selection::PreviewCapture>>,
     preview: RefCell<Option<PreviewBuffer>>,
+    origin: RefCell<Option<Settings>>,
+    inserting: RefCell<Option<CancelToken>>,
     session: Arc<Mutex<QuickSession>>,
     cancel: CancelSlot,
     log: Option<PathBuf>,
@@ -589,6 +591,8 @@ impl Controller {
             self.record("ignored", serde_json::json!({}));
             return;
         };
+        self.cancel_insert();
+        *self.origin.borrow_mut() = Some(Settings::of(&ui));
         *self.taken.borrow_mut() = None;
         *self.capture.borrow_mut() = None;
         *self.preview.borrow_mut() = None;
@@ -619,6 +623,9 @@ impl Controller {
     }
 
     fn read_capture(&self, run: u64, capture: Result<selection::PreviewCapture, Refusal>) {
+        if !self.flow.borrow().current(run, Phase::Reading) {
+            return;
+        }
         match capture {
             Ok(cap) => {
                 let text = cap.selected_text.clone();
@@ -652,8 +659,15 @@ impl Controller {
             self.refuse(run, "busy", &View::notice(BUSY));
             return;
         }
-        // The settings as they are now. No backend is ever assumed.
         let settings = Settings::of(&ui);
+        if self.origin.borrow().as_ref() != Some(&settings) {
+            self.refuse(
+                run,
+                "changed",
+                &View::notice("Translation settings changed. Select the text again."),
+            );
+            return;
+        }
         let heading = settings.heading(&text);
         if settings.backend.trim().is_empty() {
             if self.flow.borrow_mut().refused(run) {
@@ -779,8 +793,20 @@ impl Controller {
         }
     }
 
+    fn cancel_insert(&self) {
+        if let Some(token) = self.inserting.borrow_mut().take() {
+            token.cancel();
+        }
+    }
+
+    fn matches_origin(&self, ui: &MainWindow) -> bool {
+        self.origin.borrow().as_ref() == Some(&Settings::of(ui))
+    }
+
     /// Close or Esc. A running translation is stopped and its result dropped.
     fn close(&self) {
+        self.cancel_insert();
+        *self.origin.borrow_mut() = None;
         if self.flow.borrow_mut().close()
             && let Ok(slot) = self.cancel.lock()
             && let Some(cancel) = slot.as_ref()
@@ -796,13 +822,25 @@ impl Controller {
     }
 
     fn replace_selection(&self) {
-        if !self.strip.get_replace_armed() {
+        if !self.strip.get_replace_armed()
+            || !self.strip.get_can_replace()
+            || self.inserting.borrow().is_some()
+        {
             return;
         }
         let Some(ui) = self.ui.upgrade() else {
             self.strip.set_replace_armed(false);
             return;
         };
+        self.strip.set_replace_armed(false);
+        self.strip.set_can_replace(false);
+        if !self.matches_origin(&ui) || ui.get_is_busy() {
+            self.strip.set_warning(
+                "Project or settings changed, or the app is busy. Select the text again.".into(),
+            );
+            return;
+        }
+        let run = self.flow.borrow().run;
         let project_id = ui.get_project_id().to_string();
         let project_locked = ui.get_project_locked();
         let mut plan = {
@@ -814,11 +852,16 @@ impl Controller {
             buffer.opt_in_insert(project_id)
         };
         let cancel = CancelToken::new();
+        *self.inserting.borrow_mut() = Some(cancel.clone());
         let spawned = std::thread::Builder::new()
             .name("strip-replace".into())
             .spawn(move || {
                 let outcome = selection::replace_with_plan(&mut plan, project_locked, &cancel);
                 on_ui(move |controller| {
+                    if !controller.flow.borrow().current(run, Phase::Shown) {
+                        return;
+                    }
+                    controller.inserting.borrow_mut().take();
                     let mut guard = controller.preview.borrow_mut();
                     apply_replace_outcome(&controller.strip, guard.as_mut(), outcome);
                     match outcome {
@@ -843,6 +886,7 @@ impl Controller {
                 });
             });
         if spawned.is_err() {
+            self.cancel_insert();
             let mut guard = self.preview.borrow_mut();
             apply_replace_outcome(
                 &self.strip,
@@ -863,6 +907,11 @@ impl Controller {
             self.strip.set_warning(BUSY.into());
             return;
         }
+        if !self.matches_origin(&ui) {
+            self.strip
+                .set_warning("Project or settings changed. Select the text again.".into());
+            return;
+        }
         fill_main(&ui, &taken);
         self.close();
         ui.window().set_minimized(false);
@@ -881,7 +930,9 @@ pub struct Shortcut {
 
 impl Drop for Shortcut {
     fn drop(&mut self) {
-        ACTIVE.with(|slot| slot.borrow_mut().take());
+        if let Some(controller) = ACTIVE.with(|slot| slot.borrow_mut().take()) {
+            controller.cancel_insert();
+        }
     }
 }
 
@@ -955,6 +1006,8 @@ pub fn install(
             taken: RefCell::new(None),
             capture: RefCell::new(None),
             preview: RefCell::new(None),
+            origin: RefCell::new(None),
+            inserting: RefCell::new(None),
             session,
             cancel,
             log,
@@ -1347,6 +1400,22 @@ mod tests {
         if !READY.replace(true) {
             i_slint_backend_testing::init_no_event_loop();
         }
+    }
+
+    #[test]
+    fn preview_is_bound_to_original_project_and_language_pair() {
+        start_platform();
+        let ui = MainWindow::new().expect("window");
+        ui.set_project_id("rail".into());
+        ui.set_target_lang("de".into());
+        let origin = Settings::of(&ui);
+        ui.set_project_id("clinic".into());
+        assert_ne!(origin, Settings::of(&ui));
+        ui.set_project_id("rail".into());
+        ui.set_target_lang("ja".into());
+        assert_ne!(origin, Settings::of(&ui));
+        ui.set_target_lang("de".into());
+        assert_eq!(origin, Settings::of(&ui));
     }
 
     fn strip() -> TranslationStrip {

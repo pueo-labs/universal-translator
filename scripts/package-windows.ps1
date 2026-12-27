@@ -28,6 +28,7 @@ foreach ($f in @("$ReleaseDir\ut_ffi.dll", "$ReleaseDir\ut_ffi.dll.lib", "$Relea
   if (Test-Path $f) { Copy-Item $f "$stage\lib\" }
 }
 Copy-Item "crates\ut-ffi\include\universal_translator.h" "$stage\include\"
+Copy-Item -Recurse "schemas" "$stage\schemas"
 Copy-Item -Recurse "bindings" "$stage\bindings"
 Copy-Item -Recurse "skills" "$stage\skills"
 Copy-Item "README.md", "LICENSE", "ROADMAP.md", "VISION.md" "$stage\"
@@ -37,7 +38,7 @@ Copy-Item -Recurse "scripts" "$stage\scripts"
 # Include the source excerpts linked from the offline documentation.
 foreach ($ref in (Get-Content -LiteralPath 'scripts/release-references.txt')) {
     if (!$ref) {continue}
-    if ($ref -cnotmatch '^(crates|apps)/[a-z0-9_/-]+\.(h|rs|slint)$') {throw "Unexpected reference $ref"}
+    if ($ref -cnotmatch '^(crates|apps)/[a-z0-9_/-]+\.(h|rs|slint|plist)$') {throw "Unexpected reference $ref"}
     $dest = Join-Path $stage $ref
     $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest)
     Copy-Item -LiteralPath $ref -Destination $dest

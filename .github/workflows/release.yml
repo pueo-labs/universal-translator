@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag label (e.g. v1.0.0)"
+        description: "Release tag label (e.g. v1.1.0)"
         required: false
-        default: "v1.0.0"
+        default: "v1.1.0"
       dry_run:
         description: "Build and checksum archives without publishing a GitHub Release"
         type: boolean
@@ -90,7 +90,7 @@ jobs:
         if: matrix.os != 'Windows'
         shell: bash
         env:
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v1.0.0-dryrun' }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v1.1.0-dryrun' }}
           TARGET_LABEL: ${{ matrix.target_label }}
         run: |
           set -euo pipefail
@@ -143,10 +143,10 @@ jobs:
           cp -R bindings "$STAGE/bindings"
           cp -R skills "$STAGE/skills"
           cp README.md LICENSE ROADMAP.md VISION.md "$STAGE/"
-          cp -R docs scripts "$STAGE/"
+          cp -R docs scripts schemas "$STAGE/"
           while IFS= read -r ref || [[ -n "$ref" ]]; do
             [[ -z "$ref" ]] && continue
-            [[ "$ref" =~ ^(crates|apps)/[a-z0-9_/-]+\.(h|rs|slint)$ ]] || exit 1
+            [[ "$ref" =~ ^(crates|apps)/[a-z0-9_/-]+\.(h|rs|slint|plist)$ ]] || exit 1
             mkdir -p "$STAGE/$(dirname "$ref")"
             cp "$ref" "$STAGE/$ref"
           done < scripts/release-references.txt
@@ -163,7 +163,7 @@ jobs:
         if: matrix.os == 'Windows'
         shell: pwsh
         env:
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v1.0.0-dryrun' }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v1.1.0-dryrun' }}
           TARGET_LABEL: ${{ matrix.target_label }}
         run: |
           ./scripts/package-windows.ps1 -Tag $env:TAG
@@ -205,7 +205,7 @@ jobs:
       - name: Verify the four release archives
         shell: bash
         env:
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v1.0.0-dryrun' }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v1.1.0-dryrun' }}
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9][0-9A-Za-z._-]{0,95}$ ]] || exit 1
@@ -214,7 +214,7 @@ jobs:
           for target in linux-aarch64 linux-x86_64 macos-arm64; do
             root="$prefix-$target"
             tar -tzf "$root.tar.gz" > "$RUNNER_TEMP/$target.list"
-            for file in bin/translator bin/ut-desktop include/universal_translator.h README.md; do
+            for file in bin/translator bin/ut-desktop include/universal_translator.h bindings/cpp/universal_translator.hpp bindings/python/universal_translator.py schemas/v1/service-envelope.schema.json schemas/v1/openapi-local-v1.json README.md; do
               grep -Fxq "$root/$file" "$RUNNER_TEMP/$target.list"
             done
           done

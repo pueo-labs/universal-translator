@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pueo-labs.github.io/universal-translator/schemas/v1/discovery-visual-report.schema.json",
+  "title": "Visual script discovery",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "format",
+    "width",
+    "height",
+    "glyph_transcript",
+    "line_count",
+    "word_count",
+    "glyph_count",
+    "unique_cluster_count",
+    "glyph_boxes",
+    "lines",
+    "abstained",
+    "estimated_skew_deg",
+    "unigram_entropy_bits",
+    "conditional_bigram_entropy_bits"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "format": {
+      "type": "string"
+    },
+    "width": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "height": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "glyph_transcript": {
+      "type": "string"
+    },
+    "line_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "word_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "glyph_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "unique_cluster_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "glyph_boxes": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "lines": {
+      "type": "array"
+    },
+    "abstained": {
+      "type": "boolean"
+    },
+    "estimated_skew_deg": {
+      "type": "number"
+    },
+    "unigram_entropy_bits": {
+      "type": "number"
+    },
+    "conditional_bigram_entropy_bits": {
+      "type": "number"
+    }
+  }
+}

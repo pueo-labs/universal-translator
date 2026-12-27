@@ -1,6 +1,10 @@
 # Delivery waves and qualification
 
-Updated December 26, 2026 for **Universal Translator [v1.0.0](release-notes.md)** ([PhD Waves A–Q](phd-architecture.md)). The [roadmap](../ROADMAP.md) sets priorities. The linked issues retain the full acceptance criteria.
+Updated December 27, 2026 for **Universal Translator [v1.1.0](release-notes.md)** ([PhD Waves A–Q](phd-architecture.md)). The [roadmap](../ROADMAP.md) sets priorities. The linked issues retain the full acceptance criteria.
+
+## v1.1.0 qualification
+
+See the [current issue table](../ROADMAP.md#open-work-at-a-glance) for the next acceptance checks. Use the [listening study](comedy.md#blind-listening-study) for consistent ratings and [private evidence mode](blade-validation-lab.md#private-media) to keep supplied clips out of the synthetic lab. The [service guide](local-service.md) documents the IPC client, backend pinning and retry model. The packaged Linux x64 tests exercise both clients and schema checks in two network-disabled containers. Container tests remain separate from physical desktop and audio trials.
 
 ## Sequence after Preview 15
 

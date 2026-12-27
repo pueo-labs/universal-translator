@@ -1,2 +1,2 @@
 *.sh text eol=lf
-scripts/preview-references.txt text eol=lf
+scripts/release-references.txt text eol=lf

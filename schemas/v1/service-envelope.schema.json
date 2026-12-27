@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://pueo-labs.github.io/universal-translator/schemas/v1/service-envelope.schema.json",
   "title": "UniversalTranslatorServiceEnvelope",
-  "description": "Bounded offline JSON-RPC 2.0 response envelope returned by translator serve (--stdio and loopback /v1/rpc).",
+  "description": "Bounded offline JSON-RPC 2.0 response envelope returned by translator serve (--stdio, --ipc and loopback /v1/rpc).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -13,6 +13,7 @@
     "id",
     "idempotency_replay"
   ],
+  "oneOf": [{ "required": ["result"] }, { "required": ["error"] }],
   "properties": {
     "jsonrpc": { "type": "string", "const": "2.0" },
     "schema_version": { "type": "integer", "const": 1 },

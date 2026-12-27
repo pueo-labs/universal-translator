@@ -58,6 +58,11 @@ for base in "$ubuntu" "$debian"; do
         if grep -F "not found" deps; then exit 1; fi
       done
       python3 -c "import ctypes; lib=ctypes.CDLL(\"./lib/libut_ffi.so\"); assert lib.ut_version_json"
+      for tool in cc gcc clang rustc cargo; do
+        if command -v "$tool"; then echo "Unexpected build tool $tool"; exit 1; fi
+      done
+      python3 -I -B bindings/python/universal_translator.py --self-test
+      python3 -I -B scripts/verify_schemas.py --translator bin/translator --lib lib/libut_ffi.so
       bin/translator doctor --json >doctor.json
       grep -q "\"network_egress\": \"denied\"" doctor.json
       bin/ut-desktop --text "Hello" --from en --to de --render-screenshot launch.png

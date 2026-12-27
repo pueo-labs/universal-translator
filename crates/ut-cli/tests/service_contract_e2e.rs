@@ -117,6 +117,12 @@ fn serve_self_test_and_manifest_create_verify_sha256() {
             &tgt.to_string_lossy(),
             "--manifest",
             &manifest.to_string_lossy(),
+            "--model-file",
+            &src.to_string_lossy(),
+            "--langpack",
+            &tgt.to_string_lossy(),
+            "--receipt-file",
+            &src.to_string_lossy(),
             "--seed",
             "42",
             "--json",
@@ -132,6 +138,13 @@ fn serve_self_test_and_manifest_create_verify_sha256() {
         .expect("manifest json");
     assert_eq!(doc["manifest_kind"], "ut-run-manifest.v1");
     assert_eq!(doc["seed"], 42);
+    assert_eq!(
+        doc["binary_sha256"],
+        ut_core::sha256_file(&bin_path()).expect("hash").to_string()
+    );
+    assert_eq!(doc["model_sha256"], doc["inputs"][0]["sha256"]);
+    assert_eq!(doc["receipt_sha256"], doc["source_sha256"]);
+    assert_eq!(doc["pack_sha256"], doc["outputs"][0]["sha256"]);
     assert_eq!(
         doc["inputs"][0]["sha256"],
         sha256_bytes(b"Hello local pipeline.\n").to_string()
@@ -298,4 +311,81 @@ fn serve_loopback_refuses_non_loopback_and_enforces_bearer_auth() {
 
     let status = child.wait().expect("wait loopback");
     assert!(status.success());
+}
+
+#[test]
+fn serve_native_ipc_uses_private_endpoint_and_rejects_collisions() {
+    #[cfg(windows)]
+    let endpoint = format!("ut-test-{}", ut_core::JobId::new());
+    #[cfg(unix)]
+    let scratch = ScratchDir::new("ipc");
+    #[cfg(unix)]
+    let endpoint = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&scratch.0, fs::Permissions::from_mode(0o700)).expect("private dir");
+        scratch.0.join("ut.sock").display().to_string()
+    };
+    let mut child = Command::new(bin_path())
+        .args(["serve", "--ipc", &endpoint, "--max-requests", "1"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().expect("banner"))
+        .read_line(&mut line)
+        .expect("read");
+    let ready: Value = serde_json::from_str(&line).expect("native listener");
+    assert_eq!(ready["status"], "listening");
+    let addr = ready["addr"].as_str().expect("endpoint");
+    assert!(
+        !Command::new(bin_path())
+            .args(["serve", "--ipc", &endpoint])
+            .output()
+            .expect("second bind")
+            .status
+            .success()
+    );
+    #[cfg(unix)]
+    let mut channel = {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(fs::metadata(addr).expect("socket").mode() & 0o777, 0o600);
+        std::os::unix::net::UnixStream::connect(addr).expect("connect")
+    };
+    #[cfg(windows)]
+    let mut channel = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(addr)
+        .expect("connect pipe");
+    writeln!(
+        channel,
+        "{}",
+        json!({"jsonrpc":"2.0","id":11,"method":"version"})
+    )
+    .expect("write");
+    line.clear();
+    BufReader::new(channel)
+        .read_line(&mut line)
+        .expect("read reply");
+    let reply: Value = serde_json::from_str(&line).expect("RPC response");
+    assert_eq!(reply["id"], 11);
+    assert_eq!(reply["result"]["abi_version"], 1);
+    assert!(child.wait().expect("shutdown").success());
+    #[cfg(unix)]
+    assert!(!scratch.0.join("ut.sock").exists());
+}
+
+#[test]
+fn refuses_ignored_auth_and_ephemeral_disk_logging() {
+    for args in [
+        ["--json", "--token-env", "TOKEN"],
+        ["--ephemeral", "--otel-jsonl", "spans.jsonl"],
+    ] {
+        let result = Command::new(bin_path())
+            .args(["serve", "--self-test"])
+            .args(args)
+            .output()
+            .expect("conflict");
+        assert!(!result.status.success());
+    }
 }

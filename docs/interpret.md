@@ -1,5 +1,7 @@
 # Interpret a conversation
 
+With the voice helper ready, **Repeat** on a turn reads that turn's current translation in its original target language, even after a speaker swap. **Correct** opens its source text. If another turn arrives while you edit, the draft stays on the same turn. Choose **Update** to translate the correction. A **Corrected** note appears in the conversation and in a saved transcript. Cancel leaves the previous translation intact. No audio starts automatically.
+
 The **Interpret** view is for two people who do not share a language and take turns. One side types or speaks a sentence, and the view shows it in the other person's language. This page says what it does, what it keeps, where its limits are and what was run.
 
 ## What the view does

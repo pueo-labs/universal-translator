@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pueo-labs.github.io/universal-translator/schemas/v1/discovery-audio-report.schema.json",
+  "title": "Acoustic units and motifs",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "decoder_used",
+    "sample_rate",
+    "duration_ms",
+    "spans",
+    "cluster_count",
+    "motif_cluster_count",
+    "discovered_words",
+    "is_speech_like",
+    "abstained",
+    "voiced_ratio",
+    "mean_silhouette"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "decoder_used": {
+      "type": "string"
+    },
+    "sample_rate": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "spans": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "cluster_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "motif_cluster_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "discovered_words": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "is_speech_like": {
+      "type": "boolean"
+    },
+    "abstained": {
+      "type": "boolean"
+    },
+    "voiced_ratio": {
+      "type": "number"
+    },
+    "mean_silhouette": {
+      "type": "number"
+    }
+  }
+}

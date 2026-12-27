@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pueo-labs.github.io/universal-translator/schemas/v1/cognate-report.schema.json",
+  "title": "Cognate hypotheses and sound laws",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "unknown_count",
+    "known_count",
+    "sound_laws",
+    "cognates",
+    "precision_estimate",
+    "null_p95_similarity",
+    "abstained"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "unknown_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "known_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sound_laws": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "cognates": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "precision_estimate": {
+      "type": "number"
+    },
+    "null_p95_similarity": {
+      "type": "number"
+    },
+    "abstained": {
+      "type": "boolean"
+    }
+  }
+}

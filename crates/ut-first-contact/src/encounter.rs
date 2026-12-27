@@ -26,10 +26,12 @@ impl FirstContactSessionFile {
             || b.events.iter().enumerate().any(|(i, e)| {
                 e.event_id != i as u64 + 1
                     || e.signal.tokens().len() != 2
-                    || e.signal
-                        .tokens()
-                        .iter()
-                        .any(|s| s.is_empty() || s.len() > 128)
+                    || e.signal.tokens().iter().any(|s| {
+                        s.is_empty()
+                            || s.len() > 128
+                            || s.chars()
+                                .any(|c| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}'))
+                    })
             })
         {
             return Err(UtError::Usage("Invalid session. Use 1 to 32 distinct labels per inventory and two tokens per observation.".into()));

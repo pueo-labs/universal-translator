@@ -24,6 +24,12 @@ ut-eval = { path = "../ut-eval" }
 serde.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Pipes", "Win32_System_IO"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 ut-ffi = { path = "../ut-ffi" }
 ut-model-ipc = { path = "../ut-model-ipc" }

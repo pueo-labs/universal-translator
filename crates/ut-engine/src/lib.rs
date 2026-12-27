@@ -1196,7 +1196,7 @@ impl<'a> WorkerSegmentBridge<'a> {
         cfg: &QaConfig,
         allow_multiline: bool,
     ) -> UtResult<(String, bool, Vec<Warning>)> {
-        let draft0 = self.generate_wire_str(
+        let mut draft0 = self.generate_wire_str(
             &ctx.locator_hint,
             source_wire,
             &cfg.source_locale,
@@ -1204,6 +1204,8 @@ impl<'a> WorkerSegmentBridge<'a> {
             Some(ctx),
             None,
         )?;
+        let src_plain = plain_for_mtob(source_wire);
+        langpack::normalize_abstention(self.langpack, &src_plain, &mut draft0);
         let (acc0, mut warns0) = evaluate_wire_segment(
             source_wire,
             &draft0,
@@ -1212,7 +1214,6 @@ impl<'a> WorkerSegmentBridge<'a> {
             self.glossary,
             allow_multiline,
         );
-        let src_plain = plain_for_mtob(source_wire);
         let audit0 = if let Some(pack) = self.langpack {
             let audit =
                 langpack::verify_against_langpack(pack, &src_plain, &plain_for_mtob(&draft0))?;
@@ -1238,7 +1239,7 @@ impl<'a> WorkerSegmentBridge<'a> {
             best_acc,
             best_audit.as_ref(),
         ) {
-            let draft1 = self.generate_wire_str(
+            let mut draft1 = self.generate_wire_str(
                 &ctx.locator_hint,
                 source_wire,
                 &cfg.source_locale,
@@ -1246,6 +1247,7 @@ impl<'a> WorkerSegmentBridge<'a> {
                 Some(ctx),
                 Some(&fb),
             )?;
+            langpack::normalize_abstention(self.langpack, &src_plain, &mut draft1);
             let (acc1, mut warns1) = evaluate_wire_segment(
                 source_wire,
                 &draft1,
@@ -1504,6 +1506,7 @@ impl SegmentTranslator for WorkerSegmentBridge<'_> {
                 .translate(req, effective_cfg.clone(), &self.cancel)?
         };
 
+        langpack::normalize_abstention(self.langpack, &segment.source_plain, &mut out);
         if let (Some(pack), Some(mut repair_req)) = (self.langpack, repair_template) {
             let qa_cfg = QaConfig::new(source_lang, target_lang);
             let (acc0, mut warns0) = evaluate_wire_segment(
@@ -1555,9 +1558,10 @@ impl SegmentTranslator for WorkerSegmentBridge<'_> {
                 if !lp_dirs.is_empty() {
                     repair_req.retry_feedback = Some(lp_dirs.join("; "));
                     self.worker_calls += 1;
-                    let (out1, _, _) =
+                    let (mut out1, _, _) =
                         self.supervisor
                             .translate(repair_req, effective_cfg, &self.cancel)?;
+                    langpack::normalize_abstention(self.langpack, &segment.source_plain, &mut out1);
                     let (acc1, mut warns1) = evaluate_wire_segment(
                         &source_wire,
                         &out1,

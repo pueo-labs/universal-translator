@@ -4,6 +4,9 @@
 //! bounded NDJSON/HTTP frames, idempotency deduplication, deadline enforcement, destructive-method
 //! policy refusal, constant-time bearer auth, and local-only OpenTelemetry JSONL span emission.
 
+#[cfg(any(unix, windows))]
+mod ipc;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
@@ -53,11 +56,14 @@ enum RpcOutcome {
     Error(RpcErrorPayload),
 }
 
+type CacheKey = (Option<String>, String, String);
+
 struct ServiceEngine {
+    backend: String,
     request_seq: u64,
     otel_jsonl: Option<PathBuf>,
-    cache: BTreeMap<(String, String), (String, RpcOutcome)>,
-    cache_order: VecDeque<(String, String)>,
+    cache: BTreeMap<CacheKey, (String, RpcOutcome)>,
+    cache_order: VecDeque<CacheKey>,
 }
 
 impl ServiceEngine {
@@ -66,6 +72,7 @@ impl ServiceEngine {
             ensure_safe_otel_target(p)?;
         }
         Ok(Self {
+            backend: "fake".into(),
             request_seq: 0,
             otel_jsonl,
             cache: BTreeMap::new(),
@@ -105,6 +112,17 @@ impl ServiceEngine {
         };
 
         let req_id = obj.get("id").cloned().unwrap_or(Value::Null);
+        if !(req_id.is_null() || req_id.is_string() || req_id.is_i64() || req_id.is_u64())
+            || obj.get("params").is_some_and(|p| !p.is_object())
+        {
+            let outcome = RpcOutcome::Error(RpcErrorPayload {
+                code: -32600,
+                status: "INVALID_REQUEST",
+                message: "Expected a string, integer or null id and object params".into(),
+            });
+            let _ = self.emit_otel_span(seq, "invalid_request", None, started.elapsed(), &outcome);
+            return format_envelope(&Value::Null, false, &outcome);
+        }
         let project_id = match obj.get("project_id") {
             None | Some(Value::Null) => None,
             Some(Value::String(s)) if !s.is_empty() && s.len() <= 128 => Some(s.as_str()),
@@ -193,7 +211,14 @@ impl ServiceEngine {
         };
 
         let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
-        let params_canonical = serde_json::to_string(&params).unwrap_or_default();
+        let params_digest = sha256_bytes(params.to_string().as_bytes()).to_string();
+        let cache_key = |key: &str| {
+            (
+                project_id.map(str::to_owned),
+                method.to_owned(),
+                key.to_owned(),
+            )
+        };
 
         // Hard security policy: headless daemon/stdio RPC refuses destructive purge/delete calls.
         let lower_method = method.to_ascii_lowercase();
@@ -221,9 +246,9 @@ impl ServiceEngine {
         }
 
         if let Some(ref key) = idempotency_key {
-            let cache_key = (method.to_string(), key.clone());
+            let cache_key = cache_key(key);
             if let Some((stored_params, stored_outcome)) = self.cache.get(&cache_key) {
-                if stored_params == &params_canonical {
+                if stored_params == &params_digest {
                     let env = format_envelope(&req_id, true, stored_outcome);
                     let _ = self.emit_otel_span(
                         seq,
@@ -245,13 +270,15 @@ impl ServiceEngine {
             }
         }
 
-        let mut outcome = match execute_method(method, &params) {
+        let deadline = deadline_ms.and_then(|ms| started.checked_add(Duration::from_millis(ms)));
+        let cancel = CancelToken::with_deadline(deadline);
+        let mut outcome = match execute_method(method, &params, &self.backend, &cancel) {
             Ok(val) => RpcOutcome::Result(val),
             Err(err) => RpcOutcome::Error(err),
         };
 
         if let Some(limit) = deadline_ms
-            && started.elapsed().as_millis() > u128::from(limit)
+            && cancel.is_cancelled()
         {
             outcome = RpcOutcome::Error(RpcErrorPayload {
                 code: -32004,
@@ -260,8 +287,10 @@ impl ServiceEngine {
             });
         }
 
-        if let Some(key) = idempotency_key {
-            let cache_key = (method.to_string(), key);
+        if let Some(key) = idempotency_key
+            && matches!(outcome, RpcOutcome::Result(_))
+        {
+            let cache_key = cache_key(&key);
             if !self.cache.contains_key(&cache_key) {
                 while self.cache_order.len() >= MAX_IDEMPOTENCY_CACHE {
                     if let Some(oldest) = self.cache_order.pop_front() {
@@ -271,7 +300,7 @@ impl ServiceEngine {
                 self.cache_order.push_back(cache_key.clone());
             }
             self.cache
-                .insert(cache_key, (params_canonical, outcome.clone()));
+                .insert(cache_key, (params_digest, outcome.clone()));
         }
 
         let env = format_envelope(&req_id, false, &outcome);
@@ -370,7 +399,12 @@ fn format_envelope(id: &Value, replay: bool, outcome: &RpcOutcome) -> String {
     Value::Object(map).to_string()
 }
 
-fn execute_method(method: &str, params: &Value) -> Result<Value, RpcErrorPayload> {
+fn execute_method(
+    method: &str,
+    params: &Value,
+    backend: &str,
+    cancel: &CancelToken,
+) -> Result<Value, RpcErrorPayload> {
     match method {
         "healthz" => Ok(build_health_status("healthz")),
         "readyz" => Ok(build_ready_status()),
@@ -418,25 +452,23 @@ fn execute_method(method: &str, params: &Value) -> Result<Value, RpcErrorPayload
                 .get("to")
                 .and_then(Value::as_str)
                 .ok_or_else(|| invalid_params("translate.text requires params.to"))?;
-            let backend = params
+            if params
                 .get("backend")
-                .and_then(Value::as_str)
-                .unwrap_or("fake");
+                .is_some_and(|b| b.as_str() != Some(backend))
+            {
+                return Err(RpcErrorPayload {
+                    code: -32003,
+                    status: "BACKEND_NOT_ALLOWED",
+                    message: "Use the backend selected by the service operator".into(),
+                });
+            }
             validate_lang_code(src, true).map_err(map_ut_err)?;
             validate_lang_code(tgt, false).map_err(map_ut_err)?;
             let style = StyleProfile::default_for(tgt);
             let worker = TranslateJobOptions::default_worker_exe();
-            let (translation, warnings, model) = translate_text(
-                text,
-                src,
-                tgt,
-                backend,
-                &worker,
-                None,
-                &style,
-                &CancelToken::new(),
-            )
-            .map_err(map_ut_err)?;
+            let (translation, warnings, model) =
+                translate_text(text, src, tgt, backend, &worker, None, &style, cancel)
+                    .map_err(map_ut_err)?;
             Ok(json!({
                 "schema_version": ut_core::SCHEMA_VERSION,
                 "translation": translation,
@@ -583,6 +615,7 @@ pub(crate) fn cmd_serve(args: &[String], json_mode: bool) -> UtResult<()> {
     let self_test = has_flag(args, "--self-test");
     let stdio = has_flag(args, "--stdio");
     let loopback = flag_value(args, "--loopback");
+    let ipc = flag_value(args, "--ipc");
     let token_env = flag_value(args, "--token-env");
     let otel_jsonl = flag_value(args, "--otel-jsonl").map(PathBuf::from);
     let max_requests = flag_value(args, "--max-requests")
@@ -594,15 +627,38 @@ pub(crate) fn cmd_serve(args: &[String], json_mode: bool) -> UtResult<()> {
         })
         .transpose()?;
 
-    let mode_count = usize::from(self_test) + usize::from(stdio) + usize::from(loopback.is_some());
+    let mode_count = usize::from(ipc.is_some())
+        + usize::from(self_test)
+        + usize::from(stdio)
+        + usize::from(loopback.is_some());
     if mode_count != 1 {
         return Err(UtError::Usage(
-            "translator serve requires exactly one mode: --self-test | --stdio | --loopback <loopback-ip:port>"
+            "translator serve requires exactly one mode: --self-test | --stdio | --ipc <endpoint> | --loopback <loopback-ip:port>"
                 .into(),
         ));
     }
 
+    if token_env.is_some() && loopback.is_none() {
+        return Err(UtError::Usage("--token-env requires --loopback".into()));
+    }
+    if has_flag(args, "--ephemeral") && otel_jsonl.is_some() {
+        return Err(UtError::Usage("--ephemeral forbids --otel-jsonl".into()));
+    }
     let mut engine = ServiceEngine::new(otel_jsonl)?;
+    if let Some(spec) = flag_value(args, "--backend") {
+        if self_test || spec.trim().is_empty() {
+            return Err(UtError::Usage(
+                "Choose a nonempty backend for a serving mode".into(),
+            ));
+        }
+        engine.backend = spec;
+    }
+    if let Some(endpoint) = ipc {
+        #[cfg(any(unix, windows))]
+        return ipc::serve(&mut engine, &endpoint, max_requests);
+        #[cfg(not(any(unix, windows)))]
+        return Err(UtError::Usage("Native IPC unavailable on this OS".into()));
+    }
 
     if self_test {
         return run_self_test(&mut engine, json_mode);
@@ -672,7 +728,14 @@ fn run_self_test(engine: &mut ServiceEngine, json_mode: bool) -> UtResult<()> {
             }),
         );
     }
-    if !(replay_ok && purge_refused && deadline_enforced) {
+    if !(replay_ok
+        && purge_refused
+        && deadline_enforced
+        && results[..5].iter().all(|r| r["result"].is_object())
+        && results[0]["result"]["status"] == "ok"
+        && results[1]["result"]["status"] == "ok"
+        && results[3]["result"] == results[4]["result"])
+    {
         return Err(UtError::Internal(
             "serve --self-test failed internal contract invariants".into(),
         ));
@@ -694,83 +757,60 @@ fn run_stdio_loop(engine: &mut ServiceEngine, max_requests: Option<usize>) -> Ut
     let stdout = io::stdout();
     let mut reader = io::BufReader::new(stdin.lock());
     let mut out = stdout.lock();
-    let mut handled = 0usize;
-
-    loop {
-        if max_requests.is_some_and(|m| handled >= m) {
+    for _ in 0..max_requests.unwrap_or(usize::MAX) {
+        let Some(response) = read_request(engine, &mut reader)? else {
             break;
-        }
-        let mut buf = Vec::with_capacity(512);
-        let n = read_bounded_line(&mut reader, &mut buf, MAX_RPC_FRAME_BYTES)?;
-        if n == 0 {
-            break;
-        }
-        if buf.len() > MAX_RPC_FRAME_BYTES {
-            let err_env = format_envelope(
-                &Value::Null,
-                false,
-                &RpcOutcome::Error(RpcErrorPayload {
-                    code: -32600,
-                    status: "FRAME_TOO_LARGE",
-                    message: format!("JSON-RPC frame exceeds {MAX_RPC_FRAME_BYTES} bytes"),
-                }),
-            );
-            writeln!(out, "{err_env}")?;
-            out.flush()?;
-            handled += 1;
-            continue;
-        }
-        let line = match String::from_utf8(buf) {
-            Ok(s) => s,
-            Err(_) => {
-                let err_env = format_envelope(
-                    &Value::Null,
-                    false,
-                    &RpcOutcome::Error(RpcErrorPayload {
-                        code: -32700,
-                        status: "PARSE_ERROR",
-                        message: "Input line is not valid UTF-8".into(),
-                    }),
-                );
-                writeln!(out, "{err_env}")?;
-                out.flush()?;
-                handled += 1;
-                continue;
-            }
         };
-        if line.trim().is_empty() {
-            continue;
-        }
-        let resp = engine.dispatch_str(&line);
-        writeln!(out, "{resp}")?;
+        writeln!(out, "{response}")?;
         out.flush()?;
-        handled += 1;
     }
     Ok(())
 }
 
-fn read_bounded_line<R: BufRead>(
-    reader: &mut R,
-    out: &mut Vec<u8>,
-    max_bytes: usize,
-) -> io::Result<usize> {
-    let mut total = 0usize;
+fn read_request(
+    engine: &mut ServiceEngine,
+    reader: &mut impl BufRead,
+) -> io::Result<Option<String>> {
+    let mut buf = Vec::with_capacity(512);
     loop {
-        let available = reader.fill_buf()?;
-        if available.is_empty() {
-            return Ok(total);
+        buf.clear();
+        // Allow both LF and CRLF without counting them against the payload.
+        let count = reader
+            .take((MAX_RPC_FRAME_BYTES + 2) as u64)
+            .read_until(b'\n', &mut buf)?;
+        if count == 0 {
+            return Ok(None);
         }
-        let newline_pos = available.iter().position(|&b| b == b'\n');
-        let take = newline_pos.map_or(available.len(), |i| i + 1);
-        if out.len().saturating_add(take) <= max_bytes + 1 {
-            let room = (max_bytes + 1).saturating_sub(out.len());
-            out.extend_from_slice(&available[..take.min(room)]);
+        if buf.last() == Some(&b'\n') {
+            buf.pop();
+            if buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
+        } else if count > MAX_RPC_FRAME_BYTES {
+            reader.skip_until(b'\n')?;
         }
-        reader.consume(take);
-        total += take;
-        if newline_pos.is_some() {
-            return Ok(total);
-        }
+        let error = if buf.len() > MAX_RPC_FRAME_BYTES {
+            RpcErrorPayload {
+                code: -32600,
+                status: "FRAME_TOO_LARGE",
+                message: format!("JSON-RPC frame exceeds {MAX_RPC_FRAME_BYTES} bytes"),
+            }
+        } else {
+            match std::str::from_utf8(&buf) {
+                Ok(line) if line.trim().is_empty() => continue,
+                Ok(line) => return Ok(Some(engine.dispatch_str(line))),
+                Err(_) => RpcErrorPayload {
+                    code: -32700,
+                    status: "PARSE_ERROR",
+                    message: "Input line is not valid UTF-8".into(),
+                },
+            }
+        };
+        return Ok(Some(format_envelope(
+            &Value::Null,
+            false,
+            &RpcOutcome::Error(error),
+        )));
     }
 }
 
@@ -860,6 +900,13 @@ fn handle_http_connection(
     let Some(end_idx) = header_end else {
         return Ok(());
     };
+    if end_idx > MAX_HTTP_HEADER_BYTES {
+        return write_http_json(
+            stream,
+            "431 Request Header Fields Too Large",
+            r#"{"error":{"code":"HEADER_TOO_LARGE"}}"#,
+        );
+    }
     let header_bytes = &buf[..end_idx];
     let header_str = match std::str::from_utf8(header_bytes) {
         Ok(s) => s,
@@ -885,20 +932,31 @@ fn handle_http_connection(
     };
     let path = raw_path.split('?').next().unwrap_or(raw_path);
 
-    let mut content_length: usize = 0;
+    let mut length = None;
     let mut auth_header: Option<String> = None;
     for line in lines {
         if let Some((name, val)) = line.split_once(':') {
             let name_lower = name.trim().to_ascii_lowercase();
             let val_trimmed = val.trim();
+            if name_lower == "transfer-encoding"
+                || (name_lower == "content-length" && length.is_some())
+                || (name_lower == "authorization" && auth_header.is_some())
+            {
+                return write_http_json(
+                    stream,
+                    "400 Bad Request",
+                    r#"{"error":{"code":"AMBIGUOUS_HEADERS"}}"#,
+                );
+            }
             if name_lower == "content-length" {
-                content_length = val_trimmed.parse::<usize>().unwrap_or(usize::MAX);
+                length = Some(val_trimmed.parse::<usize>().unwrap_or(usize::MAX));
             } else if name_lower == "authorization" {
                 auth_header = Some(val_trimmed.to_string());
             }
         }
     }
 
+    let content_length = length.unwrap_or(0);
     if content_length > MAX_RPC_FRAME_BYTES {
         return write_http_json(
             stream,
@@ -938,6 +996,13 @@ fn handle_http_connection(
         body.extend_from_slice(&tmp[..n]);
     }
 
+    if body.len() != content_length {
+        return write_http_json(
+            stream,
+            "400 Bad Request",
+            r#"{"error":{"code":"TRUNCATED_BODY"}}"#,
+        );
+    }
     match (method, path) {
         ("GET", "/healthz") => {
             let payload = serde_json::to_string(&build_health_status("healthz"))
@@ -1004,7 +1069,7 @@ pub(crate) fn cmd_manifest(args: &[String], json_mode: bool) -> UtResult<()> {
     let sub = args.first().map(String::as_str).unwrap_or("");
     if sub != "create" {
         return Err(UtError::Usage(
-            "translator manifest create <in_file> [--out <out_file>] --manifest <manifest.json> [--seed N] [--json]"
+            "translator manifest create <in_file> [--out <out_file>] --manifest <manifest.json> [--model-file <file>] [--langpack <pack>] [--receipt-file <file>] [--seed N] [--json]"
                 .into(),
         ));
     }
@@ -1038,6 +1103,23 @@ pub(crate) fn cmd_manifest(args: &[String], json_mode: bool) -> UtResult<()> {
     );
     manifest.insert("abi_version".into(), json!(ABI_VERSION));
     manifest.insert("network_egress".into(), json!("denied"));
+    manifest.insert(
+        "binary_sha256".into(),
+        json!(ut_core::sha256_file(&std::env::current_exe()?)?.to_string()),
+    );
+    manifest.insert("source_sha256".into(), in_entry["sha256"].clone());
+    for (flag, key) in [
+        ("--model-file", "model_sha256"),
+        ("--langpack", "pack_sha256"),
+        ("--receipt-file", "receipt_sha256"),
+    ] {
+        if let Some(path) = flag_value(rest, flag) {
+            manifest.insert(
+                key.into(),
+                hash_artifact(Path::new(&path), flag != "--model-file")?["sha256"].clone(),
+            );
+        }
+    }
     if let Some(seed_val) = seed {
         manifest.insert("seed".into(), json!(seed_val));
     }
@@ -1071,6 +1153,10 @@ pub(crate) fn cmd_manifest(args: &[String], json_mode: bool) -> UtResult<()> {
 }
 
 fn hash_regular_file(path: &Path) -> UtResult<Value> {
+    hash_artifact(path, true)
+}
+
+fn hash_artifact(path: &Path, bounded: bool) -> UtResult<Value> {
     let meta = fs::symlink_metadata(path).map_err(|_| UtError::UnsupportedInput {
         code: "FILE_NOT_FOUND".into(),
         message: format!("manifest artifact does not exist: {}", path.display()),
@@ -1084,11 +1170,7 @@ fn hash_regular_file(path: &Path) -> UtResult<Value> {
             ),
         });
     }
-    let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take(MAX_MANIFEST_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_MANIFEST_FILE_BYTES {
+    if bounded && meta.len() > MAX_MANIFEST_FILE_BYTES {
         return Err(UtError::SecurityRefusal {
             code: "INPUT_FILE_TOO_LARGE".into(),
             message: format!(
@@ -1096,14 +1178,20 @@ fn hash_regular_file(path: &Path) -> UtResult<Value> {
             ),
         });
     }
+    // Stream even multi-gigabyte weights and reject files that changed size during hashing.
+    let mut reader = fs::File::open(path)?.take(meta.len().saturating_add(1));
+    let digest = ut_core::sha256_reader(&mut reader)?;
+    if reader.limit() != 1 || reader.get_ref().metadata()?.len() != meta.len() {
+        return Err(UtError::Usage("Artifact changed during hashing".into()));
+    }
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| path.display().to_string());
     Ok(json!({
         "name": name,
-        "sha256": sha256_bytes(&bytes).to_string(),
-        "bytes": bytes.len() as u64
+        "sha256": digest.to_string(),
+        "bytes": meta.len()
     }))
 }
 
@@ -1131,4 +1219,79 @@ fn write_new_manifest_file(path: &Path, bytes: &[u8]) -> UtResult<()> {
     file.write_all(bytes)?;
     file.flush()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_limits_apply_to_payload_and_consume_entire_bad_frames() {
+        let mut engine = ServiceEngine::new(None).expect("service");
+        let frame = json!({"jsonrpc":"2.0","id":1,"method":"version"}).to_string();
+        let mut lines = vec![b'\n'];
+        for (width, ending) in [(65536, "\r\n"), (65537, "\n"), (140000, "\n")] {
+            lines.extend_from_slice(frame.as_bytes());
+            lines.extend(std::iter::repeat_n(b' ', width - frame.len()));
+            lines.extend_from_slice(ending.as_bytes());
+        }
+        lines.extend_from_slice(b"\xff\n");
+        lines.extend_from_slice(frame.as_bytes());
+        for capacity in [7, 8192, 200_000] {
+            let mut reader = io::BufReader::with_capacity(capacity, lines.as_slice());
+            for status in [
+                "ok",
+                "FRAME_TOO_LARGE",
+                "FRAME_TOO_LARGE",
+                "PARSE_ERROR",
+                "ok",
+            ] {
+                let raw = read_request(&mut engine, &mut reader)
+                    .expect("read")
+                    .expect("frame");
+                let reply: Value = serde_json::from_str(&raw).expect("response");
+                assert_eq!(reply["error"]["status"].as_str().unwrap_or("ok"), status);
+            }
+            assert!(
+                read_request(&mut engine, &mut reader)
+                    .expect("eof")
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn keys_are_scoped_and_bad_params_do_not_consume_them() {
+        let mut engine = ServiceEngine::new(None).expect("service");
+        let mut send = |body: Value| {
+            serde_json::from_str::<Value>(&engine.dispatch_str(&body.to_string())).expect("reply")
+        };
+        let mut request = json!({"jsonrpc":"2.0","id":1,"method":"detect","idempotency_key":"k","project_id":"a","params":{}});
+        assert_eq!(send(request.clone())["error"]["status"], "INVALID_PARAMS");
+        request["params"] = json!({"text":"hello"});
+        assert_eq!(send(request.clone())["idempotency_replay"], false);
+        request["project_id"] = json!("b");
+        assert_eq!(send(request.clone())["idempotency_replay"], false);
+        request["params"] = json!({"text":"changed"});
+        assert_eq!(
+            send(request.clone())["error"]["status"],
+            "IDEMPOTENCY_CONFLICT"
+        );
+        request["project_id"] = Value::Null;
+        assert_eq!(send(request.clone())["idempotency_replay"], false);
+        request["id"] = json!(true);
+        let bad = send(request);
+        assert!(bad["id"].is_null());
+        assert_eq!(bad["error"]["status"], "INVALID_REQUEST");
+        assert_eq!(
+            send(json!({"jsonrpc":"2.0","id":2,"method":"detect","params":[]}))["error"]["status"],
+            "INVALID_REQUEST"
+        );
+        assert_eq!(
+            send(
+                json!({"jsonrpc":"2.0","id":3,"method":"translate.text","params":{"text":"hi","to":"de","backend":"llama-cli:foo"}})
+            )["error"]["status"],
+            "BACKEND_NOT_ALLOWED"
+        );
+    }
 }

@@ -3190,6 +3190,21 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
             let file = positional(&args[1..], 0).ok_or_else(|| {
                 UtError::Usage("first-contact observe requires <session.json>".into())
             })?;
+            // A declined demonstration has no signal, referent or audio anchor.
+            let mut ws = load_fc_file(&file)?;
+            if flag_value(args, "--feedback").as_deref() == Some("skip") {
+                if flag_value(args, "--correct-event").is_some() {
+                    return Err(UtError::Usage(
+                        "A skipped demonstration cannot correct an event.".into(),
+                    ));
+                }
+                if json_mode {
+                    println!("{}", serde_json::json!({"skipped":true}));
+                } else {
+                    println!("Skipped. No evidence recorded.");
+                }
+                return Ok(());
+            }
             let sig_str = flag_value(args, "--signal").ok_or_else(|| {
                 UtError::Usage("first-contact observe requires --signal \"tok1 tok2\"".into())
             })?;
@@ -3203,8 +3218,6 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
                 .split_whitespace()
                 .map(ToString::to_string)
                 .collect();
-            let mut ws = load_fc_file(&file)?;
-
             if !ws.ontology.actions.contains(&action)
                 || !ws.ontology.objects.contains(&object)
                 || tokens.len() != 2
@@ -3266,14 +3279,6 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
             } else {
                 match flag_value(args, "--feedback").as_deref() {
                     Some("rejected") => Some(PartnerFeedback::Rejected),
-                    Some("skip") => {
-                        if json_mode {
-                            println!("{}", serde_json::json!({"skipped":true}));
-                        } else {
-                            println!("Skipped. No evidence recorded.");
-                        }
-                        return Ok(());
-                    }
                     None | Some("accepted") => Some(PartnerFeedback::Accepted),
                     _ => return Err(UtError::Usage("Choose accepted, rejected or skip.".into())),
                 }
@@ -3641,6 +3646,9 @@ const VALUE_FLAGS: &[&str] = &[
     "--max-bytes",
     "--max-malformed",
     "--title",
+    "--ipc",
+    "--model-file",
+    "--receipt-file",
     "--loopback",
     "--token-env",
     "--otel-jsonl",
@@ -3852,8 +3860,8 @@ USAGE:
   translator tei export <file.jsonl> --out <file.xml> [--title T] [--max-bytes N] [--json]
   translator jsonl validate <file> [--max-malformed N] [--max-bytes N] [--json]
   translator jsonl convert <file> --to jsonl|tei [--out <path>] [--title T] [--max-bytes N] [--json]
-  translator serve (--self-test | --stdio | --loopback 127.0.0.1:<port>) [--token-env <VAR>] [--otel-jsonl <path>] [--max-requests N] [--json]
-  translator manifest create <in_file> [--out <out_file>] --manifest <manifest.json> [--seed N] [--json]
+  translator serve (--self-test | --stdio | --ipc <endpoint> | --loopback 127.0.0.1:<port>) [--backend <spec>] [--ephemeral] [--token-env <VAR>] [--otel-jsonl <path>] [--max-requests N] [--json]
+  translator manifest create <in_file> [--out <out_file>] --manifest <manifest.json> [--model-file <file>] [--langpack <pack>] [--receipt-file <file>] [--seed N] [--json]
   translator fixtures generate <out_dir>"
     );
 }

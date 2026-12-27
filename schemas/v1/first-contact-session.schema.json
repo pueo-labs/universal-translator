@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pueo-labs.github.io/universal-translator/schemas/v1/first-contact-session.schema.json",
+  "title": "Portable First Contact encounter",
+  "type": "object",
+  "required": [
+    "ontology",
+    "bundle"
+  ],
+  "properties": {
+    "ontology": {
+      "type": "object",
+      "required": [
+        "actions",
+        "objects"
+      ],
+      "properties": {
+        "actions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "objects": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "bundle": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "session_id",
+        "consent",
+        "events",
+        "commitments"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "first-contact.v1"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "consent": {
+          "type": "object",
+          "required": [
+            "participants",
+            "allow_export",
+            "local_only",
+            "notes"
+          ],
+          "properties": {
+            "participants": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "allow_export": {
+              "type": "boolean"
+            },
+            "local_only": {
+              "type": "boolean"
+            },
+            "notes": {
+              "type": "string"
+            }
+          }
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "event_id",
+              "direction",
+              "signal",
+              "world_context"
+            ],
+            "properties": {
+              "event_id": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "direction": {
+                "type": "string"
+              },
+              "signal": {
+                "type": "object",
+                "required": [
+                  "modality",
+                  "tokens"
+                ],
+                "properties": {
+                  "modality": {
+                    "enum": [
+                      "glyphs",
+                      "audio_range",
+                      "image_region"
+                    ]
+                  },
+                  "tokens": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "world_context": {
+                "type": "object",
+                "required": [
+                  "candidate_actions",
+                  "candidate_objects"
+                ],
+                "properties": {
+                  "candidate_actions": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "candidate_objects": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "commitments": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    }
+  }
+}

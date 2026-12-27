@@ -1044,28 +1044,37 @@ fn translate_many_preserves_order_speeds_up_slow_worker_and_cli_concurrency_work
         })
         .collect();
 
-    let t_seq = std::time::Instant::now();
-    let out_seq = sup
-        .translate_many(reqs.clone(), 1, &cancel)
-        .expect("seq translate_many");
-    let seq_ms = t_seq.elapsed().as_millis();
-
-    let t_par = std::time::Instant::now();
-    let out_par = sup
-        .translate_many(reqs, 4, &cancel)
-        .expect("par translate_many");
-    let par_ms = t_par.elapsed().as_millis();
-    sup.shutdown();
-
-    assert_eq!(out_seq.len(), 8);
-    assert_eq!(out_par.len(), 8);
-    for i in 0..8 {
-        assert_eq!(out_seq[i].0, format!("[de] Line {i}"));
-        assert_eq!(out_par[i].0, format!("[de] Line {i}"));
+    // Compare medians on the same warm worker. Alternate the order so a single
+    // scheduler stall or competing CI job cannot decide the speedup check.
+    let mut measure = |concurrency| {
+        let start = std::time::Instant::now();
+        let out = sup
+            .translate_many(reqs.clone(), concurrency, &cancel)
+            .expect("translate_many");
+        let elapsed = start.elapsed().as_millis();
+        assert_eq!(out.len(), reqs.len());
+        for (i, (text, ..)) in out.iter().enumerate() {
+            assert_eq!(text, &format!("[de] Line {i}"));
+        }
+        elapsed
+    };
+    let mut serial = [0; 3];
+    let mut parallel = [0; 3];
+    for i in 0..3 {
+        if i == 1 {
+            parallel[i] = measure(4);
+            serial[i] = measure(1);
+        } else {
+            serial[i] = measure(1);
+            parallel[i] = measure(4);
+        }
     }
+    sup.shutdown();
+    serial.sort_unstable();
+    parallel.sort_unstable();
     assert!(
-        par_ms * 2 < seq_ms,
-        "concurrency=4 ({par_ms}ms) should be noticeably faster than concurrency=1 ({seq_ms}ms)"
+        parallel[1] * 2 < serial[1],
+        "concurrency=4 {parallel:?} ms should be noticeably faster than concurrency=1 {serial:?} ms"
     );
 
     // 2. CLI --concurrency 4 on DOCX, TXT, and PDF overlay, plus invalid --concurrency 0 / 9 refusal

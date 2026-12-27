@@ -38,7 +38,7 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
         preset) COMPREPLY=( $(compgen -W "init show validate" -- "${cur}") ) ;;
         review) COMPREPLY=( $(compgen -W "check revisions list approve retry polish reject-polish impact export-xliff import-xliff export-doc align" -- "${cur}") ) ;;
         eval) COMPREPLY=( $(compgen -W "run quick index-prompt" -- "${cur}") ) ;;
-        serve) COMPREPLY=( $(compgen -W "--self-test --stdio --loopback --token-env --otel-jsonl --max-requests --json" -- "${cur}") ) ;;
+        serve) COMPREPLY=( $(compgen -W "--self-test --stdio --ipc --backend --ephemeral --loopback --token-env --otel-jsonl --max-requests --json" -- "${cur}") ) ;;
         manifest) COMPREPLY=( $(compgen -W "create" -- "${cur}") ) ;;
         first-contact) COMPREPLY=( $(compgen -W "init propose observe confirm retract summary interpret compose export contrast benchmark contamination ccg-bench rsa-demo decipher phase2-bench robust-bench" -- "${cur}") ) ;;
         completions) COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "${cur}") ) ;;
@@ -85,7 +85,7 @@ _translator() {
         'agent:Run Pi-inspired agentic harness REPL, print mode, or JSON-RPC'
         'tui:Launch split-pane terminal UI with animated state dot and TKG inspector'
         'mcp-serve:Run path-confined, backend-pinned stdio MCP server'
-        'serve:Run offline JSON-RPC 2.0 daemon (--self-test, --stdio, or --loopback)'
+        'serve:Run offline JSON-RPC 2.0 daemon (--self-test, --stdio, --ipc or --loopback)'
         'manifest:Create SHA-256 ut-run-manifest.v1 provenance files'
         'replay:Translate annotated visual or conversation tracks'
         'explore:Inspect source-bound findings and local anchors'
@@ -129,6 +129,9 @@ complete -c translator -n "__fish_seen_subcommand_from review" -a "check revisio
 complete -c translator -n "__fish_seen_subcommand_from eval" -a "run quick index-prompt"
 complete -c translator -n "__fish_seen_subcommand_from manifest" -a "create"
 complete -c translator -n "__fish_seen_subcommand_from completions" -a "bash zsh fish powershell"
+complete -c translator -l ipc -r -d "Private Unix socket path or Windows pipe name"
+complete -c translator -l model-file -r -d "Model artifact for SHA-256"
+complete -c translator -l receipt-file -r -d "Receipt artifact for SHA-256"
 complete -c translator -l loopback -r -d "Loopback IP:port bind address (127.0.0.1:<port>)"
 complete -c translator -l token-env -r -d "Environment variable holding Bearer token for loopback HTTP"
 complete -c translator -l otel-jsonl -r -d "Local JSONL file for OpenTelemetry-compatible RPC spans"
@@ -159,7 +162,7 @@ const PWSH_COMPLETION: &str = r#"Register-ArgumentCompleter -Native -CommandName
         }
         return
     }
-    $flags = @('--to','--from','--out','--out-dir','--backend','--asr','--langpack','--glossary','--preset','--formality','--collision','--project','--db','--revise-from','--subtitle-mode','--bilingual','--allow-ffmpeg','--receipt','--recursive','--ext','--allow-root','--verify-models','--mark-stale','--syntax-compare','--seeds','--known','--export-pack','--export-artifacts','--preview','--confirm-token','--confirm-interactive','--self-test','--stdio','--loopback','--token-env','--otel-jsonl','--max-requests','--manifest','--seed','--json','--help','--version')
+    $flags = @('--to','--from','--out','--out-dir','--backend','--asr','--langpack','--glossary','--preset','--formality','--collision','--project','--db','--revise-from','--subtitle-mode','--bilingual','--allow-ffmpeg','--receipt','--recursive','--ext','--allow-root','--verify-models','--mark-stale','--syntax-compare','--seeds','--known','--export-pack','--export-artifacts','--preview','--confirm-token','--confirm-interactive','--self-test','--stdio','--ipc','--ephemeral','--model-file','--receipt-file','--loopback','--token-env','--otel-jsonl','--max-requests','--manifest','--seed','--json','--help','--version')
     $flags | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
     }

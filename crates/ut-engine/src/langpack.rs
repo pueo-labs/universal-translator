@@ -2405,6 +2405,26 @@ pub struct LangPackAudit {
     pub paradigm_violations: Vec<String>,
 }
 
+/// Normalize a worker reply consisting entirely of leaked prompt markers.
+/// Leave quotes, mixed prose, known inputs and standalone verifier calls intact.
+pub(crate) fn normalize_abstention(pack: Option<&LanguagePack>, source: &str, output: &mut String) {
+    let Some(pack) = pack else { return };
+    if output.trim().is_empty()
+        || source.contains("UNKNOWN_STEM")
+        || source.contains("ABSTAIN")
+        || !output
+            .split_whitespace()
+            .all(|t| matches!(t, "UNKNOWN_STEM" | "ABSTAIN" | "[ABSTAIN]"))
+    {
+        return;
+    }
+    if verify_against_langpack(pack, source, "[ABSTAIN]")
+        .is_ok_and(|audit| audit.abstention_recommended && audit.passed)
+    {
+        *output = "[ABSTAIN]".into();
+    }
+}
+
 fn target_looks_like_abstention(text: &str) -> bool {
     let lower = text.trim().to_ascii_lowercase();
     if lower.is_empty() {
@@ -3793,6 +3813,22 @@ mod tests {
                 .expect("audit");
         assert!(abstained.passed);
         assert!(abstained.model_abstained);
+
+        for raw in ["UNKNOWN_STEM", "ABSTAIN ABSTAIN", "[ABSTAIN]"] {
+            let mut out = raw.to_string();
+            normalize_abstention(Some(&pack), "Lumakad zxqplk", &mut out);
+            assert_eq!(out, "[ABSTAIN]");
+        }
+        for (src, raw) in [
+            ("Lumakad siya", "UNKNOWN_STEM"),
+            ("Lumakad zxqplk", "She walked UNKNOWN_STEM"),
+            ("UNKNOWN_STEM", "UNKNOWN_STEM"),
+            ("Lumakad zxqplk", ""),
+        ] {
+            let mut out = raw.to_string();
+            normalize_abstention(Some(&pack), src, &mut out);
+            assert_eq!(out, raw);
+        }
 
         // 4. Paradigm consistency check in Target->Pack direction (Turkish vowel harmony)
         let tr_pack = LanguagePack {

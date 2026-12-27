@@ -151,6 +151,17 @@ fn rows(ui: &MainWindow) -> Vec<TurnRow> {
 /// Puts the newest turn first and drops the oldest past the limit.
 pub(crate) fn add_turn(ui: &MainWindow, turn: TurnRow) {
     let mut all = rows(ui);
+    // The list is newest first. Keep a pending correction attached to its
+    // original row when another speaker submits a turn.
+    let editing = ui.get_interpret_edit_index();
+    if editing >= 0 {
+        if (editing as usize) < all.len().min(LIMIT - 1) {
+            ui.set_interpret_edit_index(editing + 1);
+        } else {
+            ui.set_interpret_edit_index(-1);
+            ui.set_interpret_edit_text("".into());
+        }
+    }
     all.insert(0, turn);
     all.truncate(LIMIT);
     ui.set_turns(ModelRc::new(VecModel::from(all)));
@@ -465,7 +476,9 @@ fn apply_turn_correction(
         who: who(req.side, &spoken).into(),
         original: req.text.trim().into(),
         translation: done.translation.trim().into(),
-        note: note(demo, &done.warnings).into(),
+        note: format!("Corrected. {}", note(demo, &done.warnings))
+            .trim_end()
+            .into(),
         lang: to.as_str().into(),
     };
     ui.set_turns(ModelRc::new(VecModel::from(all)));
@@ -662,8 +675,8 @@ fn start_correct_turn(
     });
 }
 
-fn read_newest(ui: &MainWindow, slot: &CancelSlot, voice: &voice::Session) {
-    let Some(turn) = ui.get_turns().row_data(0) else {
+fn read_turn(ui: &MainWindow, index: usize, slot: &CancelSlot, voice: &voice::Session) {
+    let Some(turn) = ui.get_turns().row_data(index) else {
         ui.set_interpret_status("There is nothing to read yet.".into());
         return;
     };
@@ -701,7 +714,7 @@ fn read_newest(ui: &MainWindow, slot: &CancelSlot, voice: &voice::Session) {
             }
             ui.set_interpret_status(
                 match result {
-                    Ok(_) => "Read the newest translation aloud.",
+                    Ok(_) => "Read the translation aloud.",
                     Err(message) => message,
                 }
                 .into(),
@@ -741,6 +754,17 @@ pub fn wire(
     let weak = ui.as_weak();
     let slot_turn = Arc::clone(&slot);
     let session_turn = Arc::clone(&session);
+    let replay_voice = Rc::clone(&voice);
+    let replay_slot = Arc::clone(&slot);
+    let replay_ui = ui.as_weak();
+    ui.on_repeat_interpret_turn(move |index| {
+        if let Some(ui) = replay_ui.upgrade()
+            && !ui.get_is_busy()
+            && let Ok(index) = usize::try_from(index)
+        {
+            read_turn(&ui, index, &replay_slot, &replay_voice);
+        }
+    });
     ui.on_interpret(move |action| {
         let Some(ui) = weak.upgrade() else {
             return;
@@ -753,7 +777,7 @@ pub fn wire(
             "say-b" => start_turn(&ui, Side::You, false, &slot_turn, &session_turn, &voice),
             "hear-a" => start_turn(&ui, Side::Them, true, &slot_turn, &session_turn, &voice),
             "hear-b" => start_turn(&ui, Side::You, true, &slot_turn, &session_turn, &voice),
-            "read" => read_newest(&ui, &slot_turn, &voice),
+            "read" => read_turn(&ui, 0, &slot_turn, &voice),
             "swap" => match swap_speakers(&ui) {
                 Ok(()) => ui.set_interpret_status("Swapped speakers and languages.".into()),
                 Err(msg) => ui.set_interpret_status(msg.into()),
@@ -1009,6 +1033,8 @@ mod tests {
                 warnings: vec![],
             }),
         );
+        ui.set_interpret_edit_index(0);
+        ui.set_interpret_edit_text("Wo ist Alina jetzt?".into());
         let req_you = req(Side::You, "Platform 7.", "de", "en");
         complete(
             &ui,
@@ -1022,6 +1048,8 @@ mod tests {
         );
         assert_eq!(ui.get_turns().row_count(), 2);
 
+        assert_eq!(ui.get_interpret_edit_index(), 1);
+        assert_eq!(ui.get_interpret_edit_text(), "Wo ist Alina jetzt?");
         // Swap speaker pickers (`de <-> en`) and drafts.
         ui.set_interpret_a("Danke".into());
         ui.set_interpret_b("Welcome".into());
@@ -1047,6 +1075,9 @@ mod tests {
         assert_eq!(after_turn1.who, "They said, in German");
         assert_eq!(after_turn1.original, "Wo ist Alina jetzt?");
         assert_eq!(after_turn1.lang, "en");
+        assert!(after_turn1.note.starts_with("Corrected."));
+        assert_eq!(transcript(&rows(&ui)).matches("Corrected.").count(), 1);
+        assert_eq!(ui.get_interpret_edit_index(), -1);
         assert!(after_turn1.translation.starts_with("[en] "));
 
         // Empty or out-of-range or cancelled corrections fail cleanly without mutating turns.

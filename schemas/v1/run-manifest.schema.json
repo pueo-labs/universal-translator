@@ -19,6 +19,11 @@
     "translator_version": { "type": "string", "minLength": 1 },
     "abi_version": { "type": "integer", "minimum": 1 },
     "network_egress": { "type": "string", "const": "denied" },
+    "source_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "binary_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "model_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "pack_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "receipt_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "seed": { "type": "integer" },
     "inputs": {
       "type": "array",

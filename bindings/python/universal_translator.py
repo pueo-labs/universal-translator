@@ -29,6 +29,7 @@ def _default_lib_candidates() -> list[Path]:
     roots = []
     if env_lib := os.environ.get("UT_FFI_LIB"):
         roots.append(Path(env_lib))
+    roots.extend(here / "lib" / n for n in names)
     if cargo_target := os.environ.get("CARGO_TARGET_DIR"):
         t = Path(cargo_target)
         for n in names:
@@ -56,7 +57,7 @@ class CancelToken:
             self._lib.ut_cancel_token_free(self._handle)
             self._handle = None
 
-    def __enter__(self) -> CancelToken:
+    def __enter__(self):
         return self
 
     def __exit__(self, *_exc: object) -> None:
@@ -67,14 +68,14 @@ class CancelToken:
 
 
 class UniversalTranslator:
-    """Minimal-dependency Python binding to `ut_ffi` (`abi_version >= 1`)."""
+    """Minimal-dependency Python binding to `ut_ffi` (`abi_version == 1`)."""
 
     def __init__(self, lib_path: str | Path | None = None) -> None:
         resolved = self._resolve_lib(lib_path)
-        self._lib = ctypes.CDLL(str(resolved))
+        self._lib = ctypes.CDLL(str(resolved.resolve(strict=True)))
         self._configure_signatures()
         abi = self.abi_version()
-        if abi < 1:
+        if abi != 1:
             raise UtFfiError("ABI_MISMATCH", f"Unsupported ut-ffi ABI version: {abi}")
 
     @staticmethod
