@@ -273,14 +273,6 @@ fn parallel_rpc_handles_overload_duplicate_keys_cancellation_and_recovery() {
         // Submit each key twice. The duplicate response proves its original
         // is running without a polling request competing for the second slot.
         let (send, replies) = std::sync::mpsc::channel();
-        for (project, text) in [("a", "First"), ("b", "Second")].repeat(2) {
-            let send = send.clone();
-            scope.spawn(move || {
-                let reply = call(slow(project, text));
-                send.send((project, reply)).expect("send RPC response");
-            });
-        }
-        drop(send);
         let receive = |expected: &str| {
             let (project, reply) = replies
                 .recv_timeout(std::time::Duration::from_secs(8))
@@ -288,7 +280,19 @@ fn parallel_rpc_handles_overload_duplicate_keys_cancellation_and_recovery() {
             assert_eq!(reply["error"]["status"], expected, "{project}: {reply}");
             project
         };
-        assert_ne!(receive("IN_PROGRESS"), receive("IN_PROGRESS"));
+        // Stage the two pairs so that even if the listener runs before
+        // its handlers, a burst fits the three-entry connection queue.
+        for (project, text) in [("a", "First"), ("b", "Second")] {
+            for _ in 0..2 {
+                let send = send.clone();
+                scope.spawn(move || {
+                    let reply = call(slow(project, text));
+                    send.send((project, reply)).expect("send RPC response");
+                });
+            }
+            assert_eq!(receive("IN_PROGRESS"), project);
+        }
+        drop(send);
         assert_eq!(
             call(json!({"jsonrpc":"2.0","id":0,"method":"version"}))["error"]["status"],
             "OVERLOAD"
