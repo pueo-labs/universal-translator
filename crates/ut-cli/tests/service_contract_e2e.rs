@@ -272,7 +272,7 @@ fn parallel_rpc_handles_overload_duplicate_keys_cancellation_and_recovery() {
     std::thread::scope(|scope| {
         // Submit each key twice. The duplicate response proves its original
         // is running without a polling request competing for the second slot.
-        let (send, replies) = std::sync::mpsc::channel();
+        let (send, replies) = std::sync::mpsc::channel::<(&str, Value)>();
         let receive = |expected: &str| {
             let (project, reply) = replies
                 .recv_timeout(std::time::Duration::from_secs(8))
