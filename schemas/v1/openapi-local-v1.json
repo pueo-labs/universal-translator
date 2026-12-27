@@ -1,0 +1,134 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Universal Translator Local Core Service API",
+    "version": "1.0.0",
+    "summary": "Offline, loopback-only JSON-RPC 2.0 and health contract for research, enterprise, and embedded systems.",
+    "license": {
+      "name": "Apache-2.0 OR MIT"
+    }
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8787",
+      "description": "Local loopback daemon (`translator serve --loopback 127.0.0.1:8787`). Non-loopback bindings are refused."
+    }
+  ],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "operationId": "getHealthz",
+        "summary": "Liveness probe (`HealthStatus`)",
+        "responses": {
+          "200": {
+            "description": "Service is alive (`health-status.schema.json`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://pueo-labs.github.io/universal-translator/schemas/v1/health-status.schema.json"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid Bearer token when `--token-env` is active"
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "operationId": "getReadyz",
+        "summary": "Readiness probe verifying binary, schema ABI, and pure-Rust engine readiness",
+        "responses": {
+          "200": {
+            "description": "Service is ready (`health-status.schema.json`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://pueo-labs.github.io/universal-translator/schemas/v1/health-status.schema.json"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or invalid Bearer token when `--token-env` is active"
+          }
+        }
+      }
+    },
+    "/v1/openapi.json": {
+      "get": {
+        "operationId": "getOpenApiSpec",
+        "summary": "Retrieve this OpenAPI 3.1 contract offline",
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.1 JSON document",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/rpc": {
+      "post": {
+        "operationId": "invokeJsonRpc",
+        "summary": "Dispatch a bounded offline JSON-RPC 2.0 request",
+        "description": "Supports `healthz`, `readyz`, `version`, `detect`, `discover.text`, `langpack.verify`, `translate.text`, and `conllu.inspect`. Supports optional `idempotency_key` deduplication and `deadline_ms` timeout enforcement. Refuses destructive `purge`/`delete` methods (`METHOD_NOT_ALLOWED`).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["jsonrpc", "method"],
+                "properties": {
+                  "jsonrpc": { "type": "string", "const": "2.0" },
+                  "id": { "type": ["string", "integer", "null"] },
+                  "method": {
+                    "type": "string",
+                    "enum": [
+                      "healthz",
+                      "readyz",
+                      "version",
+                      "detect",
+                      "discover.text",
+                      "langpack.verify",
+                      "translate.text",
+                      "conllu.inspect"
+                    ]
+                  },
+                  "params": { "type": "object" },
+                  "deadline_ms": { "type": "integer", "minimum": 0 },
+                  "idempotency_key": { "type": "string", "minLength": 1, "maxLength": 128 },
+                  "project_id": { "type": "string", "minLength": 1, "maxLength": 128 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-RPC 2.0 envelope (`service-envelope.schema.json`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "https://pueo-labs.github.io/universal-translator/schemas/v1/service-envelope.schema.json"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized when `--token-env` is active and Bearer token is missing or invalid"
+          },
+          "413": {
+            "description": "Request exceeds 64 KiB frame limit"
+          }
+        }
+      }
+    }
+  }
+}

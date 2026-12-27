@@ -150,32 +150,65 @@ def main() -> None:
         pack_doc = json.loads(pack_out.read_text(encoding="utf-8"))
         validate_against_schema(pack_doc, schemas["language-pack.schema.json"], "language-pack")
 
-        manifest = {
-            "schema_version": 1,
-            "manifest_kind": "ut-run-manifest.v1",
-            "translator_version": ver["crate_version"],
-            "abi_version": ver["abi_version"],
-            "network_egress": ver["network_egress"],
-            "seed": 1,
-            "inputs": [
-                {
-                    "name": src_txt.name,
-                    "sha256": hashlib.sha256(src_txt.read_bytes()).hexdigest(),
-                    "bytes": src_txt.stat().st_size,
-                }
+        manifest_cli_path = tmp / "cli.manifest.json"
+        subprocess.run(
+            [
+                args.translator,
+                "manifest",
+                "create",
+                str(src_txt),
+                "--out",
+                str(out_txt),
+                "--manifest",
+                str(manifest_cli_path),
+                "--seed",
+                "1",
+                "--json",
             ],
-            "outputs": [
-                {
-                    "name": out_txt.name,
-                    "sha256": hashlib.sha256(out_txt.read_bytes()).hexdigest(),
-                    "bytes": out_txt.stat().st_size,
-                }
-            ],
-            "checks": {"receipt_status": receipt["status"], "schemas_validated": len(schemas)},
-        }
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        manifest = json.loads(manifest_cli_path.read_text(encoding="utf-8"))
+        manifest["checks"]["schemas_validated"] = len(schemas)
+        manifest["checks"]["receipt_status"] = receipt["status"]
         validate_against_schema(manifest, schemas["run-manifest.schema.json"], "run-manifest")
 
-    print(json.dumps({"schemas_validated": sorted(schemas), "status": "ok"}))
+        self_test = subprocess.run(
+            [args.translator, "serve", "--self-test", "--json"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        validate_against_schema(
+            json.loads(self_test.stdout), schemas["health-status.schema.json"], "serve-self-test"
+        )
+
+        rpc_proc = subprocess.run(
+            [args.translator, "serve", "--stdio"],
+            input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "healthz"}) + "\n",
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        rpc_env = json.loads(rpc_proc.stdout.strip())
+        validate_against_schema(rpc_env, schemas["service-envelope.schema.json"], "rpc-healthz-envelope")
+        validate_against_schema(rpc_env["result"], schemas["health-status.schema.json"], "rpc-healthz-result")
+
+    openapi = json.loads((SCHEMA_DIR / "openapi-local-v1.json").read_text(encoding="utf-8"))
+    assert openapi.get("openapi") == "3.1.0", "openapi version"
+    for expected_path in ("/healthz", "/readyz", "/v1/openapi.json", "/v1/rpc"):
+        assert expected_path in openapi.get("paths", {}), f"missing OpenAPI path {expected_path}"
+
+    print(
+        json.dumps(
+            {
+                "schemas_validated": sorted(schemas),
+                "openapi": openapi["openapi"],
+                "status": "ok",
+            }
+        )
+    )
 
 
 if __name__ == "__main__":

@@ -17,7 +17,7 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
     local cur prev words cword
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    local cmds="doctor inspect pdf conllu tei jsonl detect frame langpack morphology audio discover decipher translate batch text comedy joke tutor transcribe jobs tm models glossary preset review eval agent tui mcp-serve first-contact explore replay live-captions fixtures completions version help"
+    local cmds="doctor inspect pdf conllu tei jsonl detect frame langpack morphology audio discover decipher translate batch text comedy joke tutor transcribe jobs tm models glossary preset review eval agent tui mcp-serve serve manifest first-contact explore replay live-captions fixtures completions version help"
     if [[ ${COMP_CWORD} -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "${cmds}" -- "${cur}") )
         return 0
@@ -38,6 +38,8 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
         preset) COMPREPLY=( $(compgen -W "init show validate" -- "${cur}") ) ;;
         review) COMPREPLY=( $(compgen -W "check revisions list approve retry polish reject-polish impact export-xliff import-xliff export-doc align" -- "${cur}") ) ;;
         eval) COMPREPLY=( $(compgen -W "run quick index-prompt" -- "${cur}") ) ;;
+        serve) COMPREPLY=( $(compgen -W "--self-test --stdio --loopback --token-env --otel-jsonl --max-requests --json" -- "${cur}") ) ;;
+        manifest) COMPREPLY=( $(compgen -W "create" -- "${cur}") ) ;;
         first-contact) COMPREPLY=( $(compgen -W "init propose observe confirm retract summary interpret compose export contrast benchmark contamination ccg-bench rsa-demo decipher phase2-bench robust-bench" -- "${cur}") ) ;;
         completions) COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "${cur}") ) ;;
         *)
@@ -83,6 +85,8 @@ _translator() {
         'agent:Run Pi-inspired agentic harness REPL, print mode, or JSON-RPC'
         'tui:Launch split-pane terminal UI with animated state dot and TKG inspector'
         'mcp-serve:Run path-confined, backend-pinned stdio MCP server'
+        'serve:Run offline JSON-RPC 2.0 daemon (--self-test, --stdio, or --loopback)'
+        'manifest:Create SHA-256 ut-run-manifest.v1 provenance files'
         'replay:Translate annotated visual or conversation tracks'
         'explore:Inspect source-bound findings and local anchors'
         'first-contact:Interactive BOED/EIG workbench and synthetic proof'
@@ -106,7 +110,7 @@ _translator "$@"
 "#;
 
 const FISH_COMPLETION: &str = r#"complete -c translator -f
-for cmd in doctor inspect pdf conllu tei jsonl detect frame langpack morphology audio discover decipher translate batch text comedy joke tutor transcribe jobs tm models glossary preset review eval agent tui mcp-serve first-contact explore replay live-captions fixtures completions version help
+for cmd in doctor inspect pdf conllu tei jsonl detect frame langpack morphology audio discover decipher translate batch text comedy joke tutor transcribe jobs tm models glossary preset review eval agent tui mcp-serve serve manifest first-contact explore replay live-captions fixtures completions version help
     complete -c translator -n "__fish_use_subcommand" -a "$cmd"
 end
 complete -c translator -n "__fish_seen_subcommand_from pdf" -a "extract overlay ocr-track"
@@ -122,7 +126,13 @@ complete -c translator -n "__fish_seen_subcommand_from models" -a "list import v
 complete -c translator -n "__fish_seen_subcommand_from glossary" -a "convert import diff"
 complete -c translator -n "__fish_seen_subcommand_from preset" -a "init show validate"
 complete -c translator -n "__fish_seen_subcommand_from review" -a "check revisions list approve retry polish reject-polish impact export-xliff import-xliff export-doc align"
+complete -c translator -n "__fish_seen_subcommand_from eval" -a "run quick index-prompt"
+complete -c translator -n "__fish_seen_subcommand_from manifest" -a "create"
 complete -c translator -n "__fish_seen_subcommand_from completions" -a "bash zsh fish powershell"
+complete -c translator -l loopback -r -d "Loopback IP:port bind address (127.0.0.1:<port>)"
+complete -c translator -l token-env -r -d "Environment variable holding Bearer token for loopback HTTP"
+complete -c translator -l otel-jsonl -r -d "Local JSONL file for OpenTelemetry-compatible RPC spans"
+complete -c translator -l manifest -r -d "Output path for ut-run-manifest.v1 JSON"
 complete -c translator -l to -d "Target BCP-47 language"
 complete -c translator -l from -d "Source language or auto"
 complete -c translator -l backend -d "Local backend spec"
@@ -141,7 +151,7 @@ complete -c translator -l json -d "Machine-readable JSON output"
 
 const PWSH_COMPLETION: &str = r#"Register-ArgumentCompleter -Native -CommandName translator -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
-    $cmds = @('doctor','inspect','pdf','conllu','tei','jsonl','detect','frame','langpack','morphology','audio','discover','decipher','translate','batch','text','comedy','joke','tutor','transcribe','jobs','tm','models','glossary','preset','review','eval','agent','tui','mcp-serve','first-contact','explore','replay','live-captions','fixtures','completions','version','help')
+    $cmds = @('doctor','inspect','pdf','conllu','tei','jsonl','detect','frame','langpack','morphology','audio','discover','decipher','translate','batch','text','comedy','joke','tutor','transcribe','jobs','tm','models','glossary','preset','review','eval','agent','tui','mcp-serve','serve','manifest','first-contact','explore','replay','live-captions','fixtures','completions','version','help')
     $tokens = $commandAst.CommandElements | ForEach-Object { $_.Extent.Text }
     if ($tokens.Count -le 2) {
         $cmds | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
@@ -149,7 +159,7 @@ const PWSH_COMPLETION: &str = r#"Register-ArgumentCompleter -Native -CommandName
         }
         return
     }
-    $flags = @('--to','--from','--out','--out-dir','--backend','--asr','--langpack','--glossary','--preset','--formality','--collision','--project','--db','--revise-from','--subtitle-mode','--bilingual','--allow-ffmpeg','--receipt','--recursive','--ext','--allow-root','--verify-models','--mark-stale','--syntax-compare','--seeds','--known','--export-pack','--export-artifacts','--preview','--confirm-token','--confirm-interactive','--json','--help','--version')
+    $flags = @('--to','--from','--out','--out-dir','--backend','--asr','--langpack','--glossary','--preset','--formality','--collision','--project','--db','--revise-from','--subtitle-mode','--bilingual','--allow-ffmpeg','--receipt','--recursive','--ext','--allow-root','--verify-models','--mark-stale','--syntax-compare','--seeds','--known','--export-pack','--export-artifacts','--preview','--confirm-token','--confirm-interactive','--self-test','--stdio','--loopback','--token-env','--otel-jsonl','--max-requests','--manifest','--seed','--json','--help','--version')
     $flags | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
     }
@@ -176,6 +186,8 @@ mod tests {
                 "preset",
                 "review",
                 "mcp-serve",
+                "serve",
+                "manifest",
                 "first-contact",
                 "completions",
             ] {

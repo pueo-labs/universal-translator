@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pueo-labs.github.io/universal-translator/schemas/v1/service-envelope.schema.json",
+  "title": "UniversalTranslatorServiceEnvelope",
+  "description": "Bounded offline JSON-RPC 2.0 response envelope returned by translator serve (--stdio and loopback /v1/rpc).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "jsonrpc",
+    "schema_version",
+    "abi_version",
+    "network_egress",
+    "id",
+    "idempotency_replay"
+  ],
+  "properties": {
+    "jsonrpc": { "type": "string", "const": "2.0" },
+    "schema_version": { "type": "integer", "const": 1 },
+    "abi_version": { "type": "integer", "minimum": 1 },
+    "network_egress": { "type": "string", "const": "denied" },
+    "id": { "type": ["string", "integer", "null"] },
+    "idempotency_replay": { "type": "boolean" },
+    "result": { "type": "object" },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "status", "message"],
+      "properties": {
+        "code": { "type": "integer" },
+        "status": { "type": "string", "minLength": 1 },
+        "message": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

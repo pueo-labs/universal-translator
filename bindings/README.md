@@ -12,7 +12,8 @@ Native platform shells (SwiftUI on macOS/iOS, WinUI 3 / .NET NativeAOT on Window
 | macOS / iOS (SwiftUI) | [`swift/module.modulemap`](swift/module.modulemap), [`swift/UniversalTranslator.swift`](swift/UniversalTranslator.swift) | `libut_ffi.a` / `libut_ffi.dylib` / XCFramework |
 | Windows (WinUI 3 / .NET 8–10 NativeAOT) | [`csharp/UniversalTranslator.cs`](csharp/UniversalTranslator.cs) | `ut_ffi.dll` |
 | Android (Jetpack Compose / Kotlin via JNA) | [`kotlin/UniversalTranslator.kt`](kotlin/UniversalTranslator.kt) | `libut_ffi.so` (per ABI via `cargo-ndk`, 16 KB aligned) |
-| C / C++ / GTK4 / Zig | [`../crates/ut-ffi/include/universal_translator.h`](../crates/ut-ffi/include/universal_translator.h) | `libut_ffi.so` / `libut_ffi.a` |
+| C++20 (header-only RAII facade) | [`cpp/universal_translator.hpp`](cpp/universal_translator.hpp), [`../crates/ut-ffi/include/universal_translator.h`](../crates/ut-ffi/include/universal_translator.h) | `libut_ffi.so` / `libut_ffi.a` / `ut_ffi.dll` |
+| C / GTK4 / Zig | [`../crates/ut-ffi/include/universal_translator.h`](../crates/ut-ffi/include/universal_translator.h) | `libut_ffi.so` / `libut_ffi.a` |
 
 ## Exported C-ABI Capabilities
 

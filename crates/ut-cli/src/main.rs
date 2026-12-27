@@ -6,6 +6,7 @@ mod live_captions;
 mod mcp;
 mod phd_cmd;
 mod replay;
+mod service;
 mod tui;
 
 use std::collections::HashSet;
@@ -141,6 +142,8 @@ fn run_cli(args: &[String], json_mode: bool) -> UtResult<()> {
         "agent" => agent::run(&args[1..], json_mode),
         "tui" => tui::run(&args[1..]),
         "mcp-serve" => cmd_mcp_serve(&args[1..]),
+        "serve" => service::cmd_serve(&args[1..], json_mode),
+        "manifest" => service::cmd_manifest(&args[1..], json_mode),
         "replay" => replay::run(&args[1..], json_mode),
         "live-captions" => live_captions::run(&args[1..], json_mode),
         "explore" => explore::run(&args[1..], json_mode),
@@ -3638,6 +3641,11 @@ const VALUE_FLAGS: &[&str] = &[
     "--max-bytes",
     "--max-malformed",
     "--title",
+    "--loopback",
+    "--token-env",
+    "--otel-jsonl",
+    "--max-requests",
+    "--manifest",
 ];
 
 fn validate_value_flags(args: &[String]) -> UtResult<()> {
@@ -3844,6 +3852,8 @@ USAGE:
   translator tei export <file.jsonl> --out <file.xml> [--title T] [--max-bytes N] [--json]
   translator jsonl validate <file> [--max-malformed N] [--max-bytes N] [--json]
   translator jsonl convert <file> --to jsonl|tei [--out <path>] [--title T] [--max-bytes N] [--json]
+  translator serve (--self-test | --stdio | --loopback 127.0.0.1:<port>) [--token-env <VAR>] [--otel-jsonl <path>] [--max-requests N] [--json]
+  translator manifest create <in_file> [--out <out_file>] --manifest <manifest.json> [--seed N] [--json]
   translator fixtures generate <out_dir>"
     );
 }
