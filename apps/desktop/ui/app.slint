@@ -293,6 +293,7 @@ export component MainWindow inherits Window {
     in-out property <string> interpret-a;
     in-out property <string> interpret-b;
     in-out property <string> interpret-session-terms;
+    in-out property <bool> confirm-end-session;
     in-out property <int> interpret-edit-index: -1;
     in-out property <string> interpret-edit-text;
     in-out property <string> interpret-status: "Choose both languages. Nothing here is saved unless you choose Save.";
@@ -1594,7 +1595,7 @@ export component MainWindow inherits Window {
                         enabled: !root.is-busy;
                         horizontal-stretch: 1;
                         accessible-label: "Session names and terms";
-                        placeholder-text: "Session-only names or terms (comma-separated, never saved)";
+                        placeholder-text: "Names or pairs from left to right, e.g. Mara, ticket=Karte";
                     }
                 }
                 Rectangle {
@@ -1684,6 +1685,18 @@ export component MainWindow inherits Window {
                     if root.voice-ready && root.turns.length > 0: Action { label: "Read aloud"; enabled: !root.is-busy; clicked => { root.interpret("read"); } }
                     if root.turns.length > 0: Action { label: "Save"; name: "Save the conversation"; enabled: !root.is-busy; clicked => { root.interpret("save"); } }
                     if root.turns.length > 0: Action { label: "Clear"; name: "Clear the conversation"; enabled: !root.is-busy; clicked => { root.interpret("clear"); } }
+                    if !root.confirm-end-session && (root.turns.length > 0 || root.interpret-a != "" || root.interpret-b != "" || root.interpret-session-terms != ""): Action {
+                        label: "End session";
+                        name: "End session and clear drafts and terms";
+                        enabled: !root.is-busy;
+                        clicked => { root.confirm-end-session = true; }
+                    }
+                }
+                if root.confirm-end-session: HorizontalLayout {
+                    spacing: 8px; height: 44px;
+                    Text { text: "Discard all turns, drafts and session terms? Saved files stay on disk."; wrap: word-wrap; color: Ink.text; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; }
+                    Action { label: "Keep session"; clicked => { root.confirm-end-session = false; } }
+                    Action { label: "Discard session"; enabled: !root.is-busy; clicked => { root.interpret("end"); } }
                 }
             }
 

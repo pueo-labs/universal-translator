@@ -147,6 +147,33 @@ fn first_contact_stateful_cli_session_survives_restart_abstain_recover_and_expor
         "1000:1800",
         "--json",
     ]);
+    let before = fs::read(&sess).expect("saved observation");
+    let ws: Value = serde_json::from_slice(&before).expect("session JSON");
+    let anchor = &ws["bundle"]["events"][0]["signal"];
+    assert_eq!(anchor["modality"], "audio_range");
+    assert!(anchor.get("asset_sha256").is_none());
+    for extra in [
+        &["--correct-event", "1", "--feedback", "rejected"][..],
+        &["--file", &sess_str],
+    ] {
+        let output = Command::new(translator_bin())
+            .args([
+                "first-contact",
+                "observe",
+                &sess_str,
+                "--action",
+                "give",
+                "--object",
+                "water",
+                "--signal",
+                "KA LU",
+            ])
+            .args(extra)
+            .output()
+            .expect("observation");
+        assert!(!output.status.success());
+        assert_eq!(fs::read(&sess).expect("unchanged"), before);
+    }
     //    Event 2: KA RI -> give:stone (disambiguates give=KA, water=LU, stone=RI, and order=Action-Object!)
     run_cli_json(&[
         "first-contact",

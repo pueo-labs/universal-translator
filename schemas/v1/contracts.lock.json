@@ -8,7 +8,7 @@
   "health-status.schema.json": "fa37098a591e17a5da9ac36e85449160087f1ca310f6690f5b17ba1833a0e36b",
   "language-pack.schema.json": "c6eda2bdca2b81affa5e4d7af0dde56c8fc299fe732237b4c6193ede02cc710a",
   "mcp-response.schema.json": "eb2eb2fe7d2886609621335ebc5a01843c73cdc678b64e5d55aa8e366947b7a9",
-  "openapi-local-v1.json": "20d6f86a8031ecc119f2f03ea6ee26879692cf08c01f9dced61c009c20fe1fc6",
+  "openapi-local-v1.json": "f453f7874f78e117fc77d425c3c762e295fd63b5f6d672d07db3cb799b8f3241",
   "run-manifest.schema.json": "456f79106e4ffb0791f61abde1b9cd19e8adbad88870c5c38e30dc59238c1a00",
   "service-envelope.schema.json": "50ad04d8c9434dcebe88e43370246c32b1f9a37d78e898624ca70eb80028fcfb",
   "translation-receipt.schema.json": "11d082113e46bd54af5d11fd427becf22ae6ecb4ad179f0af5d31618fdc96a68",

@@ -193,6 +193,41 @@ pub(crate) fn parse_session_terms(raw: &str) -> Vec<String> {
     out
 }
 
+// Terms are written in the order of the two pickers. Orient them before
+// building either the prompt or glossary, including corrections after a swap.
+fn reverse_pair(term: &str) -> String {
+    for sep in ["->", "="] {
+        if let Some((left, right)) = term.split_once(sep)
+            && !left.trim().is_empty()
+            && !right.trim().is_empty()
+        {
+            return format!("{}{}{}", right.trim(), sep, left.trim());
+        }
+    }
+    term.to_owned()
+}
+
+fn terms_for(ui: &MainWindow, side: Side, their: &str, yours: &str) -> Vec<String> {
+    let left = ui.get_source_lang();
+    let right = ui.get_target_lang();
+    let matches_left = |lang: &str| same(&left, lang) || same(&left, "auto");
+    let reverse = if matches_left(their) && same(&right, yours) {
+        side == Side::You
+    } else if matches_left(yours) && same(&right, their) {
+        side == Side::Them
+    } else {
+        // A correction may belong to an older, unrelated language pair.
+        return Vec::new();
+    };
+    let mut terms = parse_session_terms(ui.get_interpret_session_terms().as_str());
+    if reverse {
+        for term in &mut terms {
+            *term = reverse_pair(term);
+        }
+    }
+    terms
+}
+
 /// Build prompt notes and optional ephemeral in-memory glossary (never persisted to project TM).
 pub(crate) fn session_terms_prompt_payload(
     terms: &[String],
@@ -267,6 +302,16 @@ pub(crate) fn swap_speakers(ui: &MainWindow) -> Result<(), &'static str> {
         }
         their
     };
+    let terms = ui.get_interpret_session_terms();
+    let flipped = terms
+        .split_inclusive([',', ';', '、', '\n'])
+        .map(|part| {
+            let term = part.trim_end_matches([',', ';', '、', '\n']);
+            let suffix = &part[term.len()..];
+            format!("{}{suffix}", reverse_pair(term))
+        })
+        .collect::<String>();
+    ui.set_interpret_session_terms(flipped.into());
     ui.set_source_lang(yours.into());
     ui.set_target_lang(next_yours.into());
     let draft_a = ui.get_interpret_a();
@@ -334,16 +379,18 @@ pub(crate) fn turn_request_pair(
 }
 
 fn request(ui: &MainWindow, side: Side, text: String) -> Request {
+    let their = ui.get_source_lang().to_string();
+    let yours = ui.get_target_lang().to_string();
     Request {
         side,
         text,
-        their: ui.get_source_lang().to_string(),
-        yours: ui.get_target_lang().to_string(),
+        session_terms: terms_for(ui, side, &their, &yours),
+        their,
+        yours,
         backend: ui.get_backend_spec().to_string(),
         project: ui.get_project_id().to_string(),
         glossary: ui.get_glossary_file().to_string(),
         formality: ui.get_formality().to_string(),
-        session_terms: parse_session_terms(ui.get_interpret_session_terms().as_str()),
     }
 }
 
@@ -426,13 +473,13 @@ fn prepare_turn_correction(
     let req = Request {
         side,
         text: trimmed.to_owned(),
+        session_terms: terms_for(ui, side, &their, &yours),
         their,
         yours,
         backend,
         project: ui.get_project_id().to_string(),
         glossary: ui.get_glossary_file().to_string(),
         formality: ui.get_formality().to_string(),
-        session_terms: parse_session_terms(ui.get_interpret_session_terms().as_str()),
     };
     ready(&req).map_err(str::to_owned)?;
     Ok(req)
@@ -783,6 +830,18 @@ pub fn wire(
                 Err(msg) => ui.set_interpret_status(msg.into()),
             },
             "save" => save(&ui),
+            "end" if ui.get_confirm_end_session() => {
+                ui.set_confirm_end_session(false);
+                ui.set_turns(ModelRc::default());
+                ui.set_interpret_edit_index(-1);
+                ui.set_interpret_edit_text("".into());
+                ui.set_interpret_session_terms("".into());
+                ui.set_interpret_a("".into());
+                ui.set_interpret_b("".into());
+                ui.set_interpret_status(
+                    "Session ended. Turns, drafts and session terms cleared.".into(),
+                );
+            }
             "clear" => {
                 ui.set_turns(ModelRc::default());
                 ui.set_interpret_edit_index(-1);
@@ -999,6 +1058,32 @@ mod tests {
             "session-only terms must NEVER be written to project TM"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pairs_follow_replies_swaps_and_older_corrections() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = MainWindow::new().expect("window");
+        ui.set_source_lang("en".into());
+        ui.set_target_lang("de".into());
+        ui.set_interpret_session_terms("ticket=Karte, Mara; platform->Gleis".into());
+        let terms = terms_for(&ui, Side::You, "en", "de");
+        assert_eq!(terms, ["Karte=ticket", "Mara", "Gleis->platform"]);
+        let (notes, glossary) = session_terms_prompt_payload(&terms, "de", "en");
+        assert!(notes.iter().any(|s| s.contains("Use 'ticket' for 'Karte'")));
+        assert_eq!(
+            glossary
+                .expect("glossary")
+                .match_source("Karte", "de", "en")
+                .len(),
+            1
+        );
+        swap_speakers(&ui).expect("swap");
+        assert_eq!(terms_for(&ui, Side::Them, "de", "en"), terms);
+        assert_eq!(terms_for(&ui, Side::Them, "en", "de")[0], "ticket=Karte");
+        assert!(terms_for(&ui, Side::Them, "fr", "it").is_empty());
+        swap_speakers(&ui).expect("swap back");
+        assert_eq!(terms_for(&ui, Side::You, "en", "de"), terms);
     }
 
     #[test]

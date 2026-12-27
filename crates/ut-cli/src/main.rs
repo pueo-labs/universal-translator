@@ -3226,6 +3226,13 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
                     "Select a known action and object and supply two signal tokens.".into(),
                 ));
             }
+            if flag_value(args, "--correct-event").is_some()
+                && flag_value(args, "--feedback").is_some_and(|value| value != "accepted")
+            {
+                return Err(UtError::Usage(
+                    "A correction cannot also be rejected.".into(),
+                ));
+            }
             let signal = if let Some(range) = flag_value(args, "--audio-range") {
                 let (s_raw, e_raw) = range.split_once(':').ok_or_else(|| {
                     UtError::Usage(format!(
@@ -3241,9 +3248,13 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
                 if end_ms <= start_ms {
                     return Err(UtError::Usage("Audio end must follow the start.".into()));
                 }
-                let asset_sha256 = match flag_value(args, "--file") {
-                    Some(asset) => ut_core::sha256_file(Path::new(&asset))?,
-                    None => ut_core::sha256_str(&sig_str),
+                let asset_sha256 = if let Some(asset) = flag_value(args, "--file") {
+                    if !std::fs::symlink_metadata(&asset)?.is_file() {
+                        return Err(UtError::Usage("Choose a regular recording file.".into()));
+                    }
+                    Some(ut_core::sha256_file(Path::new(&asset))?)
+                } else {
+                    None
                 };
                 SignalAnchor::AudioRange {
                     asset_sha256,
@@ -3252,6 +3263,9 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
                     tokens,
                 }
             } else {
+                if flag_value(args, "--file").is_some() {
+                    return Err(UtError::Usage("Provide --audio-range with --file.".into()));
+                }
                 SignalAnchor::Glyphs { tokens }
             };
 
@@ -3653,6 +3667,8 @@ const VALUE_FLAGS: &[&str] = &[
     "--token-env",
     "--otel-jsonl",
     "--max-requests",
+    "--workers",
+    "--max-input-bytes",
     "--manifest",
 ];
 
@@ -3860,7 +3876,7 @@ USAGE:
   translator tei export <file.jsonl> --out <file.xml> [--title T] [--max-bytes N] [--json]
   translator jsonl validate <file> [--max-malformed N] [--max-bytes N] [--json]
   translator jsonl convert <file> --to jsonl|tei [--out <path>] [--title T] [--max-bytes N] [--json]
-  translator serve (--self-test | --stdio | --ipc <endpoint> | --loopback 127.0.0.1:<port>) [--backend <spec>] [--ephemeral] [--token-env <VAR>] [--otel-jsonl <path>] [--max-requests N] [--json]
+  translator serve (--self-test | --stdio | --ipc <endpoint> | --loopback 127.0.0.1:<port>) [--backend <spec>] [--ephemeral] [--token-env <VAR>] [--otel-jsonl <path>] [--max-requests N] [--workers 1..16] [--max-input-bytes N] [--json]
   translator manifest create <in_file> [--out <out_file>] --manifest <manifest.json> [--model-file <file>] [--langpack <pack>] [--receipt-file <file>] [--seed N] [--json]
   translator fixtures generate <out_dir>"
     );

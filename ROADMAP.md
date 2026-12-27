@@ -1,19 +1,19 @@
 # Roadmap
 
-**Updated December 27, 2026.** [v1.1.0](docs/release-notes.md) adds private IPC, project-scoped retries, a listening study kit, per-turn replay and evidence-preserving exports. [Delivery tests](docs/delivery-waves.md) separate automated checks from human and hardware qualification. [Previous plans](docs/roadmap-history.md) and the [validation log](docs/preview-validation.md) preserve earlier results.
+**Updated December 27, 2026.** [v1.2.0](docs/release-notes.md) adds an offline listening page, editable selection previews, two-way conversation terms and cancellable parallel HTTP requests. See the [delivery tests](docs/delivery-waves.md) for reproducible checks, [previous plans](docs/roadmap-history.md) for history and the [validation log](docs/preview-validation.md) for earlier results.
 
 ## Open work at a glance
 
-| Issue | In v1.1.0 | Next evidence |
+| Issue | In v1.2.0 | Next evidence |
 | --- | --- | --- |
-| [#13](https://github.com/pueo-labs/universal-translator/issues/13) Japanese rehearsal | [Three-way blinded listening packets](docs/comedy.md#blind-listening-study) with balanced playback order | Independent Japanese voices, intended listeners, live read and second room |
-| [#14](https://github.com/pueo-labs/universal-translator/issues/14) Linux | Run packaged SDK and schema checks on the same offline x64 archive in Ubuntu 24.04 and Debian 13 | Physical display, audio, assistive reader and cold recovery |
-| [#6](https://github.com/pueo-labs/universal-translator/issues/6) Desktop | Keep a pending correction on its original row and label replay controls | Keyboard, IME, high contrast and real screen reader checks |
-| [#10](https://github.com/pueo-labs/universal-translator/issues/10) Conversation | [Replay any turn](docs/interpret.md) and mark corrections on screen and in saved transcripts | Spontaneous duplex correction, device loss, echo, latency and stop |
-| [#4](https://github.com/pueo-labs/universal-translator/issues/4) Selection | Bind preview actions to settings at capture and cancel stale replacement work | Interactive Notepad, browser and Word trials, additional OS support |
-| [#3](https://github.com/pueo-labs/universal-translator/issues/3) First Contact | Skip without inventing a signal, separate rejected and superseded audio, retain CLDF provenance | Consented independent partner exchanges |
-| [#46](https://github.com/pueo-labs/universal-translator/issues/46) Partial evidence | [Digest-pinned media inspection](docs/blade-validation-lab.md#private-media) | Rights-cleared primary material and independent gloss verification |
-| [#47](https://github.com/pueo-labs/universal-translator/issues/47) Integration | [Native IPC, service controls, 13 schemas, offline OpenAPI, contract change detection and SDK testing](docs/local-service.md) | Bounded concurrency, quotas, cancellation API, runtime guarantees and deeper SDK qualification |
+| [#13](https://github.com/pueo-labs/universal-translator/issues/13) Japanese rehearsal | [Japanese and English offline listening page, blinded returns and paired scoring](docs/comedy.md#blind-listening-study) | Independent Japanese voices, intended listeners, live read and second room |
+| [#14](https://github.com/pueo-labs/universal-translator/issues/14) Linux | Verify 12 desktop views through AT-SPI on Ubuntu and Debian, then reopen an approved document across distributions | Physical display, audio, screen reader and interrupted-save trials |
+| [#6](https://github.com/pueo-labs/universal-translator/issues/6) Desktop | Label editable previews, preserve accessible headings and confirm session disposal | Keyboard, IME, high contrast and real screen reader checks |
+| [#10](https://github.com/pueo-labs/universal-translator/issues/10) Conversation | [Orient temporary term pairs for replies and corrections](docs/interpret.md), clear private drafts when ending a session | Spontaneous duplex correction, device loss, echo, latency and stop |
+| [#4](https://github.com/pueo-labs/universal-translator/issues/4) Selection | [Edit a local preview](docs/shortcut-strip.md) before copying, handing off or explicitly replacing | Interactive Notepad, browser and Word trials, additional OS support |
+| [#3](https://github.com/pueo-labs/universal-translator/issues/3) First Contact | Separate manual timestamps from recorded media hashes and check correction links | Consented independent partner exchanges |
+| [#46](https://github.com/pueo-labs/universal-translator/issues/46) Partial evidence | [Compare two digest-linked reviews](docs/blade-validation-lab.md#compare-two-reviews) without publishing private glosses | Rights-cleared primary material and independent gloss verification |
+| [#47](https://github.com/pueo-labs/universal-translator/issues/47) Integration | [Bounded HTTP workers, input budgets, active request cancellation and overload handling](docs/local-service.md#parallel-work-and-cancellation) | Token and memory quotas, concurrent native IPC, runtime guarantees and deeper SDK qualification |
 
 ## What comes first
 

@@ -288,6 +288,13 @@ fn apply(strip: &TranslationStrip, view: &View) {
     strip.set_heading(view.heading.as_str().into());
     strip.set_translation(view.translation.as_str().into());
     strip.set_notice(view.notice.as_str().into());
+    strip.set_replacing(false);
+    let content = if view.translation.is_empty() {
+        &view.notice
+    } else {
+        &view.translation
+    };
+    strip.set_draft(content.as_str().into());
     strip.set_warning(view.warning.as_str().into());
     strip.set_can_open(view.can_open);
     strip.set_can_replace(view.can_replace);
@@ -304,6 +311,7 @@ fn apply_replace_outcome(
     outcome: Result<(), selection::InsertGuardError>,
 ) {
     strip.set_replace_armed(false);
+    strip.set_replacing(false);
     match outcome {
         Ok(()) => {
             if let Some(buf) = buffer {
@@ -318,6 +326,21 @@ fn apply_replace_outcome(
             strip.set_warning(format!("{} Use Copy or Open in app.", err.message()).into());
         }
     }
+}
+
+/// Replacement must not accidentally delete the selection, truncate a Win32
+/// string at an embedded NUL, or bypass the selection length bound.
+fn checked_draft(strip: &TranslationStrip) -> Option<String> {
+    let draft = strip.get_draft();
+    if strip.get_translation().is_empty()
+        || draft.trim().is_empty()
+        || draft.contains('\0')
+        || draft.encode_utf16().count() > selection::MAX_UNITS
+    {
+        strip.set_warning("Enter a nonempty preview of up to 20,000 UTF-16 units.".into());
+        return None;
+    }
+    Some(draft.to_string())
 }
 
 /// The settings of the Translate view at one moment.
@@ -833,6 +856,9 @@ impl Controller {
             return;
         };
         self.strip.set_replace_armed(false);
+        let Some(draft) = checked_draft(&self.strip) else {
+            return;
+        };
         self.strip.set_can_replace(false);
         if !self.matches_origin(&ui) || ui.get_is_busy() {
             self.strip.set_warning(
@@ -849,8 +875,10 @@ impl Controller {
                 self.strip.set_replace_armed(false);
                 return;
             };
+            buffer.translation = draft;
             buffer.opt_in_insert(project_id)
         };
+        self.strip.set_replacing(true);
         let cancel = CancelToken::new();
         *self.inserting.borrow_mut() = Some(cancel.clone());
         let spawned = std::thread::Builder::new()
@@ -900,7 +928,7 @@ impl Controller {
         let Some(ui) = self.ui.upgrade() else {
             return;
         };
-        let Some(taken) = self.taken.borrow().clone() else {
+        let Some(mut taken) = self.taken.borrow().clone() else {
             return;
         };
         if ui.get_is_busy() {
@@ -911,6 +939,13 @@ impl Controller {
             self.strip
                 .set_warning("Project or settings changed. Select the text again.".into());
             return;
+        }
+        let Some(draft) = checked_draft(&self.strip) else {
+            return;
+        };
+        if draft != taken.translation {
+            taken.translation = draft;
+            taken.warning = "Edited preview. Check the wording before use.".into();
         }
         fill_main(&ui, &taken);
         self.close();
@@ -1535,6 +1570,31 @@ mod tests {
                 "{name}: one text area named {field}"
             );
         }
+    }
+
+    #[test]
+    fn preview_edits_stay_local_and_clear_between_selections() {
+        let strip = strip();
+        apply(&strip, &shown());
+        let original = strip.get_translation();
+        strip.set_draft("Mein neuer Text".into());
+        assert_eq!(checked_draft(&strip).as_deref(), Some("Mein neuer Text"));
+        assert_eq!(strip.get_translation(), original);
+        assert!(!strip.get_replace_armed());
+        assert!(!strip.get_copied());
+        for invalid in [
+            " ".to_owned(),
+            "x\0y".to_owned(),
+            "a".repeat(selection::MAX_UNITS + 1),
+        ] {
+            strip.set_draft(invalid.into());
+            assert_eq!(checked_draft(&strip), None);
+        }
+        apply(&strip, &View::default());
+        assert!(strip.get_draft().is_empty());
+        apply(&strip, &shown());
+        assert_eq!(strip.get_draft(), original);
+        assert!(checked_draft(&strip).is_some());
     }
 
     #[test]

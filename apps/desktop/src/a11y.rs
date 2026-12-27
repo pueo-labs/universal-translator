@@ -615,6 +615,26 @@ fn interpret_keeps_the_newest_two_hundred_turns_and_clear_removes_them() {
 }
 
 #[test]
+fn ending_interpret_requires_confirmation_and_removes_private_drafts_and_terms() {
+    let app = interpret_window("de", "en");
+    app.set_interpret_a("draft A".into());
+    app.set_interpret_b("draft B".into());
+    app.set_interpret_session_terms("Mara".into());
+    app.set_interpret_edit_text("edit".into());
+    app.invoke_interpret("end".into());
+    assert_eq!(app.get_interpret_a(), "draft A");
+    app.set_confirm_end_session(true);
+    assert!(unnamed(&app).is_empty());
+    app.invoke_interpret("end".into());
+    assert!(!app.get_confirm_end_session());
+    assert_eq!(app.get_interpret_a(), "");
+    assert_eq!(app.get_interpret_b(), "");
+    assert_eq!(app.get_interpret_session_terms(), "");
+    assert_eq!(app.get_interpret_edit_text(), "");
+    assert_eq!(app.get_source_lang(), "de");
+}
+
+#[test]
 fn every_interpret_control_has_a_name_when_there_are_turns() {
     use crate::interpret::{Side, complete};
     let app = interpret_window("de", "en");

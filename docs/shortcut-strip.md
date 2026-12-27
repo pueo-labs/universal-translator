@@ -1,6 +1,8 @@
 # Translate a selection from anywhere
 
-On Windows, while Universal Translator is running, **Ctrl+Alt+T** translates the text you have selected in another application and shows the result in a small window at the bottom of the screen. In `v1.0.0`, the strip separates read-only preview from an explicit opt-in **Replace** button (`Replace selection`), backed by `WindowsReplaceHost` and monotonic `RequestSeq` / `Flow` stale guards. This page says how to use it, what it refuses, how to turn it off, what was run and what was not.
+On Windows, select text in another application and press **Ctrl+Alt+T** while Universal Translator is running. A small window shows the translation. Click the translation to edit it. **Copy**, **Open in app** and **Replace** use the edited wording. Editing the preview leaves the original selection alone. Closing the strip or starting a new selection discards the edit. A message explaining a refusal stays read-only.
+
+**Replace** still needs a separate click and a fresh check of the original window and selected text. Blank edits, embedded NUL characters and replacements over 20,000 UTF-16 units are refused.
 
 It builds on the reader described in [selection.md](selection.md) and belongs to the "Deliberate selection" work in [delivery-waves.md](delivery-waves.md).
 

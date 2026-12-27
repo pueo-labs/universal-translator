@@ -58,6 +58,10 @@ export component TranslationStrip inherits Window {
     in property <string> heading;
     // The translation. Empty while working and when there is none.
     in property <string> translation;
+    // Keep the captured source and the model output independent of edits.
+    in-out property <string> draft;
+    in-out property <bool> replacing;
+    property <bool> usable: root.translation != "" && root.draft != "" && !root.replacing;
     // Shown in place of a translation: "Translating…" or the reason there is none.
     in property <string> notice;
     // One plain line under the text. Empty when there is nothing to say.
@@ -102,11 +106,20 @@ export component TranslationStrip inherits Window {
             padding-top: 12px;
             padding-bottom: 12px;
             spacing: 6px;
-            Text {
-                text: root.heading == "" ? "Selection" : root.heading;
-                color: Ink.muted;
-                font-size: 13px;
-                overflow: elide;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.heading == "" ? "Selection" : root.heading;
+                    color: Ink.muted;
+                    font-size: 13px;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if root.translation != "" && !root.replaced: Text {
+                    text: root.draft == root.translation ? "Click to edit the translation" : "Edited preview";
+                    color: Ink.muted;
+                    font-size: 13px;
+                }
             }
             ScrollView {
                 vertical-stretch: 1;
@@ -117,8 +130,12 @@ export component TranslationStrip inherits Window {
                     x: 0;
                     width: parent.content-width - 14px;
                     height: parent.content-height;
-                    text: root.translation != "" ? root.translation : root.notice;
-                    read-only: true;
+                    text <=> root.draft;
+                    read-only: root.translation == "" || root.replaced || root.replacing;
+                    edited => {
+                        root.copied = false;
+                        root.replace-armed = false;
+                    }
                     single-line: false;
                     wrap: word-wrap;
                     color: root.translation != "" ? Ink.text : Ink.muted;
@@ -141,7 +158,7 @@ export component TranslationStrip inherits Window {
                 StripButton {
                     label: "Copy";
                     primary: true;
-                    enabled: root.translation != "";
+                    enabled: root.usable;
                     clicked => {
                         field.select-all();
                         field.copy();
@@ -153,7 +170,7 @@ export component TranslationStrip inherits Window {
                 StripButton {
                     label: "Replace";
                     name: "Replace selection";
-                    enabled: root.can-replace && root.translation != "" && !root.replaced;
+                    enabled: root.can-replace && root.usable && !root.replaced;
                     clicked => {
                         root.replace-armed = true;
                         root.replace-clicked();
@@ -161,7 +178,7 @@ export component TranslationStrip inherits Window {
                 }
                 StripButton {
                     label: "Open in app";
-                    enabled: root.can-open;
+                    enabled: root.can-open && root.usable;
                     clicked => { root.open-clicked(); }
                 }
                 StripButton {

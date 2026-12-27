@@ -4,6 +4,12 @@ With the voice helper ready, **Repeat** on a turn reads that turn's current tran
 
 The **Interpret** view is for two people who do not share a language and take turns. One side types or speaks a sentence, and the view shows it in the other person's language. This page says what it does, what it keeps, where its limits are and what was run.
 
+## Session terms and privacy
+
+In **Session terms**, enter names or pairs separated by commas. Write a pair in the order of the language pickers. With English on the left and German on the right, `Mara, ticket=Eintrittskarte` asks for the German term on the first side and the English term on the reply. A speaker swap reverses the displayed pairs. A correction follows its original languages. A model can still mistranslate a term, so check the result.
+
+**Clear** clears the turns and open correction while keeping the two typing fields and terms. For a new conversation choose **End session**, then **Discard session**. That also clears the two drafts and session terms. **Keep session** cancels the action. Saved files and external model histories are unaffected.
+
 ## What the view does
 
 There are two languages at the top: **their language** on the left and **your language** on the right. Below them is the conversation, with the newest turn first and in larger type. At the bottom are two fields, one for each side.

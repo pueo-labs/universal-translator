@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Universal Translator Local Core Service API",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "summary": "Offline, loopback-only JSON-RPC 2.0 and health contract for research, enterprise, and embedded systems.",
     "license": {
       "name": "Apache-2.0"
@@ -151,7 +151,7 @@
       "post": {
         "operationId": "invokeJsonRpc",
         "summary": "Dispatch a bounded offline JSON-RPC 2.0 request",
-        "description": "Send one JSON object up to 64 KiB. The server selects the translation backend at startup (default fake). A different params.backend returns BACKEND_NOT_ALLOWED. Successful calls can be replayed by project, method and idempotency_key. deadline_ms starts at dispatch. Destructive methods are refused.",
+        "description": "Send one JSON object up to 64 KiB. The server selects the translation backend at startup (default fake). A different params.backend returns BACKEND_NOT_ALLOWED. Successful calls can be replayed by project, method and idempotency_key. deadline_ms starts at dispatch. For request.cancel, pass the original project_id and put the original method and idempotency_key in params. Cancellation is cooperative. IN_PROGRESS, OVERLOAD and BUDGET_EXHAUSTED are RPC errors. Destructive methods are refused.",
         "requestBody": {
           "required": true,
           "content": {
@@ -172,7 +172,8 @@
                       "discover.text",
                       "langpack.verify",
                       "translate.text",
-                      "conllu.inspect"
+                      "conllu.inspect",
+                      "request.cancel"
                     ]
                   },
                   "params": { "type": "object" },
@@ -200,6 +201,9 @@
           },
           "413": {
             "description": "Request exceeds 64 KiB frame limit"
+          },
+          "503": {
+            "description": "The connection queue is full. Retry later with the same key."
           }
         }
       }

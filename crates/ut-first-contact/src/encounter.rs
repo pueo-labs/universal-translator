@@ -55,19 +55,31 @@ impl FirstContactSessionFile {
                 })
                 || e.superseded_by
                     .is_some_and(|id| id <= e.event_id || id > b.events.len() as u64)
-                || matches!(&e.signal,SignalAnchor::AudioRange{start_ms,end_ms,..} if end_ms <= start_ms)
+                || matches!(&e.signal, SignalAnchor::AudioRange{start_ms,end_ms,..} if end_ms <= start_ms)
             {
                 return Err(UtError::Usage(
                     "An observation has an invalid context or correction.".into(),
                 ));
             }
+            if let Some(id) = e.superseded_by
+                && !matches!(&b.events[id as usize - 1].partner_feedback,
+                    Some(PartnerFeedback::Corrected { replaces_event_id, .. }) if *replaces_event_id == e.event_id)
+            {
+                return Err(UtError::Usage(
+                    "Observation lacks a matching correction.".into(),
+                ));
+            }
             if let Some(PartnerFeedback::Corrected {
-                replaces_event_id, ..
+                replaces_event_id,
+                corrected_action,
+                corrected_object,
             }) = &e.partner_feedback
-                && !b.events.iter().any(|original| {
-                    original.event_id == *replaces_event_id
-                        && original.superseded_by == Some(e.event_id)
-                })
+                && (*replaces_event_id == 0
+                    || *replaces_event_id >= e.event_id
+                    || b.events[*replaces_event_id as usize - 1].superseded_by != Some(e.event_id)
+                    || !e.world_context.demonstrated_pair.as_ref().is_some_and(
+                        |(action, object)| action == corrected_action && object == corrected_object,
+                    ))
             {
                 return Err(UtError::Usage(
                     "Correction does not reference the original observation.".into(),

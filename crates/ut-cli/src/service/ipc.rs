@@ -13,7 +13,7 @@ fn announce(transport: &str, endpoint: &str) -> io::Result<()> {
     )
 }
 
-fn exchange(engine: &mut ServiceEngine, mut stream: impl Read + Write) -> io::Result<()> {
+fn exchange(engine: &ServiceEngine, mut stream: impl Read + Write) -> io::Result<()> {
     let mut reader = io::BufReader::new(&mut stream);
     if let Some(response) = read_request(engine, &mut reader)? {
         writeln!(stream, "{response}")?;
@@ -23,11 +23,7 @@ fn exchange(engine: &mut ServiceEngine, mut stream: impl Read + Write) -> io::Re
 }
 
 #[cfg(unix)]
-pub(super) fn serve(
-    engine: &mut ServiceEngine,
-    endpoint: &str,
-    limit: Option<usize>,
-) -> UtResult<()> {
+pub(super) fn serve(engine: &ServiceEngine, endpoint: &str, limit: Option<usize>) -> UtResult<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::os::unix::net::UnixListener;
 
@@ -69,11 +65,7 @@ pub(super) fn serve(
 }
 
 #[cfg(windows)]
-pub(super) fn serve(
-    engine: &mut ServiceEngine,
-    endpoint: &str,
-    limit: Option<usize>,
-) -> UtResult<()> {
+pub(super) fn serve(engine: &ServiceEngine, endpoint: &str, limit: Option<usize>) -> UtResult<()> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::ptr::{addr_of_mut, null_mut};
     use windows_sys::Win32::{

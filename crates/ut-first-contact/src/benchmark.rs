@@ -524,7 +524,7 @@ fn verify_tone_wav_modality(ontology: &WorldOntology) -> bool {
         event_id: 0,
         direction: Direction::Inbound,
         signal: SignalAnchor::AudioRange {
-            asset_sha256: hash.clone(),
+            asset_sha256: Some(hash.clone()),
             start_ms: 0,
             end_ms: 480,
             tokens: vec!["TONE_440".into(), "TONE_660".into()],
@@ -543,7 +543,7 @@ fn verify_tone_wav_modality(ontology: &WorldOntology) -> bool {
         event_id: 0,
         direction: Direction::Inbound,
         signal: SignalAnchor::AudioRange {
-            asset_sha256: hash,
+            asset_sha256: Some(hash),
             start_ms: 500,
             end_ms: 980,
             tokens: vec!["TONE_440".into(), "TONE_880".into()],

@@ -45,6 +45,9 @@ fn http_request(
     body: Option<&str>,
 ) -> (u16, String) {
     let mut stream = TcpStream::connect(addr).expect("connect loopback");
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(15)))
+        .expect("read timeout");
     let body_bytes = body.map(str::as_bytes).unwrap_or(&[]);
     let mut req = format!(
         "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n",
@@ -223,6 +226,149 @@ fn serve_stdio_handles_rpc_idempotency_deadline_refusals_and_otel() {
     assert_eq!(spans[1]["network_egress"], "denied");
     assert_eq!(spans[1]["status"], "OK");
     assert_eq!(spans[4]["status"], "ERROR");
+}
+
+#[test]
+fn parallel_rpc_handles_overload_duplicate_keys_cancellation_and_recovery() {
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut daemon = Server(
+        Command::new(bin_path())
+            .env("UT_TEST_TOKEN", "offline-test")
+            .args([
+                "serve",
+                "--loopback",
+                "127.0.0.1:0",
+                "--token-env",
+                "UT_TEST_TOKEN",
+                "--workers",
+                "2",
+                "--max-input-bytes",
+                "128",
+                "--backend",
+                "fake:slow:10000",
+            ])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start daemon"),
+    );
+    let mut banner = String::new();
+    BufReader::new(daemon.0.stdout.take().expect("stdout"))
+        .read_line(&mut banner)
+        .expect("banner");
+    let ready: Value = serde_json::from_str(&banner).expect("ready JSON");
+    assert_eq!(ready["workers"], 2);
+    assert_eq!(ready["max_input_bytes"], 128);
+    let addr = ready["addr"].as_str().expect("address");
+    let call = |request: Value| {
+        let (status, body) = http_request(
+            addr,
+            "POST",
+            "/v1/rpc",
+            Some("offline-test"),
+            Some(&request.to_string()),
+        );
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str::<Value>(&body).expect("RPC JSON")
+    };
+    let slow = |project: &str, text: &str| {
+        json!({
+            "jsonrpc":"2.0","id":project,"project_id":project,"method":"translate.text",
+            "idempotency_key":"shared","params":{"text":text,"from":"en","to":"de"}
+        })
+    };
+    let cancel = |project: &str| {
+        json!({
+            "jsonrpc":"2.0","id":9,"method":"request.cancel","project_id":project,
+            "params":{"method":"translate.text","idempotency_key":"shared"}
+        })
+    };
+    assert_eq!(
+        call(slow("a", &"a".repeat(160)))["error"]["status"],
+        "BUDGET_EXHAUSTED"
+    );
+    std::thread::scope(|scope| {
+        let a = scope.spawn(|| call(slow("a", "First")));
+        let b = scope.spawn(|| call(slow("b", "Second")));
+        // Synchronize on both execution slots being occupied, not a fixed sleep.
+        let start = std::time::Instant::now();
+        loop {
+            let version = call(json!({"jsonrpc":"2.0","id":0,"method":"version"}));
+            if version["error"]["status"] == "OVERLOAD" {
+                break;
+            }
+            assert!(
+                start.elapsed().as_secs() < 6,
+                "expected two concurrent translations"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        assert_eq!(
+            http_request(addr, "GET", "/readyz", Some("offline-test"), None).0,
+            200
+        );
+        assert_eq!(call(slow("a", "First"))["error"]["status"], "IN_PROGRESS");
+        assert_eq!(
+            call(slow("a", "Change"))["error"]["status"],
+            "IDEMPOTENCY_CONFLICT"
+        );
+        assert_eq!(call(cancel("other"))["result"]["cancel_requested"], false);
+        assert_eq!(
+            http_request(
+                addr,
+                "POST",
+                "/v1/rpc",
+                None,
+                Some(&cancel("a").to_string())
+            )
+            .0,
+            401
+        );
+        assert_eq!(call(cancel("a"))["result"]["cancel_requested"], true);
+        assert_eq!(a.join().expect("a")["error"]["status"], "CANCELLED");
+        assert_eq!(call(cancel("a"))["result"]["cancel_requested"], false);
+        assert_eq!(call(slow("b", "Second"))["error"]["status"], "IN_PROGRESS");
+        assert_eq!(call(cancel("b"))["result"]["cancel_requested"], true);
+        assert_eq!(b.join().expect("b")["error"]["status"], "CANCELLED");
+    });
+    let mut retry = slow("a", "Change");
+    retry["deadline_ms"] = json!(5);
+    assert_eq!(call(retry)["error"]["status"], "DEADLINE_EXCEEDED");
+    assert_eq!(
+        call(json!({"jsonrpc":"2.0","id":1,"method":"version"}))["result"]["abi_version"],
+        1
+    );
+}
+
+#[test]
+fn service_limits_are_validated_before_listening() {
+    for flags in [
+        &["--loopback", "127.0.0.1:0", "--workers", "0"][..],
+        &["--loopback", "127.0.0.1:0", "--workers=17"],
+        &["--stdio", "--workers", "2"],
+        &["--stdio", "--max-input-bytes", "65537"],
+        &["--stdio", "--max-input-bytes", "0"],
+        &["--stdio", "--max-input-bytes"],
+        &[
+            "--stdio",
+            "--max-input-bytes",
+            "1",
+            "--max-input-bytes",
+            "2",
+        ],
+    ] {
+        let output = Command::new(bin_path())
+            .arg("serve")
+            .args(flags)
+            .output()
+            .expect("serve");
+        assert!(!output.status.success(), "{flags:?}");
+    }
 }
 
 #[test]

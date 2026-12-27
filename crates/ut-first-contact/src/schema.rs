@@ -36,7 +36,10 @@ pub enum SignalAnchor {
         tokens: Vec<String>,
     },
     AudioRange {
-        asset_sha256: ContentHash,
+        /// A manual time annotation may have no recording. A transcription
+        /// digest is not evidence of the bytes in a recording.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asset_sha256: Option<ContentHash>,
         start_ms: u64,
         end_ms: u64,
         /// Human-marked discrete tone/tap cluster labels for the time range.
@@ -261,7 +264,10 @@ impl SessionBundle {
                 } => (
                     start_ms.to_string(),
                     end_ms.to_string(),
-                    asset_sha256.to_string(),
+                    asset_sha256
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_default(),
                 ),
                 SignalAnchor::ImageRegion { asset_sha256, .. } => {
                     (String::new(), String::new(), asset_sha256.to_string())

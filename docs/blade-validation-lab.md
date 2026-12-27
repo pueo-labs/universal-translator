@@ -12,6 +12,20 @@ On December 27, 2026 a Windows v1.1.0 build ran six local Qwen2.5 14B translatio
 
 An appropriate abstention can pass the verifier. The separate `translation_supported` field was false for all three rerun holdouts. These developer fixtures use approximate glosses. Neither lexical coverage nor this trial establishes historical or film accuracy.
 
+## Compare two reviews
+
+Two reviewers can each prepare a separate JSON sheet for the same media manifest. Use different pseudonyms. Replace the placeholder with the exact SHA-256 from the manifest. A null gloss records an explicit abstention. Omit a clip if it has not been reviewed.
+
+```json
+{"reviewer":"reader-a","entries":[{"sha256":"<digest>","gloss":null}]}
+```
+
+```sh
+python -I -B scripts/research/blade_vampire_lab.py --translator bin/translator --evidence evidence.json --reviews a.json b.json --json
+```
+
+The report uses `exact_match`, `disagreement`, `abstained` and `incomplete`. Comparisons trim surrounding whitespace and preserve spelling and case. Output excludes the reviewers' names and glosses. A matching pair of answers cannot establish meaning or prove reviewer independence. The result remains unverified and never becomes translation memory.
+
 ## Private media
 
 Run `python -I -B scripts/research/blade_vampire_lab.py --translator path/to/translator --evidence evidence.json --json` on local material you have permission to analyze. This mode runs independently of the built-in approximations. A manifest is a JSON array of 1 to 32 entries. Replace the example digest with the lowercase SHA-256 of the actual file.

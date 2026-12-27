@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>聴き比べ / Listening study</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6fa;color:#182740;font:16px/1.55 system-ui,"Yu Gothic",sans-serif}
+main{max-width:48rem;margin:auto;padding:24px 16px 40px}
+header,nav,.row{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+header{border-bottom:1px solid #cbd5e3;padding-bottom:16px}
+header strong{font-size:.82rem;letter-spacing:.08em}
+button,input,textarea{font:inherit;color:inherit;background:white;border:1px solid #8090a9;border-radius:9px;padding:9px 14px}
+button,label{cursor:pointer}
+:focus-visible,input:focus-visible+span{outline:3px solid #a34800;outline-offset:3px}
+h1{font-size:clamp(1.6rem,5vw,2.25rem);margin:20px 0 0;line-height:1.35;letter-spacing:-.02em}
+p{margin:8px 0 18px;color:#415370}
+nav{gap:6px}
+nav button{flex:1;font-weight:600;padding:10px 2px;background:transparent;border:1px solid transparent}
+button[aria-current=step]{color:#133d92;background:#dce8fc;border-color:#9db7e5}
+article{background:white;border:1px solid #d4dfec;border-radius:16px;padding:clamp(14px,4vw,26px);margin:12px 0}
+audio{display:block;width:100%;margin:0 0 10px}
+fieldset{padding:12px 0 10px;margin:0;border:0;border-bottom:1px solid #e2e8f0;min-width:0}
+legend{float:left;width:100%;font-weight:600;margin-bottom:8px;padding:0}
+.choices{clear:both;display:grid;grid-template-columns:repeat(5,1fr) 1.25fr;gap:6px}
+.choices label{position:relative}
+.choices input{position:absolute;opacity:0;width:1px;height:1px}
+.choices span{display:grid;place-items:center;height:44px;border:1px solid #9aabc2;border-radius:9px;font-weight:600}
+.choices label:last-child span{font-size:.86rem}
+.choices label:hover span,button:hover{background:#e8effc}
+input:checked+span,button.primary{background:#214cb2;color:white;border-color:#214cb2}
+.extra{display:block;margin:16px 0 8px;font-weight:600}
+textarea,input[type=number]{width:100%;padding:10px;font-weight:400;margin-top:6px}
+textarea{resize:vertical}
+small{color:#415370}
+#status{color:#183c82;font-weight:600;overflow-wrap:anywhere}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+<header><strong>UNIVERSAL TRANSLATOR</strong><button lang="en" id="language">English</button></header>
+<h1 id="title" tabindex="-1"></h1>
+<p id="intro"></p>
+<nav></nav>
+<section></section>
+<div class="row"><button id="previous"></button><button id="next" class="primary"></button></div>
+<p id="status" role="status"></p>
+<small id="privacy"></small>
+<noscript>Use ratings.csv with the three numbered WAV files. JavaScript is off.</noscript>
+</main>
+<script>
+"use strict";
+const packet = __LISTENER_PACKET__;
+const clips = ["1.wav","2.wav","3.wav"];
+const fields = ["meaning","surprise","willing_to_perform","delivery","discomfort"];
+const copy = {
+  ja: {
+    title:"3つの音声を聴き比べる", intro:"順番に聴き、各項目を1（低い）から5（高い）で評価してください。不快感は高いほど不快です。未回答でも構いません。",
+    labels:["意味が伝わった","意外性があった","自分も演じてみたい","話し方がよかった","不快に感じた"],
+    audio:"音声",skip:"保留",repair:"修正にかかった秒数（任意）",notes:"気づいた点（任意）",prev:"戻る",next:"次へ",save:"回答を保存",
+    privacy:"オフライン専用です。閉じると入力内容は消えます。保存したJSONファイルだけを担当者に渡してください。",
+    saved:"保存を開始しました。ダウンロード先を確認してください。未回答の評価項目数",
+    invalid:"秒数は0以上の整数を入力してください。", error:"同じフォルダーに音声ファイルがあるか確認してください。"
+  },
+  en: {
+    title:"Compare three recordings", intro:"Listen in order. Rate from 1 (low) to 5 (high). Higher discomfort means more discomfort. Leave any question unanswered.",
+    labels:["Meaning came through","Surprise","Willingness to perform","Delivery","Discomfort"],
+    audio:"Clip",skip:"Skip",repair:"Seconds spent on repairs (optional)",notes:"What stood out? (optional)",prev:"Back",next:"Next clip",save:"Save ratings",
+    privacy:"Offline only. Closing this page clears your entries. Give the facilitator only the downloaded JSON file.",
+    saved:"Download requested. Check your downloads. Unanswered ratings",
+    invalid:"Enter a whole number of seconds, zero or greater.",error:"Check that all three WAV files are beside this page."
+  }
+};
+const el = id => document.getElementById(id);
+const nav = document.querySelector("nav");
+let lang="ja", current=0;
+const cards = clips.map((name,i)=>{
+  const tab=document.createElement("button");
+  tab.onclick=()=>show(i,true);
+  nav.append(tab);
+  const card=document.createElement("article");
+  card.innerHTML='<audio controls preload="metadata" src="'+name+'"></audio><p role="alert" hidden></p>';
+  card.querySelector("audio").onerror=()=>{card.querySelector("p").hidden=false;};
+  for(const field of fields){
+    const set=document.createElement("fieldset");
+    set.innerHTML='<legend></legend><div class="choices"></div>';
+    for(const number of [1,2,3,4,5,""]){
+      const label=document.createElement("label");
+      label.innerHTML='<input type="radio" name="'+field+i+'" value="'+number+'"><span>'+number+'</span>';
+      set.lastChild.append(label);
+    }
+    card.append(set);
+  }
+  card.insertAdjacentHTML("beforeend",'<label class="extra"><span></span><input type="number" inputmode="numeric" min="0" max="86400" step="1"></label><label class="extra"><span></span><textarea rows="2" maxlength="2000"></textarea></label>');
+  document.querySelector("section").append(card);
+  return card;
+});
+function show(index,focus=false){
+  if(index!==current) cards[current].querySelector("audio").pause();
+  current=index;
+  const t=copy[lang];
+  document.documentElement.lang=lang;
+  el("language").lang=lang==="ja"?"en":"ja";
+  el("language").textContent=lang==="ja"?"English":"日本語";
+  for(const key of ["title","intro","privacy"]) el(key).textContent=t[key];
+  nav.setAttribute("aria-label",t.audio);
+  cards.forEach((card,i)=>{
+    card.hidden=i!==index;
+    const tab=nav.children[i];
+    tab.textContent=t.audio+" "+(i+1);
+    tab.setAttribute("aria-current",i===index?"step":"false");
+    card.querySelector("audio").setAttribute("aria-label",tab.textContent);
+    card.querySelector("p").textContent=t.error;
+    card.querySelectorAll("legend").forEach((l,j)=>l.textContent=t.labels[j]);
+    card.querySelectorAll(".choices label:last-child span").forEach(s=>s.textContent=t.skip);
+    card.querySelectorAll(".extra span").forEach((s,j)=>s.textContent=[t.repair,t.notes][j]);
+  });
+  el("previous").textContent=t.prev;
+  el("previous").disabled=index===0;
+  el("next").textContent=index===2?t.save:t.next;
+  el("status").textContent="";
+  if(focus) nav.children[index].focus();
+}
+el("language").onclick=()=>{lang=lang==="ja"?"en":"ja";show(current);};
+el("previous").onclick=()=>show(current-1,true);
+el("next").onclick=()=>{
+  if(current<2){show(current+1,true);return;}
+  const rows=[];
+  let missing=0;
+  for(const [i,card] of cards.entries()){
+    const seconds=card.querySelector("[type=number]");
+    if(!seconds.validity.valid){
+      show(i);
+      el("status").textContent=copy[lang].invalid;
+      seconds.focus();
+      return;
+    }
+    const row={clip:clips[i]};
+    fields.forEach(field=>{
+      row[field]=card.querySelector('[name="'+field+i+'"]:checked')?.value || "";
+      if(!row[field]) missing++;
+    });
+    row.repair_seconds=seconds.value===""?"":String(seconds.valueAsNumber);
+    row.notes=card.querySelector("textarea").value;
+    rows.push(row);
+  }
+  const link=document.createElement("a");
+  link.href=URL.createObjectURL(new Blob([JSON.stringify({...packet,rows})],{type:"application/json"}));
+  link.download="ratings-"+packet.listener+".json";
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+  el("status").textContent=copy[lang].saved+" · "+missing;
+};
+show(0);
+</script>
+</body>
+</html>

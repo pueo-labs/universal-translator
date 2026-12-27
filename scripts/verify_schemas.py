@@ -247,6 +247,19 @@ def main() -> None:
         media = json.loads(subprocess.check_output(cmd, timeout=60))["local_evidence"]
         assert len(media) == 2 and media[1]["structure"]["abstained"]
         assert all(row["interpretation"] == "unverified" and not row["promoted_to_memory"] for row in media)
+        reviews = [tmp / "one.json", tmp / "two.json"]
+        for number, path in enumerate(reviews):
+            entries = [{"sha256": row["sha256"], "gloss": "private words"} for row in rows]
+            if number:
+                entries[1]["gloss"] = "other words"
+            path.write_text(json.dumps({"reviewer": f"private-{number}", "entries": entries}), encoding="utf-8")
+        compared = subprocess.check_output([*cmd, "--reviews", *reviews], timeout=60)
+        assert b"private" not in compared and b"other words" not in compared
+        pairs = json.loads(compared)["review_comparison"]
+        assert [p["comparison"] for p in pairs] == ["exact_match", "disagreement"]
+        assert all(p["interpretation"] == "unverified" and not p["promoted_to_memory"] for p in pairs)
+        duplicate = subprocess.run([*cmd, "--reviews", reviews[0], reviews[0]], capture_output=True, check=False, timeout=60)
+        assert duplicate.returncode == 2 and b"distinct reviewer" in duplicate.stderr
         rows[0]["sha256"] = "0" * 64
         evidence.write_text(json.dumps(rows), encoding="utf-8")
         refused = subprocess.run(cmd, capture_output=True, check=False, timeout=60)
@@ -291,6 +304,8 @@ def main() -> None:
                                    ("/v1/rpc", "post", "ServiceEnvelope")):
         content = openapi["paths"][route][verb]["responses"]["200"]["content"]
         assert content["application/json"]["schema"] == {"$ref": "#/components/schemas/" + component}
+    request_schema = openapi["paths"]["/v1/rpc"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    assert set(request_schema["properties"]["method"]["enum"]) == set(rpc_env["result"]["supported_methods"])
     for expected_path in ("/healthz", "/readyz", "/v1/openapi.json", "/v1/rpc"):
         assert expected_path in openapi.get("paths", {}), f"missing OpenAPI path {expected_path}"
 

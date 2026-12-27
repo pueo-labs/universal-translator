@@ -968,6 +968,51 @@ def local_evidence(translator_bin: str, manifest: Path) -> list[dict[str, Any]]:
     return result
 
 
+def compare_reviews(evidence: list[dict[str, Any]], paths: list[Path]) -> list[dict[str, Any]]:
+    """Compare two private, independently supplied glosses. Never publish their text."""
+    known = {row["sha256"] for row in evidence}
+    reviewers = set()
+    ballots = []
+    for path in paths:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+            raise ValueError("Provide two regular review files up to 64 KiB each")
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict) or set(doc) != {"reviewer", "entries"}:
+            raise ValueError("A review requires a reviewer code and entries")
+        code = doc["reviewer"]
+        entries = doc["entries"]
+        if (not isinstance(code, str) or not 1 <= len(code.strip()) <= 64
+                or code.strip().casefold() in reviewers or not isinstance(entries, list)):
+            raise ValueError("Use two distinct reviewer codes and a list of entries")
+        reviewers.add(code.strip().casefold())
+        ballot = {}
+        for entry in entries:
+            if not isinstance(entry, dict) or set(entry) != {"sha256", "gloss"}:
+                raise ValueError("A review entry needs sha256 and gloss")
+            digest = entry["sha256"]
+            gloss = entry["gloss"]
+            if not isinstance(digest, str) or digest not in known or digest in ballot:
+                raise ValueError("Unknown or repeated review digest")
+            if gloss is not None and (not isinstance(gloss, str) or not gloss.strip() or len(gloss) > 2048):
+                raise ValueError("Use a nonempty gloss or null for abstention")
+            ballot[digest] = gloss.strip() if gloss is not None else None
+        ballots.append(ballot)
+    report = []
+    for row in evidence:
+        digest = row["sha256"]
+        if not all(digest in ballot for ballot in ballots):
+            status = "incomplete"
+        elif any(ballot[digest] is None for ballot in ballots):
+            status = "abstained"
+        elif ballots[0][digest] == ballots[1][digest]:
+            status = "exact_match"
+        else:
+            status = "disagreement"
+        report.append({"source_id": row["source_id"], "origin": row["origin"], "sha256": digest,
+                       "comparison": status, "interpretation": "unverified", "promoted_to_memory": False})
+    return report
+
+
 def model_comparison(binary: str, backend: str) -> dict[str, Any]:
     """Compare the same clause with and without its source entries, never a saved project."""
     records = []
@@ -1009,11 +1054,17 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--compare-backend", help="Compare local full and held-out pack translations")
     mode.add_argument("--evidence", type=Path, help="Inspect a private media manifest in isolation")
+    parser.add_argument("--reviews", nargs=2, type=Path, metavar=("FIRST", "SECOND"),
+                        help="Compare two digest-linked review sheets with --evidence")
     args = parser.parse_args()
+    if args.reviews and not args.evidence:
+        parser.error("--reviews requires --evidence")
     binary = str(Path(args.translator).resolve(strict=True))
     try:
         if args.evidence:
             out = {"local_evidence": local_evidence(binary, args.evidence)}
+            if args.reviews:
+                out["review_comparison"] = compare_reviews(out["local_evidence"], args.reviews)
         elif args.compare_backend:
             out = model_comparison(binary, args.compare_backend)
         else:

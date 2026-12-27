@@ -16,6 +16,8 @@ make_image() {
   echo "Base $base" >&2
   "$engine" build -q - <<EOF
 FROM $base
+# The private accessibility bus needs a passwd entry for the runtime UID.
+RUN getent passwd $(id -u) >/dev/null || echo "utrunner:x:$(id -u):$(id -g)::/tmp:/bin/sh" >> /etc/passwd
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $packages
 EOF
 }
@@ -44,10 +46,13 @@ fi
 [[ ${1:-} == verify && -f ${2:-} ]] || { echo "Use build or verify ARCHIVE" >&2; exit 1; }
 archive=$(realpath "$2")
 digest=$(sha256sum "$archive" | cut -d' ' -f1)
+profile=$(mktemp -d)
+trap 'rm -rf -- "$profile"' EXIT
+phase=save
 for base in "$ubuntu" "$debian"; do
-  image=$(make_image "$base" "python3 libstdc++6 libfontconfig1 fonts-dejavu-core libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libgl1 libegl1 libx11-6 libxcb-shape0 libxcb-xfixes0 libxcb-render0 libxcursor1 libxrandr2 libxi6 libgtk-3-0t64")
+  image=$(make_image "$base" "python3 libstdc++6 libfontconfig1 fonts-dejavu-core libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libgl1 libegl1 libx11-6 libxcb-shape0 libxcb-xfixes0 libxcb-render0 libxcursor1 libxrandr2 libxi6 libgtk-3-0t64 xvfb xauth xdotool dbus-x11 at-spi2-core python3-pyatspi python3-pil")
   "$engine" run --rm -i --network none "${user[@]}" \
-    -e HOME=/tmp -e EXPECTED="$digest" -w /tmp "$image" bash -euc '
+    -v "$profile:/state" -e PHASE="$phase" -e HOME=/tmp -e EXPECTED="$digest" -w /tmp "$image" bash -euc '
       cat >release.tar.gz
       echo "$EXPECTED  release.tar.gz" | sha256sum -c -
       getconf GNU_LIBC_VERSION
@@ -73,5 +78,10 @@ for base in "$ubuntu" "$debian"; do
         --render-screenshot caption.png
       test -s launch.png && test -s caption.png || exit 1
       grep -F "Mara pays 12 euros" demo.vtt
+      python3 -I -B scripts/test_linux_reopen.py /state "$PHASE"
+      mkdir -m 700 /tmp/ut-runtime
+      export XDG_RUNTIME_DIR=/tmp/ut-runtime SLINT_BACKEND=winit-software UT_ISOLATED_XVFB=1
+      timeout 180s xvfb-run -a -s "-screen 0 1440x960x24" dbus-run-session -- python3 -I -B scripts/test_linux_accessibility.py
     ' <"$archive"
+  phase=restore
 done

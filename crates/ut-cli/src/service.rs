@@ -4,8 +4,11 @@
 //! bounded NDJSON/HTTP frames, idempotency deduplication, deadline enforcement, destructive-method
 //! policy refusal, constant-time bearer auth, and local-only OpenTelemetry JSONL span emission.
 
+mod dispatch;
 #[cfg(any(unix, windows))]
 mod ipc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, OpenOptions};
@@ -41,6 +44,7 @@ const SUPPORTED_METHODS: &[&str] = &[
     "langpack.verify",
     "translate.text",
     "conllu.inspect",
+    "request.cancel",
 ];
 
 #[derive(Debug, Clone)]
@@ -60,10 +64,12 @@ type CacheKey = (Option<String>, String, String);
 
 struct ServiceEngine {
     backend: String,
-    request_seq: u64,
+    request_seq: AtomicU64,
+    workers: usize,
+    max_input_bytes: usize,
+    registry: Mutex<dispatch::Registry>,
+    trace_lock: Mutex<()>,
     otel_jsonl: Option<PathBuf>,
-    cache: BTreeMap<CacheKey, (String, RpcOutcome)>,
-    cache_order: VecDeque<CacheKey>,
 }
 
 impl ServiceEngine {
@@ -73,17 +79,18 @@ impl ServiceEngine {
         }
         Ok(Self {
             backend: "fake".into(),
-            request_seq: 0,
+            request_seq: AtomicU64::new(0),
+            workers: 1,
+            max_input_bytes: MAX_RPC_FRAME_BYTES,
+            registry: Mutex::default(),
+            trace_lock: Mutex::new(()),
             otel_jsonl,
-            cache: BTreeMap::new(),
-            cache_order: VecDeque::new(),
         })
     }
 
-    fn dispatch_str(&mut self, raw: &str) -> String {
+    fn dispatch_str(&self, raw: &str) -> String {
         let started = Instant::now();
-        self.request_seq = self.request_seq.saturating_add(1);
-        let seq = self.request_seq;
+        let seq = self.request_seq.fetch_add(1, Ordering::Relaxed) + 1;
 
         let trimmed = raw.trim();
         let parsed: Value = match serde_json::from_str(trimmed) {
@@ -211,15 +218,6 @@ impl ServiceEngine {
         };
 
         let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
-        let params_digest = sha256_bytes(params.to_string().as_bytes()).to_string();
-        let cache_key = |key: &str| {
-            (
-                project_id.map(str::to_owned),
-                method.to_owned(),
-                key.to_owned(),
-            )
-        };
-
         // Hard security policy: headless daemon/stdio RPC refuses destructive purge/delete calls.
         let lower_method = method.to_ascii_lowercase();
         if lower_method.contains("purge") || lower_method.contains("delete") {
@@ -245,65 +243,10 @@ impl ServiceEngine {
             return env;
         }
 
-        if let Some(ref key) = idempotency_key {
-            let cache_key = cache_key(key);
-            if let Some((stored_params, stored_outcome)) = self.cache.get(&cache_key) {
-                if stored_params == &params_digest {
-                    let env = format_envelope(&req_id, true, stored_outcome);
-                    let _ = self.emit_otel_span(
-                        seq,
-                        method,
-                        project_id,
-                        started.elapsed(),
-                        stored_outcome,
-                    );
-                    return env;
-                }
-                let conflict = RpcOutcome::Error(RpcErrorPayload {
-                    code: -32009,
-                    status: "IDEMPOTENCY_CONFLICT",
-                    message: "idempotency_key reused with different parameters".into(),
-                });
-                let env = format_envelope(&req_id, false, &conflict);
-                let _ = self.emit_otel_span(seq, method, project_id, started.elapsed(), &conflict);
-                return env;
-            }
-        }
-
         let deadline = deadline_ms.and_then(|ms| started.checked_add(Duration::from_millis(ms)));
-        let cancel = CancelToken::with_deadline(deadline);
-        let mut outcome = match execute_method(method, &params, &self.backend, &cancel) {
-            Ok(val) => RpcOutcome::Result(val),
-            Err(err) => RpcOutcome::Error(err),
-        };
-
-        if let Some(limit) = deadline_ms
-            && cancel.is_cancelled()
-        {
-            outcome = RpcOutcome::Error(RpcErrorPayload {
-                code: -32004,
-                status: "DEADLINE_EXCEEDED",
-                message: format!("Request exceeded deadline_ms={limit}"),
-            });
-        }
-
-        if let Some(key) = idempotency_key
-            && matches!(outcome, RpcOutcome::Result(_))
-        {
-            let cache_key = cache_key(&key);
-            if !self.cache.contains_key(&cache_key) {
-                while self.cache_order.len() >= MAX_IDEMPOTENCY_CACHE {
-                    if let Some(oldest) = self.cache_order.pop_front() {
-                        self.cache.remove(&oldest);
-                    }
-                }
-                self.cache_order.push_back(cache_key.clone());
-            }
-            self.cache
-                .insert(cache_key, (params_digest, outcome.clone()));
-        }
-
-        let env = format_envelope(&req_id, false, &outcome);
+        let (outcome, replay) =
+            self.dispatch_method(project_id, method, &params, idempotency_key, deadline);
+        let env = format_envelope(&req_id, replay, &outcome);
         let _ = self.emit_otel_span(seq, method, project_id, started.elapsed(), &outcome);
         env
     }
@@ -319,6 +262,7 @@ impl ServiceEngine {
         let Some(ref path) = self.otel_jsonl else {
             return Ok(());
         };
+        let _guard = self.trace_lock.lock().unwrap_or_else(|e| e.into_inner());
         ensure_safe_otel_target(path)?;
         let ts_ns = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -611,6 +555,22 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+fn service_limit(args: &[String], name: &str, max: usize) -> UtResult<Option<usize>> {
+    let values = crate::flag_values(args, name);
+    if values.is_empty() && !has_flag(args, name) {
+        return Ok(None);
+    }
+    if let [raw] = values.as_slice()
+        && let Ok(value) = raw.parse::<usize>()
+        && (1..=max).contains(&value)
+    {
+        return Ok(Some(value));
+    }
+    Err(UtError::Usage(format!(
+        "Specify {name} once, with a value from 1 to {max}"
+    )))
+}
+
 pub(crate) fn cmd_serve(args: &[String], json_mode: bool) -> UtResult<()> {
     let self_test = has_flag(args, "--self-test");
     let stdio = has_flag(args, "--stdio");
@@ -618,14 +578,17 @@ pub(crate) fn cmd_serve(args: &[String], json_mode: bool) -> UtResult<()> {
     let ipc = flag_value(args, "--ipc");
     let token_env = flag_value(args, "--token-env");
     let otel_jsonl = flag_value(args, "--otel-jsonl").map(PathBuf::from);
-    let max_requests = flag_value(args, "--max-requests")
-        .map(|raw| {
-            raw.parse::<usize>()
-                .ok()
-                .filter(|&n| n > 0)
-                .ok_or_else(|| UtError::Usage("--max-requests requires a positive integer".into()))
-        })
-        .transpose()?;
+    let max_requests = service_limit(args, "--max-requests", usize::MAX)?;
+    let workers = service_limit(args, "--workers", 16)?;
+    let budget = service_limit(args, "--max-input-bytes", MAX_RPC_FRAME_BYTES)?;
+    if workers.is_some() && loopback.is_none() {
+        return Err(UtError::Usage("--workers requires --loopback".into()));
+    }
+    if self_test && budget.is_some() {
+        return Err(UtError::Usage(
+            "--max-input-bytes requires a serving mode".into(),
+        ));
+    }
 
     let mode_count = usize::from(ipc.is_some())
         + usize::from(self_test)
@@ -645,6 +608,8 @@ pub(crate) fn cmd_serve(args: &[String], json_mode: bool) -> UtResult<()> {
         return Err(UtError::Usage("--ephemeral forbids --otel-jsonl".into()));
     }
     let mut engine = ServiceEngine::new(otel_jsonl)?;
+    engine.workers = workers.unwrap_or(1);
+    engine.max_input_bytes = budget.unwrap_or(MAX_RPC_FRAME_BYTES);
     if let Some(spec) = flag_value(args, "--backend") {
         if self_test || spec.trim().is_empty() {
             return Err(UtError::Usage(
@@ -655,16 +620,16 @@ pub(crate) fn cmd_serve(args: &[String], json_mode: bool) -> UtResult<()> {
     }
     if let Some(endpoint) = ipc {
         #[cfg(any(unix, windows))]
-        return ipc::serve(&mut engine, &endpoint, max_requests);
+        return ipc::serve(&engine, &endpoint, max_requests);
         #[cfg(not(any(unix, windows)))]
         return Err(UtError::Usage("Native IPC unavailable on this OS".into()));
     }
 
     if self_test {
-        return run_self_test(&mut engine, json_mode);
+        return run_self_test(&engine, json_mode);
     }
     if stdio {
-        return run_stdio_loop(&mut engine, max_requests);
+        return run_stdio_loop(&engine, max_requests);
     }
     if let Some(addr) = loopback {
         let token = match token_env {
@@ -683,13 +648,13 @@ pub(crate) fn cmd_serve(args: &[String], json_mode: bool) -> UtResult<()> {
             }
             None => None,
         };
-        return run_loopback_server(&mut engine, &addr, token.as_deref(), max_requests);
+        return run_loopback_server(&engine, &addr, token.as_deref(), max_requests);
     }
 
     Ok(())
 }
 
-fn run_self_test(engine: &mut ServiceEngine, json_mode: bool) -> UtResult<()> {
+fn run_self_test(engine: &ServiceEngine, json_mode: bool) -> UtResult<()> {
     let probes = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "healthz"}),
         json!({"jsonrpc": "2.0", "id": 2, "method": "readyz"}),
@@ -752,7 +717,7 @@ fn run_self_test(engine: &mut ServiceEngine, json_mode: bool) -> UtResult<()> {
     Ok(())
 }
 
-fn run_stdio_loop(engine: &mut ServiceEngine, max_requests: Option<usize>) -> UtResult<()> {
+fn run_stdio_loop(engine: &ServiceEngine, max_requests: Option<usize>) -> UtResult<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = io::BufReader::new(stdin.lock());
@@ -767,10 +732,7 @@ fn run_stdio_loop(engine: &mut ServiceEngine, max_requests: Option<usize>) -> Ut
     Ok(())
 }
 
-fn read_request(
-    engine: &mut ServiceEngine,
-    reader: &mut impl BufRead,
-) -> io::Result<Option<String>> {
+fn read_request(engine: &ServiceEngine, reader: &mut impl BufRead) -> io::Result<Option<String>> {
     let mut buf = Vec::with_capacity(512);
     loop {
         buf.clear();
@@ -815,7 +777,7 @@ fn read_request(
 }
 
 fn run_loopback_server(
-    engine: &mut ServiceEngine,
+    engine: &ServiceEngine,
     addr: &str,
     expected_token: Option<&str>,
     max_requests: Option<usize>,
@@ -843,34 +805,66 @@ fn run_loopback_server(
         "status": "listening",
         "addr": bound.to_string(),
         "network_egress": "denied",
+        "workers": engine.workers,
+        "max_input_bytes": engine.max_input_bytes,
         "auth_enabled": expected_token.is_some()
     });
-    println!("{ready_banner}");
-    let _ = io::stdout().flush();
-
-    let mut handled = 0usize;
-    for conn in listener.incoming() {
-        match conn {
-            Ok(mut stream) => {
-                let _ = handle_http_connection(engine, &mut stream, expected_token);
-                handled += 1;
-                if max_requests.is_some_and(|m| handled >= m) {
-                    break;
+    // Keep one extra connection handler available for control requests while
+    // all execution slots are occupied. Bound the accept queue independently.
+    std::thread::scope(|scope| -> UtResult<()> {
+        use std::sync::{Arc, mpsc};
+        let (sender, receiver) = mpsc::sync_channel::<TcpStream>(engine.workers + 1);
+        let receiver = Arc::new(Mutex::new(receiver));
+        for i in 0..=engine.workers {
+            let receiver = Arc::clone(&receiver);
+            std::thread::Builder::new()
+                .name(format!("ut-http-{i}"))
+                .spawn_scoped(scope, move || {
+                    loop {
+                        let incoming = receiver.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                        let Ok(mut stream) = incoming else { break };
+                        let _ = handle_http_connection(engine, &mut stream, expected_token);
+                    }
+                })?;
+        }
+        drop(receiver);
+        println!("{ready_banner}");
+        io::stdout().flush()?;
+        for conn in listener.incoming().take(max_requests.unwrap_or(usize::MAX)) {
+            match sender.try_send(conn?) {
+                Ok(()) => {}
+                Err(mpsc::TrySendError::Full(mut stream)) => {
+                    let _ = stream.set_write_timeout(Some(Duration::from_millis(100)));
+                    let _ = write_http_json(
+                        &mut stream,
+                        "503 Service Unavailable",
+                        r#"{"error":{"code":"OVERLOAD","message":"Connection queue full"}}"#,
+                    );
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    return Err(io::Error::other("HTTP handlers stopped").into());
                 }
             }
-            Err(e) => return Err(UtError::Io(e)),
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn handle_http_connection(
-    engine: &mut ServiceEngine,
+    engine: &ServiceEngine,
     stream: &mut TcpStream,
     expected_token: Option<&str>,
 ) -> io::Result<()> {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let expires = Instant::now() + Duration::from_secs(5);
+    let read = |stream: &mut TcpStream, buffer: &mut [u8]| -> io::Result<usize> {
+        let remaining = expires.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        stream.set_read_timeout(Some(remaining))?;
+        stream.read(buffer)
+    };
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
 
     let mut buf = Vec::with_capacity(1024);
     let mut header_end = None;
@@ -878,7 +872,7 @@ fn handle_http_connection(
     let mut tmp = [0u8; 1024];
 
     while header_end.is_none() {
-        let n = stream.read(&mut tmp)?;
+        let n = read(stream, &mut tmp)?;
         if n == 0 {
             break;
         }
@@ -965,6 +959,30 @@ fn handle_http_connection(
         );
     }
 
+    // Consume the bounded body before replying, even on an auth failure.
+    // Closing a socket with unread POST bytes can reset a Windows client
+    // before it receives the 401. No body is dispatched until authenticated.
+    let already_read = &buf[(end_idx + sep_len)..];
+    let mut body = Vec::with_capacity(content_length);
+    let take_initial = already_read.len().min(content_length);
+    body.extend_from_slice(&already_read[..take_initial]);
+    while body.len() < content_length {
+        let rem = content_length - body.len();
+        let cap = rem.min(tmp.len());
+        let n = read(stream, &mut tmp[..cap])?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&tmp[..n]);
+    }
+
+    if body.len() != content_length {
+        return write_http_json(
+            stream,
+            "400 Bad Request",
+            r#"{"error":{"code":"TRUNCATED_BODY"}}"#,
+        );
+    }
     if let Some(secret) = expected_token {
         let authorized = auth_header
             .as_deref()
@@ -982,27 +1000,6 @@ fn handle_http_connection(
         }
     }
 
-    let already_read = &buf[(end_idx + sep_len)..];
-    let mut body = Vec::with_capacity(content_length);
-    let take_initial = already_read.len().min(content_length);
-    body.extend_from_slice(&already_read[..take_initial]);
-    while body.len() < content_length {
-        let rem = content_length - body.len();
-        let cap = rem.min(tmp.len());
-        let n = stream.read(&mut tmp[..cap])?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&tmp[..n]);
-    }
-
-    if body.len() != content_length {
-        return write_http_json(
-            stream,
-            "400 Bad Request",
-            r#"{"error":{"code":"TRUNCATED_BODY"}}"#,
-        );
-    }
     match (method, path) {
         ("GET", "/healthz") => {
             let payload = serde_json::to_string(&build_health_status("healthz"))
@@ -1062,7 +1059,8 @@ fn write_http_json(stream: &mut TcpStream, status: &str, body: &str) -> io::Resu
     );
     stream.write_all(header.as_bytes())?;
     stream.write_all(bytes)?;
-    stream.flush()
+    stream.flush()?;
+    stream.shutdown(std::net::Shutdown::Write)
 }
 
 pub(crate) fn cmd_manifest(args: &[String], json_mode: bool) -> UtResult<()> {
@@ -1227,7 +1225,7 @@ mod tests {
 
     #[test]
     fn read_limits_apply_to_payload_and_consume_entire_bad_frames() {
-        let mut engine = ServiceEngine::new(None).expect("service");
+        let engine = ServiceEngine::new(None).expect("service");
         let frame = json!({"jsonrpc":"2.0","id":1,"method":"version"}).to_string();
         let mut lines = vec![b'\n'];
         for (width, ending) in [(65536, "\r\n"), (65537, "\n"), (140000, "\n")] {
@@ -1246,24 +1244,20 @@ mod tests {
                 "PARSE_ERROR",
                 "ok",
             ] {
-                let raw = read_request(&mut engine, &mut reader)
+                let raw = read_request(&engine, &mut reader)
                     .expect("read")
                     .expect("frame");
                 let reply: Value = serde_json::from_str(&raw).expect("response");
                 assert_eq!(reply["error"]["status"].as_str().unwrap_or("ok"), status);
             }
-            assert!(
-                read_request(&mut engine, &mut reader)
-                    .expect("eof")
-                    .is_none()
-            );
+            assert!(read_request(&engine, &mut reader).expect("eof").is_none());
         }
     }
 
     #[test]
     fn keys_are_scoped_and_bad_params_do_not_consume_them() {
-        let mut engine = ServiceEngine::new(None).expect("service");
-        let mut send = |body: Value| {
+        let engine = ServiceEngine::new(None).expect("service");
+        let send = |body: Value| {
             serde_json::from_str::<Value>(&engine.dispatch_str(&body.to_string())).expect("reply")
         };
         let mut request = json!({"jsonrpc":"2.0","id":1,"method":"detect","idempotency_key":"k","project_id":"a","params":{}});

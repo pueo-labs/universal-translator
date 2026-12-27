@@ -11,6 +11,20 @@ python -I -B scripts/listening_study.py score room-a
 
 The [study tool](../scripts/listening_study.py) creates a new directory and balances all six playback orders for every complete group of six. Give each listener only their own randomly named subdirectory. Keep `private-key.json` with the facilitator until ratings are locked. WAV metadata is stripped. Spoken clues and recognizable voices can still reveal a condition.
 
+### Listen and return ratings
+
+Open `listen.html` in the listener's extracted folder. Keep the three WAV files beside it. Choose **English** or **日本語**, play each clip and rate the items. **Skip** leaves an item unanswered. Change clips to review earlier entries. **Save ratings** on the third clip downloads a JSON file. Return that file to the facilitator. The page sends nothing over the network. Closing it discards any unsaved entries.
+
+Collect the JSON files for one room in a separate directory. Keep the original listener folders and private key intact. A facilitator can also enter CSV answers for listeners who prefer paper. Use one format per listener.
+
+```sh
+python -I -B scripts/listening_study.py score room-a --returns room-a-answers
+```
+
+The scorer checks the packet identifier, playback order and original audio digests. It rejects unknown packets, duplicate responses and conflicting CSV and JSON answers. These checks catch mix-ups. They cannot prove who listened. `received` counts returned JSON files and nonblank CSV sheets. For each item, `current_minus_baseline` compares ratings from the same person only when both scores exist. A positive difference means a higher score, which is undesirable for discomfort and repair time. The count may differ by item. Review each room separately.
+
+### Facilitator checklist
+
 1. Give the same context to each listener. Play 1, 2 and 3 in order. In `ratings.csv`, score meaning preserved, surprise, willingness to perform, delivery and discomfort independently from 1 (low) to 5 (high). Higher discomfort is worse.
 2. Time any repair in whole seconds. Use zero for an observed attempt requiring no changes. Leave unobserved values blank and record failures or objections in notes. Keep the original clip names.
 3. Return each sheet to its original folder. Score after the session. Inspect counts, medians, ranges, missing answers and notes. Compare live delivery separately in another room with a fresh directory and independent listeners.

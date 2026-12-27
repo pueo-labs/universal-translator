@@ -1,10 +1,26 @@
 # Delivery waves and qualification
 
-Updated December 27, 2026 for **Universal Translator [v1.1.0](release-notes.md)** ([PhD Waves A–Q](phd-architecture.md)). The [roadmap](../ROADMAP.md) sets priorities. The linked issues retain the full acceptance criteria.
+Updated December 27, 2026 for **Universal Translator [v1.2.0](release-notes.md)** ([PhD Waves A–Q](phd-architecture.md)). The [roadmap](../ROADMAP.md) sets priorities. The linked issues retain the full acceptance criteria.
+
+## v1.2.0 qualification
+
+The [issue table](../ROADMAP.md#open-work-at-a-glance) tracks follow-up work. These checks use generated inputs and disposable profiles.
+
+| Check | What it exercises |
+| --- | --- |
+| [Blind listening](../scripts/test_listening_study.py) | Six orders, missing data, clip digests, response binding, conflicting returns and paired differences. A separate offline Chrome test played the three local files muted and returned answers on narrow and desktop layouts. |
+| [Linux accessibility](../scripts/test_linux_accessibility.py) | Each archive test launches the desktop in an isolated Xvfb session with AT-SPI enabled. It inspects control labels, visible rendering and Tab movement in 12 views on each distribution. |
+| [Cross-distribution recovery](../scripts/test_linux_reopen.py) | Save a correction on Ubuntu 24.04, then reopen it on Debian 13 without network access. Inspect the exported DOCX and confirm the original digest. |
+| [Service contracts](../crates/ut-cli/tests/service_contract_e2e.rs) | Two simultaneous slow translations with the same key in different projects, duplicate and conflict handling, independent cancellation, authorization, input budget, readiness and retry after cancellation. |
+| [Schema and evidence checks](../scripts/verify_schemas.py) | Match the published methods to live health output. Test duplicate reviewer refusal, withheld gloss text, disagreement and no automatic promotion to memory. |
+
+Physical display and audio tests, spontaneous partner exchanges, screen-reader speech and actual listener ratings require separate trials. The Linux automation builds on the v1.1.0 manual checks below.
 
 ## v1.1.0 qualification
 
 See the [current issue table](../ROADMAP.md#open-work-at-a-glance) for the next acceptance checks. Use the [listening study](comedy.md#blind-listening-study) for consistent ratings and [private evidence mode](blade-validation-lab.md#private-media) to keep supplied clips out of the synthetic lab. The [service guide](local-service.md) documents the IPC client, backend pinning and retry model. The packaged Linux x64 tests exercise both clients and schema checks in two network-disabled containers. Container tests remain separate from physical desktop and audio trials.
+
+The [published v1.1.0 release](https://github.com/pueo-labs/universal-translator/releases/tag/v1.1.0) matched [passing CI](https://github.com/pueo-labs/universal-translator/actions/runs/52140617268) at `8c9b3fa` with 86.69% workspace line coverage. All four archive checksums and build attestations passed. Word and PowerPoint 16 reopened edited fixtures. Ubuntu and Debian each opened 12 views in a private AT-SPI session and retained an approved title across a cold reopen in both directions.
 
 ### Checks on the Windows development build
 

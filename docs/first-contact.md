@@ -1,5 +1,13 @@
 # First Contact: learn a language that isn't in the catalog
 
+## Time annotations and corrections
+
+With `first-contact observe`, use `--audio-range 1000:1800` to mark milliseconds. Add `--file recording.wav` to record the SHA-256 of a real file. A time-only observation retains the range in ELAN and CLDF and leaves the asset digest blank. The command records your annotation without validating that the recording covers those times.
+
+Earlier builds sometimes hashed the signal text when no file was supplied. Check old digests against the actual media before citing them. They are preserved on import. Use 1.2 or later to reopen a time-only observation without a digest. Older readers may expect one.
+
+A correction must refer to an active observation. The original keeps its link to the correction and only agreements supported by that original are retired. A rejection or a skip cannot double as a correction.
+
 [Try the cup experiment](count-contrast.md) to see which observation would distinguish a plural from an ending used only for two things. This read-only CLI experiment is independent of saved sessions.
 
 Inspired by Grace and Rocky in *Project Hail Mary*. The feature is not “guess what alien speech means.” It is a local workbench for **building enough shared understanding to communicate**, even if neither party has a dictionary or a shared written language. This is a durable product goal, not a claim that today's model can translate any signal.

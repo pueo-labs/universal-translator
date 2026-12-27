@@ -43,7 +43,7 @@ else:
 print(json.loads(reply))
 ```
 
-The server processes requests serially. Use trusted local clients. A stalled client can delay other calls, especially on Windows pipes. The HTTP token is optional, so omit it only on a trusted host. No TLS is provided. Do not forward the port. Use `--max-requests N` for finite runs.
+Stdio and native IPC process requests serially. A stalled client can delay other calls, especially on Windows pipes. Loopback HTTP has a bounded queue and defaults to one execution slot. Use trusted local clients. The HTTP token is optional, so omit it only on a trusted host. No TLS is provided. Do not forward the port. Use `--max-requests N` for finite runs.
 
 ## Requests and retries
 
@@ -51,11 +51,39 @@ The server processes requests serially. Use trusted local clients. A stalled cli
 {"jsonrpc":"2.0","id":"turn-2","method":"translate.text","project_id":"demo","idempotency_key":"draft-1","deadline_ms":30000,"params":{"from":"en","to":"de","text":"The train leaves at 09:30."}}
 ```
 
-- Methods are `version`, `healthz`, `readyz`, `detect`, `discover.text`, `translate.text`, `langpack.verify` and `conllu.inspect`. HTTP exposes GET `/healthz`, `/readyz`, `/v1/openapi.json` and POST `/v1/rpc`.
+- Methods are `version`, `healthz`, `readyz`, `detect`, `discover.text`, `translate.text`, `langpack.verify`, `conllu.inspect` and `request.cancel`. HTTP exposes GET `/healthz`, `/readyz`, `/v1/openapi.json` and POST `/v1/rpc`.
 - Send an object with a string, integer or null ID. The input limit is 64 KiB excluding line endings. Inspect either `result` or `error.status` in the [reply](../schemas/v1/service-envelope.schema.json).
 - Successful calls with a key are cached in memory for up to 256 entries. The same project, method, key and parameters return the cached result with the new request ID. Changing parameters produces `IDEMPOTENCY_CONFLICT`. A restart clears this cache. Separate processes are needed for mutually untrusted users.
 - Deadlines are relative to dispatch. Translation workers observe cancellation cooperatively. A non-interruptible computation can finish after its deadline, in which case the response reports `DEADLINE_EXCEEDED`. Time spent waiting for a connection is outside this budget.
 - Optional `--otel-jsonl <file>` logs method, project ID, duration and status locally. Keep sensitive data out of identifiers. `--ephemeral` rejects tracing. External model runtimes can have their own storage policies.
+
+## Parallel work and cancellation
+
+Set a token in your environment, then start the local server. The listening banner reports the port, execution slots and input limit.
+
+```sh
+translator serve --loopback 127.0.0.1:0 --token-env UT_TOKEN --workers 2 --max-input-bytes 8192
+```
+
+`--workers` accepts 1 to 16 for loopback only. Choose a count your model and machine can sustain. Each translation may start a separate worker. The server keeps one additional connection handler for control traffic and a bounded queue. A request has five seconds to finish sending its HTTP headers and body once a handler starts reading.
+
+Use the same bearer token on every call. Send this request on a second connection to cancel the example above while it is running. The top-level project, original method and original key must match. Only keyed work can be cancelled this way.
+
+```json
+{"jsonrpc":"2.0","id":"stop-2","method":"request.cancel","project_id":"demo","params":{"method":"translate.text","idempotency_key":"draft-1"}}
+```
+
+`cancel_requested` is true if an active request matched. The original response reports `CANCELLED` when the worker returns, or `DEADLINE_EXCEEDED` if its deadline has expired. Finished results are unaffected. A project name provides no access control. Use separate processes for separate trust boundaries.
+
+| Response | Client action |
+| --- | --- |
+| `IN_PROGRESS` | An identical keyed request is running. Retry later with the same key. |
+| `IDEMPOTENCY_CONFLICT` | The key names a different request in this project and method. Check the parameters. |
+| `OVERLOAD` or HTTP 503 | Execution slots or the connection queue are full. Back off before retrying. |
+| `BUDGET_EXHAUSTED` | Reduce the UTF-8 size of the compact JSON params object. The operator limit applies across transports and defaults to 65,536 bytes. The 64 KiB frame limit also includes the envelope. |
+| `CANCELLED` | The result was discarded. Cancelled calls do not occupy the replay cache. |
+
+The control request bypasses the execution and params limits, while authentication, framing and deadline checks still apply. These limits do not cap memory consumption or model tokens.
 
 ## Check contract changes
 

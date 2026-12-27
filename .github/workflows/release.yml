@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag label (e.g. v1.1.0)"
+        description: "Release tag label (e.g. v1.2.0)"
         required: false
-        default: "v1.1.0"
+        default: "v1.2.0"
       dry_run:
         description: "Build and checksum archives without publishing a GitHub Release"
         type: boolean
@@ -90,7 +90,7 @@ jobs:
         if: matrix.os != 'Windows'
         shell: bash
         env:
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v1.1.0-dryrun' }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v1.2.0-dryrun' }}
           TARGET_LABEL: ${{ matrix.target_label }}
         run: |
           set -euo pipefail
@@ -164,7 +164,7 @@ jobs:
         if: matrix.os == 'Windows'
         shell: pwsh
         env:
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v1.1.0-dryrun' }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v1.2.0-dryrun' }}
           TARGET_LABEL: ${{ matrix.target_label }}
         run: |
           ./scripts/package-windows.ps1 -Tag $env:TAG
@@ -206,7 +206,7 @@ jobs:
       - name: Verify the four release archives
         shell: bash
         env:
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v1.1.0-dryrun' }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag || 'v1.2.0-dryrun' }}
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9][0-9A-Za-z._-]{0,95}$ ]] || exit 1
