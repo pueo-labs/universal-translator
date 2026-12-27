@@ -1,6 +1,7 @@
 mod agent;
 mod completions;
 mod explore;
+mod interop_cmd;
 mod live_captions;
 mod mcp;
 mod phd_cmd;
@@ -114,6 +115,9 @@ fn run_cli(args: &[String], json_mode: bool) -> UtResult<()> {
         "doctor" => cmd_doctor(&args[1..], json_mode),
         "inspect" => cmd_inspect(&args[1..], json_mode),
         "pdf" => cmd_pdf(&args[1..], json_mode),
+        "conllu" => interop_cmd::cmd_conllu(&args[1..], json_mode),
+        "tei" => interop_cmd::cmd_tei(&args[1..], json_mode),
+        "jsonl" => interop_cmd::cmd_jsonl(&args[1..], json_mode),
         "detect" => cmd_detect(&args[1..], json_mode),
         "frame" => phd_cmd::cmd_frame(&args[1..], json_mode),
         "langpack" => phd_cmd::cmd_langpack(&args[1..], json_mode),
@@ -3631,6 +3635,9 @@ const VALUE_FLAGS: &[&str] = &[
     "--export-artifacts",
     "--known",
     "--confirm-token",
+    "--max-bytes",
+    "--max-malformed",
+    "--title",
 ];
 
 fn validate_value_flags(args: &[String]) -> UtResult<()> {
@@ -3831,6 +3838,12 @@ USAGE:
   Note: local llama.cpp worker decoding honors UT_LLAMA_GBNF=1, UT_LLAMA_GBNF_ON_RETRY=1, and UT_LLAMA_LOGPROBS=1.
   translator agent [-p <prompt> | --rpc] [--ephemeral] [--session <file.jsonl>] [--project <id>] [--from <lang>] [--to <lang>] [--backend <spec>] [--allow-online offline|ask|allowlist] [--name <name>] [--avatar ink|ocean|amber|jade|custom|off] [--packs <dir>] [--db <path>] [--json]
   translator tui [--ephemeral] [--session <file.jsonl>] [--project <id>] [--backend <spec>] [--allow-online offline|ask|allowlist] [--name <name>] [--db <path>]
+  translator conllu inspect <file> [--max-bytes N] [--json]
+  translator conllu export <file> --format text|igt|igt-json|conllu [--out <path>] [--max-bytes N] [--json]
+  translator tei extract <file.xml> [--out <path>] [--max-bytes N] [--json]
+  translator tei export <file.jsonl> --out <file.xml> [--title T] [--max-bytes N] [--json]
+  translator jsonl validate <file> [--max-malformed N] [--max-bytes N] [--json]
+  translator jsonl convert <file> --to jsonl|tei [--out <path>] [--title T] [--max-bytes N] [--json]
   translator fixtures generate <out_dir>"
     );
 }

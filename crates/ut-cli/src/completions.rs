@@ -17,13 +17,16 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
     local cur prev words cword
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
-    local cmds="doctor inspect pdf detect frame langpack morphology audio discover decipher translate batch text comedy joke tutor transcribe jobs tm models glossary preset review eval agent tui mcp-serve first-contact explore replay live-captions fixtures completions version help"
+    local cmds="doctor inspect pdf conllu tei jsonl detect frame langpack morphology audio discover decipher translate batch text comedy joke tutor transcribe jobs tm models glossary preset review eval agent tui mcp-serve first-contact explore replay live-captions fixtures completions version help"
     if [[ ${COMP_CWORD} -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "${cmds}" -- "${cur}") )
         return 0
     fi
     case "${COMP_WORDS[1]}" in
         pdf) COMPREPLY=( $(compgen -W "extract overlay ocr-track" -- "${cur}") ) ;;
+        conllu) COMPREPLY=( $(compgen -W "inspect export" -- "${cur}") ) ;;
+        tei) COMPREPLY=( $(compgen -W "extract export" -- "${cur}") ) ;;
+        jsonl) COMPREPLY=( $(compgen -W "validate convert" -- "${cur}") ) ;;
         langpack) COMPREPLY=( $(compgen -W "ingest-igt retrieve verify draft" -- "${cur}") ) ;;
         discover) COMPREPLY=( $(compgen -W "text audio visual bench stress-bench" -- "${cur}") ) ;;
         decipher) COMPREPLY=( $(compgen -W "cognates" -- "${cur}") ) ;;
@@ -56,6 +59,9 @@ _translator() {
         'doctor:Inspect local hardware, runtimes, codecs, and CAS model packs'
         'inspect:Inspect document, localization, PDF, or audio file locally'
         'pdf:Extract coordinate-anchored PDF IR or render non-destructive bilingual HTML overlays'
+        'conllu:Inspect or export CoNLL-U v2 linguistic treebanks'
+        'tei:Extract or export parallel TEI-XML research corpora'
+        'jsonl:Validate or convert bilingual JSONL corpora with SHA-256 provenance'
         'detect:Detect dominant language of a file or text string'
         'frame:Analyze semantic frame temporal order and typological underspecification'
         'langpack:Ingest IGT, retrieve MTOB context, verify translations, or compose structural drafts'
@@ -100,10 +106,13 @@ _translator "$@"
 "#;
 
 const FISH_COMPLETION: &str = r#"complete -c translator -f
-for cmd in doctor inspect pdf detect frame langpack morphology audio discover decipher translate batch text comedy joke tutor transcribe jobs tm models glossary preset review eval agent tui mcp-serve first-contact explore replay live-captions fixtures completions version help
+for cmd in doctor inspect pdf conllu tei jsonl detect frame langpack morphology audio discover decipher translate batch text comedy joke tutor transcribe jobs tm models glossary preset review eval agent tui mcp-serve first-contact explore replay live-captions fixtures completions version help
     complete -c translator -n "__fish_use_subcommand" -a "$cmd"
 end
 complete -c translator -n "__fish_seen_subcommand_from pdf" -a "extract overlay ocr-track"
+complete -c translator -n "__fish_seen_subcommand_from conllu" -a "inspect export"
+complete -c translator -n "__fish_seen_subcommand_from tei" -a "extract export"
+complete -c translator -n "__fish_seen_subcommand_from jsonl" -a "validate convert"
 complete -c translator -n "__fish_seen_subcommand_from langpack" -a "ingest-igt retrieve verify draft"
 complete -c translator -n "__fish_seen_subcommand_from discover" -a "text audio visual bench stress-bench"
 complete -c translator -n "__fish_seen_subcommand_from decipher" -a "cognates"
@@ -132,7 +141,7 @@ complete -c translator -l json -d "Machine-readable JSON output"
 
 const PWSH_COMPLETION: &str = r#"Register-ArgumentCompleter -Native -CommandName translator -ScriptBlock {
     param($wordToComplete, $commandAst, $cursorPosition)
-    $cmds = @('doctor','inspect','pdf','detect','frame','langpack','morphology','audio','discover','decipher','translate','batch','text','comedy','joke','tutor','transcribe','jobs','tm','models','glossary','preset','review','eval','agent','tui','mcp-serve','first-contact','explore','replay','live-captions','fixtures','completions','version','help')
+    $cmds = @('doctor','inspect','pdf','conllu','tei','jsonl','detect','frame','langpack','morphology','audio','discover','decipher','translate','batch','text','comedy','joke','tutor','transcribe','jobs','tm','models','glossary','preset','review','eval','agent','tui','mcp-serve','first-contact','explore','replay','live-captions','fixtures','completions','version','help')
     $tokens = $commandAst.CommandElements | ForEach-Object { $_.Extent.Text }
     if ($tokens.Count -le 2) {
         $cmds | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
@@ -158,6 +167,9 @@ mod tests {
             for sub in [
                 "doctor",
                 "pdf",
+                "conllu",
+                "tei",
+                "jsonl",
                 "langpack",
                 "discover",
                 "decipher",
