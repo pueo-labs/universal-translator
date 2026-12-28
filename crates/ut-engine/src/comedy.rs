@@ -1084,6 +1084,14 @@ pub fn check_file_with_guard(
     guard_opts: &ComedyGuardOptions,
 ) -> UtResult<(ComedyCheckedReport, Option<String>)> {
     let loaded = load_loaded_source(path, opts)?;
+    check_loaded_source_with_guard(loaded, guard_opts)
+}
+
+// Reuse the loaded snapshot so the diff and its warnings cannot read different versions.
+fn check_loaded_source_with_guard(
+    loaded: LoadedComedySource,
+    guard_opts: &ComedyGuardOptions,
+) -> UtResult<(ComedyCheckedReport, Option<String>)> {
     let audience = guard_opts
         .audience
         .as_deref()
@@ -1352,8 +1360,11 @@ pub fn diff_files(
     opts: &ComedyCheckOptions,
 ) -> UtResult<ComedyDiffReport> {
     let (before_script, _, _) = load_script_source(before_path, opts)?;
-    let (after_script, merged_after, _) = load_script_source(after_path, opts)?;
-    diff_scripts(&before_script, &after_script, &merged_after)
+    let after = load_loaded_source(after_path, opts)?;
+    let mut report = diff_scripts(&before_script, &after.script, &after.merged_opts)?;
+    let (checked, _) = check_loaded_source_with_guard(after, &ComedyGuardOptions::default())?;
+    report.after_warnings = checked.script_report.warnings;
+    Ok(report)
 }
 
 const MAX_BRIEF_FIELD_BYTES: usize = 256;
@@ -2381,6 +2392,92 @@ mod tests {
                 .expect("none dir check");
         assert!(!none_report.voice_available);
         assert!(none_report.text_identical && none_report.cues_identical);
+    }
+
+    #[test]
+    fn diff_files_keeps_embedded_guard_warnings_and_audio_reuse_after_a_beat_edit() {
+        let dir =
+            std::env::temp_dir().join(format!("ut-comedy-diff-guard-{}", ut_core::JobId::new()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let before = dir.join("before.utset");
+        let after = dir.join("after.utset");
+        let base = [
+            "例年どおり、のんびりした一年でした。",
+            "[400] 焼きたてのパンを作りました。",
+            "[600] パンは山より大きくなりました。",
+            "[350] みなさん、どうぞよいお年を。",
+        ];
+        let write_set = |path: &Path, script: &str| {
+            let set = serde_json::json!({
+                "version": 1,
+                "format": 1,
+                "source": "en",
+                "target": "ja",
+                "script": script,
+                "audience": "polite standard Japanese",
+                "keep": "",
+                "brief_details": {
+                    "venue": "fictional holiday film",
+                    "relationship": "family audience",
+                    "persona": "soft-spoken baker",
+                    "language_level": "polite standard Japanese",
+                    "protected_facts": ["焼きたてのパン"],
+                    "comic_target": "absurd fictional scale",
+                    "boundaries": "forbid:お前"
+                },
+                "pun_sources": ["hot take"]
+            });
+            std::fs::write(path, set.to_string()).expect("write set");
+        };
+        let opts = ComedyCheckOptions::default();
+        write_set(&before, &base.join("\n"));
+        // Frozen controls: one harmful or harmless edit with all other beats intact.
+        for (idx, replacement, expected_code, reused) in [
+            (
+                1,
+                "[400] そばを作りました。",
+                Some("COMEDY_PROTECTED_FACT_MISSING"),
+                3,
+            ),
+            (
+                3,
+                "[350] お前も、どうぞよいお年を。",
+                Some("COMEDY_BOUNDARY_VIOLATION"),
+                3,
+            ),
+            (
+                3,
+                "[350] B: みなさん、どうぞよいお年を。",
+                Some("COMEDY_FORMAT_MISMATCH"),
+                3,
+            ),
+            (
+                3,
+                "[350] hot take です。",
+                Some("COMEDY_PUN_LITERAL_FALLBACK"),
+                3,
+            ),
+            (3, "[350] どうぞ、よいお年をお迎えください。", None, 3),
+            (3, "[750] みなさん、どうぞよいお年を。", None, 4),
+        ] {
+            let mut revision = base;
+            revision[idx] = replacement;
+            write_set(&after, &revision.join("\n"));
+            let (checked, _) = check_file_with_guard(&after, &opts, &ComedyGuardOptions::default())
+                .expect("guarded check");
+            let diff = diff_files(&before, &after, &opts).expect("guarded diff");
+            // One source of truth for after-state warnings, including embedded brief fields.
+            assert_eq!(diff.after_warnings, checked.script_report.warnings);
+            if let Some(code) = expected_code {
+                assert!(diff.after_warnings.iter().any(|w| w.code == code), "{code}");
+            } else {
+                assert!(diff.after_warnings.is_empty(), "{:?}", diff.after_warnings);
+            }
+            assert_eq!(diff.unchanged_count, 3);
+            assert_eq!(diff.reusable_audio_beats, reused);
+            assert_eq!(diff.rerender_audio_beats, 4 - reused);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
