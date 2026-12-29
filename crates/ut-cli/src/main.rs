@@ -3852,7 +3852,7 @@ USAGE:
   translator --version | -V
   translator replay <track.json> --file <media> --from <lang> --to <lang> --backend <spec> [--glossary <file>] [--block <id> --text <correction> | --occurrence <id> --text <correction>] [--at-ms <ms>] [--out <track.vtt>] [--json]
   translator replay link --frames <frames.json> --file <media> --out <track.json> [--json]
-  translator live-captions <passes.json> [--n 1..4 | --sweep | --syntax-compare [--to <lang>] [--n 1..4]] [--json]
+  translator live-captions <passes.json> [--n 1..4 | --sweep | --syntax-compare [--to <lang>] [--n 1..4] | --playback [--n 1..4]] [--json]
   translator explore new|add <packet.json> --file <transcription.txt> [--no-export]
   translator explore patterns (--example 0|1|2 | --study FILE | --examples FILE --queries FILE [--answers FILE]) [--adaptive|--strict] [--save FILE] [--json]
   translator explore lab [--seed N] [--seeds N] [--out-dir <folder>] [--json]

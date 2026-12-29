@@ -242,3 +242,124 @@ fn multicodec_tier1_symphonia_vs_tier2_opt_in_ffmpeg_opus() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_live_captions_playback_runs_corrections_echo_barge_in_and_stop_guards() {
+    let dir = std::env::temp_dir().join(format!("ut-live-cap-e2e-{}", JobId::new()));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let script_path = dir.join("conversation_replay.json");
+    let script = serde_json::json!({
+        "schema_version": 1,
+        "passes": [
+            {
+                "at_ms": 900,
+                "words": [
+                    {"text": "Ask", "start_ms": 100, "end_ms": 250},
+                    {"text": "Nora", "start_ms": 280, "end_ms": 480},
+                    {"text": "Thursday.", "start_ms": 500, "end_ms": 850}
+                ]
+            },
+            {
+                "at_ms": 1400,
+                "words": [
+                    {"text": "Ask", "start_ms": 100, "end_ms": 250},
+                    {"text": "Nora", "start_ms": 280, "end_ms": 480},
+                    {"text": "Thursday.", "start_ms": 500, "end_ms": 850}
+                ]
+            },
+            {
+                "at_ms": 2600,
+                "words": [
+                    {"text": "Ask", "start_ms": 100, "end_ms": 250},
+                    {"text": "Nora", "start_ms": 280, "end_ms": 480},
+                    {"text": "Thursday.", "start_ms": 500, "end_ms": 850},
+                    {"text": "Fifty", "start_ms": 1700, "end_ms": 2050},
+                    {"text": "euros.", "start_ms": 2100, "end_ms": 2500}
+                ]
+            },
+            {
+                "at_ms": 3100,
+                "words": [
+                    {"text": "Ask", "start_ms": 100, "end_ms": 250},
+                    {"text": "Nora", "start_ms": 280, "end_ms": 480},
+                    {"text": "Thursday.", "start_ms": 500, "end_ms": 850},
+                    {"text": "Fifty", "start_ms": 1700, "end_ms": 2050},
+                    {"text": "euros.", "start_ms": 2100, "end_ms": 2500}
+                ]
+            }
+        ],
+        "corrections": [
+            {"cue_id": "c-0001", "text": "Ask Nora Tuesday.", "at_pass": 2},
+            {"cue_id": "c-0002", "text": "Fifteen euros."}
+        ],
+        "events": [
+            {"at_pass": 2, "kind": "speak_next", "at_ms": 1450, "duration_ms": 800},
+            {"at_pass": 2, "kind": "asr_pass", "start_ms": 1500, "end_ms": 2000, "text": "Ask Nora Tuesday."},
+            {"at_pass": 2, "kind": "asr_pass", "start_ms": 1850, "end_ms": 2150, "text": "Moment, am Dienstag!"},
+            {"at_pass": 4, "kind": "speak_next", "at_ms": 3150, "duration_ms": 600},
+            {"at_pass": 4, "kind": "finish_playback", "at_ms": 3800},
+            {"kind": "speak_next", "at_ms": 4100, "duration_ms": 600},
+            {"kind": "stop", "reason": "cancelled"},
+            {"kind": "speak_next", "at_ms": 4800, "duration_ms": 500}
+        ]
+    });
+    fs::write(
+        &script_path,
+        serde_json::to_string_pretty(&script).expect("json"),
+    )
+    .expect("write script");
+
+    let bin = env!("CARGO_BIN_EXE_translator");
+    let out = Command::new(bin)
+        .args(["live-captions"])
+        .arg(&script_path)
+        .args(["--playback", "--json"])
+        .output()
+        .expect("run translator live-captions --playback --json");
+    assert!(
+        out.status.success(),
+        "stdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).expect("parse json");
+    assert_eq!(parsed["metrics"]["committed_erasure"], 0);
+    assert_eq!(parsed["playback"]["dropped_unplayed"], 1);
+    assert_eq!(parsed["playback"]["spoken_corrections"], 1);
+    assert_eq!(parsed["playback"]["superseded_played"], 1);
+    assert_eq!(parsed["suppressed_echo_count"], 1);
+    assert_eq!(parsed["barge_in_count"], 1);
+    assert_eq!(parsed["post_stop_spoken_count"], 0);
+    assert_eq!(parsed["blocked_post_stop_attempts"], 1);
+    assert_eq!(parsed["stopped_reason"], "cancelled");
+
+    // Text output mode also succeeds and surfaces superseded + spoken lines.
+    let txt = Command::new(bin)
+        .args(["live-captions"])
+        .arg(&script_path)
+        .arg("--playback")
+        .output()
+        .expect("run translator live-captions --playback");
+    assert!(txt.status.success());
+    let stdout = String::from_utf8_lossy(&txt.stdout);
+    assert!(stdout.contains("superseded: Ask Nora Thursday."));
+    assert!(stdout.contains("spoken [correction] c-0002 r2: Fifteen euros."));
+    assert!(stdout.contains("suppressed_echo=1, barge_in=1, post_stop_spoken=0"));
+
+    // Invalid correction cue_id fails closed with exit code 4 (INVALID_PASSES).
+    let bad_path = dir.join("bad_correction.json");
+    fs::write(
+        &bad_path,
+        r#"{"schema_version":1,"passes":[{"at_ms":500,"words":[{"text":"Hi.","start_ms":100,"end_ms":300}]}],"corrections":[{"cue_id":"c-9999","text":"Bye."}]}"#,
+    )
+    .expect("write bad");
+    let bad = Command::new(bin)
+        .args(["live-captions"])
+        .arg(&bad_path)
+        .args(["--n", "1", "--playback", "--json"])
+        .output()
+        .expect("run bad replay");
+    assert_eq!(bad.status.code(), Some(4));
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -52,7 +52,7 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
         completions) COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "${cur}") ) ;;
         *)
             if [[ "${cur}" == --* ]]; then
-                COMPREPLY=( $(compgen -W "--to --from --out --out-dir --backend --asr --langpack --glossary --preset --formality --collision --project --db --revise-from --subtitle-mode --bilingual --allow-ffmpeg --receipt --recursive --ext --allow-root --verify-models --mark-stale --syntax-compare --preview --confirm-token --confirm-interactive --seeds --known --export-pack --export-artifacts --json --help --version" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "--to --from --out --out-dir --backend --asr --langpack --glossary --preset --formality --collision --project --db --revise-from --subtitle-mode --bilingual --allow-ffmpeg --receipt --recursive --ext --allow-root --verify-models --mark-stale --syntax-compare --playback --preview --confirm-token --confirm-interactive --seeds --known --export-pack --export-artifacts --json --help --version" -- "${cur}") )
             else
                 COMPREPLY=( $(compgen -f -- "${cur}") )
             fi
@@ -110,7 +110,8 @@ _translator() {
         '--confirm-token[Authorize project deletion with scope fingerprint token]:token:' \
         '--confirm-interactive[Confirm project deletion interactively on a TTY]' \
         '--source[Source artifact file to verify against manifest source_sha256]:file:_files' \
-        '--check-binary[Verify current translator binary against manifest binary_sha256]'
+        '--check-binary[Verify current translator binary against manifest binary_sha256]' \
+        '--playback[Run scripted corrections and guarded playback ledger in live-captions]'
     case "$state" in
         cmds) _describe 'command' commands ;;
         args)
@@ -156,6 +157,7 @@ complete -c translator -l otel-jsonl -r -d "Local JSONL file for OpenTelemetry-c
 complete -c translator -l manifest -r -d "Output path for ut-run-manifest.v1 JSON"
 complete -c translator -l source -r -d "Source artifact file for manifest verification"
 complete -c translator -l check-binary -d "Verify current translator binary against manifest binary_sha256"
+complete -c translator -l playback -d "Run scripted corrections and guarded playback ledger in live-captions"
 complete -c translator -l to -d "Target BCP-47 language"
 complete -c translator -l from -d "Source language or auto"
 complete -c translator -l backend -d "Local backend spec"
@@ -188,7 +190,7 @@ const PWSH_COMPLETION: &str = r#"Register-ArgumentCompleter -Native -CommandName
         }
         return
     }
-    $flags = @('--to','--from','--out','--out-dir','--backend','--asr','--langpack','--glossary','--preset','--formality','--collision','--project','--db','--revise-from','--subtitle-mode','--bilingual','--allow-ffmpeg','--receipt','--recursive','--ext','--allow-root','--verify-models','--mark-stale','--syntax-compare','--seeds','--known','--export-pack','--export-artifacts','--preview','--confirm-token','--confirm-interactive','--self-test','--stdio','--ipc','--ephemeral','--source','--model-file','--receipt-file','--check-binary','--loopback','--token-env','--otel-jsonl','--max-requests','--workers','--max-input-bytes','--manifest','--seed','--json','--help','--version')
+    $flags = @('--to','--from','--out','--out-dir','--backend','--asr','--langpack','--glossary','--preset','--formality','--collision','--project','--db','--revise-from','--subtitle-mode','--bilingual','--allow-ffmpeg','--receipt','--recursive','--ext','--allow-root','--verify-models','--mark-stale','--syntax-compare','--playback','--seeds','--known','--export-pack','--export-artifacts','--preview','--confirm-token','--confirm-interactive','--self-test','--stdio','--ipc','--ephemeral','--source','--model-file','--receipt-file','--check-binary','--loopback','--token-env','--otel-jsonl','--max-requests','--workers','--max-input-bytes','--manifest','--seed','--json','--help','--version')
     $flags | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
     }
@@ -233,6 +235,7 @@ mod tests {
                 "seeds",
                 "source",
                 "check-binary",
+                "playback",
             ] {
                 let needle = if sh == "fish" {
                     format!("-l {flag}")
