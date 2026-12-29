@@ -1,4 +1,4 @@
-# Universal Translator `v1.2.0`
+# Universal Translator `v1.2.1`
 
 Translate a passage, review a document in place, rehearse a conversation or explore an unfamiliar writing system. Work locally from the desktop, CLI or an embedded app.
 
@@ -46,7 +46,7 @@ Translate a passage, review a document in place, rehearse a conversation or expl
 
 ### Desktop App
 
-1. Download the `v1.2.0` archive for your OS from [Releases](https://github.com/pueo-labs/universal-translator/releases) and verify its digest against `SHA256SUMS.txt`.
+1. Download the `v1.2.1` archive for your OS from [Releases](https://github.com/pueo-labs/universal-translator/releases) and verify its digest against `SHA256SUMS.txt`.
 2. Extract the full archive and launch `bin/ut-desktop` (or `bin/ut-desktop.exe`; Windows users can [add a Start shortcut](docs/windows.md)).
 3. Choose an installed local model (such as local Ollama or an imported GGUF pack) below the editor, or open **Settings → Find models** (**Models → Look for models**) ([model & voice setup](docs/local-models.md)). With no model installed, **Try sample** or **Comedy → Open set** lets you explore offline.
 
@@ -64,7 +64,7 @@ cargo build --release --locked -p ut-cli
 
 ### Integrate with another app
 
-Run `translator serve --self-test --json` to exercise the service without an installed model. Use `--stdio` for a child process or `--ipc` for a local socket or Windows pipe. HTTP requires an explicit loopback bind. See the [service guide](docs/local-service.md) for examples, limits and run manifests. The [release notes](docs/release-notes.md) list changes since v1.1.0.
+Run `translator serve --self-test --json` to exercise the service without an installed model. Use `--stdio` for a child process or `--ipc` for a local socket or Windows pipe. HTTP requires an explicit loopback bind. See the [service guide](docs/local-service.md) for examples, limits and run manifests. The [release notes](docs/release-notes.md) list changes in v1.2.1.
 
 ## Measured quality and limits
 
