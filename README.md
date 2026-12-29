@@ -1,4 +1,4 @@
-# Universal Translator `v1.3.0`
+# Universal Translator `v1.4.0`
 
 Translate a passage, review a document in place, rehearse a conversation or explore an unfamiliar writing system. Work locally from the desktop, CLI or an embedded app.
 
@@ -13,12 +13,12 @@ Translate a passage, review a document in place, rehearse a conversation or expl
 
 ---
 
-## New in 1.3
+## New in 1.4
 
+- [Benchmark First Contact across rotated held-out splits](docs/question-selection.md) with `translator first-contact heldout-bench` covering permuted ontology orderings, complete disjoint K-fold cross-validation across all 24 pairs, variable opaque inventory shapes, grounded correction isolation with save/reopen parity, and six planted negative controls.
+- [Catch contradictory Japanese minute readings](docs/short-film-localization.md) in `translator comedy check` and short-film checks when explicit `{display|reading}` annotations conflict with Japanese minute-counter sandhi (`ippun`/`sanpun`/`roppun`/`juppun`).
 - [Validate short-film localization offline](docs/short-film-localization.md) with an optional embedded `.utset` storyboard, frozen development and held-out English-to-Japanese text/shot contrast splits (`translator eval short-film`), reveal-timing and deadpan-contrast checks, and non-destructive single-beat repair (`translator comedy repair`).
-- [Verify run manifests offline](docs/local-service.md) with `translator manifest verify` checking `ut-run-manifest.v1` artifact digests and optional binary SHA-256 parity.
-- [Replay conversation corrections offline](docs/interpret.md) with `translator live-captions --playback`, scripted correction fixtures, and a guarded playback ledger.
-- [Run a blind listening session](docs/comedy.md#blind-listening-study) with a Japanese or English page that works from a local folder, and edit a [Windows selection preview](docs/shortcut-strip.md) before deciding where the translation belongs.
+- [Verify run manifests](docs/local-service.md) and [replay conversation corrections](docs/interpret.md) offline with `translator manifest verify` and `translator live-captions --playback`.
 
 ## What can I do?
 
@@ -46,7 +46,7 @@ Translate a passage, review a document in place, rehearse a conversation or expl
 
 ### Desktop App
 
-1. Download the `v1.3.0` archive for your OS from [Releases](https://github.com/pueo-labs/universal-translator/releases) and verify its digest against `SHA256SUMS.txt`.
+1. Download the `v1.4.0` archive for your OS from [Releases](https://github.com/pueo-labs/universal-translator/releases) and verify its digest against `SHA256SUMS.txt`.
 2. Extract the full archive and launch `bin/ut-desktop` (or `bin/ut-desktop.exe`; Windows users can [add a Start shortcut](docs/windows.md)).
 3. Choose an installed local model (such as local Ollama or an imported GGUF pack) below the editor, or open **Settings → Find models** (**Models → Look for models**) ([model & voice setup](docs/local-models.md)). With no model installed, **Try sample** or **Comedy → Open set** lets you explore offline.
 
@@ -64,7 +64,7 @@ cargo build --release --locked -p ut-cli
 
 ### Integrate with another app
 
-Run `translator serve --self-test --json` to exercise the service without an installed model. Use `--stdio` for a child process or `--ipc` for a local socket or Windows pipe. HTTP requires an explicit loopback bind. See the [service guide](docs/local-service.md) for examples, limits and run manifests. The [release notes](docs/release-notes.md) list changes in v1.3.0.
+Run `translator serve --self-test --json` to exercise the service without an installed model. Use `--stdio` for a child process or `--ipc` for a local socket or Windows pipe. HTTP requires an explicit loopback bind. See the [service guide](docs/local-service.md) for examples, limits and run manifests. The [release notes](docs/release-notes.md) list changes in v1.4.0.
 
 ## Measured quality and limits
 

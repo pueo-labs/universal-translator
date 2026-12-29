@@ -1,26 +1,26 @@
 # Install Universal Translator on Windows
 
-The Windows x64 `v1.3.0` archive is unsigned. Use a trusted [project release](https://github.com/pueo-labs/universal-translator/releases) and keep your normal Windows security settings. Installing is optional. The extracted folder also runs on its own, including all documentation source references listed in [`scripts/release-references.txt`](../scripts/release-references.txt).
+The Windows x64 `v1.4.0` archive is unsigned. Use a trusted [project release](https://github.com/pueo-labs/universal-translator/releases) and keep your normal Windows security settings. Installing is optional. The extracted folder also runs on its own, including all documentation source references listed in [`scripts/release-references.txt`](../scripts/release-references.txt).
 
-1. Download `universal-translator-v1.3.0-windows-x86_64.zip` and `SHA256SUMS.txt` from the same release. Keep the original filenames. Open PowerShell in the download folder.
+1. Download `universal-translator-v1.4.0-windows-x86_64.zip` and `SHA256SUMS.txt` from the same release. Keep the original filenames. Open PowerShell in the download folder.
 2. Check the digest before opening anything inside. You can also compare with the SHA-256 shown for the asset on GitHub. A checksum detects a changed download. It cannot establish the identity of the publisher.
 
 ```powershell
-$zip = 'universal-translator-v1.3.0-windows-x86_64.zip'
+$zip = 'universal-translator-v1.4.0-windows-x86_64.zip'
 $sums = '.\SHA256SUMS.txt'
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 if ((Get-Content -LiteralPath $sums) -notcontains "$hash  $zip") { throw 'Check the download' }
-Expand-Archive -LiteralPath $zip -DestinationPath .\ut-v1.3.0
+Expand-Archive -LiteralPath $zip -DestinationPath .\ut-v1.4.0
 ```
 
 3. For a portable copy, open `bin\ut-desktop.exe` in the extracted folder. To add **Universal Translator** to Start, run the included script from the same PowerShell window if your policy permits it. To run the clean-profile offline verification harness against a release archive, use `scripts/test-windows-release.ps1` (with `scripts/test-windows-preview.ps1` preserved as a compatibility shim).
 
 ```powershell
-$setup = ".\ut-v1.3.0\$([IO.Path]::GetFileNameWithoutExtension($zip))\scripts\install-windows.ps1"
+$setup = ".\ut-v1.4.0\$([IO.Path]::GetFileNameWithoutExtension($zip))\scripts\install-windows.ps1"
 & $setup -Archive $zip -Checksums $sums
 ```
 
-The installer checks the ZIP again and installs the whole app below `%LOCALAPPDATA%\Programs\Universal Translator\<version>` (for example `v1.3.0`). The shortcut launches the desktop executable directly. It requires no administrator rights. It leaves PATH, job history, model storage and other versions alone. If you already have a shortcut with the same name pointing elsewhere, it stops. Use **Try sample** to check the demo on a computer without models.
+The installer checks the ZIP again and installs the whole app below `%LOCALAPPDATA%\Programs\Universal Translator\<version>` (for example `v1.4.0`). The shortcut launches the desktop executable directly. It requires no administrator rights. It leaves PATH, job history, model storage and other versions alone. If you already have a shortcut with the same name pointing elsewhere, it stops. Use **Try sample** to check the demo on a computer without models.
 
 ## With your own models
 
