@@ -595,6 +595,43 @@ pub fn check_callback_break(
     }
 }
 
+// This deliberately finite check compares only an explicitly numeric minute
+// annotation with a known complete hiragana duration reading. It is not a
+// Japanese number parser or a claim about the meaning of arbitrary readings.
+fn explicit_minute_display(text: &str) -> Option<u32> {
+    match text {
+        "1分" | "１分" => Some(1),
+        "2分" | "２分" => Some(2),
+        "3分" | "３分" => Some(3),
+        "4分" | "４分" => Some(4),
+        "5分" | "５分" => Some(5),
+        "6分" | "６分" => Some(6),
+        "7分" | "７分" => Some(7),
+        "8分" | "８分" => Some(8),
+        "9分" | "９分" => Some(9),
+        "10分" | "１０分" => Some(10),
+        "20分" | "２０分" => Some(20),
+        _ => None,
+    }
+}
+
+fn explicit_minute_reading(text: &str) -> Option<u32> {
+    match text {
+        "いっぷん" => Some(1),
+        "にふん" => Some(2),
+        "さんぷん" => Some(3),
+        "よんぷん" => Some(4),
+        "ごふん" => Some(5),
+        "ろっぷん" => Some(6),
+        "ななふん" => Some(7),
+        "はっぷん" | "はちふん" => Some(8),
+        "きゅうふん" => Some(9),
+        "じゅっぷん" | "じっぷん" => Some(10),
+        "にじゅっぷん" | "にじっぷん" => Some(20),
+        _ => None,
+    }
+}
+
 /// Validate a comedy script offline and return beat breakdown, duration estimate, and warnings.
 pub fn check_script(script: &str, opts: &ComedyCheckOptions) -> UtResult<ComedyScriptReport> {
     let beats = parse_script_beats(script, opts.gap_ms)?;
@@ -606,7 +643,13 @@ pub fn check_script(script: &str, opts: &ComedyCheckOptions) -> UtResult<ComedyS
     let mut estimated_speech_ms = 0u64;
     let mut total_pause_ms = 0u64;
 
-    for beat in &beats {
+    // parse_script_beats has already validated every nonempty line and
+    // its annotation grammar. Keep each override paired with its own display
+    // text instead of comparing whole-beat bags of numbers.
+    for (beat, raw) in beats
+        .iter()
+        .zip(script.lines().filter(|line| !line.trim().is_empty()))
+    {
         match beat.role.as_str() {
             "A" => role_a_count += 1,
             "B" => role_b_count += 1,
@@ -632,6 +675,26 @@ pub fn check_script(script: &str, opts: &ComedyCheckOptions) -> UtResult<ComedyS
                     beat.index
                 ),
             });
+        }
+        for (display, reading) in raw.split('{').skip(1).filter_map(|part| {
+            let (annotation, _) = part.split_once('}')?;
+            annotation.split_once('|')
+        }) {
+            if let (Some(written), Some(spoken)) = (
+                explicit_minute_display(display),
+                explicit_minute_reading(reading),
+            ) {
+                if written != spoken {
+                    warnings.push(ComedyWarning {
+                        code: "READING_NUMERIC_CONTRADICTION".into(),
+                        beat_index: Some(beat.index),
+                        message: format!(
+                            "Beat {}: annotation {{{display}|{reading}}} displays {written} minutes but the explicit reading says {spoken} minutes; review the caption and spoken line.",
+                            beat.index
+                        ),
+                    });
+                }
+            }
         }
         let mut warned_traps = HashSet::new();
         for (needle, advice) in READING_TRAPS {
@@ -2014,6 +2077,68 @@ mod tests {
         assert_eq!(report.role_b_count, 1);
         assert_eq!(report.required_phrase_present, Some(true));
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    }
+
+    #[test]
+    fn explicit_minute_reading_contradictions_are_beat_local() {
+        let script = "A: {3分|さんぷん}、待ちます。\n\n[400] B: {１０分|ごふん}です。\nA: {5分|さんぷん}、{3分|ごふん}。";
+        let report = check_script(script, &ComedyCheckOptions::default()).unwrap();
+        let warnings: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|w| w.code == "READING_NUMERIC_CONTRADICTION")
+            .collect();
+        assert_eq!(warnings.len(), 3);
+        assert_eq!(warnings[0].beat_index, Some(2));
+        assert_eq!(warnings[1].beat_index, Some(3));
+        assert_eq!(warnings[2].beat_index, Some(3));
+        assert_eq!(report.beats[1].display, "１０分です。");
+        assert_eq!(report.beats[1].reading, "ごふんです。");
+        assert_eq!(report.beats[1].pause_ms, 400);
+    }
+
+    #[test]
+    fn explicit_minute_reading_scope_does_not_guess_ambiguous_or_unknown_readings() {
+        for script in [
+            "{1分|いっぷん}、{2分|にふん}、{3分|さんぷん}。",
+            "{4分|よんぷん}、{5分|ごふん}、{6分|ろっぷん}。",
+            "{7分|ななふん}、{8分|はっぷん}、{８分|はちふん}。",
+            "{9分|きゅうふん}、{10分|じゅっぷん}、{１０分|じっぷん}。",
+            "{20分|にじゅっぷん}、{２０分|にじっぷん}。",
+            "{十分|じゅうぶん}。",
+            "{15分|ごふん}。",
+            "{5分|ごふんくらい}。",
+            "{3回|ごふん}。",
+            "3分、5分。",
+            "{3分|サンプン}。",
+            "{3|ご}分。",
+        ] {
+            let report = check_script(script, &ComedyCheckOptions::default()).unwrap();
+            assert!(
+                !report
+                    .warnings
+                    .iter()
+                    .any(|w| w.code == "READING_NUMERIC_CONTRADICTION"),
+                "{script}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_minute_warning_survives_revision_diff() {
+        let report = diff_scripts(
+            "{10分|じゅっぷん}待ちます。",
+            "{10分|にじゅっぷん}待ちます。",
+            &ComedyCheckOptions::default(),
+        )
+        .unwrap();
+        assert!(
+            report
+                .after_warnings
+                .iter()
+                .any(|w| w.code == "READING_NUMERIC_CONTRADICTION" && w.beat_index == Some(1))
+        );
+        assert_eq!(report.rerender_audio_beats, 1);
     }
 
     #[test]
