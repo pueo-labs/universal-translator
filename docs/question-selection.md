@@ -61,3 +61,26 @@ foreach ($turns in 1..12) {
 ```
 
 For the next test, vary the six reserved pairs and the order of the vocabulary list. Hide one concept, introduce synonymy and a mistaken demonstration, and measure the effect of a correction on unrelated predictions. Compare [how field linguists choose contrasts](reading-unknown-scripts.md#choosing-the-next-observation), [the generated text and image tests](language-lab.md) and [the limits of First Contact](first-contact.md).
+
+## Rotated held-out splits, K-fold, and negative controls
+
+The fixed-split benchmark above keeps its legacy JSON output unchanged for compatibility. To remove the fixed-split and fixed-inventory confounds, run `first-contact heldout-bench`, which deterministically permutes the action/object inventory order per seed, samples teachable six-pair held-out splits, runs complete disjoint K-fold cross-validation across all 24 pairs, tests variable opaque inventory shapes (`3x5`, `4x6`, `5x7`), measures grounded correction isolation on affected vs. unrelated held-out predictions, and verifies six planted negative controls.
+
+```sh
+translator first-contact heldout-bench --seeds 256 --budget 6 --folds 4 --json
+translator first-contact heldout-bench --seeds 256 --budget 8 --folds 4 --json
+```
+
+Deterministic offline results on 256 rotated seeds (`256` distinct six-pair splits, `255` distinct ontology orderings, `0` confident errors across all policies):
+
+| Budget | Lookup (read / write) | Random (read / write) | Random without repeats (read / write) | Informative questions (read / write) | Active all-12 sessions |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 6 | 0 / 0 | 129 / 582 | 200 / 766 | 1,490 / 1,490 | 236 / 256 |
+| 8 | 0 / 0 | 386 / 812 | 829 / 1,046 | 1,536 / 1,536 | 256 / 256 |
+
+- **Complete 4-fold cross-validation** (32 languages, all 24 unique pairs covered with zero train/test overlap): at budget 6, active questioning reached `99.2%` read / `99.2%` write vs. `18.8%` / `62.0%` for random without repeats (`0` wrong confident answers); at budget 8, active reached `100.0%` / `100.0%` vs. `68.6%` / `82.6%`.
+- **Variable opaque inventories** (`act_00..`, `obj_00..` with permuted orders and rotated splits): `3x5` (budget 6) `100.0% / 100.0%` vs. `30.2% / 58.3%`; `4x6` (budget 6) `96.5% / 96.5%` vs. `23.6% / 48.6%`; `5x7` (budget 9) `100.0% / 100.0%` vs. `35.9% / 66.7%` (`0` wrong confident answers).
+- **Grounded correction isolation** (32 rotated seeds): substituting another object's token in a demonstration produced `17` pre-correction wrong answers; superseding that single event restored `158/158` affected held-out predictions, preserved `226/226` unrelated held-out predictions without collateral drift (`0` post-correction errors), selectively retired only the superseded event's commitment, and matched identically after JSON save and reopen.
+- **Planted negative controls**: completely withholding one object (`0/128` confident guesses) or one action (`0/96` confident guesses) produced 100% abstention; an un-superseded planted corruption triggered measurable errors under `ExactBoedAdapter` (`5`) while `RobustSession` (`max_faults=1`) emitted `0` wrong confident answers; contradictory shuffled signals emitted `0/12` wrong confident answers; `validate_split` rejected train/test leakage, duplicates, unteachable splits, and unknown concepts; and partner A observations never leaked into an ungrounded partner B session.
+
+These remain synthetic offline trials with known token boundaries and a closed demonstration world. Establishing a real shared exchange still requires consenting human partner trials under [issue #3](https://github.com/pueo-labs/universal-translator/issues/3).

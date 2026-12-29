@@ -48,7 +48,7 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
                 COMPREPLY=( $(compgen -f -- "${cur}") )
             fi
             ;;
-        first-contact) COMPREPLY=( $(compgen -W "init propose observe confirm retract summary interpret compose export contrast benchmark contamination ccg-bench rsa-demo decipher phase2-bench robust-bench" -- "${cur}") ) ;;
+        first-contact) COMPREPLY=( $(compgen -W "init propose observe confirm retract summary interpret compose export contrast benchmark contamination ccg-bench rsa-demo decipher phase2-bench robust-bench heldout-bench" -- "${cur}") ) ;;
         completions) COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "${cur}") ) ;;
         *)
             if [[ "${cur}" == --* ]]; then

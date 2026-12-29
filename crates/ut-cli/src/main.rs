@@ -3674,8 +3674,9 @@ fn cmd_first_contact(args: &[String], json_mode: bool) -> UtResult<()> {
         "decipher" => phd_cmd::cmd_first_contact_decipher(&args[1..], json_mode),
         "phase2-bench" => phd_cmd::cmd_first_contact_phase2_bench(&args[1..], json_mode),
         "robust-bench" => phd_cmd::cmd_first_contact_robust_bench(&args[1..], json_mode),
+        "heldout-bench" => phd_cmd::cmd_first_contact_heldout_bench(&args[1..], json_mode),
         other => Err(UtError::Usage(format!(
-            "unknown first-contact subcommand '{other}' (expected init|propose|observe|confirm|retract|summary|interpret|compose|export|contrast|benchmark|contamination|ccg-bench|rsa-demo|decipher|phase2-bench|robust-bench)"
+            "unknown first-contact subcommand '{other}' (expected init|propose|observe|confirm|retract|summary|interpret|compose|export|contrast|benchmark|contamination|ccg-bench|rsa-demo|decipher|phase2-bench|robust-bench|heldout-bench)"
         ))),
     }
 }
@@ -4051,6 +4052,7 @@ USAGE:
   translator first-contact benchmark|contamination [--seeds N] [--budget N] [--json]
   translator first-contact ccg-bench|rsa-demo|phase2-bench [--json]
   translator first-contact robust-bench [--seeds N] [--json]
+  translator first-contact heldout-bench [--seeds N] [--budget N] [--folds N] [--json]
   translator first-contact decipher <corpus.txt> [--shuffle-control] [--json]
   Note: local llama.cpp worker decoding honors UT_LLAMA_GBNF=1, UT_LLAMA_GBNF_ON_RETRY=1, and UT_LLAMA_LOGPROBS=1.
   translator agent [-p <prompt> | --rpc] [--ephemeral] [--session <file.jsonl>] [--project <id>] [--from <lang>] [--to <lang>] [--backend <spec>] [--allow-online offline|ask|allowlist] [--name <name>] [--avatar ink|ocean|amber|jade|custom|off] [--packs <dir>] [--db <path>] [--json]

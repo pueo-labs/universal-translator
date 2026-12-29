@@ -34,12 +34,14 @@ use ut_engine::multimodal_discover::{
 use ut_first_contact::{
     AbstentionReason, CcgCategory, CognateDecipherConfig, CognateDecipherReport,
     CompositionalConfig, CompositionalGrammar, CompositionalLearner, CompositionalObservation,
-    CompositionalOntology, CompositionalOutcome, DEFAULT_ROBUST_SEEDS, GraphAnchor, HARD_MAX_VOCAB,
-    KnownCognateEntry, MAX_ROBUST_SEEDS, ModifierPosition, OtAlignmentConfig, Phase2BenchReport,
-    Polarity as FcPolarity, PolarityPosition, Proposition, RepairContext, RsaConfig, RsaEngine,
-    RsaLexicon, RsaMeaning, RsaTurnResult, RsaUtterance, ScriptEntropyProfile, SignGraph, SlotRole,
-    WordOrderTypology, align_sign_graphs, analyze_script_profile, discover_cognates_and_sound_laws,
-    run_phase2_benchmark, run_robust_benchmark,
+    CompositionalOntology, CompositionalOutcome, DEFAULT_HELDOUT_BUDGET, DEFAULT_HELDOUT_FOLDS,
+    DEFAULT_HELDOUT_SEEDS, DEFAULT_ROBUST_SEEDS, GraphAnchor, HARD_MAX_VOCAB, HeldoutBenchConfig,
+    KnownCognateEntry, MAX_HELDOUT_BUDGET, MAX_HELDOUT_FOLDS, MAX_HELDOUT_SEEDS, MAX_ROBUST_SEEDS,
+    ModifierPosition, OtAlignmentConfig, Phase2BenchReport, Polarity as FcPolarity,
+    PolarityPosition, Proposition, RepairContext, RsaConfig, RsaEngine, RsaLexicon, RsaMeaning,
+    RsaTurnResult, RsaUtterance, ScriptEntropyProfile, SignGraph, SlotRole, WordOrderTypology,
+    align_sign_graphs, analyze_script_profile, discover_cognates_and_sound_laws,
+    run_heldout_benchmark, run_phase2_benchmark, run_robust_benchmark,
 };
 use ut_ooxml::{OoxmlPolicy, extract_segments_stream};
 use ut_store::StagedOutput;
@@ -1743,6 +1745,98 @@ pub fn cmd_first_contact_robust_bench(args: &[String], json_mode: bool) -> UtRes
     Ok(())
 }
 
+fn parse_bounded_usize(raw: &str, flag: &str, min: usize, max: usize) -> UtResult<usize> {
+    let parsed = raw.trim().parse::<usize>().map_err(|_| {
+        UtError::Usage(format!(
+            "Use an integer between {min} and {max} for {flag} (got '{raw}')."
+        ))
+    })?;
+    if parsed < min || parsed > max {
+        return Err(UtError::Usage(format!(
+            "Use {flag} between {min} and {max} (got {parsed})."
+        )));
+    }
+    Ok(parsed)
+}
+
+fn parse_heldout_bench_config(args: &[String]) -> UtResult<HeldoutBenchConfig> {
+    let mut cfg = HeldoutBenchConfig {
+        seeds: DEFAULT_HELDOUT_SEEDS,
+        interaction_budget: DEFAULT_HELDOUT_BUDGET,
+        folds: DEFAULT_HELDOUT_FOLDS,
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--json" {
+            i += 1;
+            continue;
+        }
+        if arg == "--seeds" {
+            let Some(val) = args.get(i + 1) else {
+                return Err(UtError::Usage(format!(
+                    "first-contact heldout-bench requires a value after --seeds (1..={MAX_HELDOUT_SEEDS})."
+                )));
+            };
+            cfg.seeds = parse_bounded_usize(val, "--seeds", 1, MAX_HELDOUT_SEEDS)?;
+            i += 2;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--seeds=") {
+            cfg.seeds = parse_bounded_usize(val, "--seeds", 1, MAX_HELDOUT_SEEDS)?;
+            i += 1;
+            continue;
+        }
+        if arg == "--budget" {
+            let Some(val) = args.get(i + 1) else {
+                return Err(UtError::Usage(format!(
+                    "first-contact heldout-bench requires a value after --budget (1..={MAX_HELDOUT_BUDGET})."
+                )));
+            };
+            cfg.interaction_budget = parse_bounded_usize(val, "--budget", 1, MAX_HELDOUT_BUDGET)?;
+            i += 2;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--budget=") {
+            cfg.interaction_budget = parse_bounded_usize(val, "--budget", 1, MAX_HELDOUT_BUDGET)?;
+            i += 1;
+            continue;
+        }
+        if arg == "--folds" {
+            let Some(val) = args.get(i + 1) else {
+                return Err(UtError::Usage(format!(
+                    "first-contact heldout-bench requires a value after --folds (2..={MAX_HELDOUT_FOLDS})."
+                )));
+            };
+            cfg.folds = parse_bounded_usize(val, "--folds", 2, MAX_HELDOUT_FOLDS)?;
+            i += 2;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--folds=") {
+            cfg.folds = parse_bounded_usize(val, "--folds", 2, MAX_HELDOUT_FOLDS)?;
+            i += 1;
+            continue;
+        }
+        return Err(UtError::Usage(format!(
+            "unknown first-contact heldout-bench option '{arg}' (expected [--seeds 1..={MAX_HELDOUT_SEEDS}] [--budget 1..={MAX_HELDOUT_BUDGET}] [--folds 2..={MAX_HELDOUT_FOLDS}] [--json])"
+        )));
+    }
+    cfg.validate()?;
+    Ok(cfg)
+}
+
+/// Handle `translator first-contact heldout-bench [--seeds <n>] [--budget <n>] [--folds <n>] [--json]`.
+pub fn cmd_first_contact_heldout_bench(args: &[String], json_mode: bool) -> UtResult<()> {
+    let cfg = parse_heldout_bench_config(args)?;
+    let report = run_heldout_benchmark(cfg)?;
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", report.summary());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod robust_tests {
     use super::*;
@@ -1763,6 +1857,34 @@ mod robust_tests {
         );
         assert!(cmd_first_contact_robust_bench(&["--seeds".into()], true).is_err());
         assert!(cmd_first_contact_robust_bench(&["--bad-flag".into()], true).is_err());
+    }
+
+    #[test]
+    fn heldout_bench_command_parses_bounds_and_runs_json_and_text_modes() {
+        cmd_first_contact_heldout_bench(
+            &[
+                "--seeds".into(),
+                "8".into(),
+                "--budget".into(),
+                "6".into(),
+                "--folds".into(),
+                "4".into(),
+            ],
+            true,
+        )
+        .expect("heldout-bench json");
+        cmd_first_contact_heldout_bench(
+            &["--seeds=8".into(), "--budget=6".into(), "--folds=4".into()],
+            false,
+        )
+        .expect("heldout-bench text");
+        assert!(cmd_first_contact_heldout_bench(&["--seeds".into(), "0".into()], true).is_err());
+        assert!(cmd_first_contact_heldout_bench(&["--budget".into(), "0".into()], true).is_err());
+        assert!(cmd_first_contact_heldout_bench(&["--folds".into(), "1".into()], true).is_err());
+        assert!(cmd_first_contact_heldout_bench(&["--seeds".into()], true).is_err());
+        assert!(cmd_first_contact_heldout_bench(&["--budget".into()], true).is_err());
+        assert!(cmd_first_contact_heldout_bench(&["--folds".into()], true).is_err());
+        assert!(cmd_first_contact_heldout_bench(&["--bad".into()], true).is_err());
     }
 }
 
