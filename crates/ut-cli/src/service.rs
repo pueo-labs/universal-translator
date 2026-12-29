@@ -1948,7 +1948,9 @@ fn cmd_manifest_verify(rest: &[String], json_mode: bool) -> UtResult<()> {
                     path: &exe_display,
                     expected_sha,
                     expected_bytes: None,
-                    bounded: true,
+                    // Unstripped debug binaries on Linux can exceed MAX_MANIFEST_FILE_BYTES;
+                    // streaming SHA-256 uses O(1) memory while still enforcing regular non-symlink checks.
+                    bounded: false,
                 },
                 &mut verified_artifacts,
                 &mut failures,
