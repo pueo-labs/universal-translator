@@ -2082,7 +2082,7 @@ mod tests {
     #[test]
     fn explicit_minute_reading_contradictions_are_beat_local() {
         let script = "A: {3分|さんぷん}、待ちます。\n\n[400] B: {１０分|ごふん}です。\nA: {5分|さんぷん}、{3分|ごふん}。";
-        let report = check_script(script, &ComedyCheckOptions::default()).unwrap();
+        let report = check_script(script, &ComedyCheckOptions::default()).expect("valid beat");
         let warnings: Vec<_> = report
             .warnings
             .iter()
@@ -2113,7 +2113,7 @@ mod tests {
             "{3分|サンプン}。",
             "{3|ご}分。",
         ] {
-            let report = check_script(script, &ComedyCheckOptions::default()).unwrap();
+            let report = check_script(script, &ComedyCheckOptions::default()).expect("valid beat");
             assert!(
                 !report
                     .warnings
@@ -2131,7 +2131,7 @@ mod tests {
             "{10分|にじゅっぷん}待ちます。",
             &ComedyCheckOptions::default(),
         )
-        .unwrap();
+        .expect("valid revision");
         assert!(
             report
                 .after_warnings
