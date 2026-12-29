@@ -345,3 +345,87 @@ fn contrast_bayesian_reports_eig_detects_outside_rules_and_rejects_tolerate() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn first_contact_heldout_bench_rotates_splits_verifies_controls_and_rejects_bad_flags() {
+    let v = run_cli_json(&[
+        "first-contact",
+        "heldout-bench",
+        "--seeds",
+        "16",
+        "--budget",
+        "6",
+        "--folds",
+        "4",
+        "--json",
+    ]);
+    assert_eq!(v["all_passed"], true, "{v}");
+    assert!(
+        v["rotated_splits"]["distinct_splits"]
+            .as_u64()
+            .expect("distinct_splits")
+            >= 14
+    );
+    assert_eq!(
+        v["cross_fold"]["fold_partition_disjoint_and_complete"],
+        true
+    );
+    assert_eq!(v["cross_fold"]["total_unique_pairs_covered"], 24);
+    assert_eq!(v["cross_fold"]["wrong_confident_count"], 0);
+    assert_eq!(
+        v["correction_isolation"]["post_correction_wrong_confident"],
+        0
+    );
+    assert_eq!(v["correction_isolation"]["superseded_links_intact"], true);
+    assert_eq!(
+        v["correction_isolation"]["selective_commitment_retirement_ok"],
+        true
+    );
+    assert_eq!(v["correction_isolation"]["save_reopen_identical"], true);
+    assert_eq!(v["negative_controls"]["all_passed"], true);
+    assert_eq!(v["negative_controls"]["hidden_object_zero_guesses"], true);
+    assert_eq!(v["negative_controls"]["hidden_action_zero_guesses"], true);
+    assert_eq!(v["negative_controls"]["planted_corruption_detected"], true);
+    assert_eq!(
+        v["negative_controls"]["robust_consensus_wrong_confident_under_corruption"],
+        0
+    );
+    assert_eq!(v["negative_controls"]["shuffled_signal_control_safe"], true);
+    assert_eq!(
+        v["negative_controls"]["leakage_and_unteachable_splits_rejected"],
+        true
+    );
+    assert_eq!(v["negative_controls"]["cross_partner_isolation_ok"], true);
+
+    let text = Command::new(translator_bin())
+        .args([
+            "first-contact",
+            "heldout-bench",
+            "--seeds=8",
+            "--budget=6",
+            "--folds=4",
+        ])
+        .output()
+        .expect("run text heldout-bench");
+    assert!(text.status.success());
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    assert!(stdout.contains("First Contact Held-Out Rotation & Verification"));
+    assert!(stdout.contains("all_passed=true"));
+
+    for bad in [
+        &["first-contact", "heldout-bench", "--seeds", "0"][..],
+        &["first-contact", "heldout-bench", "--budget", "99"][..],
+        &["first-contact", "heldout-bench", "--folds", "1"][..],
+        &["first-contact", "heldout-bench", "--bogus"][..],
+    ] {
+        let out = Command::new(translator_bin())
+            .args(bad)
+            .output()
+            .expect("run invalid heldout-bench");
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected usage exit 2 for {bad:?}"
+        );
+    }
+}

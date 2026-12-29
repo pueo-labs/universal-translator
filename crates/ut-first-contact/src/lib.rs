@@ -5,12 +5,21 @@ pub mod compositional;
 pub mod contrast;
 pub mod decipher;
 mod encounter;
+pub mod heldout;
 pub mod phase2;
 pub mod robust;
 pub mod rsa;
 pub mod schema;
 pub mod visual_script;
 pub use encounter::{FirstContactSessionFile, load_fc_file};
+pub use heldout::{
+    CorrectionIsolationReport, CrossFoldSummary, DEFAULT_HELDOUT_BUDGET, DEFAULT_HELDOUT_FOLDS,
+    DEFAULT_HELDOUT_SEEDS, FoldMetrics, HELDOUT_SCHEMA_VERSION, HeldoutBenchConfig,
+    HeldoutBenchReport, HeldoutNegativeControls, HeldoutSplit, InventoryGeneralizationRow,
+    MAX_HELDOUT_BUDGET, MAX_HELDOUT_FOLDS, MAX_HELDOUT_SEEDS, RotatedPolicyMetrics,
+    RotatedSplitSummary, build_disjoint_teachable_folds, run_heldout_benchmark,
+    sample_teachable_split, validate_split,
+};
 pub use phase2::{
     CATEGORY_OBSERVATION, CATEGORY_POSSIBLE_MEANING, CATEGORY_WE_AGREED, CanonicalForm, CountRule,
     DemonstrationOutcome, GlyphToneInvarianceCheck, HOtherAbstentionCheck, InterpretationStatus,
