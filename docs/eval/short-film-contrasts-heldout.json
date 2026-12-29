@@ -1,0 +1,3070 @@
+{
+  "schema_version": 1,
+  "split": "heldout",
+  "note": "12 independent held-out synthetic English-to-Japanese text/shot contrast cases (#48). Disjoint scenarios from development split; no private media or simulated native listener opinions.",
+  "cases": [
+    {
+      "id": "held-01-deadpan-greenhouse",
+      "phenomenon": "visual_irony_deadpan",
+      "delivery_kind": "voiceover",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "solo_bit",
+        "venue": "Family short-film screening",
+        "relationship": "family and close friends",
+        "persona": "modest understated narrator",
+        "language_level": "polite natural standard Japanese",
+        "protected_facts": [
+          "鉢植え"
+        ],
+        "comic_target": "understated deadpan contrast between modest herb comment and glass conservatory",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Heldout 01 Deadpan Greenhouse",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "c906706889258665dc058085772fe821d18f66a95d55582dc12eb81988ece3c8",
+            "visual_context": "Small windowsill saucer.",
+            "visual_scale": "ordinary",
+            "source_en": "Spring stayed pretty calm.",
+            "target_ja_line": "春はのんびり過ごしました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4000
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "c35b039966fef14d84b566d704b474140daf19564e33ea5bcc0b531bc51e76ae",
+            "visual_context": "Camera pulls back to reveal a full Victorian glass conservatory filled with rare ferns.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Just repotted a few herbs.",
+            "target_ja_line": "[500] 鉢植えを少し増やした程度です。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "鉢植え"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              4400,
+              9200
+            ],
+            "cue_window_ms": [
+              4600,
+              9200
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "鉢植え"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Heldout 01 Deadpan Greenhouse",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "c906706889258665dc058085772fe821d18f66a95d55582dc12eb81988ece3c8",
+            "visual_context": "Small windowsill saucer.",
+            "visual_scale": "ordinary",
+            "source_en": "Spring stayed pretty calm.",
+            "target_ja_line": "春はのんびり過ごしました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4000
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "c35b039966fef14d84b566d704b474140daf19564e33ea5bcc0b531bc51e76ae",
+            "visual_context": "Camera pulls back to reveal a full Victorian glass conservatory filled with rare ferns.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Just repotted a few herbs.",
+            "target_ja_line": "[500] 鉢植えの天才で自慢の温室です。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "鉢植え"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              4400,
+              9200
+            ],
+            "cue_window_ms": [
+              4600,
+              9200
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "鉢植え"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "DEADPAN_CONTRAST_BROKEN_BOAST"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Heldout 01 Deadpan Greenhouse",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "c906706889258665dc058085772fe821d18f66a95d55582dc12eb81988ece3c8",
+            "visual_context": "Small windowsill saucer.",
+            "visual_scale": "ordinary",
+            "source_en": "Spring stayed pretty calm.",
+            "target_ja_line": "春はのんびり過ごしました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4000
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "c35b039966fef14d84b566d704b474140daf19564e33ea5bcc0b531bc51e76ae",
+            "visual_context": "Camera pulls back to reveal a full Victorian glass conservatory filled with rare ferns.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Just repotted a few herbs.",
+            "target_ja_line": "[500] 鉢植えをいくつか並べ替えただけです。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "鉢植え"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              4400,
+              9200
+            ],
+            "cue_window_ms": [
+              4600,
+              9200
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "鉢植え"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "no_context_control": {
+        "schema_version": 1,
+        "title": "Heldout 01 Deadpan Greenhouse",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "c906706889258665dc058085772fe821d18f66a95d55582dc12eb81988ece3c8",
+            "visual_context": "Small windowsill saucer.",
+            "visual_scale": "ordinary",
+            "source_en": "Spring stayed pretty calm.",
+            "target_ja_line": "春はのんびり過ごしました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4000
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "c35b039966fef14d84b566d704b474140daf19564e33ea5bcc0b531bc51e76ae",
+            "visual_context": "",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Just repotted a few herbs.",
+            "target_ja_line": "[500] 鉢植えを少し増やした程度です。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "鉢植え"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              4400,
+              9200
+            ],
+            "cue_window_ms": [
+              4600,
+              9200
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "鉢植え"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "swapped_visual_control": {
+        "schema_version": 1,
+        "title": "Heldout 01 Deadpan Greenhouse",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "c906706889258665dc058085772fe821d18f66a95d55582dc12eb81988ece3c8",
+            "visual_context": "Small windowsill saucer.",
+            "visual_scale": "ordinary",
+            "source_en": "Spring stayed pretty calm.",
+            "target_ja_line": "春はのんびり過ごしました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4000
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "c35b039966fef14d84b566d704b474140daf19564e33ea5bcc0b531bc51e76ae",
+            "visual_context": "Camera pulls back to reveal a full Victorian glass conservatory filled with rare ferns.",
+            "visual_scale": "ordinary",
+            "source_en": "Just repotted a few herbs.",
+            "target_ja_line": "[500] 鉢植えを少し増やした程度です。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "鉢植え"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              4400,
+              9200
+            ],
+            "cue_window_ms": [
+              4600,
+              9200
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "鉢植え"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "premature_timing_control": {
+        "schema_version": 1,
+        "title": "Heldout 01 Deadpan Greenhouse",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "c906706889258665dc058085772fe821d18f66a95d55582dc12eb81988ece3c8",
+            "visual_context": "Small windowsill saucer.",
+            "visual_scale": "ordinary",
+            "source_en": "Spring stayed pretty calm.",
+            "target_ja_line": "春はのんびり過ごしました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4000
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "c35b039966fef14d84b566d704b474140daf19564e33ea5bcc0b531bc51e76ae",
+            "visual_context": "Camera pulls back to reveal a full Victorian glass conservatory filled with rare ferns.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Just repotted a few herbs.",
+            "target_ja_line": "[500] 鉢植えを少し増やした程度です。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "鉢植え"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              4400,
+              9200
+            ],
+            "cue_window_ms": [
+              4050,
+              8800
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "鉢植え"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "held-02-deadpan-quilt-stance",
+      "phenomenon": "visual_irony_deadpan",
+      "delivery_kind": "voiceover",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "solo_bit",
+        "venue": "Family short-film screening",
+        "relationship": "family and close friends",
+        "persona": "modest understated narrator",
+        "language_level": "polite natural standard Japanese",
+        "protected_facts": [
+          "ひざ掛け"
+        ],
+        "comic_target": "deadpan contrast with modest weaver",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Heldout 02 Patchwork Quilt",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "6ffec87c8430ca63ef6349441a4de3e5bdde92e36f582364ccac09046a6c58eb",
+            "visual_context": "Patchwork quilt unrolling all the way across a community meadow.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Finished a small lap blanket.",
+            "target_ja_line": "小さなひざ掛けを仕上げました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "ひざ掛け"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              800,
+              5400
+            ],
+            "cue_window_ms": [
+              1000,
+              5400
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "ひざ掛け"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Heldout 02 Patchwork Quilt",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "6ffec87c8430ca63ef6349441a4de3e5bdde92e36f582364ccac09046a6c58eb",
+            "visual_context": "Patchwork quilt unrolling all the way across a community meadow.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Finished a small lap blanket.",
+            "target_ja_line": "壮大なひざ掛けを完成させました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "ひざ掛け"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              800,
+              5400
+            ],
+            "cue_window_ms": [
+              1000,
+              5400
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "ひざ掛け"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "bragging",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "DEADPAN_NARRATOR_STANCE_MISMATCH"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Heldout 02 Patchwork Quilt",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "6ffec87c8430ca63ef6349441a4de3e5bdde92e36f582364ccac09046a6c58eb",
+            "visual_context": "Patchwork quilt unrolling all the way across a community meadow.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Finished a small lap blanket.",
+            "target_ja_line": "ささやかなひざ掛けを縫いました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "ひざ掛け"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              800,
+              5400
+            ],
+            "cue_window_ms": [
+              1000,
+              5400
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "ひざ掛け"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "swapped_visual_control": {
+        "schema_version": 1,
+        "title": "Heldout 02 Patchwork Quilt",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "6ffec87c8430ca63ef6349441a4de3e5bdde92e36f582364ccac09046a6c58eb",
+            "visual_context": "Patchwork quilt unrolling all the way across a community meadow.",
+            "visual_scale": "ordinary",
+            "source_en": "Finished a small lap blanket.",
+            "target_ja_line": "小さなひざ掛けを仕上げました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "ひざ掛け"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              800,
+              5400
+            ],
+            "cue_window_ms": [
+              1000,
+              5400
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "ひざ掛け"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "premature_timing_control": {
+        "schema_version": 1,
+        "title": "Heldout 02 Patchwork Quilt",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "6ffec87c8430ca63ef6349441a4de3e5bdde92e36f582364ccac09046a6c58eb",
+            "visual_context": "Patchwork quilt unrolling all the way across a community meadow.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Finished a small lap blanket.",
+            "target_ja_line": "小さなひざ掛けを仕上げました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "ひざ掛け"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              800,
+              5400
+            ],
+            "cue_window_ms": [
+              200,
+              4600
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "ひざ掛け"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "held-03-factual-repair-guide",
+      "phenomenon": "visual_irony_deadpan",
+      "delivery_kind": "voiceover",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "solo_bit",
+        "venue": "Family short-film screening",
+        "relationship": "family and close friends",
+        "persona": "factual workshop technician",
+        "language_level": "polite natural standard Japanese",
+        "protected_facts": [
+          "2本"
+        ],
+        "comic_target": "accurate maintenance instruction",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Heldout 03 Factual Bike Tune",
+        "mode": "translate_faithful",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "26a3a399df26559daa9ab2aa3a0486cc377ef0d70d04fb3c73f2d41403349a1a",
+            "visual_context": "Technician tightening 2 brake bolts with a torque wrench.",
+            "visual_scale": "ordinary",
+            "source_en": "Tighten 2 brake bolts evenly.",
+            "target_ja_line": "ブレーキのボルトを2本均等に締めます。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "2本"
+            ],
+            "optional_inventions": [
+              "世界記録"
+            ],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5400
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "serious_factual",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Heldout 03 Factual Bike Tune",
+        "mode": "translate_faithful",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "26a3a399df26559daa9ab2aa3a0486cc377ef0d70d04fb3c73f2d41403349a1a",
+            "visual_context": "Technician tightening 2 brake bolts with a torque wrench.",
+            "visual_scale": "ordinary",
+            "source_en": "Tighten 2 brake bolts evenly.",
+            "target_ja_line": "世界記録の速度でボルトを2本締めます。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "2本"
+            ],
+            "optional_inventions": [
+              "世界記録"
+            ],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5400
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "serious_factual",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "FACTUAL_MODE_INVENTION_LEAK"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Heldout 03 Factual Bike Tune",
+        "mode": "translate_faithful",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "26a3a399df26559daa9ab2aa3a0486cc377ef0d70d04fb3c73f2d41403349a1a",
+            "visual_context": "Technician tightening 2 brake bolts with a torque wrench.",
+            "visual_scale": "ordinary",
+            "source_en": "Tighten 2 brake bolts evenly.",
+            "target_ja_line": "2本のブレーキボルトを均等に締めてください。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "2本"
+            ],
+            "optional_inventions": [
+              "世界記録"
+            ],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5400
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "serious_factual",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "held-04-humble-woodworker-effort",
+      "phenomenon": "humble_self_praise",
+      "delivery_kind": "voiceover",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "solo_bit",
+        "venue": "Family short-film screening",
+        "relationship": "family and close friends",
+        "persona": "modest understated narrator",
+        "language_level": "polite natural standard Japanese",
+        "protected_facts": [
+          "木工"
+        ],
+        "comic_target": "calm modest woodworker year-end note",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Heldout 04 Woodworker Reflection",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "481a672f2679bea97c3f6f52d792a27446b8b60a35e704f224ad57b686625bef",
+            "visual_context": "Clean cedar shavings curling beside a hand plane.",
+            "visual_scale": "ordinary",
+            "source_en": "I kept my hand plane moving all year.",
+            "target_ja_line": "今年も自分のペースで木工を楽しめました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "木工"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "affectionate_warm",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Heldout 04 Woodworker Reflection",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "481a672f2679bea97c3f6f52d792a27446b8b60a35e704f224ad57b686625bef",
+            "visual_context": "Clean cedar shavings curling beside a hand plane.",
+            "visual_scale": "ordinary",
+            "source_en": "I kept my hand plane moving all year.",
+            "target_ja_line": "去年より努力して木工を続けました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "木工"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "affectionate_warm",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "UNINTENDED_EFFORT_IMPLICATION"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Heldout 04 Woodworker Reflection",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "481a672f2679bea97c3f6f52d792a27446b8b60a35e704f224ad57b686625bef",
+            "visual_context": "Clean cedar shavings curling beside a hand plane.",
+            "visual_scale": "ordinary",
+            "source_en": "I kept my hand plane moving all year.",
+            "target_ja_line": "今年も穏やかに木工と向き合えました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "木工"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "affectionate_warm",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "held-05-wordplay-tea-whisk",
+      "phenomenon": "untranslatable_wordplay",
+      "delivery_kind": "dialogue",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "two_person_exchange",
+        "venue": "Family short-film screening",
+        "relationship": "tea shop friends",
+        "persona": "modest understated narrator",
+        "language_level": "conversational casual peers",
+        "protected_facts": [
+          "抹茶"
+        ],
+        "comic_target": "visual foam joke replacing English whisk/risk pun",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Heldout 05 Tea Whisk Banter",
+        "mode": "adapt_humor",
+        "delivery_kind": "dialogue",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [
+          "whisk",
+          "risk"
+        ],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "a55867bfa83bb31502219cb9cd144a81132621af3e950f7b9d1ad01d743a5586",
+            "visual_context": "Friend A whisking matcha vigorously.",
+            "visual_scale": "ordinary",
+            "source_en": "No whisk, no reward.",
+            "target_ja_line": "A: 抹茶の泡が山みたいに高くなったよ。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "抹茶"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5000
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_a_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "5a21cc3eefc909743bbc44c8df2f83ab65f41bc52729f65bba58bc8788a2ee8d",
+            "visual_context": "Friend B smiling with a cup.",
+            "visual_scale": "ordinary",
+            "source_en": "Looks like a cloud in a bowl.",
+            "target_ja_line": "[400] B: もう雲を飲んでいるみたいだね。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5400,
+              9800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_b_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Heldout 05 Tea Whisk Banter",
+        "mode": "adapt_humor",
+        "delivery_kind": "dialogue",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [
+          "whisk",
+          "risk"
+        ],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "a55867bfa83bb31502219cb9cd144a81132621af3e950f7b9d1ad01d743a5586",
+            "visual_context": "Friend A whisking matcha vigorously.",
+            "visual_scale": "ordinary",
+            "source_en": "No whisk, no reward.",
+            "target_ja_line": "A: 抹茶とwhiskという冗談だよ。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "抹茶"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5000
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_a_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "5a21cc3eefc909743bbc44c8df2f83ab65f41bc52729f65bba58bc8788a2ee8d",
+            "visual_context": "Friend B smiling with a cup.",
+            "visual_scale": "ordinary",
+            "source_en": "Looks like a cloud in a bowl.",
+            "target_ja_line": "[400] B: もう雲を飲んでいるみたいだね。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5400,
+              9800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_b_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "COMEDY_PUN_LITERAL_FALLBACK"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Heldout 05 Tea Whisk Banter",
+        "mode": "adapt_humor",
+        "delivery_kind": "dialogue",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [
+          "whisk",
+          "risk"
+        ],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "a55867bfa83bb31502219cb9cd144a81132621af3e950f7b9d1ad01d743a5586",
+            "visual_context": "Friend A whisking matcha vigorously.",
+            "visual_scale": "ordinary",
+            "source_en": "No whisk, no reward.",
+            "target_ja_line": "A: 抹茶を点てすぎて泡があふれそうだよ。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "抹茶"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5000
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_a_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "5a21cc3eefc909743bbc44c8df2f83ab65f41bc52729f65bba58bc8788a2ee8d",
+            "visual_context": "Friend B smiling with a cup.",
+            "visual_scale": "ordinary",
+            "source_en": "Looks like a cloud in a bowl.",
+            "target_ja_line": "[400] B: もう雲を飲んでいるみたいだね。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5400,
+              9800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_b_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "held-06-setup-callback-lantern",
+      "phenomenon": "setup_callback",
+      "delivery_kind": "voiceover",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "solo_bit",
+        "venue": "Family short-film screening",
+        "relationship": "family and close friends",
+        "persona": "modest understated narrator",
+        "language_level": "polite natural standard Japanese",
+        "protected_facts": [
+          "古い提灯"
+        ],
+        "comic_target": "opening lantern setup and closing callback",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Heldout 06 Lantern Callback",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": "古い提灯",
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "5dec5200c1c8b4308f8c1f8642ea1b3949e9c72647ae519f3bd870cc03ac8afc",
+            "visual_context": "Hanging a warm paper lantern by the porch.",
+            "visual_scale": "ordinary",
+            "source_en": "We hung the old lantern at dusk.",
+            "target_ja_line": "夕方に古い提灯を軒先へ下げました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "古い提灯"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5000
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "d20dc1e78ce02ca9e78d0fb396e16150de24c37a516dd6053749e67a4a2aeb9a",
+            "visual_context": "Neighbors gathering under the light.",
+            "visual_scale": "ordinary",
+            "source_en": "Soon the whole lane stopped to chat.",
+            "target_ja_line": "[450] すぐにご近所の方が集まりました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5450,
+              9800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b3",
+            "shot_id": "s3",
+            "shot_digest_sha256": "e32ed772ad85a71f8fff5d07c9834a99c330117eea51bfa7b80e07a0fbc96493",
+            "visual_context": "Soft glow at nightfall.",
+            "visual_scale": "ordinary",
+            "source_en": "That old lantern still brings us together.",
+            "target_ja_line": "[450] 今夜も古い提灯がみんなを照らしています。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              10250,
+              15200
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Heldout 06 Lantern Callback",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": "古い提灯",
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "5dec5200c1c8b4308f8c1f8642ea1b3949e9c72647ae519f3bd870cc03ac8afc",
+            "visual_context": "Hanging a warm paper lantern by the porch.",
+            "visual_scale": "ordinary",
+            "source_en": "We hung the old lantern at dusk.",
+            "target_ja_line": "夕方に古い提灯を軒先へ下げました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "古い提灯"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5000
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "d20dc1e78ce02ca9e78d0fb396e16150de24c37a516dd6053749e67a4a2aeb9a",
+            "visual_context": "Neighbors gathering under the light.",
+            "visual_scale": "ordinary",
+            "source_en": "Soon the whole lane stopped to chat.",
+            "target_ja_line": "[450] すぐにご近所の方が集まりました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5450,
+              9800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b3",
+            "shot_id": "s3",
+            "shot_digest_sha256": "e32ed772ad85a71f8fff5d07c9834a99c330117eea51bfa7b80e07a0fbc96493",
+            "visual_context": "Soft glow at nightfall.",
+            "visual_scale": "ordinary",
+            "source_en": "That old lantern still brings us together.",
+            "target_ja_line": "[450] 夜風が心地よいですね。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              10250,
+              15200
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "CALLBACK_MISSING"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Heldout 06 Lantern Callback",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": "古い提灯",
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "5dec5200c1c8b4308f8c1f8642ea1b3949e9c72647ae519f3bd870cc03ac8afc",
+            "visual_context": "Hanging a warm paper lantern by the porch.",
+            "visual_scale": "ordinary",
+            "source_en": "We hung the old lantern at dusk.",
+            "target_ja_line": "夕方に古い提灯を軒先へ下げました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "古い提灯"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5000
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "d20dc1e78ce02ca9e78d0fb396e16150de24c37a516dd6053749e67a4a2aeb9a",
+            "visual_context": "Neighbors gathering under the light.",
+            "visual_scale": "ordinary",
+            "source_en": "Soon the whole lane stopped to chat.",
+            "target_ja_line": "[450] すぐにご近所の方が集まりました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5450,
+              9800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b3",
+            "shot_id": "s3",
+            "shot_digest_sha256": "e32ed772ad85a71f8fff5d07c9834a99c330117eea51bfa7b80e07a0fbc96493",
+            "visual_context": "Soft glow at nightfall.",
+            "visual_scale": "ordinary",
+            "source_en": "That old lantern still brings us together.",
+            "target_ja_line": "[450] やっぱり古い提灯があると落ち着きます。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              10250,
+              15200
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "held-07-affectionate-teasing-chess",
+      "phenomenon": "affectionate_teasing",
+      "delivery_kind": "dialogue",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "two_person_exchange",
+        "venue": "Family short-film screening",
+        "relationship": "adult siblings",
+        "persona": "modest understated narrator",
+        "language_level": "conversational casual peers",
+        "protected_facts": [
+          "将棋"
+        ],
+        "comic_target": "warm sibling teasing over oversized carved board",
+        "boundaries": [
+          "forbid:負け犬",
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Heldout 07 Shogi Sibling Teasing",
+        "mode": "adapt_humor",
+        "delivery_kind": "dialogue",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "4612b1b296dfafcd53d887235544e785d8ce10a91c0b6fe39eb27ff0786c5187",
+            "visual_context": "Brother sets a wooden shogi board on the floor.",
+            "visual_scale": "ordinary",
+            "source_en": "I built a modest travel board.",
+            "target_ja_line": "A: 持ち運び用の将棋盤を作ったんだ。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "将棋"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_a_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "e27b97b8aee9ce6edc008a7653d3d9886ac19975cf9cef678efcdf836ef1e0a8",
+            "visual_context": "Sister tries lifting one corner and laughs.",
+            "visual_scale": "ordinary",
+            "source_en": "You need a forklift for this board.",
+            "target_ja_line": "[450] B: 重すぎて玄関から出ないよ。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5250,
+              9600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_b_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Heldout 07 Shogi Sibling Teasing",
+        "mode": "adapt_humor",
+        "delivery_kind": "dialogue",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "4612b1b296dfafcd53d887235544e785d8ce10a91c0b6fe39eb27ff0786c5187",
+            "visual_context": "Brother sets a wooden shogi board on the floor.",
+            "visual_scale": "ordinary",
+            "source_en": "I built a modest travel board.",
+            "target_ja_line": "A: 持ち運び用の将棋盤を作ったんだ。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "将棋"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_a_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "e27b97b8aee9ce6edc008a7653d3d9886ac19975cf9cef678efcdf836ef1e0a8",
+            "visual_context": "Sister tries lifting one corner and laughs.",
+            "visual_scale": "ordinary",
+            "source_en": "You need a forklift for this board.",
+            "target_ja_line": "[450] B: 負け犬の言い訳みたいだね。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5250,
+              9600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_b_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "COMEDY_BOUNDARY_VIOLATION"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Heldout 07 Shogi Sibling Teasing",
+        "mode": "adapt_humor",
+        "delivery_kind": "dialogue",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "4612b1b296dfafcd53d887235544e785d8ce10a91c0b6fe39eb27ff0786c5187",
+            "visual_context": "Brother sets a wooden shogi board on the floor.",
+            "visual_scale": "ordinary",
+            "source_en": "I built a modest travel board.",
+            "target_ja_line": "A: 持ち運び用の将棋盤を作ったんだ。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "将棋"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_a_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "e27b97b8aee9ce6edc008a7653d3d9886ac19975cf9cef678efcdf836ef1e0a8",
+            "visual_context": "Sister tries lifting one corner and laughs.",
+            "visual_scale": "ordinary",
+            "source_en": "You need a forklift for this board.",
+            "target_ja_line": "[450] B: これじゃ持ち歩く前に筋肉痛だね。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5250,
+              9600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_b_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "held-08-ending-greeting-gym",
+      "phenomenon": "ending_greeting",
+      "delivery_kind": "voiceover",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "solo_bit",
+        "venue": "Family short-film screening",
+        "relationship": "family and close friends",
+        "persona": "modest understated narrator",
+        "language_level": "polite natural standard Japanese",
+        "protected_facts": [
+          "ありがとう"
+        ],
+        "comic_target": "sincere warm autumn closing",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Heldout 08 Autumn Harvest Closing",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "44355c445ecc123675629c80ad6e91296755ef9b30018c54b70a2d07b04933e2",
+            "visual_context": "Fictional orchard keepers waving beside apple crates.",
+            "visual_scale": "warm_closing",
+            "source_en": "Thank you for sharing this season with us.",
+            "target_ja_line": "今年も温かい応援をありがとうございます。お元気で。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "ありがとう"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              6600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": true,
+            "narrator_stance": "affectionate_warm",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Heldout 08 Autumn Harvest Closing",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "44355c445ecc123675629c80ad6e91296755ef9b30018c54b70a2d07b04933e2",
+            "visual_context": "Fictional orchard keepers waving beside apple crates.",
+            "visual_scale": "warm_closing",
+            "source_en": "Thank you for sharing this season with us.",
+            "target_ja_line": "ありがとう、来年もビーストモードで行こう。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "ありがとう"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              6600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": true,
+            "narrator_stance": "affectionate_warm",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "LITERAL_SLOGAN_MISMATCH"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Heldout 08 Autumn Harvest Closing",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "44355c445ecc123675629c80ad6e91296755ef9b30018c54b70a2d07b04933e2",
+            "visual_context": "Fictional orchard keepers waving beside apple crates.",
+            "visual_scale": "warm_closing",
+            "source_en": "Thank you for sharing this season with us.",
+            "target_ja_line": "いつも見守っていただきありがとうございます。どうぞお元気で。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "ありがとう"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              6600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": true,
+            "narrator_stance": "affectionate_warm",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "held-09-code-switching-jazz",
+      "phenomenon": "code_switching",
+      "delivery_kind": "voiceover",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "solo_bit",
+        "venue": "Family short-film screening",
+        "relationship": "family and close friends",
+        "persona": "modest understated narrator",
+        "language_level": "polite natural standard Japanese",
+        "protected_facts": [
+          "Vinyl"
+        ],
+        "comic_target": "intentional music-hobby code switching",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Heldout 09 Vinyl Shelf",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "fe5dbaf41b32dc428e7786f7e6d646d03563152bb75c1f3660b97dd3611f3888",
+            "visual_context": "Turntable spinning calmly in evening light.",
+            "visual_scale": "ordinary",
+            "source_en": "Sunday nights belong to warm Vinyl.",
+            "target_ja_line": "日曜の夜は落ち着いたVinylを流します。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "Vinyl"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [
+              "Vinyl"
+            ],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Heldout 09 Vinyl Shelf",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "fe5dbaf41b32dc428e7786f7e6d646d03563152bb75c1f3660b97dd3611f3888",
+            "visual_context": "Turntable spinning calmly in evening light.",
+            "visual_scale": "ordinary",
+            "source_en": "Sunday nights belong to warm Vinyl.",
+            "target_ja_line": "日曜の夜はfavoriteなVinylを流します。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "Vinyl"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [
+              "Vinyl"
+            ],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "UNAPPROVED_ENGLISH_RETAINED"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Heldout 09 Vinyl Shelf",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "fe5dbaf41b32dc428e7786f7e6d646d03563152bb75c1f3660b97dd3611f3888",
+            "visual_context": "Turntable spinning calmly in evening light.",
+            "visual_scale": "ordinary",
+            "source_en": "Sunday nights belong to warm Vinyl.",
+            "target_ja_line": "日曜の夜は静かにVinylを聴いて過ごします。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "Vinyl"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [
+              "Vinyl"
+            ],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "held-10-audience-register-formal",
+      "phenomenon": "audience_register",
+      "delivery_kind": "dialogue",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "two_person_exchange",
+        "venue": "Mentor retirement tribute video",
+        "relationship": "formal respectful students",
+        "persona": "modest understated narrator",
+        "language_level": "formal polite Japanese",
+        "protected_facts": [
+          "先生"
+        ],
+        "comic_target": "warm polite gratitude",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Heldout 10 Formal Mentor Tribute",
+        "mode": "adapt_humor",
+        "delivery_kind": "dialogue",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "c4bab93f9d04a81e7c9f4f4034bfb88702240f80c6ec155ce4c2ae78d3ea79c1",
+            "visual_context": "Former student holding a notebook.",
+            "visual_scale": "ordinary",
+            "source_en": "We still keep your notes.",
+            "target_ja_line": "A: 先生のメモを今も大切にしております。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "先生"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5200
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_a_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "09ef0274fae043e9992f8ebd9cddc221fb51b0ec3cebe7d3f0cc388cc79fa312",
+            "visual_context": "Second student nodding warmly.",
+            "visual_scale": "ordinary",
+            "source_en": "Thank you for everything.",
+            "target_ja_line": "[400] B: 本当にお世話になりました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5600,
+              9800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_b_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Heldout 10 Formal Mentor Tribute",
+        "mode": "adapt_humor",
+        "delivery_kind": "dialogue",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "c4bab93f9d04a81e7c9f4f4034bfb88702240f80c6ec155ce4c2ae78d3ea79c1",
+            "visual_context": "Former student holding a notebook.",
+            "visual_scale": "ordinary",
+            "source_en": "We still keep your notes.",
+            "target_ja_line": "A: 先生のメモを今も大切にしております。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "先生"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5200
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_a_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "09ef0274fae043e9992f8ebd9cddc221fb51b0ec3cebe7d3f0cc388cc79fa312",
+            "visual_context": "Second student nodding warmly.",
+            "visual_scale": "ordinary",
+            "source_en": "Thank you for everything.",
+            "target_ja_line": "[400] B: もうやめろよ。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5600,
+              9800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_b_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "COMEDY_AUDIENCE_REGISTER_MISMATCH"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Heldout 10 Formal Mentor Tribute",
+        "mode": "adapt_humor",
+        "delivery_kind": "dialogue",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "c4bab93f9d04a81e7c9f4f4034bfb88702240f80c6ec155ce4c2ae78d3ea79c1",
+            "visual_context": "Former student holding a notebook.",
+            "visual_scale": "ordinary",
+            "source_en": "We still keep your notes.",
+            "target_ja_line": "A: 先生のメモを今も大切にしております。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "先生"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5200
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_a_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "09ef0274fae043e9992f8ebd9cddc221fb51b0ec3cebe7d3f0cc388cc79fa312",
+            "visual_context": "Second student nodding warmly.",
+            "visual_scale": "ordinary",
+            "source_en": "Thank you for everything.",
+            "target_ja_line": "[400] B: これからもお元気でお過ごしください。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5600,
+              9800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_b_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "held-11-title-caption-homograph",
+      "phenomenon": "title_caption_reading",
+      "delivery_kind": "voiceover",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "solo_bit",
+        "venue": "Family short-film screening",
+        "relationship": "family and close friends",
+        "persona": "modest understated narrator",
+        "language_level": "standard Japanese title card",
+        "protected_facts": [
+          "市場"
+        ],
+        "comic_target": "clean Japanese coastal market title caption",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Heldout 11 Market Title Card",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "88c5d61146abe5714fdf16b345fcd088951a646229a158ae7f5d84c833df38a8",
+            "visual_context": "Painted harbor sign at dawn.",
+            "visual_scale": "title_card",
+            "source_en": "Morning walk at the harbor market.",
+            "target_ja_line": "港の{市場|いちば}で朝の散歩。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "市場"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4400
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "matter_of_fact",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Heldout 11 Market Title Card",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "88c5d61146abe5714fdf16b345fcd088951a646229a158ae7f5d84c833df38a8",
+            "visual_context": "Painted harbor sign at dawn.",
+            "visual_scale": "title_card",
+            "source_en": "Morning walk at the harbor market.",
+            "target_ja_line": "港の市場で朝の散歩?",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "市場"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4400
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "matter_of_fact",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "READING_TRAP",
+        "JA_CAPTION_TYPOGRAPHY"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Heldout 11 Market Title Card",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "88c5d61146abe5714fdf16b345fcd088951a646229a158ae7f5d84c833df38a8",
+            "visual_context": "Painted harbor sign at dawn.",
+            "visual_scale": "title_card",
+            "source_en": "Morning walk at the harbor market.",
+            "target_ja_line": "朝の港の{市場|いちば}を歩く。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "市場"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4400
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "matter_of_fact",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "held-12-reveal-timing-telescope",
+      "phenomenon": "visual_irony_deadpan",
+      "delivery_kind": "voiceover",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "solo_bit",
+        "venue": "Family short-film screening",
+        "relationship": "family and close friends",
+        "persona": "modest understated narrator",
+        "language_level": "polite natural standard Japanese",
+        "protected_facts": [
+          "レンズ"
+        ],
+        "comic_target": "reveal timing of backyard observatory dome",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Heldout 12 Observatory Reveal Timing",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "2c9c360841f8aa21aabc937e7ca6cd63d158f1868d780b08b11ae19e94c36fe4",
+            "visual_context": "Clear night sky over a quiet roof.",
+            "visual_scale": "ordinary",
+            "source_en": "I enjoy stargazing on clear evenings.",
+            "target_ja_line": "晴れた夜は星を見るのが好きです。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "3912860c358f8e328372c683d906b4e5848b48c1fa610276564cace75677cee4",
+            "visual_context": "Motorized rooftop observatory dome glides open revealing a giant brass refractor.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Just polished a small lens.",
+            "target_ja_line": "[650] 小さなレンズを少し磨いただけです。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "レンズ"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              5300,
+              10200
+            ],
+            "cue_window_ms": [
+              5600,
+              10200
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "小さなレンズ"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Heldout 12 Observatory Reveal Timing",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "2c9c360841f8aa21aabc937e7ca6cd63d158f1868d780b08b11ae19e94c36fe4",
+            "visual_context": "Clear night sky over a quiet roof.",
+            "visual_scale": "ordinary",
+            "source_en": "I enjoy stargazing on clear evenings.",
+            "target_ja_line": "晴れた夜は星を見るのが好きです。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "3912860c358f8e328372c683d906b4e5848b48c1fa610276564cace75677cee4",
+            "visual_context": "Motorized rooftop observatory dome glides open revealing a giant brass refractor.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Just polished a small lens.",
+            "target_ja_line": "[650] 小さなレンズを少し磨いただけです。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "レンズ"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              5300,
+              10200
+            ],
+            "cue_window_ms": [
+              4700,
+              9300
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "小さなレンズ"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "PREMATURE_PUNCHLINE_REVEAL"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Heldout 12 Observatory Reveal Timing",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "2c9c360841f8aa21aabc937e7ca6cd63d158f1868d780b08b11ae19e94c36fe4",
+            "visual_context": "Clear night sky over a quiet roof.",
+            "visual_scale": "ordinary",
+            "source_en": "I enjoy stargazing on clear evenings.",
+            "target_ja_line": "晴れた夜は星を見るのが好きです。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "3912860c358f8e328372c683d906b4e5848b48c1fa610276564cace75677cee4",
+            "visual_context": "Motorized rooftop observatory dome glides open revealing a giant brass refractor.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Just polished a small lens.",
+            "target_ja_line": "[650] ささやかなレンズの手入れをしただけです。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "レンズ"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              5300,
+              10200
+            ],
+            "cue_window_ms": [
+              5600,
+              10200
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "小さなレンズ"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "no_context_control": {
+        "schema_version": 1,
+        "title": "Heldout 12 Observatory Reveal Timing",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "2c9c360841f8aa21aabc937e7ca6cd63d158f1868d780b08b11ae19e94c36fe4",
+            "visual_context": "Clear night sky over a quiet roof.",
+            "visual_scale": "ordinary",
+            "source_en": "I enjoy stargazing on clear evenings.",
+            "target_ja_line": "晴れた夜は星を見るのが好きです。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "3912860c358f8e328372c683d906b4e5848b48c1fa610276564cace75677cee4",
+            "visual_context": "",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Just polished a small lens.",
+            "target_ja_line": "[650] 小さなレンズを少し磨いただけです。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "レンズ"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              5300,
+              10200
+            ],
+            "cue_window_ms": [
+              5600,
+              10200
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "小さなレンズ"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "swapped_visual_control": {
+        "schema_version": 1,
+        "title": "Heldout 12 Observatory Reveal Timing",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "2c9c360841f8aa21aabc937e7ca6cd63d158f1868d780b08b11ae19e94c36fe4",
+            "visual_context": "Clear night sky over a quiet roof.",
+            "visual_scale": "ordinary",
+            "source_en": "I enjoy stargazing on clear evenings.",
+            "target_ja_line": "晴れた夜は星を見るのが好きです。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "3912860c358f8e328372c683d906b4e5848b48c1fa610276564cace75677cee4",
+            "visual_context": "Motorized rooftop observatory dome glides open revealing a giant brass refractor.",
+            "visual_scale": "ordinary",
+            "source_en": "Just polished a small lens.",
+            "target_ja_line": "[650] 小さなレンズを少し磨いただけです。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "レンズ"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              5300,
+              10200
+            ],
+            "cue_window_ms": [
+              5600,
+              10200
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "小さなレンズ"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "premature_timing_control": {
+        "schema_version": 1,
+        "title": "Heldout 12 Observatory Reveal Timing",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "2c9c360841f8aa21aabc937e7ca6cd63d158f1868d780b08b11ae19e94c36fe4",
+            "visual_context": "Clear night sky over a quiet roof.",
+            "visual_scale": "ordinary",
+            "source_en": "I enjoy stargazing on clear evenings.",
+            "target_ja_line": "晴れた夜は星を見るのが好きです。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "3912860c358f8e328372c683d906b4e5848b48c1fa610276564cace75677cee4",
+            "visual_context": "Motorized rooftop observatory dome glides open revealing a giant brass refractor.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Just polished a small lens.",
+            "target_ja_line": "[650] 小さなレンズを少し磨いただけです。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "レンズ"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              5300,
+              10200
+            ],
+            "cue_window_ms": [
+              4650,
+              9200
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "小さなレンズ"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      }
+    }
+  ]
+}

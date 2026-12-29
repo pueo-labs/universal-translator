@@ -127,6 +127,8 @@ pub struct ComedyDiffReport {
     pub callback_warning: Option<ComedyWarning>,
     pub after_warnings: Vec<ComedyWarning>,
     pub changes: Vec<ComedyBeatDiff>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storyboard_repair: Option<crate::short_film::ShortFilmRepairReport>,
 }
 
 /// Convert `{display|reading}` annotations into display or spoken text.
@@ -818,6 +820,7 @@ struct LoadedComedySource {
     embedded_pun_sources: Vec<String>,
     utset_audience: Option<String>,
     utset_format: Option<ComedyFormatKind>,
+    utset_json: Option<serde_json::Value>,
 }
 
 fn parse_string_list_field(val: &serde_json::Value, label: &str) -> UtResult<Vec<String>> {
@@ -1044,6 +1047,7 @@ fn load_loaded_source(path: &Path, opts: &ComedyCheckOptions) -> UtResult<Loaded
             embedded_pun_sources,
             utset_audience,
             utset_format,
+            utset_json: Some(obj),
         });
     }
 
@@ -1055,6 +1059,7 @@ fn load_loaded_source(path: &Path, opts: &ComedyCheckOptions) -> UtResult<Loaded
         embedded_pun_sources: Vec::new(),
         utset_audience: None,
         utset_format: None,
+        utset_json: None,
     })
 }
 
@@ -1123,10 +1128,20 @@ fn check_loaded_source_with_guard(
 
     let script_report = check_script(&loaded.script, &loaded.merged_opts)?;
     if !guard_active {
+        let storyboard_report = match &loaded.utset_json {
+            Some(obj) => crate::short_film::validate_utset_storyboard(
+                obj,
+                &loaded.script,
+                None,
+                &loaded.merged_opts,
+            )?,
+            None => None,
+        };
         return Ok((
             ComedyCheckedReport {
                 script_report,
                 brief_guard: None,
+                storyboard_report,
             },
             Some(loaded.kind.into()),
         ));
@@ -1179,6 +1194,15 @@ fn check_loaded_source_with_guard(
 
     let pun_refs: Vec<&str> = pun_sources.iter().map(String::as_str).collect();
     let guard_report = guard_comedy_script(&loaded.script, &brief, &pun_refs, &loaded.merged_opts)?;
+    let storyboard_report = match &loaded.utset_json {
+        Some(obj) => crate::short_film::validate_utset_storyboard(
+            obj,
+            &loaded.script,
+            Some(&brief),
+            &loaded.merged_opts,
+        )?,
+        None => None,
+    };
     let brief_guard = ComedyBriefGuardSummary {
         schema_version: SCHEMA_VERSION,
         format: guard_report.format,
@@ -1197,6 +1221,7 @@ fn check_loaded_source_with_guard(
         ComedyCheckedReport {
             script_report: combined_script_report,
             brief_guard: Some(brief_guard),
+            storyboard_report,
         },
         Some(loaded.kind.into()),
     ))
@@ -1350,6 +1375,7 @@ pub fn diff_scripts(
         callback_warning,
         after_warnings: after_report.warnings,
         changes,
+        storyboard_repair: None,
     })
 }
 
@@ -1361,9 +1387,12 @@ pub fn diff_files(
 ) -> UtResult<ComedyDiffReport> {
     let (before_script, _, _) = load_script_source(before_path, opts)?;
     let after = load_loaded_source(after_path, opts)?;
-    let mut report = diff_scripts(&before_script, &after.script, &after.merged_opts)?;
+    let merged_opts = after.merged_opts.clone();
+    let mut report = diff_scripts(&before_script, &after.script, &merged_opts)?;
     let (checked, _) = check_loaded_source_with_guard(after, &ComedyGuardOptions::default())?;
     report.after_warnings = checked.script_report.warnings;
+    report.storyboard_repair =
+        crate::short_film::diff_utset_storyboards(before_path, after_path, &merged_opts)?;
     Ok(report)
 }
 
@@ -1433,13 +1462,16 @@ pub struct ComedyBriefGuardSummary {
     pub warnings: Vec<ComedyWarning>,
 }
 
-/// File check report flattening `ComedyScriptReport` keys and attaching optional `brief_guard`.
+/// File check report flattening `ComedyScriptReport` keys and attaching optional `brief_guard`
+/// and `storyboard_report`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComedyCheckedReport {
     #[serde(flatten)]
     pub script_report: ComedyScriptReport,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brief_guard: Option<ComedyBriefGuardSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storyboard_report: Option<crate::short_film::ShortFilmReport>,
 }
 
 /// Deterministic proof that missing local voice synthesis leaves approved script text and cues intact.

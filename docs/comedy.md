@@ -64,12 +64,16 @@ Validate a script or `.utset` file offline (with optional `ComedyBrief` guard fl
 
 ```sh
 translator comedy check docs/examples/office-lights.utset --json
+translator comedy check docs/examples/craftsman-year-end.utset --json
 translator comedy check script.txt --brief brief.json --audience "Tokyo office peers" --protected-fact "10分間動かないと電気が消える" --pun-source "hang up" --keep "10分間動かないと電気が消える" --setup "手を振る" --target-seconds 60 --json
 translator comedy diff before.txt after.txt --setup "手を振る" --dialogue --json
+translator comedy repair docs/examples/craftsman-year-end.utset --beat-id beat-10 --text "[600] おかげさまで、今年も穏やかに過ごせました。皆さん、どうぞよいお年を。" --json
 python -I -B scripts/local_voice.py --check-script < script.txt
 python -I -B scripts/local_voice.py --compare-takes script.txt --lang ja --take-a-speed 1.0 --take-b-speed 1.15
 python -I -B scripts/local_voice.py --diff first second
 ```
+
+See [short-film-localization.md](short-film-localization.md) for the synthetic 45-75s short-film storyboard fixture, deadpan contrast controls, and frozen development/held-out contrast splits.
 
 Run this PowerShell example in a clean folder with UTF-8 output and a configured helper. Choose a fresh filename or directory for each export. To try another ending, edit the last line in `script.txt` between the two renders. The second command with `--reuse` uses the earlier local audio for unchanged `(role, reading)` pairs (and invalidates Role B automatically if `--role-b-semitones` or `--ja-voice-b` changes). Only use a trusted take with the desired voice. Leave out `--reuse` when changing voices or dictionaries.
 

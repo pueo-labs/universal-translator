@@ -13,6 +13,7 @@ pub mod multimodal_discover;
 pub mod patterns;
 mod quick;
 pub mod repair;
+pub mod short_film;
 pub mod speech;
 pub mod track;
 pub mod track_link;
