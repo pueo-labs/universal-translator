@@ -186,6 +186,53 @@ def main() -> None:
         assert manifest["binary_sha256"] == hashlib.sha256(Path(args.translator).read_bytes()).hexdigest()
         validate_against_schema(manifest, schemas["run-manifest.schema.json"], "run-manifest")
 
+        manifest_verify = subprocess.run(
+            [
+                args.translator,
+                "manifest",
+                "verify",
+                str(manifest_cli_path),
+                "--source",
+                str(src_txt),
+                "--out",
+                str(out_txt),
+                "--check-binary",
+                "--json",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        verify_doc = json.loads(manifest_verify.stdout)
+        assert verify_doc["status"] == "verified"
+        assert verify_doc["manifest_kind"] == "ut-run-manifest.v1"
+        assert verify_doc["schema_version"] == 1
+        assert verify_doc["binary_checked"] is True
+        assert len(verify_doc["verified_artifacts"]) == 3
+        assert verify_doc["unverified_declared_artifacts"] == []
+
+        tampered_src = tmp / "sample.tampered.txt"
+        tampered_src.write_text("Our train leaves at 09:31 from platform 4.\n", encoding="utf-8")
+        tampered_verify = subprocess.run(
+            [
+                args.translator,
+                "manifest",
+                "verify",
+                str(manifest_cli_path),
+                "--source",
+                str(tampered_src),
+                "--json",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert tampered_verify.returncode != 0
+        tampered_doc = json.loads(tampered_verify.stdout)
+        assert tampered_doc["status"] == "failed"
+
         self_test = subprocess.run(
             [args.translator, "serve", "--self-test", "--json"],
             check=True,

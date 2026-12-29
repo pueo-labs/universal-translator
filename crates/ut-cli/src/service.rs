@@ -1065,13 +1065,17 @@ fn write_http_json(stream: &mut TcpStream, status: &str, body: &str) -> io::Resu
 
 pub(crate) fn cmd_manifest(args: &[String], json_mode: bool) -> UtResult<()> {
     let sub = args.first().map(String::as_str).unwrap_or("");
-    if sub != "create" {
-        return Err(UtError::Usage(
-            "translator manifest create <in_file> [--out <out_file>] --manifest <manifest.json> [--model-file <file>] [--langpack <pack>] [--receipt-file <file>] [--seed N] [--json]"
+    match sub {
+        "create" => cmd_manifest_create(&args[1..], json_mode),
+        "verify" => cmd_manifest_verify(&args[1..], json_mode),
+        _ => Err(UtError::Usage(
+            "translator manifest create <in_file> [--out <out_file>] --manifest <manifest.json> [--model-file <file>] [--langpack <pack>] [--receipt-file <file>] [--seed N] [--json]\n  translator manifest verify <manifest.json> [--source <file>] [--out <file>] [--model-file <file>] [--langpack <file>] [--receipt-file <file>] [--check-binary] [--json]"
                 .into(),
-        ));
+        )),
     }
-    let rest = &args[1..];
+}
+
+fn cmd_manifest_create(rest: &[String], json_mode: bool) -> UtResult<()> {
     let in_file = positional(rest, 0).ok_or_else(|| {
         UtError::Usage("manifest create requires <in_file> and --manifest <manifest.json>".into())
     })?;
@@ -1150,11 +1154,894 @@ pub(crate) fn cmd_manifest(args: &[String], json_mode: bool) -> UtResult<()> {
     Ok(())
 }
 
+struct ManifestVerifyArgs {
+    manifest_path: String,
+    source: Option<String>,
+    out: Option<String>,
+    model_file: Option<String>,
+    langpack: Option<String>,
+    receipt_file: Option<String>,
+    check_binary: bool,
+}
+
+struct ManifestEntry {
+    sha256: String,
+    bytes: Option<u64>,
+}
+
+struct ValidatedManifest {
+    schema_version: u64,
+    manifest_kind: String,
+    source_sha256: String,
+    binary_sha256: Option<String>,
+    model_sha256: Option<String>,
+    pack_sha256: Option<String>,
+    receipt_sha256: Option<String>,
+    inputs: Vec<ManifestEntry>,
+    outputs: Vec<ManifestEntry>,
+}
+
+struct HashedArtifact {
+    name: String,
+    sha256: String,
+    bytes: u64,
+}
+
+fn parse_manifest_verify_args(args: &[String]) -> UtResult<ManifestVerifyArgs> {
+    let mut positionals = Vec::new();
+    let mut source = None;
+    let mut out = None;
+    let mut model_file = None;
+    let mut langpack = None;
+    let mut receipt_file = None;
+    let mut check_binary = false;
+    let mut after_terminator = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let a = &args[i];
+        if !after_terminator && a == "--" {
+            after_terminator = true;
+            i += 1;
+            continue;
+        }
+        if !after_terminator && a.starts_with("--") {
+            let mut take_val =
+                |flag: &str, slot: &mut Option<String>, inline: Option<&str>| -> UtResult<()> {
+                    if slot.is_some() {
+                        return Err(UtError::Usage(format!(
+                            "flag '{flag}' may only be specified once"
+                        )));
+                    }
+                    let val = if let Some(v) = inline {
+                        v.to_string()
+                    } else {
+                        i += 1;
+                        args.get(i).cloned().ok_or_else(|| {
+                            UtError::Usage(format!("flag '{flag}' requires a value"))
+                        })?
+                    };
+                    if val.is_empty() {
+                        return Err(UtError::Usage(format!(
+                            "flag '{flag}' requires a non-empty file path"
+                        )));
+                    }
+                    *slot = Some(val);
+                    Ok(())
+                };
+
+            let (flag_name, inline_val) = match a.split_once('=') {
+                Some((k, v)) => (k, Some(v)),
+                None => (a.as_str(), None),
+            };
+
+            match flag_name {
+                "--source" => take_val("--source", &mut source, inline_val)?,
+                "--out" => take_val("--out", &mut out, inline_val)?,
+                "--model-file" => take_val("--model-file", &mut model_file, inline_val)?,
+                "--langpack" => take_val("--langpack", &mut langpack, inline_val)?,
+                "--receipt-file" => take_val("--receipt-file", &mut receipt_file, inline_val)?,
+                "--check-binary" => {
+                    if inline_val.is_some() {
+                        return Err(UtError::Usage(
+                            "--check-binary does not take a value".into(),
+                        ));
+                    }
+                    check_binary = true;
+                }
+                "--json" => {
+                    if inline_val.is_some() {
+                        return Err(UtError::Usage("--json does not take a value".into()));
+                    }
+                }
+                other => {
+                    return Err(UtError::Usage(format!(
+                        "unknown flag '{other}' for manifest verify"
+                    )));
+                }
+            }
+            i += 1;
+            continue;
+        }
+        positionals.push(a.clone());
+        i += 1;
+    }
+
+    if positionals.len() != 1 {
+        return Err(UtError::Usage(
+            "manifest verify requires exactly one <manifest.json> path".into(),
+        ));
+    }
+
+    Ok(ManifestVerifyArgs {
+        manifest_path: positionals.remove(0),
+        source,
+        out,
+        model_file,
+        langpack,
+        receipt_file,
+        check_binary,
+    })
+}
+
+fn read_manifest_json(path: &Path) -> UtResult<Value> {
+    let meta = fs::symlink_metadata(path).map_err(|_| UtError::UnsupportedInput {
+        code: "FILE_NOT_FOUND".into(),
+        message: format!("manifest file does not exist: {}", path.display()),
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(UtError::SecurityRefusal {
+            code: "SYMLINK_OR_NON_REGULAR".into(),
+            message: format!(
+                "manifest file must be a regular non-symlink file: {}",
+                path.display()
+            ),
+        });
+    }
+    if meta.len() > MAX_MANIFEST_FILE_BYTES {
+        return Err(UtError::SecurityRefusal {
+            code: "INPUT_FILE_TOO_LARGE".into(),
+            message: format!("manifest file exceeds {MAX_MANIFEST_FILE_BYTES}-byte safety limit"),
+        });
+    }
+    let mut reader = fs::File::open(path)?.take(MAX_MANIFEST_FILE_BYTES.saturating_add(1));
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_MANIFEST_FILE_BYTES {
+        return Err(UtError::SecurityRefusal {
+            code: "INPUT_FILE_TOO_LARGE".into(),
+            message: format!("manifest file exceeds {MAX_MANIFEST_FILE_BYTES}-byte safety limit"),
+        });
+    }
+    if bytes.len() as u64 != meta.len() || reader.get_ref().metadata()?.len() != meta.len() {
+        return Err(UtError::Usage(
+            "Manifest file changed during reading".into(),
+        ));
+    }
+    serde_json::from_slice(&bytes).map_err(|e| UtError::UnsupportedInput {
+        code: "MANIFEST_INVALID_JSON".into(),
+        message: format!("invalid manifest JSON in {}: {e}", path.display()),
+    })
+}
+
+fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn failure_entry(code: &str, field: &str, message: String) -> Value {
+    json!({
+        "code": code,
+        "field": field,
+        "message": message,
+    })
+}
+
+fn parse_artifact_array(
+    map: &serde_json::Map<String, Value>,
+    field: &str,
+    failures: &mut Vec<Value>,
+) -> Option<Vec<ManifestEntry>> {
+    let Some(val) = map.get(field) else {
+        failures.push(failure_entry(
+            "MISSING_FIELD",
+            field,
+            format!("manifest missing required '{field}' array"),
+        ));
+        return None;
+    };
+    let Some(items) = val.as_array() else {
+        failures.push(failure_entry(
+            "INVALID_FIELD",
+            field,
+            format!("manifest '{field}' must be a JSON array"),
+        ));
+        return None;
+    };
+    let mut parsed = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let item_path = format!("{field}[{idx}]");
+        let Some(obj) = item.as_object() else {
+            failures.push(failure_entry(
+                "INVALID_FIELD",
+                &item_path,
+                format!("{item_path} must be a JSON object"),
+            ));
+            continue;
+        };
+        let name_field = format!("{item_path}.name");
+        match obj.get("name").and_then(Value::as_str) {
+            Some(name) if !name.trim().is_empty() => {}
+            Some(_) => failures.push(failure_entry(
+                "INVALID_FIELD",
+                &name_field,
+                format!("{name_field} must be a non-empty string"),
+            )),
+            None => failures.push(failure_entry(
+                "MISSING_FIELD",
+                &name_field,
+                format!("{name_field} must be a non-empty string"),
+            )),
+        }
+
+        let sha_field = format!("{item_path}.sha256");
+        let sha = match obj.get("sha256") {
+            Some(Value::String(s)) if is_valid_sha256_hex(s) => Some(s.clone()),
+            Some(_) => {
+                failures.push(failure_entry(
+                    "MALFORMED_SHA256",
+                    &sha_field,
+                    format!("{sha_field} must be a 64-character lowercase hex SHA-256 digest"),
+                ));
+                None
+            }
+            None => {
+                failures.push(failure_entry(
+                    "MISSING_FIELD",
+                    &sha_field,
+                    format!("{sha_field} is required"),
+                ));
+                None
+            }
+        };
+
+        let bytes = if let Some(b_val) = obj.get("bytes") {
+            if let Some(n) = b_val.as_u64() {
+                Some(n)
+            } else {
+                let bytes_field = format!("{item_path}.bytes");
+                failures.push(failure_entry(
+                    "INVALID_FIELD",
+                    &bytes_field,
+                    format!("{bytes_field} must be a non-negative integer"),
+                ));
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some(sha256) = sha {
+            parsed.push(ManifestEntry { sha256, bytes });
+        }
+    }
+    Some(parsed)
+}
+
+fn parse_optional_digest(
+    map: &serde_json::Map<String, Value>,
+    field: &str,
+    failures: &mut Vec<Value>,
+) -> Option<String> {
+    let val = map.get(field)?;
+    match val.as_str() {
+        Some(s) if is_valid_sha256_hex(s) => Some(s.to_string()),
+        _ => {
+            failures.push(failure_entry(
+                "MALFORMED_SHA256",
+                field,
+                format!("{field} must be a 64-character lowercase hex SHA-256 digest"),
+            ));
+            None
+        }
+    }
+}
+
+fn validate_manifest_contract(doc: &Value) -> Result<ValidatedManifest, Vec<Value>> {
+    let mut failures = Vec::new();
+    let Some(map) = doc.as_object() else {
+        failures.push(failure_entry(
+            "INVALID_MANIFEST_TYPE",
+            "$",
+            "manifest top-level value must be a JSON object".into(),
+        ));
+        return Err(failures);
+    };
+
+    let expected_schema = u64::from(ut_core::SCHEMA_VERSION);
+    let schema_version = match map.get("schema_version") {
+        Some(v) if v.as_u64() == Some(expected_schema) => Some(expected_schema),
+        Some(v) => {
+            failures.push(failure_entry(
+                "SCHEMA_VERSION_MISMATCH",
+                "schema_version",
+                format!("expected schema_version {expected_schema}, got {v}"),
+            ));
+            None
+        }
+        None => {
+            failures.push(failure_entry(
+                "MISSING_FIELD",
+                "schema_version",
+                "manifest missing required 'schema_version'".into(),
+            ));
+            None
+        }
+    };
+
+    let manifest_kind = match map.get("manifest_kind") {
+        Some(Value::String(s)) if s == "ut-run-manifest.v1" => Some(s.clone()),
+        Some(v) => {
+            failures.push(failure_entry(
+                "MANIFEST_KIND_MISMATCH",
+                "manifest_kind",
+                format!("expected manifest_kind \"ut-run-manifest.v1\", got {v}"),
+            ));
+            None
+        }
+        None => {
+            failures.push(failure_entry(
+                "MISSING_FIELD",
+                "manifest_kind",
+                "manifest missing required 'manifest_kind'".into(),
+            ));
+            None
+        }
+    };
+
+    match map.get("network_egress") {
+        Some(Value::String(s)) if s == "denied" => {}
+        Some(v) => failures.push(failure_entry(
+            "NETWORK_EGRESS_MISMATCH",
+            "network_egress",
+            format!("expected network_egress \"denied\", got {v}"),
+        )),
+        None => failures.push(failure_entry(
+            "MISSING_FIELD",
+            "network_egress",
+            "manifest missing required 'network_egress'".into(),
+        )),
+    }
+
+    match map.get("translator_version") {
+        Some(Value::String(s)) if !s.trim().is_empty() => {}
+        Some(_) => failures.push(failure_entry(
+            "INVALID_FIELD",
+            "translator_version",
+            "translator_version must be a non-empty string".into(),
+        )),
+        None => failures.push(failure_entry(
+            "MISSING_FIELD",
+            "translator_version",
+            "manifest missing required 'translator_version'".into(),
+        )),
+    }
+
+    if let Some(abi) = map.get("abi_version")
+        && !abi.as_u64().is_some_and(|v| v >= 1)
+    {
+        failures.push(failure_entry(
+            "INVALID_FIELD",
+            "abi_version",
+            format!("abi_version must be an integer >= 1, got {abi}"),
+        ));
+    }
+
+    if let Some(seed) = map.get("seed")
+        && seed.as_i64().is_none()
+    {
+        failures.push(failure_entry(
+            "INVALID_FIELD",
+            "seed",
+            format!("seed must be an integer, got {seed}"),
+        ));
+    }
+
+    let source_sha256 = match map.get("source_sha256") {
+        Some(Value::String(s)) if is_valid_sha256_hex(s) => Some(s.clone()),
+        Some(_) => {
+            failures.push(failure_entry(
+                "MALFORMED_SHA256",
+                "source_sha256",
+                "source_sha256 must be a 64-character lowercase hex SHA-256 digest".into(),
+            ));
+            None
+        }
+        None => {
+            failures.push(failure_entry(
+                "MISSING_FIELD",
+                "source_sha256",
+                "manifest missing required 'source_sha256'".into(),
+            ));
+            None
+        }
+    };
+
+    let binary_sha256 = parse_optional_digest(map, "binary_sha256", &mut failures);
+    let model_sha256 = parse_optional_digest(map, "model_sha256", &mut failures);
+    let pack_sha256 = parse_optional_digest(map, "pack_sha256", &mut failures);
+    let receipt_sha256 = parse_optional_digest(map, "receipt_sha256", &mut failures);
+
+    let inputs = parse_artifact_array(map, "inputs", &mut failures);
+    let outputs = parse_artifact_array(map, "outputs", &mut failures);
+
+    if let Some(ref ins) = inputs {
+        if ins.is_empty() {
+            failures.push(failure_entry(
+                "MISSING_FIELD",
+                "inputs[0]",
+                "manifest 'inputs' must contain at least one entry matching source_sha256".into(),
+            ));
+        } else if let Some(ref src_sha) = source_sha256
+            && !ct_eq(ins[0].sha256.as_bytes(), src_sha.as_bytes())
+        {
+            failures.push(failure_entry(
+                "DIGEST_INCONSISTENCY",
+                "inputs[0].sha256",
+                format!(
+                    "inputs[0].sha256 ({}) does not match source_sha256 ({src_sha})",
+                    ins[0].sha256
+                ),
+            ));
+        }
+    }
+
+    match map.get("checks") {
+        Some(Value::Object(checks)) => {
+            if let Some(algo) = checks.get("hash_algorithm")
+                && algo.as_str() != Some("sha256")
+            {
+                failures.push(failure_entry(
+                    "INVALID_FIELD",
+                    "checks.hash_algorithm",
+                    format!("expected checks.hash_algorithm \"sha256\", got {algo}"),
+                ));
+            }
+            for (count_key, arr_len) in [
+                ("input_count", inputs.as_ref().map(Vec::len)),
+                ("output_count", outputs.as_ref().map(Vec::len)),
+            ] {
+                let field = format!("checks.{count_key}");
+                match checks.get(count_key) {
+                    Some(v) => match v.as_u64() {
+                        Some(declared) => {
+                            if let Some(actual) = arr_len
+                                && declared != actual as u64
+                            {
+                                failures.push(failure_entry(
+                                    "CHECK_COUNT_MISMATCH",
+                                    &field,
+                                    format!(
+                                        "{field} declares {declared}, but array has {actual} item(s)"
+                                    ),
+                                ));
+                            }
+                        }
+                        None => failures.push(failure_entry(
+                            "INVALID_FIELD",
+                            &field,
+                            format!("{field} must be a non-negative integer, got {v}"),
+                        )),
+                    },
+                    None => failures.push(failure_entry(
+                        "MISSING_FIELD",
+                        &field,
+                        format!("manifest missing required '{field}'"),
+                    )),
+                }
+            }
+        }
+        Some(_) => failures.push(failure_entry(
+            "INVALID_FIELD",
+            "checks",
+            "manifest 'checks' must be a JSON object".into(),
+        )),
+        None => failures.push(failure_entry(
+            "MISSING_FIELD",
+            "checks",
+            "manifest missing required 'checks' object".into(),
+        )),
+    }
+
+    if failures.is_empty()
+        && let (
+            Some(schema_version),
+            Some(manifest_kind),
+            Some(source_sha256),
+            Some(inputs),
+            Some(outputs),
+        ) = (
+            schema_version,
+            manifest_kind,
+            source_sha256,
+            inputs,
+            outputs,
+        )
+    {
+        Ok(ValidatedManifest {
+            schema_version,
+            manifest_kind,
+            source_sha256,
+            binary_sha256,
+            model_sha256,
+            pack_sha256,
+            receipt_sha256,
+            inputs,
+            outputs,
+        })
+    } else {
+        Err(failures)
+    }
+}
+
+fn emit_manifest_verify_failure(
+    manifest_path: &str,
+    manifest_kind: Value,
+    verified_artifacts: &[Value],
+    unverified_declared_artifacts: &[Value],
+    binary_checked: bool,
+    failures: &[Value],
+    json_mode: bool,
+) -> UtResult<()> {
+    let summary = failures
+        .iter()
+        .map(|f| {
+            let code = f["code"].as_str().unwrap_or("VERIFY_FAILED");
+            let field = f["field"].as_str().unwrap_or("$");
+            let msg = f["message"].as_str().unwrap_or("verification failed");
+            format!("[{code}] {field}: {msg}")
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "status": "failed",
+                "ok": false,
+                "manifest_path": manifest_path,
+                "manifest_kind": manifest_kind,
+                "schema_version": ut_core::SCHEMA_VERSION,
+                "verified_artifacts": verified_artifacts,
+                "unverified_declared_artifacts": unverified_declared_artifacts,
+                "binary_checked": binary_checked,
+                "failures": failures,
+            }))?
+        );
+    }
+    Err(UtError::UnsupportedInput {
+        code: "MANIFEST_VERIFY_FAILED".into(),
+        message: summary,
+    })
+}
+
+struct ArtifactCheck<'a> {
+    artifact: &'a str,
+    field: &'a str,
+    path: &'a str,
+    expected_sha: &'a str,
+    expected_bytes: Option<u64>,
+    bounded: bool,
+}
+
+fn verify_entry_against_file(
+    check: ArtifactCheck<'_>,
+    verified_artifacts: &mut Vec<Value>,
+    failures: &mut Vec<Value>,
+) -> UtResult<()> {
+    let hashed = hash_artifact_info(Path::new(check.path), check.bounded)?;
+    let mut matched = true;
+    if !ct_eq(hashed.sha256.as_bytes(), check.expected_sha.as_bytes()) {
+        matched = false;
+        failures.push(json!({
+            "code": "DIGEST_MISMATCH",
+            "artifact": check.artifact,
+            "field": check.field,
+            "path": check.path,
+            "expected": check.expected_sha,
+            "actual": hashed.sha256,
+            "message": format!(
+                "{} SHA-256 mismatch for {}: expected {}, got {}",
+                check.artifact, check.path, check.expected_sha, hashed.sha256
+            ),
+        }));
+    }
+    if let Some(exp_len) = check.expected_bytes
+        && hashed.bytes != exp_len
+    {
+        matched = false;
+        failures.push(json!({
+            "code": "SIZE_MISMATCH",
+            "artifact": check.artifact,
+            "field": format!("{}.bytes", check.field),
+            "path": check.path,
+            "expected_bytes": exp_len,
+            "actual_bytes": hashed.bytes,
+            "message": format!(
+                "{} byte length mismatch for {}: expected {}, got {}",
+                check.artifact, check.path, exp_len, hashed.bytes
+            ),
+        }));
+    }
+    if matched {
+        verified_artifacts.push(json!({
+            "artifact": check.artifact,
+            "field": check.field,
+            "path": check.path,
+            "sha256": hashed.sha256,
+            "bytes": hashed.bytes,
+        }));
+    }
+    Ok(())
+}
+
+fn cmd_manifest_verify(rest: &[String], json_mode: bool) -> UtResult<()> {
+    let opts = parse_manifest_verify_args(rest)?;
+    let doc = read_manifest_json(Path::new(&opts.manifest_path))?;
+
+    let manifest = match validate_manifest_contract(&doc) {
+        Ok(m) => m,
+        Err(failures) => {
+            let kind = doc.get("manifest_kind").cloned().unwrap_or(Value::Null);
+            return emit_manifest_verify_failure(
+                &opts.manifest_path,
+                kind,
+                &[],
+                &[],
+                false,
+                &failures,
+                json_mode,
+            );
+        }
+    };
+
+    let mut verified_artifacts = Vec::new();
+    let mut unverified_declared_artifacts = Vec::new();
+    let mut failures = Vec::new();
+    let mut binary_checked = false;
+
+    if let Some(ref src_path) = opts.source {
+        verify_entry_against_file(
+            ArtifactCheck {
+                artifact: "source",
+                field: "source_sha256",
+                path: src_path,
+                expected_sha: &manifest.source_sha256,
+                expected_bytes: manifest.inputs[0].bytes,
+                bounded: true,
+            },
+            &mut verified_artifacts,
+            &mut failures,
+        )?;
+    } else {
+        unverified_declared_artifacts.push(json!({
+            "artifact": "source",
+            "field": "source_sha256",
+            "sha256": manifest.source_sha256,
+        }));
+    }
+    for (idx, entry) in manifest.inputs.iter().enumerate().skip(1) {
+        unverified_declared_artifacts.push(json!({
+            "artifact": format!("input[{idx}]"),
+            "field": format!("inputs[{idx}].sha256"),
+            "sha256": entry.sha256,
+        }));
+    }
+
+    if let Some(ref out_path) = opts.out {
+        if let Some(out_entry) = manifest.outputs.first() {
+            verify_entry_against_file(
+                ArtifactCheck {
+                    artifact: "output",
+                    field: "outputs[0].sha256",
+                    path: out_path,
+                    expected_sha: &out_entry.sha256,
+                    expected_bytes: out_entry.bytes,
+                    bounded: true,
+                },
+                &mut verified_artifacts,
+                &mut failures,
+            )?;
+        } else {
+            failures.push(json!({
+                "code": "MISSING_DECLARED_DIGEST",
+                "artifact": "output",
+                "field": "outputs[0]",
+                "path": out_path,
+                "message": "--out supplied, but manifest declares no outputs",
+            }));
+        }
+    } else if let Some(out_entry) = manifest.outputs.first() {
+        unverified_declared_artifacts.push(json!({
+            "artifact": "output",
+            "field": "outputs[0].sha256",
+            "sha256": out_entry.sha256,
+        }));
+    }
+    for (idx, entry) in manifest.outputs.iter().enumerate().skip(1) {
+        unverified_declared_artifacts.push(json!({
+            "artifact": format!("output[{idx}]"),
+            "field": format!("outputs[{idx}].sha256"),
+            "sha256": entry.sha256,
+        }));
+    }
+
+    for (artifact, flag, field, declared, supplied, bounded) in [
+        (
+            "model",
+            "--model-file",
+            "model_sha256",
+            &manifest.model_sha256,
+            &opts.model_file,
+            false,
+        ),
+        (
+            "langpack",
+            "--langpack",
+            "pack_sha256",
+            &manifest.pack_sha256,
+            &opts.langpack,
+            true,
+        ),
+        (
+            "receipt",
+            "--receipt-file",
+            "receipt_sha256",
+            &manifest.receipt_sha256,
+            &opts.receipt_file,
+            true,
+        ),
+    ] {
+        match (supplied, declared) {
+            (Some(path), Some(expected_sha)) => {
+                verify_entry_against_file(
+                    ArtifactCheck {
+                        artifact,
+                        field,
+                        path,
+                        expected_sha,
+                        expected_bytes: None,
+                        bounded,
+                    },
+                    &mut verified_artifacts,
+                    &mut failures,
+                )?;
+            }
+            (Some(path), None) => {
+                failures.push(json!({
+                    "code": "MISSING_DECLARED_DIGEST",
+                    "artifact": artifact,
+                    "field": field,
+                    "path": path,
+                    "message": format!("{flag} supplied, but manifest omits '{field}'"),
+                }));
+            }
+            (None, Some(expected_sha)) => {
+                unverified_declared_artifacts.push(json!({
+                    "artifact": artifact,
+                    "field": field,
+                    "sha256": expected_sha,
+                }));
+            }
+            (None, None) => {}
+        }
+    }
+
+    if opts.check_binary {
+        if let Some(ref expected_sha) = manifest.binary_sha256 {
+            let exe = std::env::current_exe()?;
+            let exe_display = exe.display().to_string();
+            let prev_failures = failures.len();
+            verify_entry_against_file(
+                ArtifactCheck {
+                    artifact: "binary",
+                    field: "binary_sha256",
+                    path: &exe_display,
+                    expected_sha,
+                    expected_bytes: None,
+                    bounded: true,
+                },
+                &mut verified_artifacts,
+                &mut failures,
+            )?;
+            if failures.len() == prev_failures {
+                binary_checked = true;
+            }
+        } else {
+            failures.push(json!({
+                "code": "MISSING_DECLARED_DIGEST",
+                "artifact": "binary",
+                "field": "binary_sha256",
+                "message": "--check-binary supplied, but manifest omits 'binary_sha256'",
+            }));
+        }
+    } else if let Some(ref expected_sha) = manifest.binary_sha256 {
+        unverified_declared_artifacts.push(json!({
+            "artifact": "binary",
+            "field": "binary_sha256",
+            "sha256": expected_sha,
+        }));
+    }
+
+    if !failures.is_empty() {
+        return emit_manifest_verify_failure(
+            &opts.manifest_path,
+            json!(manifest.manifest_kind),
+            &verified_artifacts,
+            &unverified_declared_artifacts,
+            binary_checked,
+            &failures,
+            json_mode,
+        );
+    }
+
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "status": "verified",
+                "manifest_path": opts.manifest_path,
+                "manifest_kind": manifest.manifest_kind,
+                "schema_version": manifest.schema_version,
+                "verified_artifacts": verified_artifacts,
+                "unverified_declared_artifacts": unverified_declared_artifacts,
+                "binary_checked": binary_checked,
+            }))?
+        );
+    } else {
+        let verified_names: Vec<&str> = verified_artifacts
+            .iter()
+            .filter_map(|v| v["artifact"].as_str())
+            .collect();
+        let unverified_names: Vec<&str> = unverified_declared_artifacts
+            .iter()
+            .filter_map(|v| v["artifact"].as_str())
+            .collect();
+        let verified_summary = if verified_names.is_empty() {
+            "none".to_string()
+        } else {
+            verified_names.join(", ")
+        };
+        let unverified_summary = if unverified_names.is_empty() {
+            "none".to_string()
+        } else {
+            unverified_names.join(", ")
+        };
+        println!(
+            "Verified {} <- {} (verified on disk: {}; declared-only, not checked on disk: {}; binary_checked={})",
+            manifest.manifest_kind,
+            opts.manifest_path,
+            verified_summary,
+            unverified_summary,
+            binary_checked
+        );
+    }
+    Ok(())
+}
+
 fn hash_regular_file(path: &Path) -> UtResult<Value> {
     hash_artifact(path, true)
 }
 
 fn hash_artifact(path: &Path, bounded: bool) -> UtResult<Value> {
+    let info = hash_artifact_info(path, bounded)?;
+    Ok(json!({
+        "name": info.name,
+        "sha256": info.sha256,
+        "bytes": info.bytes
+    }))
+}
+
+fn hash_artifact_info(path: &Path, bounded: bool) -> UtResult<HashedArtifact> {
     let meta = fs::symlink_metadata(path).map_err(|_| UtError::UnsupportedInput {
         code: "FILE_NOT_FOUND".into(),
         message: format!("manifest artifact does not exist: {}", path.display()),
@@ -1186,11 +2073,11 @@ fn hash_artifact(path: &Path, bounded: bool) -> UtResult<Value> {
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| path.display().to_string());
-    Ok(json!({
-        "name": name,
-        "sha256": digest.to_string(),
-        "bytes": meta.len()
-    }))
+    Ok(HashedArtifact {
+        name,
+        sha256: digest.to_string(),
+        bytes: meta.len(),
+    })
 }
 
 fn write_new_manifest_file(path: &Path, bytes: &[u8]) -> UtResult<()> {
