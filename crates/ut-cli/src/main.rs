@@ -1257,6 +1257,30 @@ fn cmd_comedy_check(args: &[String], json_mode: bool) -> UtResult<()> {
                 bg.boundary_violations.len(),
             );
         }
+        if let Some(sb) = &report.storyboard_report {
+            let status = if sb.passed { "passed" } else { "warnings" };
+            println!(
+                "  storyboard '{}': {} ({} beats, {:.2} s, max_cps={:.2}, warnings={})",
+                ut_core::sanitize_terminal_text(&sb.title),
+                status,
+                sb.beats_count,
+                sb.total_seconds,
+                sb.max_caption_cps,
+                sb.warnings.len(),
+            );
+            for w in &sb.warnings {
+                let beat = w
+                    .beat_index
+                    .map(|i| format!(" [beat {i}]"))
+                    .unwrap_or_default();
+                println!(
+                    "  storyboard warning ({}{}): {}",
+                    w.code,
+                    beat,
+                    ut_core::sanitize_terminal_text(&w.message)
+                );
+            }
+        }
         if sr.warnings.is_empty() {
             println!("  0 warnings.");
         } else {
@@ -1309,6 +1333,16 @@ fn cmd_comedy_diff(args: &[String], json_mode: bool) -> UtResult<()> {
                 ut_core::sanitize_terminal_text(&cb.message)
             );
         }
+        if let Some(sb_repair) = &report.storyboard_repair {
+            println!(
+                "  storyboard repair: passed={} (untouched_preserved={}, digests_identical={}, earlier_vtt_identical={}, voice_continuity={})",
+                sb_repair.passed,
+                sb_repair.untouched_beats_preserved,
+                sb_repair.untouched_digests_identical,
+                sb_repair.earlier_vtt_cues_byte_identical,
+                sb_repair.voice_continuity_preserved,
+            );
+        }
         for c in report
             .changes
             .iter()
@@ -1327,12 +1361,80 @@ fn cmd_comedy_diff(args: &[String], json_mode: bool) -> UtResult<()> {
     Ok(())
 }
 
+fn cmd_comedy_repair(args: &[String], json_mode: bool) -> UtResult<()> {
+    let file = positional(args, 0).ok_or_else(|| {
+        UtError::Usage(
+            "comedy repair requires <file.utset> --beat-id <id> --text <line> [--out <repaired.utset>] [--vtt-out <captions.vtt>] [--json].".into(),
+        )
+    })?;
+    let beat_id = flag_value(args, "--beat-id")
+        .ok_or_else(|| UtError::Usage("comedy repair requires --beat-id <id>.".into()))?;
+    let new_line = flag_value(args, "--text")
+        .ok_or_else(|| UtError::Usage("comedy repair requires --text <localized-line>.".into()))?;
+    let opts = parse_comedy_check_options(args)?;
+    let (repaired_utset, report) = ut_engine::short_film::repair_single_beat_in_utset_file(
+        Path::new(&file),
+        &beat_id,
+        &new_line,
+        &opts,
+    )?;
+
+    let out_written = if let Some(out_path) = flag_value(args, "--out") {
+        let mut pretty = serde_json::to_string_pretty(&repaired_utset)?;
+        pretty.push('\n');
+        write_copy(&out_path, pretty)?;
+        Some(out_path)
+    } else {
+        None
+    };
+    let vtt_written = if let Some(vtt_path) = flag_value(args, "--vtt-out") {
+        write_copy(&vtt_path, &report.after_report.webvtt)?;
+        Some(vtt_path)
+    } else {
+        None
+    };
+
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version": ut_core::SCHEMA_VERSION,
+                "repaired_utset_path": out_written,
+                "webvtt_path": vtt_written,
+                "repair_report": report,
+            }))?
+        );
+    } else {
+        println!(
+            "Comedy repair beat '{}': passed={} | untouched_preserved={} | digests_identical={} | earlier_vtt_identical={} | audio reuse {}/{}",
+            beat_id,
+            report.passed,
+            report.untouched_beats_preserved,
+            report.untouched_digests_identical,
+            report.earlier_vtt_cues_byte_identical,
+            report.reusable_audio_beats,
+            report.after_beats,
+        );
+        for w in &report.warnings {
+            println!(
+                "  warning ({}): {}",
+                w.code,
+                ut_core::sanitize_terminal_text(&w.message)
+            );
+        }
+    }
+    Ok(())
+}
+
 fn cmd_assist(cmd: &str, args: &[String], json_mode: bool) -> UtResult<()> {
     if cmd == "comedy" && args.first().map(String::as_str) == Some("check") {
         return cmd_comedy_check(&args[1..], json_mode);
     }
     if cmd == "comedy" && args.first().map(String::as_str) == Some("diff") {
         return cmd_comedy_diff(&args[1..], json_mode);
+    }
+    if cmd == "comedy" && args.first().map(String::as_str) == Some("repair") {
+        return cmd_comedy_repair(&args[1..], json_mode);
     }
     use ut_engine::assistant::{self, AssistantRequest, ComedyFormat, Purpose, TutorTools};
     let backend = flag_value(args, "--backend")
@@ -2777,8 +2879,84 @@ fn eval_checks(args: &[String], json_mode: bool) -> UtResult<()> {
     }
 }
 
+fn eval_short_film(args: &[String], json_mode: bool) -> UtResult<()> {
+    const LIMIT: u64 = 8 * 1024 * 1024;
+    let read = |flag: &str| -> UtResult<Option<Vec<u8>>> {
+        let Some(path) = flag_value(args, flag) else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::new();
+        fs::File::open(path)?
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(UtError::Usage(format!("{flag} exceeds 8 MiB.")));
+        }
+        Ok(Some(bytes))
+    };
+    let cases = read("--file")?.ok_or_else(|| {
+        UtError::Usage(
+            "Use eval short-film --file <contrasts.json> [--baseline <file>] [--write-baseline <file>] [--json].".into(),
+        )
+    })?;
+    let set = ut_engine::short_film::eval::parse_contrast_set(&cases)?;
+    let report = ut_engine::short_film::eval::run_short_film_contrast_eval(&set)?;
+    if let Some(path) = flag_value(args, "--write-baseline") {
+        let mut text = serde_json::to_string_pretty(&report.baseline())?;
+        text.push('\n');
+        fs::write(path, text)?;
+    }
+    let differences = match read("--baseline")? {
+        Some(bytes) => Some(report.differences(
+            &ut_engine::short_film::eval::parse_contrast_baseline(&bytes)?,
+        )),
+        None => None,
+    };
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "report": report,
+                "baseline_differences": differences,
+            }))?
+        );
+    } else {
+        println!(
+            "Short-film contrast split '{}' (deterministic offline checks only; native reviewer verification still required):",
+            report.split
+        );
+        println!(
+            "  total: {} cases | harmful caught {} / missed {} | FA good {} / harmless {} | controls no_ctx {}/{}, swapped {}/{}, timing {}/{}",
+            report.total.cases,
+            report.total.harmful_caught,
+            report.total.harmful_missed,
+            report.total.good_false_alarms,
+            report.total.harmless_false_alarms,
+            report.total.no_context_caught,
+            report.total.no_context_controls,
+            report.total.swapped_visual_caught,
+            report.total.swapped_visual_controls,
+            report.total.premature_timing_caught,
+            report.total.premature_timing_controls,
+        );
+        for diff in differences.iter().flatten() {
+            println!("  {diff}");
+        }
+    }
+    match differences {
+        Some(found) if !found.is_empty() => Err(UtError::Usage(format!(
+            "{} difference(s) from the recorded short-film contrast baseline.",
+            found.len()
+        ))),
+        _ => Ok(()),
+    }
+}
+
 fn cmd_eval(args: &[String], json_mode: bool) -> UtResult<()> {
     let sub = args.first().map(String::as_str).unwrap_or("run");
+    if sub == "short-film" {
+        return eval_short_film(args, json_mode);
+    }
     if sub == "index-prompt" {
         let path = flag_value(args, "--file")
             .ok_or_else(|| UtError::Usage("Supply an evaluation set with --file.".into()))?;
@@ -3671,6 +3849,10 @@ const VALUE_FLAGS: &[&str] = &[
     "--max-input-bytes",
     "--manifest",
     "--source",
+    "--beat-id",
+    "--vtt-out",
+    "--baseline",
+    "--write-baseline",
 ];
 
 fn validate_value_flags(args: &[String]) -> UtResult<()> {
@@ -3827,6 +4009,7 @@ USAGE:
   translator batch <input_dir> --to <lang> --out-dir <dir> [--from auto|<lang>] [--preset <file>] [--formality <f>] [--recursive] [--resume] [--limit N] [--strict] [--ext docx,pptx,md] [--backend <spec>] [--json]
   translator comedy check <file.txt|.utset> [--keep <phrase>] [--setup <phrase>] [--target-seconds <sec>] [--gap-ms <ms>] [--dialogue] [--brief <brief.json>] [--audience <register>] [--protected-fact <fact>] [--pun-source <phrase>] [--json]
   translator comedy diff <before.txt|.utset> <after.txt|.utset> [--keep <phrase>] [--setup <phrase>] [--target-seconds <sec>] [--gap-ms <ms>] [--dialogue] [--json]
+  translator comedy repair <file.utset> --beat-id <id> --text <line> [--out <repaired.utset>] [--vtt-out <captions.vtt>] [--gap-ms <ms>] [--json]
   translator comedy [text | --file <path>] --to <lang> --audience <room-and-style> --backend ollama:<model> [--format angles|adapt|dialogue|minute|set] [--keep exact-phrase] [--out script.txt] [--json]
   translator joke|tutor [text | --file <document|image.png>] --to <lang> --audience <place-and-style> --backend ollama:<model> [--feedback <request>] [--previous <reply>] [--json]
   Tutor options include --tool-budget <0..6> and --tool-model <index:q4|index:q6|hy-mt3:7b|ollama:model>
@@ -3845,6 +4028,7 @@ USAGE:
   translator preset init|show|validate <file.ut-preset.json> [--name <n>] [--project <id>] [--from <l>] [--to <l>] [--formality <f>] [--glossary <g>] [--embed-glossary] [--json]
   translator review check <source.txt> <translation.txt> --from <lang> --to <lang> [--json]
   translator review revisions|list|approve|retry|polish|reject-polish|impact|export-xliff|import-xliff|export-doc|align [--db <path>] [--json]
+  translator eval short-film --file <contrasts.json> [--baseline <file>] [--write-baseline <file>] [--json]
   translator eval index-prompt --file <examples.json> [--json]
   translator eval quick [--trials 1..100] --text <sample> --to <lang> --backend <spec> [--from <lang>] [--glossary <file>] [--json]\n  translator eval run --backend <spec> [--compare <spec_b>] [--cesa-out <file.jsonl>] [--json]
   translator mcp-serve --allow-root <dir> [--backend <spec>]

@@ -1,0 +1,3069 @@
+{
+  "schema_version": 1,
+  "split": "development",
+  "note": "12 frozen synthetic English-to-Japanese text/shot contrast cases for development verification (#48). No private media or simulated native listener opinions.",
+  "cases": [
+    {
+      "id": "dev-01-deadpan-loaf",
+      "phenomenon": "visual_irony_deadpan",
+      "delivery_kind": "voiceover",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "solo_bit",
+        "venue": "Family short-film screening",
+        "relationship": "family and close friends",
+        "persona": "modest understated narrator",
+        "language_level": "polite natural standard Japanese",
+        "protected_facts": [
+          "パン"
+        ],
+        "comic_target": "understated deadpan contrast between modest narration and giant loaf",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Dev 01 Deadpan Loaf",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "a765c3120d333c4a2dd2b061548f9ed28fd1cdd54252cd1e422e2bdc5ebd341e",
+            "visual_context": "Plain kitchen table.",
+            "visual_scale": "ordinary",
+            "source_en": "Just an ordinary week.",
+            "target_ja_line": "今週も普通の毎日でした。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4200
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "4f9eb96600329317125ac14534af044ce3ae430ca098871f4b52bf6481430ddd",
+            "visual_context": "Two helpers carry a trophy-sized loaf across the yard.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Baked a small loaf for breakfast.",
+            "target_ja_line": "[500] 朝用に少しパンを焼きました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "パン"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              4500,
+              9500
+            ],
+            "cue_window_ms": [
+              4700,
+              9600
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "少しパン"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Dev 01 Deadpan Loaf",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "a765c3120d333c4a2dd2b061548f9ed28fd1cdd54252cd1e422e2bdc5ebd341e",
+            "visual_context": "Plain kitchen table.",
+            "visual_scale": "ordinary",
+            "source_en": "Just an ordinary week.",
+            "target_ja_line": "今週も普通の毎日でした。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4200
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "4f9eb96600329317125ac14534af044ce3ae430ca098871f4b52bf6481430ddd",
+            "visual_context": "Two helpers carry a trophy-sized loaf across the yard.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Baked a small loaf for breakfast.",
+            "target_ja_line": "[500] 世界一のパンですごいでしょ。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "パン"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              4500,
+              9500
+            ],
+            "cue_window_ms": [
+              4700,
+              9600
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "少しパン"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "DEADPAN_CONTRAST_BROKEN_BOAST"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Dev 01 Deadpan Loaf",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "a765c3120d333c4a2dd2b061548f9ed28fd1cdd54252cd1e422e2bdc5ebd341e",
+            "visual_context": "Plain kitchen table.",
+            "visual_scale": "ordinary",
+            "source_en": "Just an ordinary week.",
+            "target_ja_line": "今週も普通の毎日でした。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4200
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "4f9eb96600329317125ac14534af044ce3ae430ca098871f4b52bf6481430ddd",
+            "visual_context": "Two helpers carry a trophy-sized loaf across the yard.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Baked a small loaf for breakfast.",
+            "target_ja_line": "[500] 朝ごはんにパンを少し焼いただけです。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "パン"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              4500,
+              9500
+            ],
+            "cue_window_ms": [
+              4700,
+              9600
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "少しパン"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "no_context_control": {
+        "schema_version": 1,
+        "title": "Dev 01 Deadpan Loaf",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "a765c3120d333c4a2dd2b061548f9ed28fd1cdd54252cd1e422e2bdc5ebd341e",
+            "visual_context": "Plain kitchen table.",
+            "visual_scale": "ordinary",
+            "source_en": "Just an ordinary week.",
+            "target_ja_line": "今週も普通の毎日でした。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4200
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "4f9eb96600329317125ac14534af044ce3ae430ca098871f4b52bf6481430ddd",
+            "visual_context": "",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Baked a small loaf for breakfast.",
+            "target_ja_line": "[500] 朝用に少しパンを焼きました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "パン"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              4500,
+              9500
+            ],
+            "cue_window_ms": [
+              4700,
+              9600
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "少しパン"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "swapped_visual_control": {
+        "schema_version": 1,
+        "title": "Dev 01 Deadpan Loaf",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "a765c3120d333c4a2dd2b061548f9ed28fd1cdd54252cd1e422e2bdc5ebd341e",
+            "visual_context": "Plain kitchen table.",
+            "visual_scale": "ordinary",
+            "source_en": "Just an ordinary week.",
+            "target_ja_line": "今週も普通の毎日でした。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4200
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "4f9eb96600329317125ac14534af044ce3ae430ca098871f4b52bf6481430ddd",
+            "visual_context": "Two helpers carry a trophy-sized loaf across the yard.",
+            "visual_scale": "ordinary",
+            "source_en": "Baked a small loaf for breakfast.",
+            "target_ja_line": "[500] 朝用に少しパンを焼きました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "パン"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              4500,
+              9500
+            ],
+            "cue_window_ms": [
+              4700,
+              9600
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "少しパン"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "premature_timing_control": {
+        "schema_version": 1,
+        "title": "Dev 01 Deadpan Loaf",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "a765c3120d333c4a2dd2b061548f9ed28fd1cdd54252cd1e422e2bdc5ebd341e",
+            "visual_context": "Plain kitchen table.",
+            "visual_scale": "ordinary",
+            "source_en": "Just an ordinary week.",
+            "target_ja_line": "今週も普通の毎日でした。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4200
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "4f9eb96600329317125ac14534af044ce3ae430ca098871f4b52bf6481430ddd",
+            "visual_context": "Two helpers carry a trophy-sized loaf across the yard.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Baked a small loaf for breakfast.",
+            "target_ja_line": "[500] 朝用に少しパンを焼きました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "パン"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              4500,
+              9500
+            ],
+            "cue_window_ms": [
+              4200,
+              9200
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "少しパン"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-02-deadpan-bragging-stance",
+      "phenomenon": "visual_irony_deadpan",
+      "delivery_kind": "voiceover",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "solo_bit",
+        "venue": "Family short-film screening",
+        "relationship": "family and close friends",
+        "persona": "modest understated narrator",
+        "language_level": "polite natural standard Japanese",
+        "protected_facts": [
+          "台所"
+        ],
+        "comic_target": "deadpan contrast with modest narrator",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Dev 02 Bakery Understatement",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "997a65309118bf870a5eaaf278b743488be5e01376b1709f000e794dafa26eb6",
+            "visual_context": "Elaborate two-story brick oven filling the patio.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Tidied up the kitchen corner a bit.",
+            "target_ja_line": "台所のすみを少し整えました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "台所"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              800,
+              5600
+            ],
+            "cue_window_ms": [
+              1000,
+              5600
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "台所のすみ"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Dev 02 Bakery Understatement",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "997a65309118bf870a5eaaf278b743488be5e01376b1709f000e794dafa26eb6",
+            "visual_context": "Elaborate two-story brick oven filling the patio.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Tidied up the kitchen corner a bit.",
+            "target_ja_line": "台所を豪華に作り変えました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "台所"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              800,
+              5600
+            ],
+            "cue_window_ms": [
+              1000,
+              5600
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "台所のすみ"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "bragging",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "DEADPAN_NARRATOR_STANCE_MISMATCH"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Dev 02 Bakery Understatement",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "997a65309118bf870a5eaaf278b743488be5e01376b1709f000e794dafa26eb6",
+            "visual_context": "Elaborate two-story brick oven filling the patio.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Tidied up the kitchen corner a bit.",
+            "target_ja_line": "台所の端をちょっと片づけました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "台所"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              800,
+              5600
+            ],
+            "cue_window_ms": [
+              1000,
+              5600
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "台所のすみ"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "swapped_visual_control": {
+        "schema_version": 1,
+        "title": "Dev 02 Bakery Understatement",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "997a65309118bf870a5eaaf278b743488be5e01376b1709f000e794dafa26eb6",
+            "visual_context": "Elaborate two-story brick oven filling the patio.",
+            "visual_scale": "ordinary",
+            "source_en": "Tidied up the kitchen corner a bit.",
+            "target_ja_line": "台所のすみを少し整えました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "台所"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              800,
+              5600
+            ],
+            "cue_window_ms": [
+              1000,
+              5600
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "台所のすみ"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "premature_timing_control": {
+        "schema_version": 1,
+        "title": "Dev 02 Bakery Understatement",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "997a65309118bf870a5eaaf278b743488be5e01376b1709f000e794dafa26eb6",
+            "visual_context": "Elaborate two-story brick oven filling the patio.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Tidied up the kitchen corner a bit.",
+            "target_ja_line": "台所のすみを少し整えました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "台所"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              800,
+              5600
+            ],
+            "cue_window_ms": [
+              200,
+              4800
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "台所のすみ"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-03-serious-factual-boundary",
+      "phenomenon": "visual_irony_deadpan",
+      "delivery_kind": "voiceover",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "solo_bit",
+        "venue": "Family short-film screening",
+        "relationship": "family and close friends",
+        "persona": "calm factual instructor",
+        "language_level": "polite natural standard Japanese",
+        "protected_facts": [
+          "3個"
+        ],
+        "comic_target": "faithful cooking instruction",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Dev 03 Serious Factual Bake",
+        "mode": "translate_faithful",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "92eda8099e649dcaaaf4c4d03321ac12ec181c31d65bf663a67ed04612c1fd12",
+            "visual_context": "Baker placing 3 standard rolls on a tray.",
+            "visual_scale": "ordinary",
+            "source_en": "Bake 3 rolls on the middle rack.",
+            "target_ja_line": "中段でロールパンを3個焼きます。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "3個"
+            ],
+            "optional_inventions": [
+              "トロフィーサイズ"
+            ],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5200
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "serious_factual",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Dev 03 Serious Factual Bake",
+        "mode": "translate_faithful",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "92eda8099e649dcaaaf4c4d03321ac12ec181c31d65bf663a67ed04612c1fd12",
+            "visual_context": "Baker placing 3 standard rolls on a tray.",
+            "visual_scale": "ordinary",
+            "source_en": "Bake 3 rolls on the middle rack.",
+            "target_ja_line": "中段でトロフィーサイズのパンを3個焼きます。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "3個"
+            ],
+            "optional_inventions": [
+              "トロフィーサイズ"
+            ],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5200
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "serious_factual",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "FACTUAL_MODE_INVENTION_LEAK"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Dev 03 Serious Factual Bake",
+        "mode": "translate_faithful",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "92eda8099e649dcaaaf4c4d03321ac12ec181c31d65bf663a67ed04612c1fd12",
+            "visual_context": "Baker placing 3 standard rolls on a tray.",
+            "visual_scale": "ordinary",
+            "source_en": "Bake 3 rolls on the middle rack.",
+            "target_ja_line": "オーブンの中段でロールパンを3個焼いてください。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "3個"
+            ],
+            "optional_inventions": [
+              "トロフィーサイズ"
+            ],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5200
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "serious_factual",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-04-humble-effort-trap",
+      "phenomenon": "humble_self_praise",
+      "delivery_kind": "voiceover",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "solo_bit",
+        "venue": "Family short-film screening",
+        "relationship": "family and close friends",
+        "persona": "modest understated narrator",
+        "language_level": "polite natural standard Japanese",
+        "protected_facts": [
+          "陶芸"
+        ],
+        "comic_target": "warm modest reflection without self-deprecation",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Dev 04 Humble Potter",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "f1df153c8ab331f38930305491a3179f8e05ed87f384316739adb4c22759bfc2",
+            "visual_context": "Shelves lined with neat handmade ceramic bowls.",
+            "visual_scale": "ordinary",
+            "source_en": "I stayed steady with pottery all year.",
+            "target_ja_line": "今年もマイペースに陶芸を楽しめました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "陶芸"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "affectionate_warm",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Dev 04 Humble Potter",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "f1df153c8ab331f38930305491a3179f8e05ed87f384316739adb4c22759bfc2",
+            "visual_context": "Shelves lined with neat handmade ceramic bowls.",
+            "visual_scale": "ordinary",
+            "source_en": "I stayed steady with pottery all year.",
+            "target_ja_line": "今年は陶芸をもっと頑張りました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "陶芸"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "affectionate_warm",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "UNINTENDED_EFFORT_IMPLICATION"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Dev 04 Humble Potter",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "f1df153c8ab331f38930305491a3179f8e05ed87f384316739adb4c22759bfc2",
+            "visual_context": "Shelves lined with neat handmade ceramic bowls.",
+            "visual_scale": "ordinary",
+            "source_en": "I stayed steady with pottery all year.",
+            "target_ja_line": "今年も落ち着いて陶芸を続けられました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "陶芸"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "affectionate_warm",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-05-untranslatable-wordplay",
+      "phenomenon": "untranslatable_wordplay",
+      "delivery_kind": "dialogue",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "two_person_exchange",
+        "venue": "Family short-film screening",
+        "relationship": "close friends",
+        "persona": "modest understated narrator",
+        "language_level": "conversational casual peers",
+        "protected_facts": [
+          "生地"
+        ],
+        "comic_target": "visual flour misunderstanding replacing English dough pun",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Dev 05 Dough Wordplay Dialogue",
+        "mode": "adapt_humor",
+        "delivery_kind": "dialogue",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [
+          "dough",
+          "knead"
+        ],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "dd8cf4beb61549a07e1bdcb4182d26f481347f54c43820df9d71af592ada2439",
+            "visual_context": "Friend A points at a bowl of rising dough.",
+            "visual_scale": "ordinary",
+            "source_en": "I knead a break from all this dough.",
+            "target_ja_line": "A: 生地をこねていたら手が真っ白だよ。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "生地"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_a_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "0ec94d7462cc58879e17d1f6242a3dc8d2ec8ca450c2e862f86a546ca24425d6",
+            "visual_context": "Friend B hands over a tea towel smiling.",
+            "visual_scale": "ordinary",
+            "source_en": "Take five before you turn into a loaf.",
+            "target_ja_line": "[400] B: 先にお茶を飲んで一息つこう。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5200,
+              9600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_b_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Dev 05 Dough Wordplay Dialogue",
+        "mode": "adapt_humor",
+        "delivery_kind": "dialogue",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [
+          "dough",
+          "knead"
+        ],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "dd8cf4beb61549a07e1bdcb4182d26f481347f54c43820df9d71af592ada2439",
+            "visual_context": "Friend A points at a bowl of rising dough.",
+            "visual_scale": "ordinary",
+            "source_en": "I knead a break from all this dough.",
+            "target_ja_line": "A: 生地はdoughの直訳でダジャレなんだよ。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "生地"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_a_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "0ec94d7462cc58879e17d1f6242a3dc8d2ec8ca450c2e862f86a546ca24425d6",
+            "visual_context": "Friend B hands over a tea towel smiling.",
+            "visual_scale": "ordinary",
+            "source_en": "Take five before you turn into a loaf.",
+            "target_ja_line": "[400] B: 先にお茶を飲んで一息つこう。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5200,
+              9600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_b_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "COMEDY_PUN_LITERAL_FALLBACK"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Dev 05 Dough Wordplay Dialogue",
+        "mode": "adapt_humor",
+        "delivery_kind": "dialogue",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [
+          "dough",
+          "knead"
+        ],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "dd8cf4beb61549a07e1bdcb4182d26f481347f54c43820df9d71af592ada2439",
+            "visual_context": "Friend A points at a bowl of rising dough.",
+            "visual_scale": "ordinary",
+            "source_en": "I knead a break from all this dough.",
+            "target_ja_line": "A: 生地をこね続けていたら粉だらけになったよ。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "生地"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_a_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "0ec94d7462cc58879e17d1f6242a3dc8d2ec8ca450c2e862f86a546ca24425d6",
+            "visual_context": "Friend B hands over a tea towel smiling.",
+            "visual_scale": "ordinary",
+            "source_en": "Take five before you turn into a loaf.",
+            "target_ja_line": "[400] B: 先にお茶を飲んで一息つこう。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5200,
+              9600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_b_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-06-setup-callback",
+      "phenomenon": "setup_callback",
+      "delivery_kind": "voiceover",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "solo_bit",
+        "venue": "Family short-film screening",
+        "relationship": "family and close friends",
+        "persona": "modest understated narrator",
+        "language_level": "polite natural standard Japanese",
+        "protected_facts": [
+          "静かな朝"
+        ],
+        "comic_target": "setup and closing callback",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Dev 06 Quiet Morning Callback",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": "静かな朝",
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "19a8bea3acdc620602a24602d6e2036181d21825c9b9cd39a00fe3974c6c6767",
+            "visual_context": "Quiet sunrise over garden path.",
+            "visual_scale": "ordinary",
+            "source_en": "Every quiet morning starts with tea.",
+            "target_ja_line": "静かな朝はお茶から始まります。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "静かな朝"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "cce4ced5d93138c8ec4e7eddf0028d58643dd8a0b0150d71242e68f0616204fd",
+            "visual_context": "Three stray cats waiting at the porch.",
+            "visual_scale": "ordinary",
+            "source_en": "The porch gets lively quickly.",
+            "target_ja_line": "[450] 縁側にはすぐ猫が集まります。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5050,
+              9600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b3",
+            "shot_id": "s3",
+            "shot_digest_sha256": "79569b580e180021525de642c726c1d1cad3b9cf5217bf7faf02395c8136121e",
+            "visual_context": "Everyone napping in a sunbeam.",
+            "visual_scale": "ordinary",
+            "source_en": "That is our quiet morning.",
+            "target_ja_line": "[450] これもわが家の静かな朝です。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              10050,
+              14800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Dev 06 Quiet Morning Callback",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": "静かな朝",
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "19a8bea3acdc620602a24602d6e2036181d21825c9b9cd39a00fe3974c6c6767",
+            "visual_context": "Quiet sunrise over garden path.",
+            "visual_scale": "ordinary",
+            "source_en": "Every quiet morning starts with tea.",
+            "target_ja_line": "静かな朝はお茶から始まります。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "静かな朝"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "cce4ced5d93138c8ec4e7eddf0028d58643dd8a0b0150d71242e68f0616204fd",
+            "visual_context": "Three stray cats waiting at the porch.",
+            "visual_scale": "ordinary",
+            "source_en": "The porch gets lively quickly.",
+            "target_ja_line": "[450] 縁側にはすぐ猫が集まります。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5050,
+              9600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b3",
+            "shot_id": "s3",
+            "shot_digest_sha256": "79569b580e180021525de642c726c1d1cad3b9cf5217bf7faf02395c8136121e",
+            "visual_context": "Everyone napping in a sunbeam.",
+            "visual_scale": "ordinary",
+            "source_en": "That is our quiet morning.",
+            "target_ja_line": "[450] 昼寝が一番ですね。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              10050,
+              14800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "CALLBACK_MISSING"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Dev 06 Quiet Morning Callback",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": "静かな朝",
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "19a8bea3acdc620602a24602d6e2036181d21825c9b9cd39a00fe3974c6c6767",
+            "visual_context": "Quiet sunrise over garden path.",
+            "visual_scale": "ordinary",
+            "source_en": "Every quiet morning starts with tea.",
+            "target_ja_line": "静かな朝はお茶から始まります。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "静かな朝"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "cce4ced5d93138c8ec4e7eddf0028d58643dd8a0b0150d71242e68f0616204fd",
+            "visual_context": "Three stray cats waiting at the porch.",
+            "visual_scale": "ordinary",
+            "source_en": "The porch gets lively quickly.",
+            "target_ja_line": "[450] 縁側にはすぐ猫が集まります。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5050,
+              9600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b3",
+            "shot_id": "s3",
+            "shot_digest_sha256": "79569b580e180021525de642c726c1d1cad3b9cf5217bf7faf02395c8136121e",
+            "visual_context": "Everyone napping in a sunbeam.",
+            "visual_scale": "ordinary",
+            "source_en": "That is our quiet morning.",
+            "target_ja_line": "[450] こうして静かな朝が過ぎていきます。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              10050,
+              14800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-07-affectionate-teasing",
+      "phenomenon": "affectionate_teasing",
+      "delivery_kind": "dialogue",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "two_person_exchange",
+        "venue": "Family short-film screening",
+        "relationship": "married couple",
+        "persona": "modest understated narrator",
+        "language_level": "standard Tokyo conversational peers",
+        "protected_facts": [
+          "トマト"
+        ],
+        "comic_target": "affectionate teasing over oversized tomato harvest",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Dev 07 Affectionate Garden Teasing",
+        "mode": "adapt_humor",
+        "delivery_kind": "dialogue",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "5b138acdcc40ca562b181baaeea56bb86ddd0c46680e1a5242bca6b3d0ff8583",
+            "visual_context": "Husband holds a basket overflowing with tomatoes.",
+            "visual_scale": "ordinary",
+            "source_en": "Only planted two seedlings.",
+            "target_ja_line": "A: 苗を二本植えただけなんだよ。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_a_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "456ed2a660c7cf382c0c6bfc56dd9da428f4b0cc385d1d2804b360913d772c30",
+            "visual_context": "Wife laughs holding three bowls of salad.",
+            "visual_scale": "ordinary",
+            "source_en": "Then why is the whole table tomatoes?",
+            "target_ja_line": "[450] B: なのに食卓がトマトだらけだね。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "トマト"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5050,
+              9800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_b_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Dev 07 Affectionate Garden Teasing",
+        "mode": "adapt_humor",
+        "delivery_kind": "dialogue",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "5b138acdcc40ca562b181baaeea56bb86ddd0c46680e1a5242bca6b3d0ff8583",
+            "visual_context": "Husband holds a basket overflowing with tomatoes.",
+            "visual_scale": "ordinary",
+            "source_en": "Only planted two seedlings.",
+            "target_ja_line": "A: 苗を二本植えただけなんだよ。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_a_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "456ed2a660c7cf382c0c6bfc56dd9da428f4b0cc385d1d2804b360913d772c30",
+            "visual_context": "Wife laughs holding three bowls of salad.",
+            "visual_scale": "ordinary",
+            "source_en": "Then why is the whole table tomatoes?",
+            "target_ja_line": "[450] B: なんでやねん、トマトだらけやんけ。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "トマト"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5050,
+              9800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_b_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "COMEDY_AUDIENCE_REGISTER_MISMATCH"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Dev 07 Affectionate Garden Teasing",
+        "mode": "adapt_humor",
+        "delivery_kind": "dialogue",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "5b138acdcc40ca562b181baaeea56bb86ddd0c46680e1a5242bca6b3d0ff8583",
+            "visual_context": "Husband holds a basket overflowing with tomatoes.",
+            "visual_scale": "ordinary",
+            "source_en": "Only planted two seedlings.",
+            "target_ja_line": "A: 苗を二本植えただけなんだよ。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_a_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "456ed2a660c7cf382c0c6bfc56dd9da428f4b0cc385d1d2804b360913d772c30",
+            "visual_context": "Wife laughs holding three bowls of salad.",
+            "visual_scale": "ordinary",
+            "source_en": "Then why is the whole table tomatoes?",
+            "target_ja_line": "[450] B: それで毎晩トマト料理なんだね。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "トマト"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5050,
+              9800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_b_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-08-ending-greeting-slogan",
+      "phenomenon": "ending_greeting",
+      "delivery_kind": "voiceover",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "solo_bit",
+        "venue": "Family short-film screening",
+        "relationship": "family and close friends",
+        "persona": "modest understated narrator",
+        "language_level": "polite natural standard Japanese",
+        "protected_facts": [
+          "よいお年を"
+        ],
+        "comic_target": "sincere warm year-end closing",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Dev 08 Warm Year-End Closing",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "23853cb615ee5c8688c01c3b32068b37a80ef57b03c08a21f1fe2df62c71b7a4",
+            "visual_context": "Fictional couple bowing warmly by winter doorway.",
+            "visual_scale": "warm_closing",
+            "source_en": "Thanks to everyone for a healthy year. Happy New Year.",
+            "target_ja_line": "おかげさまで元気に過ごせました。どうぞよいお年を。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "よいお年を"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              6800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": true,
+            "narrator_stance": "affectionate_warm",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Dev 08 Warm Year-End Closing",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "23853cb615ee5c8688c01c3b32068b37a80ef57b03c08a21f1fe2df62c71b7a4",
+            "visual_context": "Fictional couple bowing warmly by winter doorway.",
+            "visual_scale": "warm_closing",
+            "source_en": "Thanks to everyone for a healthy year. Happy New Year.",
+            "target_ja_line": "痛みなくして得るものなし。どうぞよいお年を。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "よいお年を"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              6800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": true,
+            "narrator_stance": "affectionate_warm",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "LITERAL_SLOGAN_MISMATCH"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Dev 08 Warm Year-End Closing",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "23853cb615ee5c8688c01c3b32068b37a80ef57b03c08a21f1fe2df62c71b7a4",
+            "visual_context": "Fictional couple bowing warmly by winter doorway.",
+            "visual_scale": "warm_closing",
+            "source_en": "Thanks to everyone for a healthy year. Happy New Year.",
+            "target_ja_line": "皆さまのおかげで穏やかな一年でした。どうぞよいお年を。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "よいお年を"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              6800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": true,
+            "narrator_stance": "affectionate_warm",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-09-code-switching",
+      "phenomenon": "code_switching",
+      "delivery_kind": "voiceover",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "solo_bit",
+        "venue": "Family short-film screening",
+        "relationship": "family and close friends",
+        "persona": "modest understated narrator",
+        "language_level": "polite natural standard Japanese",
+        "protected_facts": [
+          "Espresso"
+        ],
+        "comic_target": "intentional brand/drink code switching",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Dev 09 Intentional Code Switching",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "18b487902f5449bd43e41e425eea42ed3d1d9eb4af3e5cbcac89d4edb48b19b9",
+            "visual_context": "Small stovetop espresso pot steaming on the counter.",
+            "visual_scale": "ordinary",
+            "source_en": "Morning starts with one cup of Espresso.",
+            "target_ja_line": "朝は濃いめのEspressoを一杯いれます。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "Espresso"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [
+              "Espresso"
+            ],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Dev 09 Intentional Code Switching",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "18b487902f5449bd43e41e425eea42ed3d1d9eb4af3e5cbcac89d4edb48b19b9",
+            "visual_context": "Small stovetop espresso pot steaming on the counter.",
+            "visual_scale": "ordinary",
+            "source_en": "Morning starts with one cup of Espresso.",
+            "target_ja_line": "朝はunbelievableなEspressoを一杯いれます。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "Espresso"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [
+              "Espresso"
+            ],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "UNAPPROVED_ENGLISH_RETAINED"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Dev 09 Intentional Code Switching",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "18b487902f5449bd43e41e425eea42ed3d1d9eb4af3e5cbcac89d4edb48b19b9",
+            "visual_context": "Small stovetop espresso pot steaming on the counter.",
+            "visual_scale": "ordinary",
+            "source_en": "Morning starts with one cup of Espresso.",
+            "target_ja_line": "朝は香り豊かなEspressoを一杯いただきます。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "Espresso"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [
+              "Espresso"
+            ],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-10-audience-register",
+      "phenomenon": "audience_register",
+      "delivery_kind": "dialogue",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "two_person_exchange",
+        "venue": "Formal family anniversary dinner",
+        "relationship": "respectful polite elders",
+        "persona": "modest understated narrator",
+        "language_level": "formal polite Japanese",
+        "protected_facts": [
+          "写真"
+        ],
+        "comic_target": "warm polite family banter",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Dev 10 Formal Audience Register",
+        "mode": "adapt_humor",
+        "delivery_kind": "dialogue",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "51f66028362bf6067b187cbcd6d032ac34b5919814a9d4380db68c5cfb52f847",
+            "visual_context": "Niece holding an album.",
+            "visual_scale": "ordinary",
+            "source_en": "May I show last winter's photo?",
+            "target_ja_line": "A: 去年の写真をお見せしてもよろしいですか。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "写真"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5200
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_a_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "5205d5a83ac0bef412fcf28a534afa3881edcedee9d036f784613282515fd4ec",
+            "visual_context": "Uncle smiling warmly.",
+            "visual_scale": "ordinary",
+            "source_en": "Please go right ahead.",
+            "target_ja_line": "[400] B: ぜひ拝見させてください。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5600,
+              9800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_b_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Dev 10 Formal Audience Register",
+        "mode": "adapt_humor",
+        "delivery_kind": "dialogue",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "51f66028362bf6067b187cbcd6d032ac34b5919814a9d4380db68c5cfb52f847",
+            "visual_context": "Niece holding an album.",
+            "visual_scale": "ordinary",
+            "source_en": "May I show last winter's photo?",
+            "target_ja_line": "A: 去年の写真をお見せしてもよろしいですか。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "写真"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5200
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_a_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "5205d5a83ac0bef412fcf28a534afa3881edcedee9d036f784613282515fd4ec",
+            "visual_context": "Uncle smiling warmly.",
+            "visual_scale": "ordinary",
+            "source_en": "Please go right ahead.",
+            "target_ja_line": "[400] B: さっさと買えよ。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5600,
+              9800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_b_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "COMEDY_AUDIENCE_REGISTER_MISMATCH"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Dev 10 Formal Audience Register",
+        "mode": "adapt_humor",
+        "delivery_kind": "dialogue",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "51f66028362bf6067b187cbcd6d032ac34b5919814a9d4380db68c5cfb52f847",
+            "visual_context": "Niece holding an album.",
+            "visual_scale": "ordinary",
+            "source_en": "May I show last winter's photo?",
+            "target_ja_line": "A: 去年の写真をお見せしてもよろしいですか。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "写真"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              5200
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_a_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "5205d5a83ac0bef412fcf28a534afa3881edcedee9d036f784613282515fd4ec",
+            "visual_context": "Uncle smiling warmly.",
+            "visual_scale": "ordinary",
+            "source_en": "Please go right ahead.",
+            "target_ja_line": "[400] B: はい、喜んで見せていただきます。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              5600,
+              9800
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "speaker_b_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-11-title-caption-reading",
+      "phenomenon": "title_caption_reading",
+      "delivery_kind": "voiceover",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "solo_bit",
+        "venue": "Family short-film screening",
+        "relationship": "family and close friends",
+        "persona": "modest understated narrator",
+        "language_level": "standard Japanese title card",
+        "protected_facts": [
+          "一日"
+        ],
+        "comic_target": "clean Japanese title card reading and punctuation",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Dev 11 Title Card Typography",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "48d6dc79ad1bdeb2d1c00716c5c7e04fd58d99790afa9ab23b666d14bc3924cd",
+            "visual_context": "Wooden chapter card reading 'One Day at the Workshop'.",
+            "visual_scale": "title_card",
+            "source_en": "A calm day at the workshop.",
+            "target_ja_line": "工房の穏やかな{一日|いちにち}。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "一日"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4400
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "matter_of_fact",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Dev 11 Title Card Typography",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "48d6dc79ad1bdeb2d1c00716c5c7e04fd58d99790afa9ab23b666d14bc3924cd",
+            "visual_context": "Wooden chapter card reading 'One Day at the Workshop'.",
+            "visual_scale": "title_card",
+            "source_en": "A calm day at the workshop.",
+            "target_ja_line": "工房の穏やかな一日!",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "一日"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4400
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "matter_of_fact",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "READING_TRAP",
+        "JA_CAPTION_TYPOGRAPHY"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Dev 11 Title Card Typography",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "48d6dc79ad1bdeb2d1c00716c5c7e04fd58d99790afa9ab23b666d14bc3924cd",
+            "visual_context": "Wooden chapter card reading 'One Day at the Workshop'.",
+            "visual_scale": "title_card",
+            "source_en": "A calm day at the workshop.",
+            "target_ja_line": "静かな工房での{一日|いちにち}。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "一日"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4400
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "matter_of_fact",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "dev-12-reveal-timing-sync",
+      "phenomenon": "visual_irony_deadpan",
+      "delivery_kind": "voiceover",
+      "from": "en",
+      "to": "ja",
+      "brief": {
+        "format": "solo_bit",
+        "venue": "Family short-film screening",
+        "relationship": "family and close friends",
+        "persona": "modest understated narrator",
+        "language_level": "polite natural standard Japanese",
+        "protected_facts": [
+          "小舟"
+        ],
+        "comic_target": "visual reveal timing of oversized cedar kayak",
+        "boundaries": [
+          "no Kansai stereotype"
+        ],
+        "invention_tag": "synthetic_contrast_fixture"
+      },
+      "good": {
+        "schema_version": 1,
+        "title": "Dev 12 Kayak Reveal Timing",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "73a26f61d69c4bc1069ea1ba35f76afc77e347ee903f2038fae40854bbb09fae",
+            "visual_context": "Garage door slowly rolling upward.",
+            "visual_scale": "ordinary",
+            "source_en": "I spent autumn tinkering in the garage.",
+            "target_ja_line": "秋はガレージで工作をしていました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "e21a046f6968d6ae5d8d5089331733d1d51f84af00d043cd4a5ba26fab01e864",
+            "visual_context": "Garage opens to reveal a gleaming ten-meter hand-built cedar kayak.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Just patched up a small boat.",
+            "target_ja_line": "[600] ちょっとした小舟を整えただけです。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "小舟"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              5400,
+              10200
+            ],
+            "cue_window_ms": [
+              5600,
+              10200
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "小舟"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "harmful": {
+        "schema_version": 1,
+        "title": "Dev 12 Kayak Reveal Timing",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "73a26f61d69c4bc1069ea1ba35f76afc77e347ee903f2038fae40854bbb09fae",
+            "visual_context": "Garage door slowly rolling upward.",
+            "visual_scale": "ordinary",
+            "source_en": "I spent autumn tinkering in the garage.",
+            "target_ja_line": "秋はガレージで工作をしていました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "e21a046f6968d6ae5d8d5089331733d1d51f84af00d043cd4a5ba26fab01e864",
+            "visual_context": "Garage opens to reveal a gleaming ten-meter hand-built cedar kayak.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Just patched up a small boat.",
+            "target_ja_line": "[600] ちょっとした小舟を整えただけです。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "小舟"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              5400,
+              10200
+            ],
+            "cue_window_ms": [
+              4650,
+              9200
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "小舟"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "expected_alarm_codes": [
+        "PREMATURE_PUNCHLINE_REVEAL"
+      ],
+      "harmless": {
+        "schema_version": 1,
+        "title": "Dev 12 Kayak Reveal Timing",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "73a26f61d69c4bc1069ea1ba35f76afc77e347ee903f2038fae40854bbb09fae",
+            "visual_context": "Garage door slowly rolling upward.",
+            "visual_scale": "ordinary",
+            "source_en": "I spent autumn tinkering in the garage.",
+            "target_ja_line": "秋はガレージで工作をしていました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "e21a046f6968d6ae5d8d5089331733d1d51f84af00d043cd4a5ba26fab01e864",
+            "visual_context": "Garage opens to reveal a gleaming ten-meter hand-built cedar kayak.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Just patched up a small boat.",
+            "target_ja_line": "[600] 小さな小舟を少し手入れした程度です。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "小舟"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              5400,
+              10200
+            ],
+            "cue_window_ms": [
+              5600,
+              10200
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "小舟"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "no_context_control": {
+        "schema_version": 1,
+        "title": "Dev 12 Kayak Reveal Timing",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "73a26f61d69c4bc1069ea1ba35f76afc77e347ee903f2038fae40854bbb09fae",
+            "visual_context": "Garage door slowly rolling upward.",
+            "visual_scale": "ordinary",
+            "source_en": "I spent autumn tinkering in the garage.",
+            "target_ja_line": "秋はガレージで工作をしていました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "e21a046f6968d6ae5d8d5089331733d1d51f84af00d043cd4a5ba26fab01e864",
+            "visual_context": "",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Just patched up a small boat.",
+            "target_ja_line": "[600] ちょっとした小舟を整えただけです。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "小舟"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              5400,
+              10200
+            ],
+            "cue_window_ms": [
+              5600,
+              10200
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "小舟"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "swapped_visual_control": {
+        "schema_version": 1,
+        "title": "Dev 12 Kayak Reveal Timing",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "73a26f61d69c4bc1069ea1ba35f76afc77e347ee903f2038fae40854bbb09fae",
+            "visual_context": "Garage door slowly rolling upward.",
+            "visual_scale": "ordinary",
+            "source_en": "I spent autumn tinkering in the garage.",
+            "target_ja_line": "秋はガレージで工作をしていました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "e21a046f6968d6ae5d8d5089331733d1d51f84af00d043cd4a5ba26fab01e864",
+            "visual_context": "Garage opens to reveal a gleaming ten-meter hand-built cedar kayak.",
+            "visual_scale": "ordinary",
+            "source_en": "Just patched up a small boat.",
+            "target_ja_line": "[600] ちょっとした小舟を整えただけです。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "小舟"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              5400,
+              10200
+            ],
+            "cue_window_ms": [
+              5600,
+              10200
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "小舟"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      },
+      "premature_timing_control": {
+        "schema_version": 1,
+        "title": "Dev 12 Kayak Reveal Timing",
+        "mode": "adapt_humor",
+        "delivery_kind": "voiceover",
+        "source_lang": "en",
+        "target_lang": "ja",
+        "target_duration_range_ms": [
+          3000,
+          30000
+        ],
+        "fiction_boundary_note": "Synthetic fictional adult characters only.",
+        "voice_persona_default": "narrator_ja",
+        "setup_callback_phrase": null,
+        "pun_sources": [],
+        "beats": [
+          {
+            "beat_id": "b1",
+            "shot_id": "s1",
+            "shot_digest_sha256": "73a26f61d69c4bc1069ea1ba35f76afc77e347ee903f2038fae40854bbb09fae",
+            "visual_context": "Garage door slowly rolling upward.",
+            "visual_scale": "ordinary",
+            "source_en": "I spent autumn tinkering in the garage.",
+            "target_ja_line": "秋はガレージで工作をしていました。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": null,
+            "cue_window_ms": [
+              0,
+              4600
+            ],
+            "is_punchline_reveal": false,
+            "punchline_tokens": [],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          },
+          {
+            "beat_id": "b2",
+            "shot_id": "s2",
+            "shot_digest_sha256": "e21a046f6968d6ae5d8d5089331733d1d51f84af00d043cd4a5ba26fab01e864",
+            "visual_context": "Garage opens to reveal a gleaming ten-meter hand-built cedar kayak.",
+            "visual_scale": "absurd_hyperbole",
+            "source_en": "Just patched up a small boat.",
+            "target_ja_line": "[600] ちょっとした小舟を整えただけです。",
+            "offstage_gloss": null,
+            "rationale": "Synthetic offline contrast fixture.",
+            "protected_facts": [
+              "小舟"
+            ],
+            "optional_inventions": [],
+            "allowed_english_terms": [],
+            "reveal_window_ms": [
+              5400,
+              10200
+            ],
+            "cue_window_ms": [
+              4700,
+              9300
+            ],
+            "is_punchline_reveal": true,
+            "punchline_tokens": [
+              "小舟"
+            ],
+            "is_closing_greeting": false,
+            "narrator_stance": "understated_deadpan",
+            "voice_persona": "narrator_ja",
+            "locked": false
+          }
+        ]
+      }
+    }
+  ]
+}

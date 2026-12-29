@@ -1,0 +1,342 @@
+{
+  "version": 1,
+  "format": 3,
+  "source": "en",
+  "target": "ja",
+  "audience": "Warm family and close friends; polite natural Japanese; understated affectionate tone.",
+  "keep": "普通",
+  "feedback": "",
+  "brief": "Synthetic 60-second affectionate deadpan short film starring entirely fictional older baker Kenji and partner Haruko.",
+  "comedy_brief": {
+    "format": "solo_bit",
+    "venue": "Year-end family and friends video greeting",
+    "relationship": "warm family and close friends",
+    "persona": "modest understated older craftsman narrator",
+    "language_level": "polite natural standard Japanese",
+    "protected_facts": [
+      "今年",
+      "普通",
+      "パン",
+      "おかげさまで"
+    ],
+    "comic_target": "understated deadpan contrast between modest narration and absurd visual baking scale",
+    "boundaries": [
+      "no Kansai stereotype",
+      "forbid:自慢",
+      "forbid:努力が足りなかった"
+    ],
+    "invention_tag": "synthetic_fictional_craftsman_bakery"
+  },
+  "script": "振り返ると、今年も本当に普通の一年でした。\n[500] 静かな朝に、いつものパン作りを続けていました。\n[700] 朝ごはん用に、ささやかなパンを一つ焼いたくらいです。\n[450] 焼き上がりは、いつも{十分|じゅっぷん}ほど休ませます。\n[750] 春には、台所のすみを少しだけ片づけました。\n[450] 香りが届くと、ご近所の方がふらっと寄ってくれます。\n[700] ほんの少し余った分を、おすそ分けしただけです。\n[500] そでの粉を見て、{二人|ふたり}でよく笑いました。\n[550] 特別なことはない、普通のあたたかい一年でした。\n[600] おかげさまで、今年も元気に過ごせました。皆さん、どうぞよいお年を。",
+  "storyboard": {
+    "schema_version": 1,
+    "title": "Ordinary Year at the Hearth (Synthetic Fictional Fixture)",
+    "mode": "adapt_humor",
+    "delivery_kind": "voiceover",
+    "source_lang": "en",
+    "target_lang": "ja",
+    "target_duration_range_ms": [
+      45000,
+      75000
+    ],
+    "fiction_boundary_note": "Purely synthetic fixture with fictional adult characters (Kenji and Haruko) and neutral placeholder shot descriptors. No private media, real names, or simulated native listener opinions.",
+    "voice_persona_default": "kenji_calm_ja",
+    "setup_callback_phrase": "普通",
+    "pun_sources": [],
+    "beats": [
+      {
+        "beat_id": "beat-01",
+        "shot_id": "shot-01",
+        "shot_digest_sha256": "95100b7e4ca55d37a6ba8f316cb47246a3515c6dbdc269b9bad5dab72349a799",
+        "visual_context": "Neutral placeholder still: fictional older craftsman Kenji brushes flour off a plain wooden kitchen table.",
+        "visual_scale": "ordinary",
+        "source_en": "Looking back, it was a pretty ordinary year at home.",
+        "target_ja_line": "振り返ると、今年も本当に普通の一年でした。",
+        "offstage_gloss": "Looking back, this year was truly an ordinary year.",
+        "rationale": "Modest, matter-of-fact deadpan setup establishing the 'ordinary year' callback anchor.",
+        "protected_facts": [
+          "今年",
+          "普通"
+        ],
+        "optional_inventions": [],
+        "allowed_english_terms": [],
+        "reveal_window_ms": null,
+        "cue_window_ms": [
+          0,
+          5200
+        ],
+        "is_punchline_reveal": false,
+        "punchline_tokens": [],
+        "is_closing_greeting": false,
+        "narrator_stance": "understated_deadpan",
+        "voice_persona": "kenji_calm_ja",
+        "locked": false
+      },
+      {
+        "beat_id": "beat-02",
+        "shot_id": "shot-02",
+        "shot_digest_sha256": "d9072422984f68c3ce70c7294b7165a863ece581cb0d4ae2534824fde961c6de",
+        "visual_context": "Neutral placeholder still: close-up of a measuring cup and apron hanging by a quiet window.",
+        "visual_scale": "ordinary",
+        "source_en": "On quiet mornings I kept up a small bread habit.",
+        "target_ja_line": "[500] 静かな朝に、いつものパン作りを続けていました。",
+        "offstage_gloss": "On quiet mornings, I kept up my usual bread making.",
+        "rationale": "Builds calm everyday expectation right before the visual scale jump.",
+        "protected_facts": [
+          "パン"
+        ],
+        "optional_inventions": [],
+        "allowed_english_terms": [],
+        "reveal_window_ms": null,
+        "cue_window_ms": [
+          5700,
+          11200
+        ],
+        "is_punchline_reveal": false,
+        "punchline_tokens": [],
+        "is_closing_greeting": false,
+        "narrator_stance": "understated_deadpan",
+        "voice_persona": "kenji_calm_ja",
+        "locked": false
+      },
+      {
+        "beat_id": "beat-03",
+        "shot_id": "shot-03",
+        "shot_digest_sha256": "cb5a7092cca4ca26a1d41a3414648d211e13585ec23f048b9feadc4c3e6520ab",
+        "visual_context": "Neutral placeholder still: two neighbors carry a trophy-sized sourdough loaf across the courtyard on a long cedar plank.",
+        "visual_scale": "absurd_hyperbole",
+        "source_en": "Just a modest loaf for the breakfast table.",
+        "target_ja_line": "[700] 朝ごはん用に、ささやかなパンを一つ焼いたくらいです。",
+        "offstage_gloss": "Just baked one modest loaf for breakfast.",
+        "rationale": "Cue begins after the 11600 ms visual cut so the giant loaf lands before the understated narration.",
+        "protected_facts": [
+          "パン"
+        ],
+        "optional_inventions": [
+          "トロフィーサイズのパン"
+        ],
+        "allowed_english_terms": [],
+        "reveal_window_ms": [
+          11600,
+          17500
+        ],
+        "cue_window_ms": [
+          11900,
+          17400
+        ],
+        "is_punchline_reveal": true,
+        "punchline_tokens": [
+          "ささやかなパン"
+        ],
+        "is_closing_greeting": false,
+        "narrator_stance": "understated_deadpan",
+        "voice_persona": "kenji_calm_ja",
+        "locked": false
+      },
+      {
+        "beat_id": "beat-04",
+        "shot_id": "shot-04",
+        "shot_digest_sha256": "4d1d57d4d6296a056db1e4cdc824eb50dff12d5e40c070d4f2393c21974b636f",
+        "visual_context": "Neutral placeholder title card: chalkboard sign reading 'Daily Bake' beside a stack of cooling racks.",
+        "visual_scale": "title_card",
+        "source_en": "Every batch took about ten minutes to settle.",
+        "target_ja_line": "[450] 焼き上がりは、いつも{十分|じゅっぷん}ほど休ませます。",
+        "offstage_gloss": "After baking, I always let it rest for about ten minutes.",
+        "rationale": "Explicit {十分|じゅっぷん} furigana prevents Open JTalk juubun misreading.",
+        "protected_facts": [
+          "十分"
+        ],
+        "optional_inventions": [],
+        "allowed_english_terms": [],
+        "reveal_window_ms": null,
+        "cue_window_ms": [
+          17850,
+          23200
+        ],
+        "is_punchline_reveal": false,
+        "punchline_tokens": [],
+        "is_closing_greeting": false,
+        "narrator_stance": "matter_of_fact",
+        "voice_persona": "kenji_calm_ja",
+        "locked": false
+      },
+      {
+        "beat_id": "beat-05",
+        "shot_id": "shot-05",
+        "shot_digest_sha256": "6623fb75472e9d31c34f1acc7a754adc3f7738e7020710beaac765a0e2de505a",
+        "visual_context": "Neutral placeholder still: a comically elaborate two-story neighborhood brick oven with brass gauges and a copper chimney.",
+        "visual_scale": "absurd_hyperbole",
+        "source_en": "In spring, I tidied up the corner near the stove a little.",
+        "target_ja_line": "[750] 春には、台所のすみを少しだけ片づけました。",
+        "offstage_gloss": "In spring, I just tidied up the corner of the kitchen a bit.",
+        "rationale": "Deadpan understatement synced after the 23600 ms visual reveal of the elaborate bakery.",
+        "protected_facts": [
+          "春"
+        ],
+        "optional_inventions": [
+          "二階建てのレンガ窯"
+        ],
+        "allowed_english_terms": [],
+        "reveal_window_ms": [
+          23600,
+          29500
+        ],
+        "cue_window_ms": [
+          23950,
+          29300
+        ],
+        "is_punchline_reveal": true,
+        "punchline_tokens": [
+          "台所のすみ"
+        ],
+        "is_closing_greeting": false,
+        "narrator_stance": "understated_deadpan",
+        "voice_persona": "kenji_calm_ja",
+        "locked": false
+      },
+      {
+        "beat_id": "beat-06",
+        "shot_id": "shot-06",
+        "shot_digest_sha256": "091f0ddd932702de9fe8cfca0b8485d95100bbdf5ad74a4525efece4802616fb",
+        "visual_context": "Neutral placeholder still: fictional neighbors waving with paper bags of warm bread along a sunny lane.",
+        "visual_scale": "ordinary",
+        "source_en": "Neighbors stopped by whenever the aroma drifted outside.",
+        "target_ja_line": "[450] 香りが届くと、ご近所の方がふらっと寄ってくれます。",
+        "offstage_gloss": "Whenever the aroma drifts over, neighbors casually drop by.",
+        "rationale": "Shifts gently from absurd scale toward warm community affection.",
+        "protected_facts": [
+          "香り"
+        ],
+        "optional_inventions": [],
+        "allowed_english_terms": [],
+        "reveal_window_ms": null,
+        "cue_window_ms": [
+          29750,
+          35300
+        ],
+        "is_punchline_reveal": false,
+        "punchline_tokens": [],
+        "is_closing_greeting": false,
+        "narrator_stance": "affectionate_warm",
+        "voice_persona": "kenji_calm_ja",
+        "locked": false
+      },
+      {
+        "beat_id": "beat-07",
+        "shot_id": "shot-07",
+        "shot_digest_sha256": "7c5d04864d9b4e900f50bd3623659b57e4d72225b74eb8fc3d205aca13d43a4e",
+        "visual_context": "Neutral placeholder still: a tiny wooden handcart overflowing with tall golden baguettes rolled down a quiet street.",
+        "visual_scale": "absurd_hyperbole",
+        "source_en": "Just enough extras to share a slice or two.",
+        "target_ja_line": "[700] ほんの少し余った分を、おすそ分けしただけです。",
+        "offstage_gloss": "I only shared the tiny bit that happened to be left over.",
+        "rationale": "Third deadpan visual-contrast beat aligned after the 35700 ms cart reveal.",
+        "protected_facts": [
+          "おすそ分け"
+        ],
+        "optional_inventions": [
+          "山盛りのバゲット"
+        ],
+        "allowed_english_terms": [],
+        "reveal_window_ms": [
+          35700,
+          41500
+        ],
+        "cue_window_ms": [
+          36000,
+          41400
+        ],
+        "is_punchline_reveal": true,
+        "punchline_tokens": [
+          "ほんの少し余った"
+        ],
+        "is_closing_greeting": false,
+        "narrator_stance": "understated_deadpan",
+        "voice_persona": "kenji_calm_ja",
+        "locked": false
+      },
+      {
+        "beat_id": "beat-08",
+        "shot_id": "shot-08",
+        "shot_digest_sha256": "eb96e18ccce4a14244a123d91cf25e7593a5f44e8e30af278a45cbb82963d7a5",
+        "visual_context": "Neutral placeholder still: fictional partner Haruko pours roasted green tea while smiling at the flour-dusted apron.",
+        "visual_scale": "ordinary",
+        "source_en": "My partner still laughs at the flour on my sleeves.",
+        "target_ja_line": "[500] そでの粉を見て、{二人|ふたり}でよく笑いました。",
+        "offstage_gloss": "Looking at the flour on my sleeves, the two of us laughed often.",
+        "rationale": "Explicit {二人|ふたり} furigana and affectionate human warmth.",
+        "protected_facts": [
+          "笑いました"
+        ],
+        "optional_inventions": [],
+        "allowed_english_terms": [],
+        "reveal_window_ms": null,
+        "cue_window_ms": [
+          41900,
+          47000
+        ],
+        "is_punchline_reveal": false,
+        "punchline_tokens": [],
+        "is_closing_greeting": false,
+        "narrator_stance": "affectionate_warm",
+        "voice_persona": "kenji_calm_ja",
+        "locked": false
+      },
+      {
+        "beat_id": "beat-09",
+        "shot_id": "shot-09",
+        "shot_digest_sha256": "89a90a5f9da20372067dbb79b95c363fc993e3fa5a7a5ad6df36285dae3c6e16",
+        "visual_context": "Neutral placeholder still: warm winter lantern glowing outside the quiet wooden doorway at dusk.",
+        "visual_scale": "warm_closing",
+        "source_en": "Nothing fancy, just an ordinary year filled with warm company.",
+        "target_ja_line": "[550] 特別なことはない、普通のあたたかい一年でした。",
+        "offstage_gloss": "Nothing fancy, just an ordinary warm year.",
+        "rationale": "Callbacks beat-01 '普通' without self-deprecation or bragging.",
+        "protected_facts": [
+          "普通"
+        ],
+        "optional_inventions": [],
+        "allowed_english_terms": [],
+        "reveal_window_ms": null,
+        "cue_window_ms": [
+          47550,
+          52400
+        ],
+        "is_punchline_reveal": false,
+        "punchline_tokens": [],
+        "is_closing_greeting": false,
+        "narrator_stance": "affectionate_warm",
+        "voice_persona": "kenji_calm_ja",
+        "locked": false
+      },
+      {
+        "beat_id": "beat-10",
+        "shot_id": "shot-10",
+        "shot_digest_sha256": "851a9c6594080e6123b99b8e565901ecc4c6570b89671ba4512cbe0e21e0ca20",
+        "visual_context": "Neutral placeholder still: fictional couple Kenji and Haruko waving warmly by the hearth as snow falls outside.",
+        "visual_scale": "warm_closing",
+        "source_en": "Thanks to all of you, we spent the year in good health. Wishing everyone a wonderful new year.",
+        "target_ja_line": "[600] おかげさまで、今年も元気に過ごせました。皆さん、どうぞよいお年を。",
+        "offstage_gloss": "Thanks to all of you, we stayed well this year. Wishing everyone a happy new year.",
+        "rationale": "Independently reviewable Japanese year-end greeting candidate (not a universal translation); avoids literal slogans or past-effort guilt.",
+        "protected_facts": [
+          "おかげさまで",
+          "よいお年を"
+        ],
+        "optional_inventions": [],
+        "allowed_english_terms": [],
+        "reveal_window_ms": null,
+        "cue_window_ms": [
+          53000,
+          60800
+        ],
+        "is_punchline_reveal": false,
+        "punchline_tokens": [],
+        "is_closing_greeting": true,
+        "narrator_stance": "affectionate_warm",
+        "voice_persona": "kenji_calm_ja",
+        "locked": false
+      }
+    ]
+  }
+}
