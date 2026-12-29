@@ -6,7 +6,7 @@ This workflow validates a 45 to 75 second humorous, affectionate short-film scri
 
 No parallel project format is introduced. A standard `.utset` v1 file may embed an optional `"storyboard"` block containing stable `beat_id` values, shot IDs, synthetic shot SHA-256 digests, visual scale labels (`ordinary`, `absurd_hyperbole`, `warm_closing`, `title_card`), narrator stance (`understated_deadpan`, `matter_of_fact`, `affectionate_warm`, `bragging`, `serious_factual`), explicit localization mode (`adapt_humor` vs `translate_faithful`), reveal windows, optional offstage English glosses, and protected facts.
 
-Existing `.utset` files without a `"storyboard"` block (such as [office-lights.utset](examples/office-lights.utset)) keep identical behavior and JSON payloads.
+Existing `.utset` files without a `"storyboard"` block (such as [office-lights.utset](examples/office-lights.utset)) keep the same project format and remain valid inputs to ordinary script checks.
 
 ## Synthetic fictional fixture
 
@@ -59,6 +59,8 @@ Each case scores:
 - `harmful`: planted failure such as broken deadpan boasting, unintended past-effort implication ("tried harder"), literal gym slogans, premature punchline exposure before the visual reveal window, invented hyperbole under `translate_faithful` / `serious_factual` mode, untranslated pun leaks, register mismatch, or Japanese reading/typography errors
 - `harmless`: natural paraphrase preserving meaning, contrast, timing, and protected facts (expected 0 alarms)
 - Counterfactual visual and timing controls: `no_context_control` (omitted visual context), `swapped_visual_control` (ordinary visuals paired with a deadpan visual-reveal beat), and `premature_timing_control` (identical words delivered before `reveal_window_ms`)
+
+The ordinary script guard (also used by short-film validation and revision diffs) reports `READING_NUMERIC_CONTRADICTION` for a known disagreement inside an explicit `{display|reading}` annotation, such as `{10分|ごふん}` (caption: ten minutes; requested spoken reading: five minutes). The deliberately finite comparison covers exact ASCII/full-width numeric minute labels 1–10 and 20 against a small set of complete hiragana readings. It does not infer the intent of homographs such as 十分, other counters, compounds, partial annotations, unknown readings, or actual synthesized speech. No warning is not proof of equivalence. This is a review diagnostic, not an automatic rewrite or new translation model.
 
 Caption timing reports both Netflix Japanese 4.0 CPS as an informational reference point (`exceeds_netflix_ja_cps_ref`) and phone-layout readability bounds without treating external style guides as universal rules.
 
