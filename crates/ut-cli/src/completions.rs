@@ -39,7 +39,15 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
         review) COMPREPLY=( $(compgen -W "check revisions list approve retry polish reject-polish impact export-xliff import-xliff export-doc align" -- "${cur}") ) ;;
         eval) COMPREPLY=( $(compgen -W "run quick index-prompt" -- "${cur}") ) ;;
         serve) COMPREPLY=( $(compgen -W "--self-test --stdio --ipc --backend --ephemeral --loopback --token-env --otel-jsonl --max-requests --workers --max-input-bytes --json" -- "${cur}") ) ;;
-        manifest) COMPREPLY=( $(compgen -W "create" -- "${cur}") ) ;;
+        manifest)
+            if [[ ${COMP_CWORD} -eq 2 ]]; then
+                COMPREPLY=( $(compgen -W "create verify" -- "${cur}") )
+            elif [[ "${cur}" == --* ]]; then
+                COMPREPLY=( $(compgen -W "--out --manifest --source --model-file --langpack --receipt-file --seed --check-binary --json" -- "${cur}") )
+            else
+                COMPREPLY=( $(compgen -f -- "${cur}") )
+            fi
+            ;;
         first-contact) COMPREPLY=( $(compgen -W "init propose observe confirm retract summary interpret compose export contrast benchmark contamination ccg-bench rsa-demo decipher phase2-bench robust-bench" -- "${cur}") ) ;;
         completions) COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "${cur}") ) ;;
         *)
@@ -86,7 +94,7 @@ _translator() {
         'tui:Launch split-pane terminal UI with animated state dot and TKG inspector'
         'mcp-serve:Run path-confined, backend-pinned stdio MCP server'
         'serve:Run offline JSON-RPC 2.0 daemon (--self-test, --stdio, --ipc or --loopback)'
-        'manifest:Create SHA-256 ut-run-manifest.v1 provenance files'
+        'manifest:Create or verify SHA-256 ut-run-manifest.v1 provenance files'
         'replay:Translate annotated visual or conversation tracks'
         'explore:Inspect source-bound findings and local anchors'
         'first-contact:Interactive BOED/EIG workbench and synthetic proof'
@@ -100,10 +108,20 @@ _translator() {
         '--seeds[Number of deterministic benchmark seeds]:count:' \
         '--preview[Preview scoped project deletion without modifying database]' \
         '--confirm-token[Authorize project deletion with scope fingerprint token]:token:' \
-        '--confirm-interactive[Confirm project deletion interactively on a TTY]'
+        '--confirm-interactive[Confirm project deletion interactively on a TTY]' \
+        '--source[Source artifact file to verify against manifest source_sha256]:file:_files' \
+        '--check-binary[Verify current translator binary against manifest binary_sha256]'
     case "$state" in
         cmds) _describe 'command' commands ;;
-        args) _files ;;
+        args)
+            if [[ "${words[1]}" == "manifest" && $CURRENT -eq 2 ]]; then
+                local -a manifest_cmds
+                manifest_cmds=('create:Create a ut-run-manifest.v1 file' 'verify:Verify a ut-run-manifest.v1 file offline')
+                _describe 'manifest subcommand' manifest_cmds
+            else
+                _files
+            fi
+            ;;
     esac
 }
 _translator "$@"
@@ -127,7 +145,7 @@ complete -c translator -n "__fish_seen_subcommand_from glossary" -a "convert imp
 complete -c translator -n "__fish_seen_subcommand_from preset" -a "init show validate"
 complete -c translator -n "__fish_seen_subcommand_from review" -a "check revisions list approve retry polish reject-polish impact export-xliff import-xliff export-doc align"
 complete -c translator -n "__fish_seen_subcommand_from eval" -a "run quick index-prompt"
-complete -c translator -n "__fish_seen_subcommand_from manifest" -a "create"
+complete -c translator -n "__fish_seen_subcommand_from manifest" -a "create verify"
 complete -c translator -n "__fish_seen_subcommand_from completions" -a "bash zsh fish powershell"
 complete -c translator -l ipc -r -d "Private Unix socket path or Windows pipe name"
 complete -c translator -l model-file -r -d "Model artifact for SHA-256"
@@ -136,6 +154,8 @@ complete -c translator -l loopback -r -d "Loopback IP:port bind address (127.0.0
 complete -c translator -l token-env -r -d "Environment variable holding Bearer token for loopback HTTP"
 complete -c translator -l otel-jsonl -r -d "Local JSONL file for OpenTelemetry-compatible RPC spans"
 complete -c translator -l manifest -r -d "Output path for ut-run-manifest.v1 JSON"
+complete -c translator -l source -r -d "Source artifact file for manifest verification"
+complete -c translator -l check-binary -d "Verify current translator binary against manifest binary_sha256"
 complete -c translator -l to -d "Target BCP-47 language"
 complete -c translator -l from -d "Source language or auto"
 complete -c translator -l backend -d "Local backend spec"
@@ -162,7 +182,13 @@ const PWSH_COMPLETION: &str = r#"Register-ArgumentCompleter -Native -CommandName
         }
         return
     }
-    $flags = @('--to','--from','--out','--out-dir','--backend','--asr','--langpack','--glossary','--preset','--formality','--collision','--project','--db','--revise-from','--subtitle-mode','--bilingual','--allow-ffmpeg','--receipt','--recursive','--ext','--allow-root','--verify-models','--mark-stale','--syntax-compare','--seeds','--known','--export-pack','--export-artifacts','--preview','--confirm-token','--confirm-interactive','--self-test','--stdio','--ipc','--ephemeral','--model-file','--receipt-file','--loopback','--token-env','--otel-jsonl','--max-requests','--workers','--max-input-bytes','--manifest','--seed','--json','--help','--version')
+    if ($tokens.Count -eq 3 -and $tokens[1] -eq 'manifest' -and -not $wordToComplete.StartsWith('-')) {
+        @('create','verify') | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+            [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+        }
+        return
+    }
+    $flags = @('--to','--from','--out','--out-dir','--backend','--asr','--langpack','--glossary','--preset','--formality','--collision','--project','--db','--revise-from','--subtitle-mode','--bilingual','--allow-ffmpeg','--receipt','--recursive','--ext','--allow-root','--verify-models','--mark-stale','--syntax-compare','--seeds','--known','--export-pack','--export-artifacts','--preview','--confirm-token','--confirm-interactive','--self-test','--stdio','--ipc','--ephemeral','--source','--model-file','--receipt-file','--check-binary','--loopback','--token-env','--otel-jsonl','--max-requests','--workers','--max-input-bytes','--manifest','--seed','--json','--help','--version')
     $flags | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
     }
@@ -191,6 +217,7 @@ mod tests {
                 "mcp-serve",
                 "serve",
                 "manifest",
+                "verify",
                 "first-contact",
                 "completions",
             ] {
@@ -204,6 +231,8 @@ mod tests {
                 "export-pack",
                 "export-artifacts",
                 "seeds",
+                "source",
+                "check-binary",
             ] {
                 let needle = if sh == "fish" {
                     format!("-l {flag}")

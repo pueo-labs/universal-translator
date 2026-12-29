@@ -54,7 +54,7 @@ fn main() -> StdExitCode {
         Err(err) => {
             let code = err.exit_code();
             if json_mode {
-                if !matches!(&err, UtError::UnsupportedInput { code, .. } if code == "INSPECT_BLOCKERS" || code == "BATCH_PARTIAL")
+                if !matches!(&err, UtError::UnsupportedInput { code, .. } if code == "INSPECT_BLOCKERS" || code == "BATCH_PARTIAL" || code == "MANIFEST_VERIFY_FAILED")
                 {
                     let payload = serde_json::json!({
                         "schema_version": ut_core::SCHEMA_VERSION,
@@ -3670,6 +3670,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--workers",
     "--max-input-bytes",
     "--manifest",
+    "--source",
 ];
 
 fn validate_value_flags(args: &[String]) -> UtResult<()> {
@@ -3878,6 +3879,7 @@ USAGE:
   translator jsonl convert <file> --to jsonl|tei [--out <path>] [--title T] [--max-bytes N] [--json]
   translator serve (--self-test | --stdio | --ipc <endpoint> | --loopback 127.0.0.1:<port>) [--backend <spec>] [--ephemeral] [--token-env <VAR>] [--otel-jsonl <path>] [--max-requests N] [--workers 1..16] [--max-input-bytes N] [--json]
   translator manifest create <in_file> [--out <out_file>] --manifest <manifest.json> [--model-file <file>] [--langpack <pack>] [--receipt-file <file>] [--seed N] [--json]
+  translator manifest verify <manifest.json> [--source <file>] [--out <file>] [--model-file <file>] [--langpack <file>] [--receipt-file <file>] [--check-binary] [--json]
   translator fixtures generate <out_dir>"
     );
 }

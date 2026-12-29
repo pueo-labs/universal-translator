@@ -99,4 +99,12 @@ translator manifest create source.txt --out translated.txt --manifest run.json -
 
 Only the source and destination manifest paths are required. The [manifest](../schemas/v1/run-manifest.schema.json) hashes the running binary and the supplied files. The model is streamed so large weights fit. Other files are capped at 128 MiB each. The seed and artifact choices are supplied by the caller. This command records evidence after a run and cannot prove which files the worker used. It refuses existing manifest paths.
 
+Verify a recorded manifest offline against local artifacts and the current executable:
+
+```sh
+translator manifest verify run.json --source source.txt --out translated.txt --model-file weights.gguf --langpack pack.json --receipt-file receipt.json --check-binary --json
+```
+
+Verification validates the `ut-run-manifest.v1` contract fields, recomputes streaming SHA-256 digests for each supplied file, refuses symlinks and non-regular files, and fails closed on any digest, size, count or schema mismatch. Declared digests whose files are not supplied on the command line are reported separately as unverified declared artifacts rather than claimed verified.
+
 Run `python -I -B scripts/verify_schemas.py --translator bin/translator --lib lib/libut_ffi.so` from an extracted Linux archive, substituting the platform filenames on macOS and Windows. The script exercises the contract fields used by this release on live responses, including offline fixtures. It implements the schema keywords used by its checks. For the HTTP interface see the [OpenAPI document](../schemas/v1/openapi-local-v1.json).

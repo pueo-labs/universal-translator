@@ -531,3 +531,513 @@ fn refuses_ignored_auth_and_ephemeral_disk_logging() {
         assert!(!result.status.success());
     }
 }
+
+#[test]
+fn manifest_verify_full_pass_and_honest_partial_disclosure() {
+    let scratch = ScratchDir::new("manifest-verify-pass");
+    let src = scratch.path().join("source.txt");
+    let out_file = scratch.path().join("output.de.txt");
+    let model = scratch.path().join("weights.gguf");
+    let langpack = scratch.path().join("pack.json");
+    let receipt = scratch.path().join("receipt.json");
+    let manifest = scratch.path().join("run.manifest.json");
+
+    fs::write(&src, b"Source text for reproducible run.\n").expect("write src");
+    fs::write(&out_file, b"Translated text for reproducible run.\n").expect("write out");
+    fs::write(&model, b"GGUF-synthetic-weights-bytes-0123456789").expect("write model");
+    fs::write(
+        &langpack,
+        b"{\"schema_version\":1,\"name\":\"demo-pack\"}\n",
+    )
+    .expect("write langpack");
+    fs::write(&receipt, b"{\"schema_version\":1,\"status\":\"ok\"}\n").expect("write receipt");
+
+    let create = Command::new(bin_path())
+        .args([
+            "manifest",
+            "create",
+            &src.to_string_lossy(),
+            "--out",
+            &out_file.to_string_lossy(),
+            "--manifest",
+            &manifest.to_string_lossy(),
+            "--model-file",
+            &model.to_string_lossy(),
+            "--langpack",
+            &langpack.to_string_lossy(),
+            "--receipt-file",
+            &receipt.to_string_lossy(),
+            "--seed",
+            "7",
+            "--json",
+        ])
+        .output()
+        .expect("manifest create");
+    assert!(
+        create.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+
+    // 1. Full offline verification with all artifacts and --check-binary.
+    let full = Command::new(bin_path())
+        .args([
+            "manifest",
+            "verify",
+            &manifest.to_string_lossy(),
+            "--source",
+            &src.to_string_lossy(),
+            "--out",
+            &out_file.to_string_lossy(),
+            "--model-file",
+            &model.to_string_lossy(),
+            "--langpack",
+            &langpack.to_string_lossy(),
+            "--receipt-file",
+            &receipt.to_string_lossy(),
+            "--check-binary",
+            "--json",
+        ])
+        .output()
+        .expect("manifest verify full");
+    assert!(
+        full.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&full.stdout),
+        String::from_utf8_lossy(&full.stderr)
+    );
+    let report: Value = serde_json::from_slice(&full.stdout).expect("verify json");
+    assert_eq!(report["status"], "verified");
+    assert_eq!(report["manifest_kind"], "ut-run-manifest.v1");
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["binary_checked"], true);
+    let verified = report["verified_artifacts"]
+        .as_array()
+        .expect("verified array");
+    assert_eq!(verified.len(), 6);
+    let names: Vec<&str> = verified
+        .iter()
+        .filter_map(|v| v["artifact"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["source", "output", "model", "langpack", "receipt", "binary"]
+    );
+    assert_eq!(
+        report["unverified_declared_artifacts"]
+            .as_array()
+            .expect("unverified array")
+            .len(),
+        0
+    );
+
+    // 2. Without optional files: must honestly disclose all 6 declared hashes as unverified.
+    let structural = Command::new(bin_path())
+        .args(["manifest", "verify", &manifest.to_string_lossy(), "--json"])
+        .output()
+        .expect("manifest verify structural");
+    assert!(structural.status.success());
+    let structural_doc: Value = serde_json::from_slice(&structural.stdout).expect("json");
+    assert_eq!(structural_doc["status"], "verified");
+    assert_eq!(structural_doc["binary_checked"], false);
+    assert_eq!(
+        structural_doc["verified_artifacts"]
+            .as_array()
+            .expect("verified")
+            .len(),
+        0
+    );
+    let unverified: Vec<&str> = structural_doc["unverified_declared_artifacts"]
+        .as_array()
+        .expect("unverified")
+        .iter()
+        .filter_map(|v| v["artifact"].as_str())
+        .collect();
+    assert_eq!(
+        unverified,
+        vec!["source", "output", "model", "langpack", "receipt", "binary"]
+    );
+
+    // 3. Partial verification (--source only): separates verified from declared-only.
+    let partial = Command::new(bin_path())
+        .args([
+            "manifest",
+            "verify",
+            &manifest.to_string_lossy(),
+            "--source",
+            &src.to_string_lossy(),
+            "--json",
+        ])
+        .output()
+        .expect("manifest verify partial");
+    assert!(partial.status.success());
+    let partial_doc: Value = serde_json::from_slice(&partial.stdout).expect("json");
+    assert_eq!(partial_doc["status"], "verified");
+    assert_eq!(partial_doc["binary_checked"], false);
+    assert_eq!(
+        partial_doc["verified_artifacts"]
+            .as_array()
+            .expect("verified")
+            .len(),
+        1
+    );
+    assert_eq!(partial_doc["verified_artifacts"][0]["artifact"], "source");
+    assert_eq!(
+        partial_doc["unverified_declared_artifacts"]
+            .as_array()
+            .expect("unverified")
+            .len(),
+        5
+    );
+
+    // 4. Text mode explicitly distinguishes verified on disk vs declared-only.
+    let text_out = Command::new(bin_path())
+        .args(["manifest", "verify", &manifest.to_string_lossy()])
+        .output()
+        .expect("manifest verify text");
+    assert!(text_out.status.success());
+    let stdout = String::from_utf8_lossy(&text_out.stdout);
+    assert!(stdout.contains("verified on disk: none"), "got: {stdout}");
+    assert!(
+        stdout.contains(
+            "declared-only, not checked on disk: source, output, model, langpack, receipt, binary"
+        ),
+        "got: {stdout}"
+    );
+}
+
+#[test]
+fn manifest_verify_fails_closed_on_single_byte_tamper() {
+    let scratch = ScratchDir::new("manifest-verify-tamper");
+    let src = scratch.path().join("source.txt");
+    let out_file = scratch.path().join("output.de.txt");
+    let model = scratch.path().join("weights.gguf");
+    let langpack = scratch.path().join("pack.json");
+    let receipt = scratch.path().join("receipt.json");
+    let manifest = scratch.path().join("run.manifest.json");
+
+    fs::write(&src, b"Alpha line 1.\n").expect("write src");
+    fs::write(&out_file, b"Beta line 1.\n").expect("write out");
+    fs::write(&model, b"model-weights-v1").expect("write model");
+    fs::write(&langpack, b"{\"pack\":1}\n").expect("write pack");
+    fs::write(&receipt, b"{\"receipt\":1}\n").expect("write receipt");
+
+    let create = Command::new(bin_path())
+        .args([
+            "manifest",
+            "create",
+            &src.to_string_lossy(),
+            "--out",
+            &out_file.to_string_lossy(),
+            "--manifest",
+            &manifest.to_string_lossy(),
+            "--model-file",
+            &model.to_string_lossy(),
+            "--langpack",
+            &langpack.to_string_lossy(),
+            "--receipt-file",
+            &receipt.to_string_lossy(),
+        ])
+        .output()
+        .expect("manifest create");
+    assert!(create.status.success());
+
+    for (idx, (flag, original)) in [
+        ("--source", &src),
+        ("--out", &out_file),
+        ("--model-file", &model),
+        ("--langpack", &langpack),
+        ("--receipt-file", &receipt),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut bytes = fs::read(original).expect("read original");
+        bytes[0] ^= 0x01;
+        let tampered = scratch.path().join(format!("tampered-{idx}.bin"));
+        fs::write(&tampered, &bytes).expect("write tampered");
+
+        let res = Command::new(bin_path())
+            .args([
+                "manifest",
+                "verify",
+                &manifest.to_string_lossy(),
+                flag,
+                &tampered.to_string_lossy(),
+                "--json",
+            ])
+            .output()
+            .expect("verify tampered");
+        assert!(
+            !res.status.success(),
+            "single-byte tamper via {flag} must fail closed"
+        );
+        let doc: Value = serde_json::from_slice(&res.stdout).expect("failure json");
+        assert_eq!(doc["status"], "failed");
+        assert_eq!(doc["ok"], false);
+        assert_eq!(doc["failures"][0]["code"], "DIGEST_MISMATCH");
+    }
+
+    // Tampered binary_sha256 must fail --check-binary.
+    let mut doc: Value =
+        serde_json::from_str(&fs::read_to_string(&manifest).expect("read")).expect("json");
+    doc["binary_sha256"] = json!("0".repeat(64));
+    let bad_bin_manifest = scratch.path().join("bad-bin.manifest.json");
+    fs::write(
+        &bad_bin_manifest,
+        serde_json::to_string_pretty(&doc).expect("ser"),
+    )
+    .expect("write bad bin");
+    let res = Command::new(bin_path())
+        .args([
+            "manifest",
+            "verify",
+            &bad_bin_manifest.to_string_lossy(),
+            "--check-binary",
+            "--json",
+        ])
+        .output()
+        .expect("verify bad bin");
+    assert!(!res.status.success());
+    let fail_doc: Value = serde_json::from_slice(&res.stdout).expect("json");
+    assert_eq!(fail_doc["status"], "failed");
+    assert_eq!(fail_doc["binary_checked"], false);
+    assert_eq!(fail_doc["failures"][0]["code"], "DIGEST_MISMATCH");
+}
+
+#[test]
+fn manifest_verify_fails_closed_on_contract_violations_missing_digests_and_non_regular_paths() {
+    let scratch = ScratchDir::new("manifest-verify-contract");
+    let src = scratch.path().join("source.txt");
+    let extra = scratch.path().join("extra.bin");
+    let minimal_manifest = scratch.path().join("minimal.manifest.json");
+    fs::write(&src, b"Minimal manifest source.\n").expect("write src");
+    fs::write(&extra, b"Extra file not declared in manifest.\n").expect("write extra");
+
+    let create = Command::new(bin_path())
+        .args([
+            "manifest",
+            "create",
+            &src.to_string_lossy(),
+            "--manifest",
+            &minimal_manifest.to_string_lossy(),
+        ])
+        .output()
+        .expect("manifest create minimal");
+    assert!(create.status.success());
+
+    // Passing artifact flags for digests absent from manifest must fail closed.
+    for flag in ["--out", "--model-file", "--langpack", "--receipt-file"] {
+        let res = Command::new(bin_path())
+            .args([
+                "manifest",
+                "verify",
+                &minimal_manifest.to_string_lossy(),
+                flag,
+                &extra.to_string_lossy(),
+                "--json",
+            ])
+            .output()
+            .expect("verify missing declared digest");
+        assert!(
+            !res.status.success(),
+            "{flag} without declared digest must fail"
+        );
+        let doc: Value = serde_json::from_slice(&res.stdout).expect("json");
+        assert_eq!(doc["status"], "failed");
+        assert_eq!(doc["failures"][0]["code"], "MISSING_DECLARED_DIGEST");
+    }
+
+    let base_doc: Value =
+        serde_json::from_str(&fs::read_to_string(&minimal_manifest).expect("read")).expect("json");
+
+    type ManifestMutator = fn(&mut Value);
+    let cases: [(&str, ManifestMutator, &str); 7] = [
+        (
+            "bad-schema-version",
+            |d| d["schema_version"] = json!(2),
+            "SCHEMA_VERSION_MISMATCH",
+        ),
+        (
+            "bad-manifest-kind",
+            |d| d["manifest_kind"] = json!("ut-run-manifest.v2"),
+            "MANIFEST_KIND_MISMATCH",
+        ),
+        (
+            "bad-network-egress",
+            |d| d["network_egress"] = json!("allowed"),
+            "NETWORK_EGRESS_MISMATCH",
+        ),
+        (
+            "bad-checks-output-count",
+            |d| d["checks"]["output_count"] = json!(2),
+            "CHECK_COUNT_MISMATCH",
+        ),
+        (
+            "bad-checks-input-count",
+            |d| d["checks"]["input_count"] = json!(0),
+            "CHECK_COUNT_MISMATCH",
+        ),
+        (
+            "malformed-hex-uppercase",
+            |d| d["model_sha256"] = json!("A".repeat(64)),
+            "MALFORMED_SHA256",
+        ),
+        (
+            "malformed-hex-short",
+            |d| d["source_sha256"] = json!("deadbeef"),
+            "MALFORMED_SHA256",
+        ),
+    ];
+
+    for (label, mutate, expected_code) in cases {
+        let mut mutated = base_doc.clone();
+        mutate(&mut mutated);
+        let p = scratch.path().join(format!("{label}.json"));
+        fs::write(&p, serde_json::to_string_pretty(&mutated).expect("ser")).expect("write");
+        let res = Command::new(bin_path())
+            .args(["manifest", "verify", &p.to_string_lossy(), "--json"])
+            .output()
+            .expect("verify mutated");
+        assert!(!res.status.success(), "{label} must fail closed");
+        let out_doc: Value = serde_json::from_slice(&res.stdout).expect("json");
+        assert_eq!(out_doc["status"], "failed", "{label}: {out_doc}");
+        let has_code = out_doc["failures"]
+            .as_array()
+            .expect("failures")
+            .iter()
+            .any(|f| f["code"] == expected_code);
+        assert!(has_code, "{label}: expected {expected_code}, got {out_doc}");
+    }
+
+    // Tampered declared byte length on inputs[0] fails when --source is verified.
+    let mut bad_bytes = base_doc.clone();
+    bad_bytes["inputs"][0]["bytes"] = json!(99999);
+    let bad_bytes_path = scratch.path().join("bad-bytes.json");
+    fs::write(
+        &bad_bytes_path,
+        serde_json::to_string_pretty(&bad_bytes).expect("ser"),
+    )
+    .expect("write");
+    let res = Command::new(bin_path())
+        .args([
+            "manifest",
+            "verify",
+            &bad_bytes_path.to_string_lossy(),
+            "--source",
+            &src.to_string_lossy(),
+            "--json",
+        ])
+        .output()
+        .expect("verify bad bytes");
+    assert!(!res.status.success());
+    let bad_bytes_doc: Value = serde_json::from_slice(&res.stdout).expect("json");
+    assert_eq!(bad_bytes_doc["failures"][0]["code"], "SIZE_MISMATCH");
+
+    // Missing binary_sha256 with --check-binary must fail closed.
+    let mut no_bin = base_doc;
+    no_bin.as_object_mut().expect("obj").remove("binary_sha256");
+    let no_bin_path = scratch.path().join("no-bin.json");
+    fs::write(
+        &no_bin_path,
+        serde_json::to_string_pretty(&no_bin).expect("ser"),
+    )
+    .expect("write");
+    let res = Command::new(bin_path())
+        .args([
+            "manifest",
+            "verify",
+            &no_bin_path.to_string_lossy(),
+            "--check-binary",
+            "--json",
+        ])
+        .output()
+        .expect("verify missing binary digest");
+    assert!(!res.status.success());
+    let no_bin_doc: Value = serde_json::from_slice(&res.stdout).expect("json");
+    assert_eq!(no_bin_doc["failures"][0]["code"], "MISSING_DECLARED_DIGEST");
+
+    // Invalid JSON must fail closed.
+    let broken_json = scratch.path().join("broken.json");
+    fs::write(&broken_json, b"{not valid json").expect("write broken");
+    let res = Command::new(bin_path())
+        .args([
+            "manifest",
+            "verify",
+            &broken_json.to_string_lossy(),
+            "--json",
+        ])
+        .output()
+        .expect("verify invalid json");
+    assert!(!res.status.success());
+    let err_doc: Value = serde_json::from_slice(&res.stdout).expect("error json");
+    assert_eq!(err_doc["ok"], false);
+    assert!(
+        err_doc["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("MANIFEST_INVALID_JSON")
+    );
+
+    // Non-regular directory path must be refused for both manifest and artifact flags.
+    let dir_res = Command::new(bin_path())
+        .args([
+            "manifest",
+            "verify",
+            &scratch.path().to_string_lossy(),
+            "--json",
+        ])
+        .output()
+        .expect("verify dir manifest");
+    assert!(!dir_res.status.success());
+    let dir_doc: Value = serde_json::from_slice(&dir_res.stdout).expect("dir json");
+    assert!(
+        dir_doc["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("SYMLINK_OR_NON_REGULAR")
+    );
+
+    let dir_src_res = Command::new(bin_path())
+        .args([
+            "manifest",
+            "verify",
+            &minimal_manifest.to_string_lossy(),
+            "--source",
+            &scratch.path().to_string_lossy(),
+            "--json",
+        ])
+        .output()
+        .expect("verify dir source");
+    assert!(!dir_src_res.status.success());
+    let dir_src_doc: Value = serde_json::from_slice(&dir_src_res.stdout).expect("dir src json");
+    assert!(
+        dir_src_doc["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("SYMLINK_OR_NON_REGULAR")
+    );
+
+    // Symlink target must be refused when symlink creation is available.
+    let link_path = scratch.path().join("manifest-link.json");
+    #[cfg(unix)]
+    let link_created = std::os::unix::fs::symlink(&minimal_manifest, &link_path).is_ok();
+    #[cfg(windows)]
+    let link_created = std::os::windows::fs::symlink_file(&minimal_manifest, &link_path).is_ok();
+    #[cfg(not(any(unix, windows)))]
+    let link_created = false;
+    if link_created {
+        let sym_res = Command::new(bin_path())
+            .args(["manifest", "verify", &link_path.to_string_lossy(), "--json"])
+            .output()
+            .expect("verify symlink");
+        assert!(!sym_res.status.success());
+        let sym_doc: Value = serde_json::from_slice(&sym_res.stdout).expect("sym json");
+        assert!(
+            sym_doc["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("SYMLINK_OR_NON_REGULAR")
+        );
+    }
+}
