@@ -24,6 +24,8 @@ pub const MAX_WORDS_PER_PASS: usize = 2048;
 pub const MAX_WORD_BYTES: usize = 128;
 pub const MAX_CORRECTION_BYTES: usize = 1024;
 pub const MAX_REPLAY_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_SCRIPTED_CORRECTIONS: usize = 1024;
+pub const MAX_SCRIPTED_EVENTS: usize = 4096;
 pub const EARLIER_PASS: &str = "earlier pass";
 const SENTENCE_END: &str = ".?!。？！؟।…";
 
@@ -45,11 +47,103 @@ pub struct Pass {
     pub words: Vec<PassWord>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptedCorrection {
+    pub cue_id: String,
+    pub text: String,
+    /// Optional 1-based pass index after which the correction is applied.
+    /// When omitted, applies after `Session::finish()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_pass: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ScriptedSessionEvent {
+    SpeakNext {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_pass: Option<usize>,
+        at_ms: u64,
+        duration_ms: u64,
+    },
+    FinishPlayback {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_pass: Option<usize>,
+        at_ms: u64,
+    },
+    AsrPass {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_pass: Option<usize>,
+        start_ms: u64,
+        end_ms: u64,
+        text: String,
+    },
+    Stop {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_pass: Option<usize>,
+        reason: SessionStopReason,
+    },
+}
+
+impl ScriptedSessionEvent {
+    pub const fn at_pass(&self) -> Option<usize> {
+        match self {
+            Self::SpeakNext { at_pass, .. }
+            | Self::FinishPlayback { at_pass, .. }
+            | Self::AsrPass { at_pass, .. }
+            | Self::Stop { at_pass, .. } => *at_pass,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Replay {
     pub schema_version: u32,
     pub passes: Vec<Pass>,
+    #[serde(default)]
+    pub corrections: Vec<ScriptedCorrection>,
+    #[serde(default)]
+    pub events: Vec<ScriptedSessionEvent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AppliedCorrection {
+    pub cue_id: String,
+    pub revision: u32,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_pass: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AsrEventOutcome {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub decision: AsrDecision,
+}
+
+/// Deterministic offline conversation replay report covering captions,
+/// scripted corrections, append-only playback ledger, echo suppression,
+/// barge-in, and hard stop guarantees.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ConversationReplayReport {
+    pub schema_version: u32,
+    pub cues: Vec<Cue>,
+    pub committed: Vec<CommittedWord>,
+    pub metrics: Metrics,
+    pub applied_corrections: Vec<AppliedCorrection>,
+    pub playback: PlaybackCounts,
+    pub spoken: Vec<Spoken>,
+    pub suppressed_echo_count: usize,
+    pub barge_in_count: usize,
+    pub post_stop_spoken_count: usize,
+    pub blocked_post_stop_attempts: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped_reason: Option<SessionStopReason>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub asr_decisions: Vec<AsrEventOutcome>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -528,7 +622,7 @@ fn nearest_rank_percentile(sorted: &[u64], pct: usize) -> u64 {
     sorted[idx]
 }
 
-fn read_passes(path: &Path) -> UtResult<Vec<Pass>> {
+fn read_replay(path: &Path) -> UtResult<Replay> {
     let f = File::open(path)?;
     if !f.metadata()?.is_file() {
         return Err(invalid("Choose a regular passes file."));
@@ -544,7 +638,17 @@ fn read_passes(path: &Path) -> UtResult<Vec<Pass>> {
     if replay.schema_version != 1 || replay.passes.is_empty() {
         return Err(invalid("Use schema_version 1 and at least one pass."));
     }
-    Ok(replay.passes)
+    if replay.corrections.len() > MAX_SCRIPTED_CORRECTIONS {
+        return Err(invalid("A replay file holds up to 1,024 corrections."));
+    }
+    if replay.events.len() > MAX_SCRIPTED_EVENTS {
+        return Err(invalid("A replay file holds up to 4,096 session events."));
+    }
+    Ok(replay)
+}
+
+fn read_passes(path: &Path) -> UtResult<Vec<Pass>> {
+    Ok(read_replay(path)?.passes)
 }
 
 /// Read a bounded passes file, run every pass and end the utterance.
@@ -555,6 +659,167 @@ pub fn replay_file(path: &Path, n: usize) -> UtResult<Session> {
     }
     session.finish();
     Ok(session)
+}
+
+fn apply_scripted_event(
+    guard: &mut SpeechSessionGuard,
+    cues: &[Cue],
+    event: &ScriptedSessionEvent,
+    asr_decisions: &mut Vec<AsrEventOutcome>,
+) -> UtResult<()> {
+    match event {
+        ScriptedSessionEvent::SpeakNext {
+            at_ms, duration_ms, ..
+        } => {
+            if *duration_ms == 0 {
+                return Err(invalid("speak_next duration_ms must be greater than zero."));
+            }
+            let _ = guard.emit_next_spoken(cues, *at_ms, *duration_ms);
+        }
+        ScriptedSessionEvent::FinishPlayback { at_ms, .. } => {
+            let _ = guard.finish_active_playback(*at_ms);
+        }
+        ScriptedSessionEvent::AsrPass {
+            start_ms,
+            end_ms,
+            text,
+            ..
+        } => {
+            if *end_ms < *start_ms {
+                return Err(invalid("asr_pass end_ms must be >= start_ms."));
+            }
+            let decision = guard.handle_asr_pass(*start_ms, *end_ms, text);
+            asr_decisions.push(AsrEventOutcome {
+                start_ms: *start_ms,
+                end_ms: *end_ms,
+                decision,
+            });
+        }
+        ScriptedSessionEvent::Stop { reason, .. } => match reason {
+            SessionStopReason::Cancelled => guard.stop_on_cancel(),
+            SessionStopReason::DeviceLost => guard.stop_on_device_loss(),
+            SessionStopReason::Closed => guard.stop_on_close(),
+        },
+    }
+    Ok(())
+}
+
+/// Replay a bounded passes file with optional scripted corrections and guarded
+/// playback/echo/barge-in/stop events.
+pub fn replay_conversation(replay: &Replay, n: usize) -> UtResult<ConversationReplayReport> {
+    if replay.schema_version != 1 || replay.passes.is_empty() {
+        return Err(invalid("Use schema_version 1 and at least one pass."));
+    }
+    let pass_count = replay.passes.len();
+    for corr in &replay.corrections {
+        if let Some(step) = corr.at_pass
+            && (step == 0 || step > pass_count)
+        {
+            return Err(invalid(
+                "Correction at_pass must be between 1 and the number of passes.",
+            ));
+        }
+    }
+    for ev in &replay.events {
+        if let Some(step) = ev.at_pass()
+            && (step == 0 || step > pass_count)
+        {
+            return Err(invalid(
+                "Session event at_pass must be between 1 and the number of passes.",
+            ));
+        }
+    }
+
+    let mut session = Session::new(n)?;
+    let mut guard = SpeechSessionGuard::default();
+    let mut applied_corrections = Vec::new();
+    let mut asr_decisions = Vec::new();
+
+    for (idx, pass) in replay.passes.iter().enumerate() {
+        let pass_num = idx + 1;
+        session.push(pass.clone())?;
+        for corr in replay
+            .corrections
+            .iter()
+            .filter(|c| c.at_pass == Some(pass_num))
+        {
+            let rev = session
+                .correct(&corr.cue_id, &corr.text)
+                .map_err(|e| invalid(&format!("Correction for {} failed: {e}", corr.cue_id)))?;
+            applied_corrections.push(AppliedCorrection {
+                cue_id: corr.cue_id.clone(),
+                revision: rev,
+                text: corr.text.trim().to_string(),
+                at_pass: corr.at_pass,
+            });
+        }
+        for ev in replay
+            .events
+            .iter()
+            .filter(|e| e.at_pass() == Some(pass_num))
+        {
+            apply_scripted_event(&mut guard, session.cues(), ev, &mut asr_decisions)?;
+        }
+    }
+
+    session.finish();
+    for corr in replay.corrections.iter().filter(|c| c.at_pass.is_none()) {
+        let rev = session
+            .correct(&corr.cue_id, &corr.text)
+            .map_err(|e| invalid(&format!("Correction for {} failed: {e}", corr.cue_id)))?;
+        applied_corrections.push(AppliedCorrection {
+            cue_id: corr.cue_id.clone(),
+            revision: rev,
+            text: corr.text.trim().to_string(),
+            at_pass: None,
+        });
+    }
+    for ev in replay.events.iter().filter(|e| e.at_pass().is_none()) {
+        apply_scripted_event(&mut guard, session.cues(), ev, &mut asr_decisions)?;
+    }
+
+    if replay.events.is_empty() {
+        let mut cursor_ms = replay.passes.last().map_or(0, |p| p.at_ms);
+        while guard
+            .emit_next_spoken(session.cues(), cursor_ms, 500)
+            .is_some()
+        {
+            let end_ms = cursor_ms.saturating_add(500);
+            let _ = guard.finish_active_playback(end_ms);
+            cursor_ms = end_ms.saturating_add(100);
+        }
+    }
+
+    let cues = session.cues().to_vec();
+    let playback = guard.playback().counts(&cues);
+    Ok(ConversationReplayReport {
+        schema_version: SCHEMA_VERSION,
+        committed: session.committed().to_vec(),
+        metrics: session.metrics(),
+        cues,
+        applied_corrections,
+        playback,
+        spoken: guard.emitted_spoken().to_vec(),
+        suppressed_echo_count: guard.suppressed_echo_count(),
+        barge_in_count: guard.barge_in_count(),
+        post_stop_spoken_count: guard.post_stop_spoken_count(),
+        blocked_post_stop_attempts: guard.blocked_post_stop_attempts(),
+        stopped_reason: guard.stopped_reason(),
+        asr_decisions,
+    })
+}
+
+/// Read a bounded replay file and execute captions, scripted corrections,
+/// and guarded playback/echo/barge-in/stop replay.
+pub fn replay_conversation_file(path: &Path, n: usize) -> UtResult<ConversationReplayReport> {
+    let replay = read_replay(path)?;
+    replay_conversation(&replay, n)
+}
+
+/// Check whether a replay file carries scripted corrections or playback events.
+pub fn replay_file_has_conversation_script(path: &Path) -> UtResult<bool> {
+    let replay = read_replay(path)?;
+    Ok(!replay.corrections.is_empty() || !replay.events.is_empty())
 }
 
 /// Sweep `agreement_n = 1..=MAX_AGREEMENT` over `passes` to measure the
@@ -2212,5 +2477,196 @@ mod tests {
         assert_eq!(report.stop_on_device_loss_post_stop_spoken, 0);
         assert_eq!(report.stop_on_close_post_stop_spoken, 0);
         assert!(report.stop_guarantees_passed);
+    }
+
+    #[test]
+    fn conversation_replay_enforces_pre_and_post_playback_corrections_echo_barge_in_and_stop() {
+        let replay = Replay {
+            schema_version: 1,
+            passes: vec![
+                Pass {
+                    at_ms: 900,
+                    words: bench_pass_words(&[
+                        ("Ask", 100, 260),
+                        ("Nora", 280, 480),
+                        ("for", 500, 620),
+                        ("Thursday.", 640, 880),
+                    ]),
+                },
+                Pass {
+                    at_ms: 1400,
+                    words: bench_pass_words(&[
+                        ("Ask", 100, 260),
+                        ("Nora", 280, 480),
+                        ("for", 500, 620),
+                        ("Thursday.", 640, 880),
+                    ]),
+                },
+                Pass {
+                    at_ms: 2600,
+                    words: bench_pass_words(&[
+                        ("Ask", 100, 260),
+                        ("Nora", 280, 480),
+                        ("for", 500, 620),
+                        ("Thursday.", 640, 880),
+                        ("Deposit", 1700, 2000),
+                        ("is", 2020, 2150),
+                        ("fifty", 2180, 2380),
+                        ("euros.", 2400, 2580),
+                    ]),
+                },
+                Pass {
+                    at_ms: 3100,
+                    words: bench_pass_words(&[
+                        ("Ask", 100, 260),
+                        ("Nora", 280, 480),
+                        ("for", 500, 620),
+                        ("Thursday.", 640, 880),
+                        ("Deposit", 1700, 2000),
+                        ("is", 2020, 2150),
+                        ("fifty", 2180, 2380),
+                        ("euros.", 2400, 2580),
+                    ]),
+                },
+                Pass {
+                    at_ms: 4600,
+                    words: bench_pass_words(&[
+                        ("Ask", 100, 260),
+                        ("Nora", 280, 480),
+                        ("for", 500, 620),
+                        ("Thursday.", 640, 880),
+                        ("Deposit", 1700, 2000),
+                        ("is", 2020, 2150),
+                        ("fifty", 2180, 2380),
+                        ("euros.", 2400, 2580),
+                        ("Confirmed.", 3900, 4500),
+                    ]),
+                },
+            ],
+            corrections: vec![
+                // Pre-playback correction on c-0001 drops unspoken Thursday revision silently.
+                ScriptedCorrection {
+                    cue_id: "c-0001".into(),
+                    text: "Ask Nora for Tuesday.".into(),
+                    at_pass: Some(2),
+                },
+                // Post-playback correction on c-0002 emits an explicit SpokenKind::Correction.
+                ScriptedCorrection {
+                    cue_id: "c-0002".into(),
+                    text: "Deposit is fifteen euros.".into(),
+                    at_pass: None,
+                },
+            ],
+            events: vec![
+                // Speak c-0001 after pre-playback correction (r2 Tuesday, never Thursday).
+                ScriptedSessionEvent::SpeakNext {
+                    at_pass: Some(2),
+                    at_ms: 1450,
+                    duration_ms: 900,
+                },
+                // Self-echo during active playback is suppressed.
+                ScriptedSessionEvent::AsrPass {
+                    at_pass: Some(2),
+                    start_ms: 1550,
+                    end_ms: 2100,
+                    text: "Ask Nora for Tuesday.".into(),
+                },
+                // Distinct user barge-in interrupts active playback cleanly.
+                ScriptedSessionEvent::AsrPass {
+                    at_pass: Some(2),
+                    start_ms: 1900,
+                    end_ms: 2200,
+                    text: "Moment, am Dienstag!".into(),
+                },
+                // Speak c-0002 (r1 fifty euros) at pass 4 before later correction.
+                ScriptedSessionEvent::SpeakNext {
+                    at_pass: Some(4),
+                    at_ms: 3150,
+                    duration_ms: 800,
+                },
+                ScriptedSessionEvent::FinishPlayback {
+                    at_pass: Some(4),
+                    at_ms: 4000,
+                },
+                // After finish + post-playback correction on c-0002, speak the correction.
+                ScriptedSessionEvent::SpeakNext {
+                    at_pass: None,
+                    at_ms: 4700,
+                    duration_ms: 700,
+                },
+                // Device loss halts playback before c-0003 can be spoken.
+                ScriptedSessionEvent::Stop {
+                    at_pass: None,
+                    reason: SessionStopReason::DeviceLost,
+                },
+                ScriptedSessionEvent::SpeakNext {
+                    at_pass: None,
+                    at_ms: 5500,
+                    duration_ms: 500,
+                },
+            ],
+        };
+
+        let report = replay_conversation(&replay, 2).expect("conversation replay");
+        assert_eq!(report.metrics.committed_erasure, 0);
+        assert_eq!(report.applied_corrections.len(), 2);
+        assert_eq!(report.cues[0].text, "Ask Nora for Tuesday.");
+        assert_eq!(report.cues[0].revision, 2);
+        assert_eq!(report.cues[1].text, "Deposit is fifteen euros.");
+        assert_eq!(report.cues[1].revision, 2);
+        assert_eq!(report.playback.dropped_unplayed, 1);
+        assert_eq!(report.playback.spoken_corrections, 1);
+        assert_eq!(report.playback.superseded_played, 1);
+        assert_eq!(report.spoken.len(), 3);
+        assert_eq!(report.spoken[0].text, "Ask Nora for Tuesday.");
+        assert_eq!(report.spoken[0].kind, SpokenKind::Cue);
+        assert_eq!(report.spoken[1].text, "Deposit is fifty euros.");
+        assert_eq!(report.spoken[2].text, "Deposit is fifteen euros.");
+        assert_eq!(report.spoken[2].kind, SpokenKind::Correction);
+        assert_eq!(report.suppressed_echo_count, 1);
+        assert_eq!(report.barge_in_count, 1);
+        assert_eq!(report.post_stop_spoken_count, 0);
+        assert_eq!(report.blocked_post_stop_attempts, 1);
+        assert_eq!(report.stopped_reason, Some(SessionStopReason::DeviceLost));
+        assert_eq!(report.asr_decisions.len(), 2);
+        assert_eq!(
+            report.asr_decisions[0].decision,
+            AsrDecision::SuppressedEcho
+        );
+        assert_eq!(
+            report.asr_decisions[1].decision,
+            AsrDecision::BargeInInterruptedPlayback
+        );
+    }
+
+    #[test]
+    fn conversation_replay_rejects_invalid_at_pass_and_unknown_cue_fail_closed() {
+        let base_pass = Pass {
+            at_ms: 800,
+            words: bench_pass_words(&[("Hello.", 100, 400)]),
+        };
+        let bad_pass_idx = Replay {
+            schema_version: 1,
+            passes: vec![base_pass.clone()],
+            corrections: vec![ScriptedCorrection {
+                cue_id: "c-0001".into(),
+                text: "Hi.".into(),
+                at_pass: Some(2),
+            }],
+            events: Vec::new(),
+        };
+        assert!(replay_conversation(&bad_pass_idx, 1).is_err());
+
+        let unknown_cue = Replay {
+            schema_version: 1,
+            passes: vec![base_pass],
+            corrections: vec![ScriptedCorrection {
+                cue_id: "c-9999".into(),
+                text: "Hi.".into(),
+                at_pass: None,
+            }],
+            events: Vec::new(),
+        };
+        assert!(replay_conversation(&unknown_cue, 1).is_err());
     }
 }

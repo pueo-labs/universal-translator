@@ -58,7 +58,7 @@ With `n` = 1 the wrong word is committed in the first pass and stays. With `n` =
 ## Replay and sweep a file of passes
 
 ```
-translator live-captions <passes.json> [--n 1..4 | --sweep] [--json]
+translator live-captions <passes.json> [--n 1..4 | --sweep | --syntax-compare [--to <lang>] [--n 1..4] | --playback [--n 1..4]] [--json]
 ```
 
 `--sweep` evaluates `agreement_n = 1..=4` on one pass stream via `sweep_passes` / `sweep_file` (`AgreementSweepRow`), computing `p95_commit_delay_ms`, `late_disagreements`, deterministic `Playback` counts, Macháček / Arivazhagan Normalized Erasure (`pending_erased / committed_words.max(1)`), and 3-objective Pareto optimality over `(p95_commit_delay_ms, late_disagreements, normalized_erasure)`. On the four-pass example above:
@@ -84,14 +84,22 @@ The file looks like this.
 
 The command prints each cue with its revision, any alternatives, and the metrics. `--json` prints the cues, the committed words and the metrics as one object.
 
-Limits: the file is under 4 MiB, with up to 4,096 passes and 2,048 words per pass. Each `at_ms` is later than the one before. A word has no spaces, is at most 128 bytes, ends after it starts and ends no later than `at_ms`. Word start times do not go backwards within a pass. `confidence` is optional and lies between 0 and 1. Unknown fields are refused. A refused file exits with code 4 and the code `INVALID_PASSES`.
+### Scripted corrections and guarded playback ledger (`--playback`)
+
+A replay file may also declare optional `"corrections"` (`cue_id`, `text`, optional 1-based `at_pass`) and `"events"` (`speak_next`, `finish_playback`, `asr_pass`, `stop` with optional `at_pass`), or pass `--playback` on any passes file to run `Playback` and `SpeechSessionGuard` deterministically from the CLI:
+
+- Pre-playback corrections drop obsolete unspoken revisions silently (`dropped_unplayed` increments; `superseded_played` stays `0`).
+- Post-playback corrections emit an explicit `correction` spoken item (`spoken_corrections` increments).
+- `asr_pass` events evaluate self-echo suppression (`suppressed_echo_count`) and user barge-in interruption (`barge_in_count`).
+- `stop` (`cancelled`, `device_lost`, `closed`) halts active playback and blocks subsequent speech (`post_stop_spoken_count == 0`).
+
+Limits: the file is under 4 MiB, with up to 4,096 passes, 2,048 words per pass, 1,024 scripted corrections, and 4,096 session events. Each `at_ms` is later than the one before. A word has no spaces, is at most 128 bytes, ends after it starts and ends no later than `at_ms`. Word start times do not go backwards within a pass. `confidence` is optional and lies between 0 and 1. Unknown fields, out-of-range `at_pass` indices, and invalid corrections are refused with exit code 4 and the code `INVALID_PASSES`.
 
 ## What is not done
 
-- No real recogniser is driven through the policy yet. The input is a recorded or scripted list of passes.
-- No speech was measured. The delays above are from a scripted example.
-- The desktop app does not use it yet.
-- The replay command does not apply corrections or run the playback ledger. Those are library functions with unit tests.
+- No real live physical microphone capture or speaker-to-mic acoustic echo cancellation is driven through the CLI yet. The input is a recorded or scripted list of passes and events.
+- No live speech was measured in the CLI replay command. The delays above are from scripted examples.
+- The desktop app does not drive live microphone streaming through this command yet.
 - Overlapping speakers are out of scope. One utterance has one stream of words.
 - Passes are aligned by word position from the start of the utterance. If a later pass inserts or drops a word before the commit point, the words after it are misaligned. A recogniser that trims its audio buffer needs alignment by time, which is not built.
 - A committed word keeps its time order. If a later pass moves a word to start before the previous committed word ended, its start is moved to that end.
