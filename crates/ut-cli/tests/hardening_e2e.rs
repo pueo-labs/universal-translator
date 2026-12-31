@@ -52,6 +52,8 @@ fn worker_crash_mid_document_resumes_from_sqlite_checkpoints() {
         ooxml_policy: OoxmlPolicy::default(),
         revise_from_doc_rev_id: None,
         concurrency: 1,
+        format_mode: None,
+        catalog_context: None,
     };
     let err = translate_file(&opts, &CancelToken::new());
     assert!(err.is_err(), "worker crash must surface cleanly as error");
@@ -123,6 +125,8 @@ fn live_project_tm_ice_reuses_approved_segments_and_isolates_projects() {
         ooxml_policy: OoxmlPolicy::default(),
         revise_from_doc_rev_id: None,
         concurrency: 1,
+        format_mode: None,
+        catalog_context: None,
     };
 
     // Run 1 in project A -> fresh MT (0 ICE/TM reuse)
@@ -286,6 +290,8 @@ fn review_polish_invariant_lock_xliff_and_clean_export_work_end_to_end() {
         ooxml_policy: OoxmlPolicy::default(),
         revise_from_doc_rev_id: None,
         concurrency: 1,
+        format_mode: None,
+        catalog_context: None,
     };
     let receipt = translate_file(&opts, &CancelToken::new()).expect("translate");
     let doc_rev_id = format!("rev:{}", receipt.job_id);
@@ -445,6 +451,8 @@ fn auto_detect_live_revise_from_and_batch_directory_work_end_to_end() {
         ooxml_policy: OoxmlPolicy::default(),
         revise_from_doc_rev_id: None,
         concurrency: 1,
+        format_mode: None,
+        catalog_context: None,
     };
     let r1 = translate_file(&opts_v1, &CancelToken::new()).expect("v1");
     assert_eq!(
@@ -618,6 +626,8 @@ fn a_second_revision_keeps_the_first_and_changes_only_its_own_line() {
         ooxml_policy: policy.clone(),
         revise_from_doc_rev_id: None,
         concurrency: 1,
+        format_mode: None,
+        catalog_context: None,
     };
     let job = translate_file(&opts, &CancelToken::new()).expect("translate deck");
     let rev = format!("rev:{}", job.job_id);
@@ -986,6 +996,8 @@ fn translate_file_emits_redacted_discourse_warning_for_tkg_drift() {
         write_receipt_file: false,
         revise_from_doc_rev_id: None,
         concurrency: 1,
+        format_mode: None,
+        catalog_context: None,
     };
     let receipt = translate_file(&opts, &CancelToken::new()).expect("translate");
     assert!(

@@ -52,7 +52,7 @@ const BASH_COMPLETION: &str = r#"_translator_completions() {
         completions) COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "${cur}") ) ;;
         *)
             if [[ "${cur}" == --* ]]; then
-                COMPREPLY=( $(compgen -W "--to --from --out --out-dir --backend --asr --langpack --glossary --preset --formality --collision --project --db --revise-from --subtitle-mode --bilingual --allow-ffmpeg --receipt --recursive --ext --allow-root --verify-models --mark-stale --syntax-compare --playback --preview --confirm-token --confirm-interactive --seeds --known --export-pack --export-artifacts --json --help --version" -- "${cur}") )
+                COMPREPLY=( $(compgen -W "--to --from --out --out-dir --backend --asr --langpack --glossary --preset --formality --format --context --changed-only --collision --project --db --revise-from --subtitle-mode --bilingual --allow-ffmpeg --receipt --recursive --ext --allow-root --verify-models --mark-stale --syntax-compare --playback --preview --confirm-token --confirm-interactive --seeds --known --export-pack --export-artifacts --json --help --version" -- "${cur}") )
             else
                 COMPREPLY=( $(compgen -f -- "${cur}") )
             fi

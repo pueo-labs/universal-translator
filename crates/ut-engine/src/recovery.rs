@@ -19,6 +19,10 @@ pub(super) struct SavedSettings {
     pub revise_from_doc_rev_id: Option<String>,
     #[serde(default = "default_concurrency")]
     pub concurrency: usize,
+    #[serde(default)]
+    pub format_mode: Option<String>,
+    #[serde(default)]
+    pub catalog_context: Option<CatalogContextMap>,
 }
 
 impl From<&TranslateJobOptions> for SavedSettings {
@@ -34,6 +38,8 @@ impl From<&TranslateJobOptions> for SavedSettings {
             ooxml_policy: opts.ooxml_policy.clone(),
             revise_from_doc_rev_id: opts.revise_from_doc_rev_id.clone(),
             concurrency: opts.concurrency.clamp(1, 8),
+            format_mode: opts.format_mode.clone(),
+            catalog_context: opts.catalog_context.clone(),
         }
     }
 }
@@ -73,6 +79,8 @@ pub(super) fn saved_settings(store: &UtStore, job: &JobRecord) -> UtResult<Saved
         ooxml_policy: OoxmlPolicy::default(),
         revise_from_doc_rev_id: None,
         concurrency: 1,
+        format_mode: None,
+        catalog_context: None,
     })
 }
 

@@ -1381,7 +1381,7 @@ where
     Ok((out, count))
 }
 
-fn find_matching_brace(s: &str, open_idx: usize) -> Option<usize> {
+pub(crate) fn find_matching_brace(s: &str, open_idx: usize) -> Option<usize> {
     let bytes = s.as_bytes();
     let mut depth = 0usize;
     let mut i = open_idx;
@@ -1401,7 +1401,7 @@ fn find_matching_brace(s: &str, open_idx: usize) -> Option<usize> {
     None
 }
 
-fn split_icu_complex_arg(inner: &str) -> Option<(&str, &str, &str)> {
+pub(crate) fn split_icu_complex_arg(inner: &str) -> Option<(&str, &str, &str)> {
     let mut parts = inner.splitn(3, ',');
     let var = parts.next()?.trim();
     let kind = parts.next()?.trim();
@@ -1413,11 +1413,11 @@ fn split_icu_complex_arg(inner: &str) -> Option<(&str, &str, &str)> {
     }
 }
 
-fn is_icu_complex_arg(inner: &str) -> bool {
+pub(crate) fn is_icu_complex_arg(inner: &str) -> bool {
     split_icu_complex_arg(inner).is_some()
 }
 
-fn parse_icu_branches(s: &str) -> (Option<String>, Vec<(String, String)>) {
+pub(crate) fn parse_icu_branches(s: &str) -> (Option<String>, Vec<(String, String)>) {
     let mut offset_prefix = None;
     let mut branches = Vec::new();
     let bytes = s.as_bytes();

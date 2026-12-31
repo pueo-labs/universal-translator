@@ -161,6 +161,27 @@ Use `--help` at any command level to see usage without changing your files. To t
 
 Launch the native desktop with `cargo run --locked --manifest-path apps/desktop/Cargo.toml`.
 
+### Keyed JSON localization catalogs (opt-in)
+
+Arbitrary `.json` files stay refused with `UNSUPPORTED_FORMAT` by default so configuration and data files are never translated accidentally. To translate a keyed UI localization catalog, opt in explicitly with `--format json-catalog` (or `--format localization-json`):
+
+```sh
+translator inspect messages.json --format json-catalog --json
+translator translate messages.json --format json-catalog --context context.json --from en --to ja --backend fake --out ja.json --json
+translator review list rev:<job_id> --changed-only --json
+translator review approve rev:<job_id> /save.changed --text "<approved translation>"
+translator review export-doc rev:<job_id> --out ja-reviewed.json --json
+```
+
+Documented scope:
+- Root must be a valid RFC 8259 JSON object (`{...}`) with zero duplicate keys at any nesting depth.
+- Nested objects are traversed in exact source key order and identified in review by collision-free RFC 6901 JSON Pointers (`/goal.start`, `/nav/save`).
+- Empty strings, whitespace-only strings, entries marked `"translatable": false`, and unrelated values (numbers, booleans, nulls, arrays) remain byte-for-byte identical.
+- Protected placeholder families include `{name}`, `{0}`, `{}`, `{val:?}`, `{{var}}`, `{{{raw}}}`, `%{var}`, `${var}`, printf specifiers (`%s`, `%1$s`, `%(key)s`, `%@`, `%%`), `$1`..`$9`, `$NAME$`, inline HTML/indexed tags (`<b>`, `<br/>`, `<a href="...">`, `<0>`), and complex ICU `plural`/`select`/`selectordinal` messages.
+- An optional `--context <context.json>` maps key pointers or flat key names to `{ "role": "button|status|warning", "note": "...", "max_chars": 24, "translatable": true }`. Exceeding `max_chars` emits an `OVERFLOW_RISK` warning.
+- Duplicate keys, placeholder drift, or invalid JSON output are hard refusals that never write a corrupt output file. Source files are never overwritten in place.
+- Combine `--revise-from rev:<prev_job_id>` with `translator review list rev:<new_job_id> --changed-only` to keep unchanged approved keys locked and review only changed or newly added entries.
+
 ## Earlier desktop examples
 
 These examples show the previous desktop layout. The native Slint app used local Gemma translations and saved review data in SQLite.

@@ -30,6 +30,7 @@ pub use multimodal_discover::{
 };
 pub use quick::{QuickResult, QuickSession, QuickSpanInput, QuickTiming};
 mod batch;
+mod json_catalog_job;
 mod recovery;
 use recovery::*;
 
@@ -54,11 +55,16 @@ use ut_core::{
     Severity, StyleProfile, TermMatchOutcome, TranslationReceipt, TranslationRequest, UtError,
     UtResult, Warning, WarningCode, detect_language, sha256_bytes, sha256_file,
 };
+pub use ut_formats::{CatalogContextMap, CatalogKeyContext, normalize_file_format_mode};
 use ut_formats::{
-    CheckedTranslation, SegmentContext, export_xliff_22, import_xliff_22, inspect_pdf_bytes,
-    segment_sentences_srx, translate_android_strings_xml_checked, translate_arb_json_checked,
+    CheckedTranslation, JSON_CATALOG_FORMAT_LABEL, JSON_CATALOG_PART_PATH, SegmentContext,
+    encode_catalog_review_edit, export_xliff_22, extract_json_catalog_segments,
+    format_catalog_translator_note, import_xliff_22, inspect_pdf_bytes, is_json_catalog_mode,
+    parse_json_catalog_strict, render_catalog_ir, segment_sentences_srx,
+    translate_android_strings_xml_checked, translate_arb_json_checked,
     translate_fluent_ftl_checked, translate_html_surgical_checked, translate_icu_message_checked,
     translate_markdown_surgical_checked, translate_po_checked, translate_xcstrings_checked,
+    verify_placeholder_parity,
 };
 use ut_model_ipc::{WorkerConfig, WorkerSupervisor};
 use ut_ooxml::{
@@ -92,6 +98,10 @@ pub struct TranslateJobOptions {
     /// Optional prior SQLite `doc_rev_id` to run live 4-tier incremental alignment against (`--revise-from`).
     pub revise_from_doc_rev_id: Option<String>,
     pub concurrency: usize,
+    /// Explicit opt-in format mode (e.g. `"json-catalog"`). Arbitrary JSON remains refused without opt-in.
+    pub format_mode: Option<String>,
+    /// Optional per-key context map for keyed JSON localization catalogs.
+    pub catalog_context: Option<CatalogContextMap>,
 }
 
 #[derive(Debug, Clone)]
@@ -429,6 +439,23 @@ fn read_bounded_utf8(path: &Path, max_bytes: u64, label: &str) -> UtResult<Strin
 
 /// Inspect any supported file without starting a model worker or touching the network.
 pub fn inspect_file(path: &Path, policy: &OoxmlPolicy) -> UtResult<InspectReport> {
+    inspect_file_with_options(path, policy, None, None)
+}
+
+/// Inspect a file with an optional explicit format mode (e.g. `json-catalog`) and per-key context.
+/// Arbitrary `.json` files remain refused with `UNSUPPORTED_FORMAT` unless explicitly opted in.
+pub fn inspect_file_with_options(
+    path: &Path,
+    policy: &OoxmlPolicy,
+    format_mode: Option<&str>,
+    catalog_context: Option<&CatalogContextMap>,
+) -> UtResult<InspectReport> {
+    let normalized_mode = normalize_file_format_mode(format_mode)?;
+    if catalog_context.is_some() && !is_json_catalog_mode(normalized_mode.as_deref()) {
+        return Err(UtError::Usage(
+            "--context is only supported with --format json-catalog.".into(),
+        ));
+    }
     if !path.exists() {
         return Err(UtError::UnsupportedInput {
             code: "FILE_NOT_FOUND".into(),
@@ -439,6 +466,24 @@ pub fn inspect_file(path: &Path, policy: &OoxmlPolicy) -> UtResult<InspectReport
         return Err(UtError::UnsupportedInput {
             code: "FILE_NOT_REGULAR".into(),
             message: format!("Input path must be a regular file: {}", path.display()),
+        });
+    }
+    if is_json_catalog_mode(normalized_mode.as_deref()) {
+        let src = read_bounded_utf8(path, MAX_TEXT_INPUT_BYTES, "Input file")?;
+        let sha = sha256_bytes(src.as_bytes());
+        let doc = parse_json_catalog_strict(&src)?;
+        let translatable = doc.translatable_count(catalog_context);
+        return Ok(InspectReport {
+            schema_version: SCHEMA_VERSION,
+            source_path: path.display().to_string(),
+            source_sha256: sha,
+            format: JSON_CATALOG_FORMAT_LABEL.to_string(),
+            supported: true,
+            translatable_segments: translatable,
+            parts_inspected: 1,
+            skipped_parts: vec![],
+            blockers: vec![],
+            warnings: vec![],
         });
     }
     let ext = ext_lower(path);
@@ -576,6 +621,10 @@ pub fn inspect_file(path: &Path, policy: &OoxmlPolicy) -> UtResult<InspectReport
                 warnings,
             })
         }
+        "json" => Err(UtError::UnsupportedInput {
+            code: "UNSUPPORTED_FORMAT".into(),
+            message: "Unsupported file extension '.json'. Arbitrary JSON is not translated automatically; pass --format json-catalog for keyed JSON localization catalogs.".into(),
+        }),
         other => Err(UtError::UnsupportedInput {
             code: "UNSUPPORTED_FORMAT".into(),
             message: format!("Unsupported file extension '.{other}'"),
@@ -1903,6 +1952,8 @@ pub fn resume_job(
         ooxml_policy: settings.ooxml_policy,
         revise_from_doc_rev_id: settings.revise_from_doc_rev_id,
         concurrency: settings.concurrency.clamp(1, 8),
+        format_mode: settings.format_mode,
+        catalog_context: settings.catalog_context,
     };
     drop(store);
     translate_file_internal(&opts, Some(job.job_id), saved_langpack, None, cancel)
@@ -2050,6 +2101,8 @@ pub fn run_batch(
             ooxml_policy: OoxmlPolicy::default(),
             revise_from_doc_rev_id: None,
             concurrency: opts.concurrency.clamp(1, 8),
+            format_mode: None,
+            catalog_context: None,
         };
         let mut process = || -> UtResult<Option<TranslationReceipt>> {
             let dest = job_opts
@@ -2212,6 +2265,13 @@ fn translate_file_internal(
 ) -> UtResult<TranslationReceipt> {
     ut_core::validate_lang_code(&opts.source_lang, true)?;
     ut_core::validate_lang_code(&opts.target_lang, false)?;
+    let normalized_mode = normalize_file_format_mode(opts.format_mode.as_deref())?;
+    let json_catalog_mode = is_json_catalog_mode(normalized_mode.as_deref());
+    if opts.catalog_context.is_some() && !json_catalog_mode {
+        return Err(UtError::Usage(
+            "--context is only supported with --format json-catalog.".into(),
+        ));
+    }
     if let Some(ref pack) = langpack {
         pack.validate()?;
         let _ = pack.compile_fst()?;
@@ -2226,16 +2286,31 @@ fn translate_file_internal(
 
     // Resolve `--from auto` locally via Unicode script + Latin trigram detection before starting worker
     let mut effective_opts = opts.clone();
+    effective_opts.format_mode = normalized_mode;
     effective_opts.input_path = std::path::absolute(&opts.input_path)?;
     effective_opts.output_path = opts
         .output_path
         .as_ref()
         .map(std::path::absolute)
         .transpose()?;
-    let imported = if opts
-        .input_path
-        .to_string_lossy()
-        .ends_with(".ut-transcript.json")
+    // Pre-parse strict keyed JSON catalog before spawning any worker so duplicate keys or invalid
+    // JSON fail immediately without writing output or starting a model process.
+    let json_catalog_input = if json_catalog_mode {
+        let src = read_bounded_utf8(
+            &effective_opts.input_path,
+            MAX_TEXT_INPUT_BYTES,
+            "Input file",
+        )?;
+        let doc = parse_json_catalog_strict(&src)?;
+        Some((src, doc))
+    } else {
+        None
+    };
+    let imported = if !json_catalog_mode
+        && opts
+            .input_path
+            .to_string_lossy()
+            .ends_with(".ut-transcript.json")
     {
         let (tr, digest) = captions::load(&effective_opts.input_path)?;
         captions::check_demo(&tr, &opts.backend_spec)?;
@@ -2243,7 +2318,7 @@ fn translate_file_internal(
     } else {
         None
     };
-    let recording = if is_recording(&opts.input_path) {
+    let recording = if !json_catalog_mode && is_recording(&opts.input_path) {
         if opts.asr_spec == "fake"
             && opts.backend_spec != "fake"
             && !opts.backend_spec.starts_with("fake:")
@@ -2261,7 +2336,11 @@ fn translate_file_internal(
         None
     };
     if effective_opts.source_lang.eq_ignore_ascii_case("auto") {
-        let report = if let Some(tr) = recording
+        let report = if let Some((_, ref doc)) = json_catalog_input {
+            ut_core::identify_text(
+                &doc.translatable_sample_text(effective_opts.catalog_context.as_ref(), 4096),
+            )
+        } else if let Some(tr) = recording
             .as_ref()
             .or_else(|| imported.as_ref().map(|(t, _)| t))
         {
@@ -2420,6 +2499,24 @@ fn translate_file_internal(
     };
 
     let format_res: UtResult<(Vec<u8>, Coverage, Vec<Warning>, String)> = (|| {
+        if let Some((ref src, ref doc)) = json_catalog_input {
+            return json_catalog_job::translate_json_catalog_job(
+                &mut store,
+                &doc_rev_id,
+                &source_sha256,
+                src,
+                doc,
+                previous_project_glossary.as_ref(),
+                &mut supervisor,
+                project_tm,
+                style_hash,
+                &job_id,
+                opts,
+                prompt_cfg,
+                langpack.as_ref(),
+                cancel,
+            );
+        }
         match ext.as_str() {
             "docx" | "pptx" | "xlsx" => {
                 // Persist or reload canonical document revision in SQLite for crash-resume & review
@@ -3213,6 +3310,10 @@ fn translate_file_internal(
                     format!("audio->{out_ext}"),
                 ))
             }
+            "json" => Err(UtError::UnsupportedInput {
+                code: "UNSUPPORTED_FORMAT".into(),
+                message: "Unsupported file extension '.json'. Arbitrary JSON is not translated automatically; pass --format json-catalog for keyed JSON localization catalogs.".into(),
+            }),
             other => Err(UtError::UnsupportedInput {
                 code: "UNSUPPORTED_FORMAT".into(),
                 message: format!("Unsupported file extension '.{other}'"),
@@ -3616,9 +3717,25 @@ pub fn preview_revision_impact(
         old_pairs.push((s.clone(), rev));
     }
 
+    let is_json_catalog_rev = old_segs
+        .first()
+        .is_some_and(|s| s.segment.locator.part_path == JSON_CATALOG_PART_PATH);
+    let saved_catalog_ctx = doc_rev_id
+        .strip_prefix("rev:")
+        .and_then(|id| load_settings(&store, id).ok().flatten())
+        .and_then(|s| s.catalog_context);
+
     let (target_source_path, new_segments) = if let Some(p) = new_source_path {
-        let (_, extracted, _) = extract_segments_stream(File::open(p)?, &OoxmlPolicy::default())?;
-        (p.display().to_string(), extracted)
+        if is_json_catalog_rev {
+            let src = read_bounded_utf8(p, MAX_TEXT_INPUT_BYTES, "Input file")?;
+            let doc = parse_json_catalog_strict(&src)?;
+            let extracted = extract_json_catalog_segments(&doc, saved_catalog_ctx.as_ref());
+            (p.display().to_string(), extracted)
+        } else {
+            let (_, extracted, _) =
+                extract_segments_stream(File::open(p)?, &OoxmlPolicy::default())?;
+            (p.display().to_string(), extracted)
+        }
     } else {
         (
             doc_rev.source_path.clone(),
@@ -3733,12 +3850,30 @@ pub fn retry_save_job(job_id: &str, db_path: &Path, policy: CollisionPolicy) -> 
     })?))
 }
 
+/// Returns true when a review row represents a changed, newly translated, stale, or
+/// unapproved entry that still requires human review.
+pub fn review_row_is_changed(row: &ReviewRow) -> bool {
+    !matches!(
+        row.provenance,
+        SegmentProvenance::LockedIce | SegmentProvenance::HumanApproved
+    ) || !row.stale_reasons.is_empty()
+}
+
+/// Load only changed or unapproved review rows for a document revision (`review list --changed-only`).
+pub fn load_changed_review_rows(db_path: &Path, doc_rev_id: &str) -> UtResult<Vec<ReviewRow>> {
+    Ok(load_review_rows(db_path, doc_rev_id)?
+        .into_iter()
+        .filter(review_row_is_changed)
+        .collect())
+}
+
 /// Load all reviewable segments and their active target revisions for a document revision in SQLite.
 pub fn load_review_rows(db_path: &Path, doc_rev_id: &str) -> UtResult<Vec<ReviewRow>> {
     let store = UtStore::open(db_path)?;
     let segs = store.load_doc_segments(doc_rev_id)?;
     let mut out = Vec::with_capacity(segs.len());
     for s in segs {
+        let is_catalog = s.segment.locator.part_path == JSON_CATALOG_PART_PATH;
         let active = store.load_active_revision(&s.seg_id)?;
         let (
             target_plain,
@@ -3755,8 +3890,13 @@ pub fn load_review_rows(db_path: &Path, doc_rev_id: &str) -> UtResult<Vec<Review
                     .as_deref()
                     .and_then(|bid| store.load_revision_by_id(bid).ok().flatten())
                     .map(|br| br.target_ir.to_wire_string());
+                let display_plain = if is_catalog {
+                    render_catalog_ir(&r.target_ir)
+                } else {
+                    r.target_plain
+                };
                 (
-                    r.target_plain,
+                    display_plain,
                     r.target_ir.to_wire_string(),
                     r.provenance,
                     Some(r.seg_rev_id),
@@ -3854,7 +3994,11 @@ pub fn approve_visible_segment(
             "Enter a translation before approving this passage.".into(),
         ));
     }
+    let is_catalog = stored.segment.locator.part_path == JSON_CATALOG_PART_PATH;
     let target_ir = match edited_target_wire {
+        Some(wire) if is_catalog => {
+            encode_catalog_review_edit(&stored.segment.ir, &stored.segment.source_plain, wire)?
+        }
         Some(wire) => stored.segment.ir.parse_wire_output(wire).map_err(|errs| {
             let msg = errs
                 .iter()
@@ -3907,7 +4051,12 @@ pub fn retry_review_segment(
             .transpose()?,
         None => None,
     };
+    let saved_catalog_ctx = doc_rev_id
+        .strip_prefix("rev:")
+        .and_then(|id| load_settings(&store, id).ok().flatten())
+        .and_then(|s| s.catalog_context);
     let stored = find_stored_segment(&store, doc_rev_id, seg_id)?;
+    let is_catalog = stored.segment.locator.part_path == JSON_CATALOG_PART_PATH;
     let prev = store.load_active_revision(&stored.seg_id)?;
 
     let cfg = resolve_worker_config(
@@ -3926,13 +4075,19 @@ pub fn retry_review_segment(
             )
         })
         .unwrap_or_default();
-    let translator_notes = saved_langpack
+    let mut translator_notes = saved_langpack
         .as_ref()
         .and_then(|pack| {
             langpack::retrieve_mtob_context(pack, &stored.segment.source_plain, 1050).ok()
         })
         .map(|pkt| pkt.translator_notes)
         .unwrap_or_default();
+    if is_catalog {
+        let key_ctx = saved_catalog_ctx
+            .as_ref()
+            .and_then(|m| m.get_by_pointer(&stored.segment.id));
+        translator_notes.push(format_catalog_translator_note(&stored.segment.id, key_ctx));
+    }
     let req = TranslationRequest {
         job_id: JobId::new(),
         segment_id: stored.segment.id.clone(),
@@ -3973,6 +4128,18 @@ pub fn retry_review_segment(
                     .join("; ")
             ))
         })?;
+    if is_catalog {
+        let restored = render_catalog_ir(&target_ir);
+        let is_complex = ut_formats::is_complex_icu_message(&stored.segment.source_plain);
+        verify_placeholder_parity(&stored.segment.source_plain, &restored, is_complex).map_err(
+            |reason| {
+                UtError::QaThresholdTripped(format!(
+                    "PLACEHOLDER_DRIFT at '{}': {reason}",
+                    stored.segment.id
+                ))
+            },
+        )?;
+    }
     let qa = ut_core::check_segment_qa(
         &stored.segment.ir,
         &target_ir,
@@ -4231,19 +4398,46 @@ pub fn export_reviewed_copy(
         .ok_or_else(|| UtError::Usage(format!("Document revision '{doc_rev_id}' not found")))?;
     let project = revision_project(&store, &doc_rev)?;
     let segs = store.load_doc_segments(doc_rev_id)?;
+    let saved_settings = doc_rev_id
+        .strip_prefix("rev:")
+        .and_then(|id| load_settings(&store, id).ok().flatten());
+    let is_json_catalog = saved_settings
+        .as_ref()
+        .is_some_and(|s| is_json_catalog_mode(s.format_mode.as_deref()))
+        || segs
+            .first()
+            .is_some_and(|s| s.segment.locator.part_path == JSON_CATALOG_PART_PATH);
     let mut missing = 0;
     let mut targets = HashMap::with_capacity(segs.len());
     for s in segs {
         if let Some(rev) = store.load_active_revision(&s.seg_id)? {
-            targets.insert(s.segment.id, rev.target_ir.to_wire_string());
+            let rendered = if is_json_catalog {
+                render_catalog_ir(&rev.target_ir)
+            } else {
+                rev.target_ir.to_wire_string()
+            };
+            targets.insert(s.segment.id, rendered);
         } else {
             missing += 1;
         }
     }
+    let source = Path::new(&doc_rev.source_path);
+    if is_json_catalog {
+        return json_catalog_job::export_reviewed_json_catalog(
+            source,
+            &doc_rev.source_sha256,
+            &targets,
+            saved_settings
+                .as_ref()
+                .and_then(|s| s.catalog_context.as_ref()),
+            output_path,
+            collision,
+            missing,
+        );
+    }
     let glossary = revision_glossary(&store, &doc_rev)?;
 
     let mut translator = StoredRevisionTranslator { targets };
-    let source = Path::new(&doc_rev.source_path);
     protect_original(source, output_path)?;
     if ext_lower(source) != ext_lower(output_path) {
         return Err(UtError::Usage(format!(
@@ -4257,11 +4451,7 @@ pub fn export_reviewed_copy(
     }
     std::io::Seek::rewind(&mut src_file)?;
     let mut out_cursor = Cursor::new(Vec::new());
-    let mut export_policy = if let Some(id) = doc_rev_id.strip_prefix("rev:") {
-        load_settings(&store, id)?.map_or_else(OoxmlPolicy::default, |s| s.ooxml_policy)
-    } else {
-        OoxmlPolicy::default()
-    };
+    let mut export_policy = saved_settings.map_or_else(OoxmlPolicy::default, |s| s.ooxml_policy);
     export_policy.skip_blocking_qa = true;
     let (_, result) = translate_stream(
         src_file,
@@ -4515,6 +4705,8 @@ mod bounded_io_tests {
             write_receipt_file: false,
             revise_from_doc_rev_id: None,
             concurrency: 1,
+            format_mode: None,
+            catalog_context: None,
         };
         let warns = collect_redacted_discourse_warnings(&store, "rev:test", &opts).expect("warns");
         assert!(!warns.is_empty());
@@ -4608,6 +4800,8 @@ mod bounded_io_tests {
             ooxml_policy: OoxmlPolicy::default(),
             revise_from_doc_rev_id: None,
             concurrency: 1,
+            format_mode: None,
+            catalog_context: None,
         };
         assert!(
             translate_file_with_langpack(&opts, Some(&missing_pack), &CancelToken::new()).is_err()

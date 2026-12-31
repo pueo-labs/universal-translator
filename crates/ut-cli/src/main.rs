@@ -20,11 +20,12 @@ use ut_core::{
     UtResult,
 };
 use ut_engine::{
-    BatchJobOptions, SubtitleMode, TranslateJobOptions, approve_visible_segment, default_db_path,
-    export_review_xliff, export_reviewed_copy, import_review_xliff, inspect_file, load_review_rows,
-    polish_review_segment, preview_revision_impact, reject_polish_segment, resume_job,
-    retry_review_segment, retry_save_job, run_batch, run_doctor, transcribe_audio_file,
-    translate_file_with_langpack, translate_text,
+    BatchJobOptions, CatalogContextMap, SubtitleMode, TranslateJobOptions, approve_visible_segment,
+    default_db_path, export_review_xliff, export_reviewed_copy, import_review_xliff,
+    inspect_file_with_options, load_changed_review_rows, load_review_rows,
+    normalize_file_format_mode, polish_review_segment, preview_revision_impact,
+    reject_polish_segment, resume_job, retry_review_segment, retry_save_job, run_batch, run_doctor,
+    transcribe_audio_file, translate_file_with_langpack, translate_text,
 };
 use ut_ooxml::{OoxmlPolicy, extract_segments_stream, fixtures};
 use ut_registry::ModelRegistry;
@@ -445,10 +446,25 @@ pub(crate) fn parse_collision(args: &[String]) -> UtResult<CollisionPolicy> {
     }
 }
 
+fn load_catalog_context_file(path: &str) -> UtResult<CatalogContextMap> {
+    let raw = read_bounded_utf8_file(Path::new(path), 16 * 1024 * 1024, "Catalog context file")?;
+    CatalogContextMap::from_json_str(&raw)
+}
+
 fn cmd_inspect(args: &[String], json_mode: bool) -> UtResult<()> {
     let path = positional(args, 0)
         .ok_or_else(|| UtError::Usage("inspect requires an input file path".into()))?;
-    let report = inspect_file(Path::new(&path), &OoxmlPolicy::default())?;
+    let format_mode = normalize_file_format_mode(flag_value(args, "--format").as_deref())?;
+    let catalog_context = flag_value(args, "--context")
+        .as_deref()
+        .map(load_catalog_context_file)
+        .transpose()?;
+    let report = inspect_file_with_options(
+        Path::new(&path),
+        &OoxmlPolicy::default(),
+        format_mode.as_deref(),
+        catalog_context.as_ref(),
+    )?;
     if json_mode {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -855,6 +871,11 @@ fn cmd_translate(args: &[String], json_mode: bool) -> UtResult<()> {
 
     let concurrency = parse_concurrency(args)?;
     let langpack_path = flag_value(args, "--langpack").map(PathBuf::from);
+    let format_mode = normalize_file_format_mode(flag_value(args, "--format").as_deref())?;
+    let catalog_context = flag_value(args, "--context")
+        .as_deref()
+        .map(load_catalog_context_file)
+        .transpose()?;
 
     let opts = TranslateJobOptions {
         input_path: PathBuf::from(&input),
@@ -876,6 +897,8 @@ fn cmd_translate(args: &[String], json_mode: bool) -> UtResult<()> {
         ooxml_policy,
         revise_from_doc_rev_id: flag_value(args, "--revise-from"),
         concurrency,
+        format_mode,
+        catalog_context,
     };
 
     let receipt =
@@ -2480,18 +2503,32 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
         "list" => {
             let doc_rev_id = positional(&args[1..], 0)
                 .ok_or_else(|| UtError::Usage("review list requires <doc_rev_id>".into()))?;
-            let rows = load_review_rows(&db_path, &doc_rev_id)?;
+            let rows = if has_flag(&args[1..], "--changed-only") {
+                load_changed_review_rows(&db_path, &doc_rev_id)?
+            } else {
+                load_review_rows(&db_path, &doc_rev_id)?
+            };
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&rows)?);
             } else {
                 for r in rows {
+                    let src_disp = if r.source_plain.is_empty() {
+                        &r.source_wire
+                    } else {
+                        &r.source_plain
+                    };
+                    let tgt_disp = if r.target_plain.is_empty() {
+                        &r.target_wire
+                    } else {
+                        &r.target_plain
+                    };
                     println!(
                         "{}  [{:?}]  {}\n    SRC: {}\n    TGT: {}",
                         ut_core::sanitize_terminal_text(&r.seg_id),
                         r.provenance,
                         ut_core::sanitize_terminal_text(&r.locator_display),
-                        ut_core::sanitize_terminal_text(&r.source_wire),
-                        ut_core::sanitize_terminal_text(&r.target_wire)
+                        ut_core::sanitize_terminal_text(src_disp),
+                        ut_core::sanitize_terminal_text(tgt_disp)
                     );
                 }
             }
@@ -2673,13 +2710,38 @@ fn cmd_review(args: &[String], json_mode: bool) -> UtResult<()> {
             })?;
             let src_lang = flag_value(args, "--from").unwrap_or_else(|| "en".into());
             let tgt_lang = flag_value(args, "--to").unwrap_or_else(|| "de".into());
+            let format_mode = normalize_file_format_mode(flag_value(args, "--format").as_deref())?;
+            let catalog_context = flag_value(args, "--context")
+                .as_deref()
+                .map(load_catalog_context_file)
+                .transpose()?;
             let style = StyleProfile::default_for(&tgt_lang);
             let style_hash = style.hash().0;
 
-            let (_, old_segs, _) =
-                extract_segments_stream(fs::File::open(&old_path)?, &OoxmlPolicy::default())?;
-            let (_, new_segs, _) =
-                extract_segments_stream(fs::File::open(&new_path)?, &OoxmlPolicy::default())?;
+            let (old_segs, new_segs) = if ut_formats::is_json_catalog_mode(format_mode.as_deref()) {
+                let old_src = read_bounded_utf8_file(
+                    Path::new(&old_path),
+                    64 * 1024 * 1024,
+                    "Old catalog file",
+                )?;
+                let new_src = read_bounded_utf8_file(
+                    Path::new(&new_path),
+                    64 * 1024 * 1024,
+                    "New catalog file",
+                )?;
+                let old_doc = ut_formats::parse_json_catalog_strict(&old_src)?;
+                let new_doc = ut_formats::parse_json_catalog_strict(&new_src)?;
+                (
+                    ut_formats::extract_json_catalog_segments(&old_doc, catalog_context.as_ref()),
+                    ut_formats::extract_json_catalog_segments(&new_doc, catalog_context.as_ref()),
+                )
+            } else {
+                let (_, old_s, _) =
+                    extract_segments_stream(fs::File::open(&old_path)?, &OoxmlPolicy::default())?;
+                let (_, new_s, _) =
+                    extract_segments_stream(fs::File::open(&new_path)?, &OoxmlPolicy::default())?;
+                (old_s, new_s)
+            };
 
             let old_pairs: Vec<(StoredSegment, Option<StoredSegmentRevision>)> = old_segs
                 .into_iter()
@@ -3854,6 +3916,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--vtt-out",
     "--baseline",
     "--write-baseline",
+    "--context",
 ];
 
 fn validate_value_flags(args: &[String]) -> UtResult<()> {
@@ -3983,7 +4046,7 @@ fn print_help() {
 
 USAGE:
   translator doctor [--verify-models] [--json]
-  translator inspect <file> [--json]
+  translator inspect <file> [--format json-catalog] [--context <context.json>] [--json]
   translator pdf extract <file.pdf> [--out <ir.json>] [--json]
   translator pdf overlay <file.pdf> --out <overlay.html> [--from auto|<lang>] [--to <lang>] [--backend <spec>] [--collision fail|next-available|overwrite] [--json]
   translator pdf ocr-track <file.pdf> [--out <ocr-track.json>] [--collision fail|next-available|overwrite] [--json]
@@ -4002,6 +4065,7 @@ USAGE:
   translator discover stress-bench [--seeds N] [--export-artifacts <dir>] [--json]
   translator decipher cognates <unknown_words.txt> --known <known_lexicon.json> [--export-pack <pack.json>] [--json]
   translator translate <file> --to <lang> [--from auto|<lang>] [--out <path>] [--preset <file.ut-preset.json>]
+                       [--format json-catalog] [--context <context.json>]
                        [--langpack <pack.json>] [--revise-from <doc_rev_id>]
                        [--backend fake|fake:expand|index:q4|index:q6|hy-mt3:7b|pack:<id>@<version>|llama-cli:<gguf>|llama-server-gguf:<gguf>|ollama:<model>]
                        [--glossary <csv|tbx>] [--formality default|formal|informal|polite]
@@ -4028,7 +4092,7 @@ USAGE:
   translator glossary convert|import|diff <file> [<file2>] --from <src> --to <tgt> [--format tbx|csv] [--project <id>] [--db <path>]
   translator preset init|show|validate <file.ut-preset.json> [--name <n>] [--project <id>] [--from <l>] [--to <l>] [--formality <f>] [--glossary <g>] [--embed-glossary] [--json]
   translator review check <source.txt> <translation.txt> --from <lang> --to <lang> [--json]
-  translator review revisions|list|approve|retry|polish|reject-polish|impact|export-xliff|import-xliff|export-doc|align [--db <path>] [--json]
+  translator review revisions|list|approve|retry|polish|reject-polish|impact|export-xliff|import-xliff|export-doc|align [--changed-only] [--format json-catalog] [--context <context.json>] [--db <path>] [--json]
   translator eval short-film --file <contrasts.json> [--baseline <file>] [--write-baseline <file>] [--json]
   translator eval index-prompt --file <examples.json> [--json]
   translator eval quick [--trials 1..100] --text <sample> --to <lang> --backend <spec> [--from <lang>] [--glossary <file>] [--json]\n  translator eval run --backend <spec> [--compare <spec_b>] [--cesa-out <file.jsonl>] [--json]
