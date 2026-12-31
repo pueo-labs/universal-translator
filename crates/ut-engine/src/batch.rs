@@ -37,6 +37,8 @@ impl Run {
             &opts.style,
             opts.allow_ffmpeg,
             opts.write_receipt_file,
+            &opts.format_mode,
+            &opts.catalog_context,
         ))?;
         Ok(self
             .root

@@ -112,8 +112,20 @@ pub fn align_document_revision(
         let old_seg = &old_segments[oi].0.segment;
         let new_seg = &new_segments[ni];
         let same_role = old_seg.container_role == new_seg.container_role;
-        let (tier, score) = if old_seg.ice_double_hash == new_seg.ice_double_hash && same_role {
+        let same_catalog_key = old_seg.locator.part_path == "json-catalog"
+            && new_seg.locator.part_path == "json-catalog"
+            && old_seg.locator.native_anchor.is_some()
+            && old_seg.locator.native_anchor == new_seg.locator.native_anchor
+            && old_seg.locator.display == new_seg.locator.display;
+        let (tier, score) = if same_catalog_key
+            || (old_seg.ice_double_hash == new_seg.ice_double_hash && same_role)
+        {
             (AlignmentTier::LockedIceMovedOrExact, 10200)
+        } else if old_seg.locator.part_path == "json-catalog"
+            || new_seg.locator.part_path == "json-catalog"
+        {
+            // Key path or key context changed even though text matched.
+            (AlignmentTier::ExactContextChanged, 10000)
         } else {
             let neighbor_matches = (oi > 0 && ni > 0 && old_hashes[oi - 1] == new_hashes[ni - 1])
                 || (oi + 1 < old_hashes.len()
@@ -134,6 +146,26 @@ pub fn align_document_revision(
     for (ni, new_seg) in new_segments.iter().enumerate() {
         if matched_old_for_new.contains_key(&ni) {
             continue;
+        }
+        // For keyed JSON catalogs, prefer exact key anchor match over cross-key text match
+        // so identical strings under different keys (e.g. "Save" in two dialogs) stay isolated.
+        if new_seg.locator.part_path == "json-catalog"
+            && let Some(anc) = &new_seg.locator.native_anchor
+            && let Some(&oi) = old_by_anchor.get(anc.as_str())
+            && !used_old.contains(&oi)
+        {
+            let old_seg = &old_segments[oi].0.segment;
+            if old_seg.source_norm_hash == new_seg.source_norm_hash {
+                let same_ctx = old_seg.locator.display == new_seg.locator.display;
+                let (tier, score) = if same_ctx {
+                    (AlignmentTier::LockedIceMovedOrExact, 10200)
+                } else {
+                    (AlignmentTier::ExactContextChanged, 10000)
+                };
+                matched_old_for_new.insert(ni, (oi, tier, score));
+                used_old.insert(oi);
+                continue;
+            }
         }
         if let Some(cands) = old_by_ice.get(new_seg.ice_double_hash.as_str()) {
             let best_ice = cands
@@ -178,6 +210,11 @@ pub fn align_document_revision(
             if let Some(oi) = best_cand {
                 let old_seg = &old_segments[oi].0.segment;
                 let same_role = old_seg.container_role == new_seg.container_role;
+                let same_catalog_key = old_seg.locator.part_path == "json-catalog"
+                    && new_seg.locator.part_path == "json-catalog"
+                    && old_seg.locator.native_anchor.is_some()
+                    && old_seg.locator.native_anchor == new_seg.locator.native_anchor
+                    && old_seg.locator.display == new_seg.locator.display;
                 let neighbor_matches =
                     (oi > 0 && ni > 0 && old_hashes[oi - 1] == new_hashes[ni - 1])
                         || (oi + 1 < old_hashes.len()
@@ -185,7 +222,10 @@ pub fn align_document_revision(
                             && old_hashes[oi + 1] == new_hashes[ni + 1]);
                 let is_short_ambiguous = new_seg.source_plain.unicode_words().count() < 3;
 
-                let (tier, score) = if neighbor_matches || (same_role && !is_short_ambiguous) {
+                let (tier, score) = if same_catalog_key
+                    || (old_seg.locator.part_path != "json-catalog"
+                        && (neighbor_matches || (same_role && !is_short_ambiguous)))
+                {
                     (AlignmentTier::LockedIceMovedOrExact, 10100)
                 } else {
                     (AlignmentTier::ExactContextChanged, 10000)

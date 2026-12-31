@@ -433,6 +433,8 @@ pub unsafe extern "C" fn ut_translate_file_json(
             },
             revise_from_doc_rev_id: req.revise_from_doc_rev_id,
             concurrency: 1,
+            format_mode: None,
+            catalog_context: None,
         };
         match ut_engine::translate_file(&opts, &cancel) {
             Ok(receipt) => serde_json::to_string(&receipt)

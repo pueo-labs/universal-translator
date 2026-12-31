@@ -875,6 +875,8 @@ fn dispatch_tool(
                     .and_then(Value::as_str)
                     .map(ToString::to_string),
                 concurrency: 1,
+                format_mode: None,
+                catalog_context: None,
             };
             let (res, budget_hit) =
                 run_with_time_budget(budget_ms, |cancel| translate_file(&opts, cancel));
