@@ -143,7 +143,6 @@ jobs:
           cp -R bindings "$STAGE/bindings"
           cp -R skills "$STAGE/skills"
           cp README.md LICENSE ROADMAP.md VISION.md "$STAGE/"
-          cp apps/desktop/vendor/zbus/LICENSE "$STAGE/LICENSE-zbus"
           cp -R docs scripts schemas "$STAGE/"
           while IFS= read -r ref || [[ -n "$ref" ]]; do
             [[ -z "$ref" ]] && continue

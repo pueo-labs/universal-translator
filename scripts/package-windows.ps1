@@ -32,7 +32,6 @@ Copy-Item -Recurse "schemas" "$stage\schemas"
 Copy-Item -Recurse "bindings" "$stage\bindings"
 Copy-Item -Recurse "skills" "$stage\skills"
 Copy-Item "README.md", "LICENSE", "ROADMAP.md", "VISION.md" "$stage\"
-Copy-Item "apps/desktop/vendor/zbus/LICENSE" "$stage\LICENSE-zbus"
 Copy-Item -Recurse "docs" "$stage\docs"
 Copy-Item -Recurse "scripts" "$stage\scripts"
 
