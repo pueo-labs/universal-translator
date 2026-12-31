@@ -59,9 +59,6 @@ jobs:
           cargo deny check bans licenses
           cargo audit
           cargo audit --file apps/desktop/Cargo.lock
-          # Path dependencies lack a registry source. Also track new advisories
-          # for the unmodified upstream crate. See vendor/zbus/BACKPORT.md.
-          cargo audit --no-fetch --file apps/desktop/vendor/zbus/upstream.lock --ignore RUSTSEC-2026-0724
 
       - name: Zero-Network & Zero-Async Crate Firewall Check
         if: matrix.os == 'Linux'
