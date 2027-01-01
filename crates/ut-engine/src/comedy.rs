@@ -599,37 +599,62 @@ pub fn check_callback_break(
 // annotation with a known complete hiragana duration reading. It is not a
 // Japanese number parser or a claim about the meaning of arbitrary readings.
 fn explicit_minute_display(text: &str) -> Option<u32> {
-    match text {
-        "1分" | "１分" => Some(1),
-        "2分" | "２分" => Some(2),
-        "3分" | "３分" => Some(3),
-        "4分" | "４分" => Some(4),
-        "5分" | "５分" => Some(5),
-        "6分" | "６分" => Some(6),
-        "7分" | "７分" => Some(7),
-        "8分" | "８分" => Some(8),
-        "9分" | "９分" => Some(9),
-        "10分" | "１０分" => Some(10),
-        "20分" | "２０分" => Some(20),
-        _ => None,
+    let digits = text.strip_suffix('分')?;
+    let mut value = 0;
+    let mut width = None;
+    let mut count = 0;
+    for c in digits.chars() {
+        let (digit, fullwidth) = match c {
+            '0'..='9' => (u32::from(c) - u32::from('0'), false),
+            '０'..='９' => (u32::from(c) - u32::from('０'), true),
+            _ => return None,
+        };
+        if count == 2 || (count == 0 && digit == 0) || width.is_some_and(|w| w != fullwidth) {
+            return None;
+        }
+        width = Some(fullwidth);
+        count += 1;
+        value = value * 10 + digit;
     }
+    (1..=59).contains(&value).then_some(value)
 }
 
-fn explicit_minute_reading(text: &str) -> Option<u32> {
+fn explicit_minute_units(text: &str) -> Option<u32> {
     match text {
         "いっぷん" => Some(1),
         "にふん" => Some(2),
         "さんぷん" => Some(3),
-        "よんぷん" => Some(4),
+        "よんぷん" | "よんふん" => Some(4),
         "ごふん" => Some(5),
         "ろっぷん" => Some(6),
         "ななふん" => Some(7),
         "はっぷん" | "はちふん" => Some(8),
         "きゅうふん" => Some(9),
-        "じゅっぷん" | "じっぷん" => Some(10),
-        "にじゅっぷん" | "にじっぷん" => Some(20),
         _ => None,
     }
+}
+
+fn explicit_minute_reading(text: &str) -> Option<u32> {
+    if let Some(value) = explicit_minute_units(text) {
+        return Some(value);
+    }
+    // Only complete, explicitly enumerated tens and unit forms. A bare
+    // number, approximation, compound or unknown pronunciation stays unknown.
+    for (prefix, tens) in [("", 10), ("に", 20), ("さん", 30), ("よん", 40), ("ご", 50)] {
+        let Some(remainder) = text.strip_prefix(prefix) else {
+            continue;
+        };
+        if matches!(remainder, "じゅっぷん" | "じっぷん") {
+            return Some(tens);
+        }
+        if let Some(units) = remainder
+            .strip_prefix("じゅう")
+            .and_then(explicit_minute_units)
+        {
+            return Some(tens + units);
+        }
+    }
+    None
 }
 
 /// Validate a comedy script offline and return beat breakdown, duration estimate, and warnings.
@@ -2106,7 +2131,14 @@ mod tests {
             "{9分|きゅうふん}、{10分|じゅっぷん}、{１０分|じっぷん}。",
             "{20分|にじゅっぷん}、{２０分|にじっぷん}。",
             "{十分|じゅうぶん}。",
-            "{15分|ごふん}。",
+            "{15分|じゅうごふん}。",
+            "{45分|よんじゅうごふん}。",
+            "{4分|よんふん}。",
+            "{34分|さんじゅうよんふん}。",
+            "{60分|ごふん}。",
+            "{05分|さんぷん}。",
+            "{１5分|ごふん}。",
+            "{15分|じゅうごふんくらい}。",
             "{5分|ごふんくらい}。",
             "{3回|ごふん}。",
             "3分、5分。",
@@ -2122,6 +2154,147 @@ mod tests {
                 "{script}"
             );
         }
+    }
+
+    #[test]
+    fn explicit_compound_minutes_are_checked_without_guessing_other_numbers() {
+        // Independent complete-reading table for every supported minute.
+        // The expressions are finite and do not claim speech recognition.
+        let canonical = [
+            "いっぷん",
+            "にふん",
+            "さんぷん",
+            "よんぷん",
+            "ごふん",
+            "ろっぷん",
+            "ななふん",
+            "はっぷん",
+            "きゅうふん",
+            "じゅっぷん",
+            "じゅういっぷん",
+            "じゅうにふん",
+            "じゅうさんぷん",
+            "じゅうよんぷん",
+            "じゅうごふん",
+            "じゅうろっぷん",
+            "じゅうななふん",
+            "じゅうはっぷん",
+            "じゅうきゅうふん",
+            "にじゅっぷん",
+            "にじゅういっぷん",
+            "にじゅうにふん",
+            "にじゅうさんぷん",
+            "にじゅうよんぷん",
+            "にじゅうごふん",
+            "にじゅうろっぷん",
+            "にじゅうななふん",
+            "にじゅうはっぷん",
+            "にじゅうきゅうふん",
+            "さんじゅっぷん",
+            "さんじゅういっぷん",
+            "さんじゅうにふん",
+            "さんじゅうさんぷん",
+            "さんじゅうよんぷん",
+            "さんじゅうごふん",
+            "さんじゅうろっぷん",
+            "さんじゅうななふん",
+            "さんじゅうはっぷん",
+            "さんじゅうきゅうふん",
+            "よんじゅっぷん",
+            "よんじゅういっぷん",
+            "よんじゅうにふん",
+            "よんじゅうさんぷん",
+            "よんじゅうよんぷん",
+            "よんじゅうごふん",
+            "よんじゅうろっぷん",
+            "よんじゅうななふん",
+            "よんじゅうはっぷん",
+            "よんじゅうきゅうふん",
+            "ごじゅっぷん",
+            "ごじゅういっぷん",
+            "ごじゅうにふん",
+            "ごじゅうさんぷん",
+            "ごじゅうよんぷん",
+            "ごじゅうごふん",
+            "ごじゅうろっぷん",
+            "ごじゅうななふん",
+            "ごじゅうはっぷん",
+            "ごじゅうきゅうふん",
+        ];
+        for (i, reading) in canonical.iter().enumerate() {
+            let written = (i + 1) as u32;
+            assert_eq!(explicit_minute_reading(reading), Some(written));
+            let display = format!("{written}分");
+            let fullwidth: String = display
+                .chars()
+                .map(|c| match c {
+                    '0'..='9' => {
+                        char::from_u32(u32::from(c) + 0xFEE0).expect("fullwidth decimal digit")
+                    }
+                    _ => c,
+                })
+                .collect();
+            assert_eq!(explicit_minute_display(&display), Some(written));
+            assert_eq!(explicit_minute_display(&fullwidth), Some(written));
+            for (j, candidate) in canonical.iter().enumerate() {
+                let script = format!("{{{display}|{candidate}}}。");
+                let report =
+                    check_script(&script, &ComedyCheckOptions::default()).expect("valid beat");
+                let flagged = report
+                    .warnings
+                    .iter()
+                    .any(|w| w.code == "READING_NUMERIC_CONTRADICTION");
+                assert_eq!(flagged, i != j, "{script}");
+            }
+        }
+        for (reading, value) in [
+            ("じゅうはちふん", 18),
+            ("にじゅうよんふん", 24),
+            ("さんじっぷん", 30),
+            ("ごじっぷん", 50),
+            ("よんじゅうはちふん", 48),
+        ] {
+            assert_eq!(explicit_minute_reading(reading), Some(value), "{reading}");
+        }
+        for display in [
+            "0分",
+            "０分",
+            "01分",
+            "００分",
+            "１5分",
+            "1５分",
+            "60分",
+            "100分",
+            "十五分",
+            "十分",
+            "15分間",
+        ] {
+            assert_eq!(explicit_minute_display(display), None, "{display}");
+        }
+        for reading in [
+            "じゅうご",
+            "じゅうごふんくらい",
+            "ろくじゅっぷん",
+            "さんじゅう",
+            "じゅうぶん",
+            "ジュウゴフン",
+            "はん",
+        ] {
+            assert_eq!(explicit_minute_reading(reading), None, "{reading}");
+        }
+        let report = check_script(
+            "{１５分|ごふん}、{３０分|よんじゅうごふん}。",
+            &ComedyCheckOptions::default(),
+        )
+        .expect("valid beat");
+        assert_eq!(
+            report
+                .warnings
+                .iter()
+                .filter(|w| w.code == "READING_NUMERIC_CONTRADICTION")
+                .count(),
+            2
+        );
     }
 
     #[test]
