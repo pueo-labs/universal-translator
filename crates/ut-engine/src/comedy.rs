@@ -602,8 +602,7 @@ fn explicit_minute_display(text: &str) -> Option<u32> {
     let digits = text.strip_suffix('分')?;
     let mut value = 0;
     let mut width = None;
-    let mut count = 0;
-    for c in digits.chars() {
+    for (count, c) in digits.chars().enumerate() {
         let (digit, fullwidth) = match c {
             '0'..='9' => (u32::from(c) - u32::from('0'), false),
             '０'..='９' => (u32::from(c) - u32::from('０'), true),
@@ -613,7 +612,6 @@ fn explicit_minute_display(text: &str) -> Option<u32> {
             return None;
         }
         width = Some(fullwidth);
-        count += 1;
         value = value * 10 + digit;
     }
     (1..=59).contains(&value).then_some(value)
